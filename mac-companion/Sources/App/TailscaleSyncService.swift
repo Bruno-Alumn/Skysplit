@@ -7,57 +7,44 @@ import SystemConfiguration
 
 // MARK: - Keychain
 
-/// The passphrase and the API keys, in the login keychain of the Mac. They are never written anywhere else, and
-/// never logged.
-final class KeychainSecretStore: SyncSecretStore {
+/// Where versions before 1.5 kept the passphrase and the API keys. It is only read, once, to move them to
+/// `FileSecretStore`. What is there is left as it was.
+enum LegacyKeychain {
     private static let service = "io.github.brunoalumn.skysplit.mac.sync"
 
-    private func query(_ account: String) -> [CFString: Any] {
-        [
+    /// macOS may ask the user for permission, as this build is not the one that saved it.
+    @Sendable static func secret(for account: String) -> LegacySecret {
+        let query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
-            kSecAttrService: Self.service,
+            kSecAttrService: service,
             kSecAttrAccount: account,
+            kSecReturnData: true,
+            kSecMatchLimit: kSecMatchLimitOne,
         ]
-    }
-
-    func secret(for account: String) -> String? {
-        var query = query(account)
-        query[kSecReturnData] = true
-        query[kSecMatchLimit] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else {
-            return nil
+        switch SecItemCopyMatching(query as CFDictionary, &item) {
+        case errSecSuccess:
+            guard let data = item as? Data, let text = String(data: data, encoding: .utf8) else { return .missing }
+            return .found(text)
+        case errSecItemNotFound:
+            return .missing
+        case errSecUserCanceled, errSecAuthFailed:
+            return .denied
+        default:
+            return .unavailable
         }
-        return String(data: data, encoding: .utf8)
-    }
-
-    @discardableResult
-    func setSecret(_ value: String?, for account: String) -> Bool {
-        guard let value, !value.isEmpty else {
-            let status = SecItemDelete(query(account) as CFDictionary)
-            return status == errSecSuccess || status == errSecItemNotFound
-        }
-        let data = Data(value.utf8)
-        let status = SecItemUpdate(query(account) as CFDictionary, [kSecValueData: data] as CFDictionary)
-        guard status == errSecItemNotFound else { return status == errSecSuccess }
-        var item = query(account)
-        item[kSecValueData] = data
-        item[kSecAttrLabel] = "Skysplit Tailscale Sync"
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 }
 
 // MARK: - Service
 
 /// Syncs cities, models, units and, when asked to, private API keys with Skysplit on other devices: phones of the
-/// tailnet, and devices of the local network that advertise `_skysplit-sync._tcp`. Everything is encrypted with a
-/// passphrase that all devices share. Nothing listens and nothing is sent until the user turns it on.
+/// tailnet, and devices of the local network that advertise `_skysplit-sync._tcp`. Everything is encrypted, with a
+/// passphrase that all devices share if the user sets one. Nothing listens and nothing is sent until the user turns it on.
 @MainActor
 final class TailscaleSyncService: ObservableObject {
     enum ListenerStatus: Equatable {
         case off
-        /// Sync is on, but there is no passphrase to encrypt with.
-        case needsPassphrase
         case starting
         case listening
         case failed(String)
@@ -80,8 +67,9 @@ final class TailscaleSyncService: ObservableObject {
     static let autoSyncInterval: TimeInterval = 15 * 60
 
     @Published private(set) var isEnabled: Bool
-    /// False until the keychain was read: there is nothing to edit before that.
+    /// False until the secrets were read: there is nothing to edit before that.
     @Published private(set) var isReady = false
+    /// Empty when none is set, which is fine: see `SyncCrypto.defaultPassphrase`.
     @Published private(set) var passphrase = ""
     @Published private(set) var syncsAPIKeys: Bool
     @Published private(set) var aemetKey = ""
@@ -123,7 +111,9 @@ final class TailscaleSyncService: ObservableObject {
     init(
         store: WeatherStore,
         preferences: Preferences = Preferences(),
-        secrets: SyncSecretStore = KeychainSecretStore(),
+        secrets: SyncSecretStore = FileSecretStore(
+            file: FileSecretStore.defaultFile, legacy: LegacyKeychain.secret(for:)
+        ),
         isLive: Bool = true
     ) {
         self.store = store
@@ -139,7 +129,7 @@ final class TailscaleSyncService: ObservableObject {
 
     // MARK: - Starting and stopping
 
-    /// Called once, when the app opens. A Mac that doesn't sync never reads the keychain.
+    /// Called once, when the app opens. A Mac that doesn't sync never reads its secrets.
     func start() {
         // A setting that changes here is stamped right away, then sent.
         observation = store.objectWillChange
@@ -203,7 +193,8 @@ final class TailscaleSyncService: ObservableObject {
         rebuildPeers()
     }
 
-    /// The keychain may ask the user for permission, which takes as long as the user takes: not on the main thread.
+    /// The first time, macOS may ask to read what an older version left in the keychain, which takes as long as the
+    /// user takes: not on the main thread.
     private func loadSecrets() async {
         guard !isReady else { return }
         let secrets = secrets
@@ -220,16 +211,13 @@ final class TailscaleSyncService: ObservableObject {
 
     // MARK: - Passphrase and keys
 
-    /// - Returns: false for a passphrase that is too short, which is not saved. An empty one removes it.
-    @discardableResult
-    func setPassphrase(_ text: String) -> Bool {
+    /// An empty passphrase removes it, and sync goes on with the default key.
+    func setPassphrase(_ text: String) {
         let passphrase = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isReady else { return false }
-        guard passphrase.isEmpty || passphrase.count >= SyncCrypto.minPassphraseLength else { return false }
-        guard passphrase != self.passphrase else { return true }
+        guard isReady, passphrase != self.passphrase else { return }
         failure = secrets.setSecret(passphrase, for: SyncSecretAccount.passphrase)
             ? nil
-            : "The passphrase could not be saved in the keychain. It is kept until Skysplit quits."
+            : "The passphrase could not be saved. It is kept until Skysplit quits."
         self.passphrase = passphrase
         session = try? SyncSession(passphrase: passphrase, deviceName: deviceName)
         // What other devices answered was with the passphrase that is no longer the one.
@@ -238,7 +226,6 @@ final class TailscaleSyncService: ObservableObject {
             startListener()
             Task { await syncAllPeers() }
         }
-        return true
     }
 
     func generatePassphrase() {
@@ -273,18 +260,20 @@ final class TailscaleSyncService: ObservableObject {
         aemetKey = keys[SyncAPIKeys.aemet] ?? ""
         failure = secrets.saveAPIKeys(keys)
             ? nil
-            : "The API key could not be saved in the keychain. It is kept until Skysplit quits."
+            : "The API key could not be saved. It is kept until Skysplit quits."
     }
 
     // MARK: - Bundles
 
     /// What this Mac has to say, sections that changed here being stamped now.
-    private func outgoingBundle(now: Int64) -> SyncBundle {
+    ///
+    /// - Parameter withKeys: see `allowsKeys`.
+    private func outgoingBundle(now: Int64, withKeys: Bool) -> SyncBundle {
         var record = record
         let bundle = SyncReconciler.outgoing(
             record: &record,
             local: store.syncSettings,
-            apiKeys: syncsAPIKeys ? apiKeys : nil,
+            apiKeys: withKeys ? apiKeys : nil,
             defaults: Preferences.syncUnitDefaults,
             now: now
         )
@@ -295,10 +284,10 @@ final class TailscaleSyncService: ObservableObject {
     /// Merges what another device says with what this Mac has, and makes the result the settings of the Mac.
     ///
     /// - Returns: the merged bundle, which is what both devices now have.
-    private func take(_ remote: SyncBundle, now: Int64) -> SyncBundle {
+    private func take(_ remote: SyncBundle, now: Int64, withKeys: Bool) -> SyncBundle {
         let merged = SyncBundle.merge(
-            local: outgoingBundle(now: now),
-            remote: syncsAPIKeys ? remote : remote.withoutAPIKeys()
+            local: outgoingBundle(now: now, withKeys: withKeys),
+            remote: withKeys ? remote : remote.withoutAPIKeys()
         )
         var record = record
         let outcome = SyncReconciler.incorporate(merged, record: &record, local: store.syncSettings)
@@ -310,6 +299,15 @@ final class TailscaleSyncService: ObservableObject {
         return merged
     }
 
+    private func allowsKeys(with host: String?) -> Bool {
+        SyncKeyPolicy.allowsKeys(
+            isOn: syncsAPIKeys,
+            hasPassphrase: !passphrase.isEmpty,
+            host: host,
+            isTailscaleUp: TailscaleNetwork.localAddress() != nil
+        )
+    }
+
     private func save(_ record: SyncRecord) {
         guard record != self.record else { return }
         self.record = record
@@ -319,7 +317,7 @@ final class TailscaleSyncService: ObservableObject {
     private func storeDidChange() {
         guard isLive, isEnabled, session != nil else { return }
         guard SyncReconciler.hasLocalChanges(store.syncSettings, since: record) else { return }
-        _ = outgoingBundle(now: SyncCrypto.milliseconds())
+        _ = outgoingBundle(now: SyncCrypto.milliseconds(), withKeys: false)
         Task { await syncAllPeers() }
     }
 
@@ -329,7 +327,7 @@ final class TailscaleSyncService: ObservableObject {
         guard isEnabled, isLive else { return }
         guard session != nil else {
             syncListener.stop()
-            listener = .needsPassphrase
+            listener = .failed("The key that encrypts could not be made")
             return
         }
         // What answers reads the passphrase of the moment: a new one needs no new listener.
@@ -363,10 +361,11 @@ final class TailscaleSyncService: ObservableObject {
     private func answer(_ frame: String, from remoteHost: String?) -> String? {
         guard isEnabled, var session else { return nil }
         let now = SyncCrypto.milliseconds()
+        let withKeys = allowsKeys(with: remoteHost)
         var sender: String?
         let reply = session.answer(frame, now: now) { remote, name in
             sender = name
-            return take(remote, now: now)
+            return take(remote, now: now, withKeys: withKeys)
         }
         // The session remembers which frames it has seen.
         self.session = session
@@ -505,13 +504,16 @@ final class TailscaleSyncService: ObservableObject {
         activity[peer.id] = .syncing
         do {
             let now = SyncCrypto.milliseconds()
-            let request = try session.request(type: SyncEnvelope.exchange, bundle: outgoingBundle(now: now), now: now)
+            let withKeys = allowsKeys(with: peer.address)
+            let request = try session.request(
+                type: SyncEnvelope.exchange, bundle: outgoingBundle(now: now, withKeys: withKeys), now: now
+            )
             let answer = try await SyncClient.exchange(with: endpoint(of: peer), frame: request.frame)
             let received = SyncCrypto.milliseconds()
             let reply = try session.reply(answer, to: request.envelope, now: received)
             // Sync may have been turned off while waiting.
             guard isEnabled else { return false }
-            _ = take(reply.bundle ?? SyncBundle(), now: received)
+            _ = take(reply.bundle ?? SyncBundle(), now: received, withKeys: allowsKeys(with: peer.address))
             let date = Date()
             noteSynced(peer, at: date)
             activity[peer.id] = .synced(date)
@@ -573,11 +575,11 @@ final class TailscaleSyncService: ObservableObject {
         case SyncTransportError.unreachable:
             return "Not listening"
         case SyncTransportError.noReply:
-            return "Refused: check the passphrase and the clock"
+            return "Refused: other passphrase or clock"
         case SyncCryptoError.authenticationFailed, SyncCryptoError.malformedFrame:
-            return "Another passphrase"
+            return "Other passphrase"
         case SyncCryptoError.clockSkew:
-            return "Clocks are over 2 minutes apart"
+            return "Clocks over 15 min apart"
         default:
             return "Failed"
         }
@@ -585,24 +587,56 @@ final class TailscaleSyncService: ObservableObject {
 
     // MARK: - Snapshots
 
+    /// What to see the window with.
+    enum Demo: String {
+        /// Out of the box: on, without a passphrase.
+        case blank
+        case passphrase
+        /// Everything that can go wrong, with long names.
+        case trouble
+        /// On, with no device in sight.
+        case empty
+        case off
+    }
+
     /// Made-up devices, to see the window without a tailnet.
-    func loadDemo() {
+    func loadDemo(_ demo: Demo) {
         let now = Date()
-        isEnabled = true
         isReady = true
-        passphrase = "kq7hd-m3wpx-8ctne-v52bj-yfa9r"
-        syncsAPIKeys = true
-        aemetKey = "eyJhbGciOiJIUzI1NiJ9.demo"
+        syncsAPIKeys = preferences.syncsAPIKeys
         localAddress = "100.101.102.103"
+        guard demo != .off else { return }
+        isEnabled = true
         listener = .listening
+        guard demo != .empty else { return }
+
+        passphrase = demo == .blank ? "" : "kq7hd-m3wpx-8ctne-v52bj-yfa9r"
+        aemetKey = "eyJhbGciOiJIUzI1NiJ9.demo"
         tailnet = [
             TailscalePeer(name: "oppo-find-n5", address: "100.88.14.2", os: "android", isOnline: true),
             TailscalePeer(name: "brunos-s24-ultra", address: "100.76.201.9", os: "android", isOnline: true),
             TailscalePeer(name: "brunos-z-flip5", address: "100.92.7.31", os: "android", isOnline: false),
         ]
-        rebuildPeers()
         lastSynced = ["ts:100.88.14.2": now.addingTimeInterval(-140), "ts:100.92.7.31": now.addingTimeInterval(-3 * 86_400)]
         activity = ["ts:100.88.14.2": .synced(now.addingTimeInterval(-140)), "ts:100.76.201.9": .reachable(milliseconds: 38)]
         lastIncoming = Incoming(name: "oppo-find-n5", date: now.addingTimeInterval(-140))
+        if demo == .trouble {
+            localAddress = nil
+            listener = .failed("Address already in use")
+            failure = "The API key could not be saved. It is kept until Skysplit quits."
+            tailnet.append(TailscalePeer(
+                name: "living-room-android-tablet-of-the-family", address: "100.100.200.201", os: "android", isOnline: true
+            ))
+            services = [("Pixel 9 Pro Fold", "local.")]
+            preferences.syncManualPeers = ["studio.tail1234.ts.net"]
+            activity = [
+                "ts:100.88.14.2": .failed(Self.describe(SyncTransportError.noReply)),
+                "ts:100.76.201.9": .failed(Self.describe(SyncCryptoError.clockSkew)),
+                "ts:100.92.7.31": .failed(Self.describe(SyncTransportError.timedOut)),
+                "ts:100.100.200.201": .failed(Self.describe(SyncCryptoError.authenticationFailed)),
+                "lan:Pixel 9 Pro Fold": .syncing,
+            ]
+        }
+        rebuildPeers()
     }
 }

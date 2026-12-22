@@ -329,6 +329,8 @@ private func jsonObject(_ data: Data) -> NSDictionary? {
 private let syncPassphrase = "correct horse battery staple"
 /// What `hashlib.pbkdf2_hmac("sha256", passphrase, b"skysplit-tailscale-sync-v1", 100000, 32)` gives in Python.
 private let syncKeyHex = "8dbcaa7667a2fd9e9a01f6117b48ee6b52a2e3709ad74f6c71f10772487c7f53"
+/// The same for "skysplit-tailnet-default-v1", which stands for no passphrase at all, as on Android.
+private let syncDefaultKeyHex = "b5a1240344cb7e7bc6576dadd15250b6af93059ff1e625badd347ed685b2da2d"
 private let pingJSON = #"{"v":1,"id":"000102030405060708090a0b0c0d0e0f","ts":1797940800000,"from":"pixel","type":"PING"}"#
 /// `pingJSON` sealed with that key and the nonce 00 01 … 0b by `AESGCM` of the Python `cryptography` package.
 private let pingFrame = "SKS1:AAECAwQFBgcICQoLD4SpM2Tfwfc186FPfTjL5QUcETBZdF0S+1ZxSaWpr/T4ZdEhnQY3C2pX9Fp9XXu7qupSzW9ueHORbKX+"
@@ -2708,7 +2710,43 @@ enum RunTests {
                 "b4dcecd4406c333bc36486733fb521f9296686583f4b859546b3b86ae5ad695c"
             )
             expect(try SyncCrypto.deriveKey(passphrase: syncPassphrase + " ") != SyncCrypto.deriveKey(passphrase: syncPassphrase))
-            expectSyncError(.emptyPassphrase) { _ = try SyncCrypto.deriveKey(passphrase: "") }
+        }
+
+        test("no passphrase is the default key, the same as on Android") {
+            expectEqual(SyncCrypto.defaultPassphrase, "skysplit-tailnet-default-v1")
+            expectEqual(hex(try SyncCrypto.deriveKey(passphrase: "")), syncDefaultKeyHex)
+            expectEqual(hex(try SyncCrypto.deriveKey(passphrase: " \n")), syncDefaultKeyHex)
+            expectEqual(hex(try SyncCrypto.deriveKey(passphrase: "skysplit-tailnet-default-v1")), syncDefaultKeyHex)
+            // Any other passphrase is used as it is, however short.
+            expect(hex(try SyncCrypto.deriveKey(passphrase: "a")) != syncDefaultKeyHex)
+
+            // Two devices without a passphrase understand each other. One that has a passphrase is left out.
+            var mac = try SyncSession(passphrase: "", deviceName: "mac")
+            let phone = try SyncSession(passphrase: "", deviceName: "pixel")
+            let ping = try phone.request(type: SyncEnvelope.ping, now: syncNow)
+            let answer = try unwrap(mac.answer(ping.frame, now: syncNow) { bundle, _ in bundle })
+            expectEqual(try phone.reply(answer, to: ping.envelope, now: syncNow).type, SyncEnvelope.pong)
+            let stranger = try SyncSession(passphrase: syncPassphrase, deviceName: "stranger")
+            let foreign = try stranger.request(type: SyncEnvelope.ping, now: syncNow)
+            expectEqual(mac.answer(foreign.frame, now: syncNow) { bundle, _ in bundle }, nil)
+        }
+
+        test("without a passphrase, API keys only travel over Tailscale") {
+            func allows(_ host: String?, isOn: Bool = true, passphrase: Bool = false, isUp: Bool = true) -> Bool {
+                SyncKeyPolicy.allowsKeys(isOn: isOn, hasPassphrase: passphrase, host: host, isTailscaleUp: isUp)
+            }
+            expect(allows("100.101.102.103"))
+            expect(allows("fd7a:115c:a1e0::1"))
+            expect(allows("FD7A:115C:A1E0:ab12::1"))
+            for host in ["192.168.1.20", "10.0.0.5", "100.128.0.1", "fe80::1", "fd7a:115c:a1e1::1", "studio", nil] {
+                expect(!allows(host), host ?? "nil")
+                // With one, they go anywhere that has it too.
+                expect(allows(host, passphrase: true), host ?? "nil")
+            }
+            // Not even to an address of a tailnet when there is no tailnet.
+            expect(!allows("100.101.102.103", isUp: false))
+            expect(!allows("100.101.102.103", isOn: false))
+            expect(!allows("100.101.102.103", isOn: false, passphrase: true))
         }
 
         test("a frame is SKS1: and the base64 of nonce, ciphertext and tag") {
@@ -2828,18 +2866,19 @@ enum RunTests {
             expectSyncError(.malformedEnvelope) { _ = try session.open(try frame(#"{"v":1,"type":"PING"}"#)) }
         }
 
-        test("frames more than two minutes old or early are refused") {
+        test("frames more than 15 minutes old or early are refused") {
+            expectEqual(SyncReplayGuard.maxClockSkew, 900_000)
             var replays = SyncReplayGuard()
             func envelope(_ id: String, _ offset: Int64) -> SyncEnvelope {
                 SyncEnvelope(id: id, ts: syncNow + offset, from: "pixel", type: SyncEnvelope.ping)
             }
             try replays.admit(envelope("a", 0), now: syncNow)
-            try replays.admit(envelope("b", -120_000), now: syncNow)
-            try replays.admit(envelope("c", 120_000), now: syncNow)
-            expectSyncError(.clockSkew) { try replays.admit(envelope("d", -120_001), now: syncNow) }
-            expectSyncError(.clockSkew) { try replays.admit(envelope("e", 120_001), now: syncNow) }
+            try replays.admit(envelope("b", -900_000), now: syncNow)
+            try replays.admit(envelope("c", 900_000), now: syncNow)
+            expectSyncError(.clockSkew) { try replays.admit(envelope("d", -900_001), now: syncNow) }
+            expectSyncError(.clockSkew) { try replays.admit(envelope("e", 900_001), now: syncNow) }
             // A frame that was refused for its age is not remembered.
-            try replays.admit(envelope("d", -120_001), now: syncNow - 1)
+            try replays.admit(envelope("d", -900_001), now: syncNow - 1)
         }
 
         test("a frame is only accepted once") {
@@ -2847,10 +2886,10 @@ enum RunTests {
             let envelope = SyncEnvelope(id: "a", ts: syncNow, from: "pixel", type: SyncEnvelope.ping)
             try replays.admit(envelope, now: syncNow)
             expectSyncError(.replayed) { try replays.admit(envelope, now: syncNow) }
-            expectSyncError(.replayed) { try replays.admit(envelope, now: syncNow + 119_000) }
+            expectSyncError(.replayed) { try replays.admit(envelope, now: syncNow + 899_000) }
             // Later, it is its age that refuses it, for as long as it is kept.
-            expectSyncError(.clockSkew) { try replays.admit(envelope, now: syncNow + 121_000) }
-            expectSyncError(.clockSkew) { try replays.admit(envelope, now: syncNow + 600_000) }
+            expectSyncError(.clockSkew) { try replays.admit(envelope, now: syncNow + 901_000) }
+            expectSyncError(.clockSkew) { try replays.admit(envelope, now: syncNow + 4_000_000) }
 
             var session = try SyncSession(passphrase: syncPassphrase, deviceName: "mac")
             expectEqual(try session.receive(pingFrame, now: syncNow + 5).type, "PING")
@@ -2858,7 +2897,7 @@ enum RunTests {
             // Another session of the same device has not seen it.
             var other = try SyncSession(passphrase: syncPassphrase, deviceName: "mac")
             expectEqual(try other.receive(pingFrame, now: syncNow).id, "000102030405060708090a0b0c0d0e0f")
-            expectSyncError(.clockSkew) { _ = try other.receive(pingFrame, now: syncNow + 120_001) }
+            expectSyncError(.clockSkew) { _ = try other.receive(pingFrame, now: syncNow + 900_001) }
         }
 
         test("PING is answered by PONG, with re: and the id") {
@@ -2903,7 +2942,7 @@ enum RunTests {
             }
             let foreign = try stranger.request(type: SyncEnvelope.exchange, bundle: SyncBundle(), now: syncNow)
             expectEqual(mac.answer(foreign.frame, now: syncNow, exchange: exchange), nil)
-            let late = try phone.request(type: SyncEnvelope.exchange, bundle: SyncBundle(), now: syncNow - 130_000)
+            let late = try phone.request(type: SyncEnvelope.exchange, bundle: SyncBundle(), now: syncNow - 910_000)
             expectEqual(mac.answer(late.frame, now: syncNow, exchange: exchange), nil)
             let unknown = try phone.request(type: "SYNC_WIPE", bundle: SyncBundle(), now: syncNow)
             expectEqual(mac.answer(unknown.frame, now: syncNow, exchange: exchange), nil)
@@ -2918,7 +2957,7 @@ enum RunTests {
             let second = try phone.request(type: SyncEnvelope.ping, now: syncNow)
             let answer = try unwrap(mac.answer(first.frame, now: syncNow) { bundle, _ in bundle })
             expectSyncError(.unexpectedReply) { _ = try phone.reply(answer, to: second.envelope, now: syncNow) }
-            expectSyncError(.clockSkew) { _ = try phone.reply(answer, to: first.envelope, now: syncNow + 120_001) }
+            expectSyncError(.clockSkew) { _ = try phone.reply(answer, to: first.envelope, now: syncNow + 900_001) }
             // A PONG doesn't answer an exchange.
             let exchange = SyncEnvelope(id: first.envelope.id, ts: syncNow, from: "pixel", type: SyncEnvelope.exchange)
             expectSyncError(.unexpectedReply) { _ = try phone.reply(answer, to: exchange, now: syncNow) }
@@ -3034,7 +3073,6 @@ enum RunTests {
             expectEqual(SyncAPIKeys.cleaned(" \n"), "")
             expectEqual(SyncAPIKeys.cleaned(String(repeating: "a", count: 1024))?.count, 1024)
             expectEqual(SyncAPIKeys.cleaned(String(repeating: "a", count: 1025)), nil)
-            expectEqual(SyncCrypto.minPassphraseLength, 8)
         }
 
         test("the most recent section wins, section by section") {
@@ -3370,22 +3408,154 @@ enum RunTests {
             expectEqual(secrets.secret(for: SyncSecretAccount.passphrase), nil)
         }
 
+        secretFileTests()
+
         test("preferences remember what sync needs, and it is off at first") {
             let preferences = Preferences(defaults: MemoryDefaults())
             expect(!preferences.isSyncEnabled)
-            expect(!preferences.syncsAPIKeys)
+            // API keys go along unless the user says otherwise.
+            expect(preferences.syncsAPIKeys)
             expectEqual(preferences.syncRecord, SyncRecord())
             expectEqual(preferences.syncManualPeers, [])
             expectEqual(preferences.syncLastSynced, [:])
 
             preferences.isSyncEnabled = true
-            preferences.syncsAPIKeys = true
+            preferences.syncsAPIKeys = false
             preferences.syncManualPeers = ["nas", "100.64.0.9"]
             preferences.syncLastSynced = ["ts:100.101.102.103": noon]
             expect(preferences.isSyncEnabled)
+            expect(!preferences.syncsAPIKeys)
+            preferences.syncsAPIKeys = true
             expect(preferences.syncsAPIKeys)
             expectEqual(preferences.syncManualPeers, ["nas", "100.64.0.9"])
             expectEqual(preferences.syncLastSynced, ["ts:100.101.102.103": noon])
+        }
+    }
+
+    // MARK: Secrets
+
+    static func secretFileTests() {
+        func mode(_ url: URL) -> Int? {
+            (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions] as? Int
+        }
+        /// A keychain that counts how often it is asked.
+        final class FakeKeychain: @unchecked Sendable {
+            var secrets: [String: LegacySecret]
+            var asked: [String] = []
+
+            init(_ secrets: [String: LegacySecret] = [:]) { self.secrets = secrets }
+
+            @Sendable func secret(for account: String) -> LegacySecret {
+                asked.append(account)
+                return secrets[account] ?? .missing
+            }
+        }
+
+        test("secrets are kept in a file that only the user can read") {
+            let directory = temporaryDirectory("secrets")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let file = directory.appendingPathComponent("SkysplitBar/sync-secrets.json")
+            let store = FileSecretStore(file: file)
+            expectEqual(store.secret(for: SyncSecretAccount.passphrase), nil)
+            expectEqual(store.apiKeys, [:])
+            // Reading leaves nothing behind.
+            expect(!FileManager.default.fileExists(atPath: file.path))
+
+            expect(store.setSecret("abcde-fghij", for: SyncSecretAccount.passphrase))
+            expectEqual(mode(file), 0o600)
+            expect(store.saveAPIKeys(["aemet": "key", "other": ""]))
+            expectEqual(mode(file), 0o600)
+            // Nothing is left of the drafts.
+            expectEqual(try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path), ["sync-secrets.json"])
+
+            let again = FileSecretStore(file: file)
+            expectEqual(again.secret(for: SyncSecretAccount.passphrase), "abcde-fghij")
+            expectEqual(again.apiKeys, ["aemet": "key"])
+            expectEqual(again.secret(for: SyncSecretAccount.apiKeys), #"{"aemet":"key"}"#)
+            expect(!again.setSecret("not json", for: SyncSecretAccount.apiKeys))
+            expect(!again.setSecret("x", for: "something else"))
+            expectEqual(again.apiKeys, ["aemet": "key"])
+
+            expect(again.saveAPIKeys([:]))
+            expect(again.setSecret("", for: SyncSecretAccount.passphrase))
+            let empty = FileSecretStore(file: file)
+            expectEqual(empty.secret(for: SyncSecretAccount.passphrase), nil)
+            expectEqual(empty.apiKeys, [:])
+        }
+
+        test("a file others could read is closed to them again") {
+            let directory = temporaryDirectory("secrets")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent("sync-secrets.json")
+            try Data(#"{"apiKeys":{"aemet":"key"}}"#.utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+            expectEqual(FileSecretStore(file: file).apiKeys, ["aemet": "key"])
+            expectEqual(mode(file), 0o600)
+        }
+
+        test("a secret that can't be saved is said so, and is good until the app quits") {
+            let store = FileSecretStore(file: URL(fileURLWithPath: "/dev/null/sync-secrets.json"))
+            expect(!store.setSecret("abc", for: SyncSecretAccount.passphrase))
+            expectEqual(store.secret(for: SyncSecretAccount.passphrase), "abc")
+        }
+
+        test("what an older version left in the keychain is taken once") {
+            let directory = temporaryDirectory("secrets")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let file = directory.appendingPathComponent("sync-secrets.json")
+            let keychain = FakeKeychain([
+                SyncSecretAccount.apiKeys: .found(#"{"aemet":"old-key"}"#), SyncSecretAccount.passphrase: .found("old words"),
+            ])
+            let store = FileSecretStore(file: file, legacy: keychain.secret(for:))
+            expectEqual(store.apiKeys, ["aemet": "old-key"])
+            expectEqual(store.secret(for: SyncSecretAccount.passphrase), "old words")
+            expectEqual(keychain.asked, [SyncSecretAccount.apiKeys, SyncSecretAccount.passphrase])
+            expectEqual(mode(file), 0o600)
+
+            // The next launches read the file only.
+            let next = FileSecretStore(file: file, legacy: keychain.secret(for:))
+            expectEqual(next.apiKeys, ["aemet": "old-key"])
+            expectEqual(keychain.asked.count, 2)
+            // A key that is removed doesn't come back.
+            expect(next.saveAPIKeys([:]))
+            expectEqual(FileSecretStore(file: file, legacy: keychain.secret(for:)).apiKeys, [:])
+            expectEqual(keychain.asked.count, 2)
+        }
+
+        test("a file without the AEMET key gets it from the keychain, and keeps what it has") {
+            let directory = temporaryDirectory("secrets")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent("sync-secrets.json")
+            let keychain = FakeKeychain([
+                SyncSecretAccount.apiKeys: .found(#"{"aemet":"old-key","other":"old"}"#), SyncSecretAccount.passphrase: .found("old"),
+            ])
+            try Data(#"{"passphrase":"new","apiKeys":{"other":"new"}}"#.utf8).write(to: file)
+            let store = FileSecretStore(file: file, legacy: keychain.secret(for:))
+            expectEqual(store.apiKeys, ["aemet": "old-key", "other": "new"])
+            expectEqual(store.secret(for: SyncSecretAccount.passphrase), "new")
+
+            // With an AEMET key, the keychain is left alone.
+            keychain.asked = []
+            try Data(#"{"apiKeys":{"aemet":"new-key"}}"#.utf8).write(to: file)
+            expectEqual(FileSecretStore(file: file, legacy: keychain.secret(for:)).apiKeys, ["aemet": "new-key"])
+            expectEqual(keychain.asked, [])
+        }
+
+        test("who refuses the keychain is not asked again, and one that is locked is tried later") {
+            let directory = temporaryDirectory("secrets")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let refused = directory.appendingPathComponent("refused.json")
+            let keychain = FakeKeychain([SyncSecretAccount.apiKeys: .denied])
+            for _ in 0..<3 { expectEqual(FileSecretStore(file: refused, legacy: keychain.secret(for:)).apiKeys, [:]) }
+            expectEqual(keychain.asked.count, 2)
+
+            let locked = directory.appendingPathComponent("locked.json")
+            keychain.secrets = [SyncSecretAccount.apiKeys: .unavailable]
+            expectEqual(FileSecretStore(file: locked, legacy: keychain.secret(for:)).apiKeys, [:])
+            keychain.secrets = [SyncSecretAccount.apiKeys: .found(#"{"aemet":"old-key"}"#)]
+            expectEqual(FileSecretStore(file: locked, legacy: keychain.secret(for:)).apiKeys, ["aemet": "old-key"])
         }
     }
 

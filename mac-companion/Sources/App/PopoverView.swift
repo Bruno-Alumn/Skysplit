@@ -279,7 +279,7 @@ private struct FooterView: View {
             }
         }
         .font(.system(size: 10))
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(.secondary)
         .lineLimit(1)
     }
 }

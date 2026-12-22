@@ -34,7 +34,7 @@ struct AccuracySection: View {
                 Leaderboard(ranking: ranking, metric: metric, formatter: store.formatter)
                 Text(Self.explanation)
                     .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -269,7 +269,10 @@ private struct LeaderboardRow: View {
             first.append(AccuracyLabels.unit(of: metric))
         }
         var notes = [first.joined(separator: " · ")]
-        let tendencies = accuracy.tendencies(of: metric).map { AccuracyLabels.note(for: $0, formatter: formatter) }
+        // Lines break between two notes, not in the middle of "4.7 km/h".
+        let tendencies = accuracy.tendencies(of: metric).map {
+            AccuracyLabels.note(for: $0, formatter: formatter).replacingOccurrences(of: " ", with: "\u{a0}")
+        }
         if !tendencies.isEmpty { notes.append(tendencies.joined(separator: " · ")) }
         if metric == .overall, let leads = AccuracyLabels.leads(of: accuracy) { notes.append(leads) }
         return notes
@@ -288,19 +291,22 @@ private struct WaitingRow: View {
         HStack(spacing: 8) {
             Text("–")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.tertiary)
-                .frame(width: 20, alignment: .leading)
-            Circle()
-                .strokeBorder(model?.color(scheme) ?? .secondary, lineWidth: 1.5)
-                .frame(width: 8, height: 8)
-            Text(model?.shortName ?? id)
-                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
+                .frame(width: 20, alignment: .leading)
+            // Spaced as in the rows of the models that are ranked.
+            HStack(spacing: 6) {
+                Circle()
+                    .strokeBorder(model?.color(scheme) ?? .secondary, lineWidth: 1.5)
+                    .frame(width: 8, height: 8)
+                Text(model?.shortName ?? id)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
             Spacer(minLength: 4)
             Text("\(min(checks, AccuracyEngine.minSamples))/\(AccuracyEngine.minSamples) checks")
                 .font(.system(size: 11))
                 .monospacedDigit()
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         }
         .padding(.vertical, 7)
         .help(model?.name ?? id)

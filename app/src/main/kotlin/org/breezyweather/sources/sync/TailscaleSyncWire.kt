@@ -60,6 +60,17 @@ object TailscaleSyncWire {
     }
 
     /**
+     * The opposite of [parsePeer]
+     *
+     * @return such as “192.168.1.20”, or “192.168.1.20:47900” if the port is not the usual one
+     */
+    fun formatPeer(host: String, port: Int): String = when {
+        port == PORT -> host
+        ':' in host -> "[$host]:$port"
+        else -> "$host:$port"
+    }
+
+    /**
      * @param peer a name or an address, which may be followed by a port such as in “macbook:47835” or “[fd7a::1]:47835”
      * @return the host and the port to connect to
      */

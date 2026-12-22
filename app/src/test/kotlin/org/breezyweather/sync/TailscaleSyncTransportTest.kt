@@ -92,7 +92,7 @@ class TailscaleSyncTransportTest {
         val server = TailscaleSyncServer(
             key = key,
             deviceName = { "MacBook Pro" },
-            onExchange = { remote, from ->
+            onExchange = { remote, from, _ ->
                 received.add(from to remote)
                 SyncBundle.merge(macBundle, remote, acceptApiKeys).bundle.also { macBundle = it }
             },
@@ -309,6 +309,18 @@ class TailscaleSyncTransportTest {
     }
 
     @Test
+    fun `devices without a passphrase sync, keys included`() {
+        val server = startServer(key = { SyncCrypto.deriveKey("") })
+
+        val result = client(server).syncWithPeer("127.0.0.1", SyncCrypto.deriveKey(""), phoneBundle)
+            .shouldBeInstanceOf<SyncPeerResult.Success<SyncBundle>>()
+
+        result.value.apiKeys?.keys shouldBe mapOf("aemet" to "key-of-the-mac")
+        // A device that has a passphrase doesn’t talk to the ones that have none
+        client(server).pingPeer("127.0.0.1", key) shouldBe SyncPeerResult.Failure(SyncPeerError.REJECTED)
+    }
+
+    @Test
     fun `another passphrase gets no answer`() {
         val server = startServer()
 
@@ -361,24 +373,26 @@ class TailscaleSyncTransportTest {
     }
 
     @Test
-    fun `devices whose clocks differ by more than two minutes don't sync`() {
+    fun `devices whose clocks differ by more than 15 minutes don't sync`() {
         val server = startServer()
-        val late = client(server, clock = { System.currentTimeMillis() - 121_000L })
-        val early = client(server, clock = { System.currentTimeMillis() + 121_000L })
+        val late = client(server, clock = { System.currentTimeMillis() - 901_000L })
+        val early = client(server, clock = { System.currentTimeMillis() + 901_000L })
 
         late.syncWithPeer("127.0.0.1", key, phoneBundle) shouldBe SyncPeerResult.Failure(SyncPeerError.REJECTED)
         early.pingPeer("127.0.0.1", key) shouldBe SyncPeerResult.Failure(SyncPeerError.REJECTED)
         received.shouldBeEmpty()
 
         // Less than that is fine
-        client(server, clock = { System.currentTimeMillis() - 100_000L }).pingPeer("127.0.0.1", key)
-            .shouldBeInstanceOf<SyncPeerResult.Success<Long>>()
+        listOf(-880_000L, 880_000L).forEach { skew ->
+            client(server, clock = { System.currentTimeMillis() + skew }).pingPeer("127.0.0.1", key)
+                .shouldBeInstanceOf<SyncPeerResult.Success<Long>>()
+        }
     }
 
     @Test
     fun `answer of a device whose clock is wrong is not used`() {
         val port = startFakeServer { request ->
-            request.answer(SyncEnvelope.SYNC_ACK, "Mac", System.currentTimeMillis() + 300_000L, macBundle).seal(key)
+            request.answer(SyncEnvelope.SYNC_ACK, "Mac", System.currentTimeMillis() + 1_000_000L, macBundle).seal(key)
         }
         client(port).syncWithPeer("127.0.0.1", key, phoneBundle) shouldBe SyncPeerResult.Failure(SyncPeerError.CLOCK)
     }
@@ -475,6 +489,15 @@ class TailscaleSyncTransportTest {
     }
 
     @Test
+    fun `address that was found is one that can be added`() {
+        TailscaleSyncWire.formatPeer("192.168.1.20", 47835) shouldBe "192.168.1.20"
+        TailscaleSyncWire.formatPeer("fe80::1%wlan0", 47835) shouldBe "fe80::1%wlan0"
+        listOf("192.168.1.20" to 5000, "fd7a:115c:a1e0::1" to 5000, "fe80::1%wlan0" to 47835).forEach { (host, port) ->
+            TailscaleSyncWire.parsePeer(TailscaleSyncWire.formatPeer(host, port)) shouldBe (host to port)
+        }
+    }
+
+    @Test
     fun `frames are read line by line`() {
         val input = ByteArrayInputStream("SKS1:first\nSKS1:sécond\r\n\nlast".toByteArray())
         TailscaleSyncWire.readFrame(input) shouldBe "SKS1:first"
@@ -488,5 +511,17 @@ class TailscaleSyncTransportTest {
         TailscaleSyncWire.writeFrame(output, "SKS1:abc")
         output.toString("UTF-8") shouldEndWith "\n"
         output.toString("UTF-8") shouldBe "SKS1:abc\n"
+    }
+
+    @Test
+    fun `api keys are stripped off-tailnet when disallowed`() {
+        val server = startServer()
+        val result = client(server).syncWithPeer("127.0.0.1", key, phoneBundle, allowApiKeysOffTailnet = false)
+            .shouldBeInstanceOf<SyncPeerResult.Success<SyncBundle>>()
+
+        // Loopback is not in Tailscale's 100.64.0.0/10 range: cities still merge, keys stay off the wire
+        received.single().second.apiKeys shouldBe null
+        result.value.apiKeys shouldBe null
+        result.value.cities.items shouldContainExactly listOf(madrid, oslo)
     }
 }

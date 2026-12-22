@@ -16,18 +16,25 @@
 
 package org.breezyweather.ui.settings.compose
 
+import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
+import android.provider.Settings
 import android.text.format.DateUtils
+import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,7 +44,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -65,13 +76,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.launch
 import org.breezyweather.R
 import org.breezyweather.background.sync.TailscaleSyncManager
+import org.breezyweather.background.sync.TailscaleSyncNearbyDevice
 import org.breezyweather.background.sync.TailscaleSyncPing
 import org.breezyweather.background.sync.TailscaleSyncReport
 import org.breezyweather.background.sync.TailscaleSyncState
@@ -118,10 +133,34 @@ fun TailscaleSyncSettingsScreen(
     var isGenerateDialogOpen by rememberSaveable { mutableStateOf(false) }
     var isPeerDialogOpen by rememberSaveable { mutableStateOf(false) }
 
-    DisposableEffect(syncManager) {
+    LifecycleResumeEffect(syncManager) {
         syncManager.refreshLocalAddress()
+        syncManager.refreshLocalNetworkAccess()
+        onPauseOrDispose {}
+    }
+    DisposableEffect(syncManager, state.canUseLocalNetwork) {
         syncManager.startDiscovery()
         onDispose { syncManager.stopDiscovery() }
+    }
+
+    val activity = LocalActivity.current
+    // Whether the user tapped on what needs it, rather than turned on sync
+    var isLocalNetworkRequired by rememberSaveable { mutableStateOf(false) }
+    val localNetworkLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        syncManager.refreshLocalNetworkAccess()
+        // The system no longer asks once the user refused twice
+        if (!it &&
+            isLocalNetworkRequired &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN &&
+            activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_LOCAL_NETWORK) == false
+        ) {
+            openAppSettings(context)
+        }
+    }
+    fun requestLocalNetwork(isRequired: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN || state.canUseLocalNetwork) return
+        isLocalNetworkRequired = isRequired
+        localNetworkLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
     }
 
     Material3Scaffold(
@@ -149,7 +188,10 @@ fun TailscaleSyncSettingsScreen(
                     checked = state.isEnabled,
                     withState = false,
                     isFirst = true,
-                    onValueChanged = { syncManager.setEnabled(it) }
+                    onValueChanged = {
+                        syncManager.setEnabled(it)
+                        if (it) requestLocalNetwork(isRequired = false)
+                    }
                 )
             }
             smallSeparatorItem()
@@ -158,7 +200,8 @@ fun TailscaleSyncSettingsScreen(
                     passphrase = state.passphrase,
                     onEdit = { isPassphraseDialogOpen = true },
                     onGenerate = {
-                        if (state.passphrase.isEmpty()) {
+                        // Other devices would no longer understand this one
+                        if (state.passphrase.isEmpty() && state.peers.isEmpty()) {
                             syncManager.generatePassphrase()
                         } else {
                             isGenerateDialogOpen = true
@@ -183,53 +226,53 @@ fun TailscaleSyncSettingsScreen(
             largeSeparatorItem()
 
             sectionHeaderItem(R.string.tailscale_sync_peers)
+            val nearbyDevices = state.nearbyDevices.filter { device ->
+                state.peers.none { it.isSameDevice(device) }
+            }
             state.peers.forEachIndexed { index, peer ->
                 item(key = "tailscale_sync_peer_" + peer.host) {
                     PeerCard(
                         peer = peer,
                         ping = state.pings[peer.host],
                         isFirst = index == 0,
-                        canTest = state.isEnabled && state.passphrase.isNotEmpty(),
+                        canTest = state.isEnabled,
                         onTest = { scope.launch { syncManager.pingPeer(peer.host) } },
                         onRemove = { syncManager.removePeer(peer.host) }
                     )
                     SmallSeparatorItem()
                 }
             }
+            nearbyDevices.forEachIndexed { index, device ->
+                item(key = "tailscale_sync_nearby_" + device.name) {
+                    NearbyDeviceCard(
+                        device = device,
+                        isFirst = index == 0 && state.peers.isEmpty(),
+                        onAdd = { syncManager.addPeer(device.host) }
+                    )
+                    SmallSeparatorItem()
+                }
+            }
+            val needsLocalNetwork = state.isEnabled && !state.canUseLocalNetwork
+            if (needsLocalNetwork) {
+                clickablePreferenceItem(R.string.tailscale_sync_nearby_allow) { id ->
+                    PreferenceViewWithCard(
+                        titleId = id,
+                        summaryId = R.string.tailscale_sync_nearby_allow_summary,
+                        isFirst = state.peers.isEmpty()
+                    ) {
+                        requestLocalNetwork(isRequired = true)
+                    }
+                }
+                smallSeparatorItem()
+            }
             clickablePreferenceItem(R.string.tailscale_sync_peer_add) { id ->
                 PreferenceViewWithCard(
                     titleId = id,
                     summaryId = R.string.tailscale_sync_peer_add_summary,
-                    isFirst = state.peers.isEmpty(),
+                    isFirst = state.peers.isEmpty() && nearbyDevices.isEmpty() && !needsLocalNetwork,
                     isLast = true
                 ) {
                     isPeerDialogOpen = true
-                }
-            }
-            val nearbyDevices = state.nearbyDevices.filter { device ->
-                state.peers.none { it.host.equals(device.host, ignoreCase = true) }
-            }
-            if (nearbyDevices.isNotEmpty()) {
-                item(key = "tailscale_sync_nearby") {
-                    Column(modifier = Modifier.padding(top = dimensionResource(R.dimen.small_margin))) {
-                        Text(
-                            text = stringResource(R.string.tailscale_sync_nearby),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(horizontal = dimensionResource(R.dimen.normal_margin))
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(dimensionResource(R.dimen.small_margin))
-                        ) {
-                            nearbyDevices.forEach { device ->
-                                TextButton(onClick = { syncManager.addPeer(device.host) }) {
-                                    Text(
-                                        stringResource(R.string.tailscale_sync_nearby_add, device.name, device.host)
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
             sectionFooterItem(R.string.tailscale_sync_peers)
@@ -253,11 +296,12 @@ fun TailscaleSyncSettingsScreen(
             // Not what it is now, which would show it without being asked to
             initialValue = "",
             placeholder = null,
-            isValid = { it.trim().length >= TailscaleSyncManager.MIN_PASSPHRASE_LENGTH },
-            error = stringResource(
-                R.string.tailscale_sync_passphrase_too_short,
-                TailscaleSyncManager.MIN_PASSPHRASE_LENGTH
-            ),
+            isValid = { true },
+            hint = if (state.passphrase.isNotEmpty()) {
+                stringResource(R.string.tailscale_sync_passphrase_blank)
+            } else {
+                null
+            },
             keyboardType = KeyboardType.Password,
             onDismiss = { isPassphraseDialogOpen = false },
             onConfirm = {
@@ -294,7 +338,7 @@ fun TailscaleSyncSettingsScreen(
             initialValue = "",
             placeholder = stringResource(R.string.tailscale_sync_peer_add_hint),
             isValid = { host -> host.isNotBlank() && host.trim().none { it.isWhitespace() } },
-            error = null,
+            hint = null,
             keyboardType = KeyboardType.Uri,
             onDismiss = { isPeerDialogOpen = false },
             onConfirm = {
@@ -393,8 +437,10 @@ private fun PassphraseCard(
             OutlinedButton(onClick = onGenerate) {
                 Text(stringResource(R.string.tailscale_sync_passphrase_generate))
             }
-            OutlinedButton(onClick = onCopy, enabled = passphrase.isNotEmpty()) {
-                Text(stringResource(R.string.tailscale_sync_passphrase_copy))
+            if (passphrase.isNotEmpty()) {
+                OutlinedButton(onClick = onCopy) {
+                    Text(stringResource(R.string.tailscale_sync_passphrase_copy))
+                }
             }
         }
     }
@@ -473,12 +519,81 @@ private fun PeerCard(
 }
 
 /**
+ * A device that was found on the local network, which only has to be added
+ */
+@Composable
+private fun NearbyDeviceCard(
+    device: TailscaleSyncNearbyDevice,
+    isFirst: Boolean,
+    onAdd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Material3ExpressiveCardListItem(
+        modifier = modifier,
+        isFirst = isFirst,
+        isLast = false
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = dimensionResource(R.dimen.normal_margin),
+                    vertical = dimensionResource(R.dimen.small_margin)
+                ),
+            horizontalArrangement = Arrangement.spacedBy(dimensionResource(R.dimen.small_margin)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = device.name,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = stringResource(
+                        R.string.tailscale_sync_report_separator,
+                        stringResource(R.string.tailscale_sync_nearby),
+                        device.host
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            val description = stringResource(R.string.tailscale_sync_nearby_add_description, device.name)
+            AssistChip(
+                onClick = onAdd,
+                label = { Text(stringResource(R.string.tailscale_sync_nearby_add)) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(AssistChipDefaults.IconSize)
+                    )
+                },
+                modifier = Modifier.semantics { contentDescription = description }
+            )
+        }
+    }
+}
+
+/**
+ * A device that was added with its name on the tailnet is also found on the local network, with another address
+ */
+private fun SyncPeer.isSameDevice(device: TailscaleSyncNearbyDevice): Boolean {
+    return host.equals(device.host, ignoreCase = true) || deviceName.equals(device.name, ignoreCase = true)
+}
+
+/**
  * Such as “MacBook Pro · Synced 5 minutes ago”
  */
 @Composable
 private fun getPeerStatus(peer: SyncPeer): String {
     val synced = peer.lastSyncAt
         ?.let {
+            // The system would say “0 minutes ago”
+            if (System.currentTimeMillis() - it < DateUtils.MINUTE_IN_MILLIS) {
+                return@let stringResource(R.string.tailscale_sync_peer_synced_now)
+            }
             stringResource(
                 R.string.tailscale_sync_peer_synced,
                 DateUtils.getRelativeTimeSpanString(
@@ -513,11 +628,10 @@ private fun SyncNowSection(
     val context = LocalContext.current
     val hint = when {
         !state.isEnabled -> null
-        state.passphrase.isEmpty() -> stringResource(R.string.tailscale_sync_needs_passphrase)
         state.peers.isEmpty() -> stringResource(R.string.tailscale_sync_needs_peer)
         else -> null
     }
-    val canSync = state.isEnabled && state.passphrase.isNotEmpty() && state.peers.isNotEmpty()
+    val canSync = state.isEnabled && state.peers.isNotEmpty()
 
     Column(modifier = modifier.fillMaxWidth()) {
         Button(
@@ -628,6 +742,16 @@ private fun getSourceName(sourceId: String): String {
     }
 }
 
+private fun openAppSettings(context: Context) {
+    try {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+        )
+    } catch (_: ActivityNotFoundException) {
+        // Devices can still be added by name
+    }
+}
+
 /**
  * Not shown by keyboards and other apps that keep what was copied, as far as the system allows
  */
@@ -657,13 +781,12 @@ private fun TextInputDialog(
     initialValue: String,
     placeholder: String?,
     isValid: (String) -> Boolean,
-    error: String?,
+    hint: String?,
     keyboardType: KeyboardType,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
     var value by rememberSaveable { mutableStateOf(initialValue) }
-    val showError = error != null && value.isNotEmpty() && !isValid(value)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -686,12 +809,7 @@ private fun TextInputDialog(
                     keyboardType = keyboardType
                 ),
                 placeholder = placeholder?.let { { Text(it) } },
-                isError = showError,
-                supportingText = if (showError) {
-                    { Text(text = error.orEmpty(), color = MaterialTheme.colorScheme.error) }
-                } else {
-                    null
-                }
+                supportingText = hint?.let { { Text(it) } }
             )
         },
         confirmButton = {

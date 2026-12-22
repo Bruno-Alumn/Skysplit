@@ -21,6 +21,7 @@ import org.breezyweather.domain.sync.SyncCryptoException
 import org.breezyweather.domain.sync.SyncEnvelope
 import org.breezyweather.domain.sync.SyncKey
 import org.breezyweather.domain.sync.SyncReplayGuard
+import org.breezyweather.domain.sync.TailscaleAddressDetector
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.net.InetAddress
@@ -100,8 +101,22 @@ class TailscaleSyncClient(
      *
      * @param peer see [TailscaleSyncWire.parsePeer]
      */
-    fun syncWithPeer(peer: String, key: SyncKey, local: SyncBundle): SyncPeerResult<SyncBundle> {
-        return when (val result = roundTrip(peer, key, SyncEnvelope.SYNC_EXCHANGE, SyncEnvelope.SYNC_ACK, local)) {
+    fun syncWithPeer(
+        peer: String,
+        key: SyncKey,
+        local: SyncBundle,
+        allowApiKeysOffTailnet: Boolean = true,
+    ): SyncPeerResult<SyncBundle> {
+        return when (
+            val result = roundTrip(
+                peer = peer,
+                key = key,
+                type = SyncEnvelope.SYNC_EXCHANGE,
+                answerType = SyncEnvelope.SYNC_ACK,
+                bundle = local,
+                allowApiKeysOffTailnet = allowApiKeysOffTailnet
+            )
+        ) {
             is SyncPeerResult.Failure -> result
             is SyncPeerResult.Success ->
                 result.value.bundle
@@ -127,15 +142,18 @@ class TailscaleSyncClient(
         type: String,
         answerType: String,
         bundle: SyncBundle?,
+        allowApiKeysOffTailnet: Boolean = true,
     ): SyncPeerResult<SyncEnvelope> {
         val (host, port) = TailscaleSyncWire.parsePeer(peer, defaultPort)
         if (host.isEmpty()) return SyncPeerResult.Failure(SyncPeerError.UNKNOWN_HOST)
 
         val socket = Socket()
         try {
-            try {
+            val remoteAddress = try {
                 // Resolves the name, which fails with UnknownHostException
-                socket.connect(InetSocketAddress(InetAddress.getByName(host), port), connectTimeoutMillis)
+                InetAddress.getByName(host).also {
+                    socket.connect(InetSocketAddress(it, port), connectTimeoutMillis)
+                }
             } catch (_: UnknownHostException) {
                 return SyncPeerResult.Failure(SyncPeerError.UNKNOWN_HOST)
             } catch (_: IOException) {
@@ -144,7 +162,10 @@ class TailscaleSyncClient(
             socket.soTimeout = readTimeoutMillis
             socket.tcpNoDelay = true
 
-            val request = SyncEnvelope.request(type, deviceName(), clock(), bundle)
+            // Under the built-in passphrase, API keys stay on the tailnet and never travel over shared Wi-Fi
+            val stripApiKeys = !allowApiKeysOffTailnet && !TailscaleAddressDetector.isTailscaleAddress(remoteAddress)
+            val outgoingBundle = if (stripApiKeys) bundle?.copy(apiKeys = null) else bundle
+            val request = SyncEnvelope.request(type, deviceName(), clock(), outgoingBundle)
             val frame = request.seal(key)
             val start = elapsedClock()
             TailscaleSyncWire.writeFrame(socket.getOutputStream(), frame)
@@ -152,7 +173,7 @@ class TailscaleSyncClient(
                 ?: return SyncPeerResult.Failure(SyncPeerError.REJECTED)
             val latency = ((elapsedClock() - start) / NANOS_PER_MILLI).coerceAtLeast(0L)
 
-            val answer = try {
+            val rawAnswer = try {
                 SyncEnvelope.open(key, answerFrame)
             } catch (e: SyncCryptoException) {
                 return SyncPeerResult.Failure(
@@ -162,6 +183,11 @@ class TailscaleSyncClient(
                         SyncPeerError.BAD_ANSWER
                     }
                 )
+            }
+            val answer = if (stripApiKeys && rawAnswer.bundle?.apiKeys != null) {
+                rawAnswer.copy(bundle = rawAnswer.bundle.copy(apiKeys = null))
+            } else {
+                rawAnswer
             }
             return when {
                 // An answer to something else, which may have been recorded earlier

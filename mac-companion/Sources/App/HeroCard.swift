@@ -207,7 +207,8 @@ private struct InsightPill: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(hour == nil)
+        // Not disabled, which would fade words that still have something to say.
+        .allowsHitTesting(hour != nil)
         .onHover { isHovered = $0 && hour != nil }
         .accessibilityLabel("\(title): \(value), \(detail)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])

@@ -218,8 +218,8 @@ struct SyncPreferences: Codable, Equatable, Sendable {
     }
 }
 
-/// Private keys of weather services, such as the one of AEMET under "aemet". Never written anywhere but in the
-/// keychain, and never logged.
+/// Private keys of weather services, such as the one of AEMET under "aemet". Never written anywhere but in
+/// `FileSecretStore`, and never logged.
 struct SyncAPIKeys: Codable, Equatable, Sendable {
     static let aemet = "aemet"
     /// Longer than this, Skysplit for Android doesn't take it for a key.

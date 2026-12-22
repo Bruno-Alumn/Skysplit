@@ -1,6 +1,6 @@
 # Skysplit for Mac
 
-A menu-bar app that shows what six weather models agree on for your city, how far apart they are, and when they split over the next 48 hours. It also has a live rain radar and keeps score of which model is right most often where you live. It needs no API key, no account and no location permission. With **Tailscale Sync**, it shares your cities, models and units with Skysplit on your phones, encrypted and without any server.
+A menu-bar app that shows what six weather models agree on for your city, how far apart they are, and when they split over the next 48 hours. It also has a live rain radar and keeps score of which model is right most often where you live. It needs no API key, no account and no location permission. With **Tailscale Sync**, it shares your cities, models, units and weather API keys with Skysplit on your phones, encrypted and without any server.
 
 ```bash
 cd mac-companion
@@ -48,9 +48,9 @@ Each time forecasts refresh, the app notes what every model says for 6, 12 and 2
 **Tailscale Sync…** is in the units menu and in the right-click menu. It opens a window, and stays off until you turn it on there.
 
 - **What travels.** Your cities, the models that are shown and the units. The outdoor preset, the radar and the alert settings of the Android app are kept and passed on, so that two phones can sync through a Mac. The Mac always shows rain in millimeters and the time as macOS does.
-- **Passphrase.** Every device needs the same one, of at least 8 characters. **Generate** makes one that can't be guessed, and **Copy** puts it on the clipboard for your phone. Nothing listens and nothing is sent without it.
+- **Passphrase (optional).** Leave it blank here and on your phones, and they sync as soon as **Tailscale Sync** is on: your tailnet is private already. To add your own, use the same one on every device, of any length. **Generate** makes one that can't be guessed, and **Copy** puts it on the clipboard for your phone.
 - **This Mac.** Its `100.x.y.z` address on your tailnet, and whether it is listening. While sync is on, the Mac listens on TCP port `47835`, so phones can push and pull whenever it is awake.
-- **Sync private API keys (e.g. AEMET).** Off by default. Paste your AEMET key on the Mac once, check the box here and on your phones, and they all get it. With the box unchecked, keys are neither sent nor taken. Clearing the key removes it from the Mac only.
+- **Sync weather API keys.** On by default. Paste your AEMET key on the Mac once, and all your devices get it. With the box unchecked, keys are neither sent nor taken. Without a passphrase, keys only travel over Tailscale, not over the local network. Clearing the key removes it from the Mac only.
 - **Devices.** The Android phones of your tailnet show up by themselves, as do devices of your local network that run Skysplit. Add a computer by its MagicDNS name or its `100.x.y.z` address. **Test** checks that Skysplit answers there and how fast, **Sync now** exchanges settings with that device, and **Sync All** does it with every device that is online.
 - **When it syncs.** When you turn it on, when a setting changes on the Mac, every 15 minutes, and whenever a phone asks. What a phone brings is passed on to the others in the same go.
 
@@ -91,9 +91,10 @@ The rules are those of the Android app's **Compare** screen, ported to Swift.
 The same rules and the same bytes as Skysplit for Android.
 
 - A device connects to TCP port `47835` of another, sends one line and reads one line back. Devices of the local network find each other with Bonjour, as `_skysplit-sync._tcp`.
-- A line is `SKS1:` followed by the base64 of a 12-byte random nonce, the ciphertext and a 16-byte tag, from AES-256-GCM. The key is PBKDF2-HMAC-SHA256 of the passphrase, with the salt `skysplit-tailscale-sync-v1` and 100,000 rounds.
+- A line is `SKS1:` followed by the base64 of a 12-byte random nonce, the ciphertext and a 16-byte tag, from AES-256-GCM. The key is PBKDF2-HMAC-SHA256 of the passphrase, with the salt `skysplit-tailscale-sync-v1` and 100,000 rounds. A blank passphrase stands for `skysplit-tailnet-default-v1`.
+- That default is public: anyone who can reach port `47835` can read and change the cities and settings of a Mac that has no passphrase. On a tailnet, that is your own devices. On the local network, which the Mac listens on too, it is whoever is on it, which is why API keys are kept out of it. A device added by hand under a name Tailscale doesn't list counts as local. Set a passphrase if you use sync on networks you don't trust.
 - What is encrypted is a JSON envelope: `v`, a random `id`, the time `ts` in milliseconds, the name of the device in `from`, a `type` and a `bundle`. `SYNC_EXCHANGE` is answered by `SYNC_ACK` with the merged bundle, and `PING` by `PONG`. The answer carries `re:` and the id of what it answers.
-- A frame is refused when its time is more than 2 minutes from the clock of the Mac, or when its id was already seen. What is refused gets no answer: the connection is closed, whether the passphrase, the clock or the frame was wrong.
+- A frame is refused when its time is more than 15 minutes from the clock of the Mac, or when its id was already seen. What is refused gets no answer: the connection is closed, whether the passphrase, the clock or the frame was wrong.
 - A bundle has five sections, `cities`, `compareModels`, `units`, `preferences` and `apiKeys`, each with its `updatedAt`. A section replaces the one a device has when it is strictly more recent. An empty list of cities or of keys never replaces one that is not, and replaces an empty one when both have the same `updatedAt`.
 - Models are named `ecmwf_ifs`, `gfs`, `icon`, `meteofrance`, `metno` and `gem` on the wire. A city that comes from a phone and is within about 1 km of one the Mac has is that city. It is sent back as it came, with its coordinates and the weather source it has on Android. One added on the Mac goes out with `openmeteo`, which Android reads as its preferred source for that place.
 
@@ -108,9 +109,10 @@ The same rules and the same bytes as Skysplit for Android.
 - ECMWF comes in 3-hour steps. Its line is drawn between them, and its rain is spread over the three hours.
 - **Launch at Login** is in the right-click menu and in the units menu. macOS may ask you to allow it under **System Settings › General › Login Items**. Move the app to where you want to keep it first, for example `/Applications`, as macOS remembers its place.
 - The app asks GitHub for a newer version twice a day at most, and whenever you choose **Check for Updates…**. When there is one, a bar in the popover and the menus link to its `SkysplitBar-macos-v….zip`. Nothing is downloaded or installed on its own. A release without a Mac app is not offered.
-- The passphrase and the API keys of Tailscale Sync are in your login keychain, under `io.github.brunoalumn.skysplit.mac.sync`. They are never written to the defaults or to a log. As the default build is signed ad hoc, macOS asks for your permission to read them again after each new build: choose **Always Allow**. The keychain is only read once sync is on, or when you open the **Tailscale Sync** window.
+- The passphrase and the API keys of Tailscale Sync are in `~/Library/Application Support/SkysplitBar/sync-secrets.json`, in plain text, in a file that only your user can read (`0600`). They are never written to the defaults or to a log. New builds read it without asking for anything.
+- Versions before 1.5 kept them in your login keychain, under `io.github.brunoalumn.skysplit.mac.sync`. The first time sync is on, or that you open the **Tailscale Sync** window, they are copied from there. macOS may ask for your password that one time: choose **Allow**. If you refuse, you are not asked again, and can paste the key in the window instead. The entry in the keychain is left as it was. You can delete it in **Keychain Access**.
 - The first time sync is on, macOS may ask to let Skysplit find devices on your local network, and the firewall to let it accept connections. Sync over Tailscale needs the second one only.
-- Sync needs the clocks of your devices to agree within 2 minutes. A device that shows **Refused** has another passphrase or another time. **Not listening** means that Skysplit is not running there or has sync off, and **No answer** that the device is asleep or out of reach.
+- Sync needs the clocks of your devices to agree within 15 minutes. A device that shows **Refused** has another passphrase or another time. **Not listening** means that Skysplit is not running there or has sync off, and **No answer** that the device is asleep or out of reach.
 - The devices of your tailnet are listed by asking the Tailscale app (`tailscale status --json`). Without it, add them by hand.
 - The menu-bar item keeps its name (`skysplit_menubar`) and its place between launches, so menu-bar managers such as Tuckaway can hide and show it.
 - The default build is signed ad hoc. To sign with your own certificate: `CODESIGN_IDENTITY="Apple Development: …" ./build.sh`.
@@ -125,7 +127,7 @@ The app collects nothing and has no analytics. Network requests are limited to:
 - `api.open-meteo.com` again for the weather of the hours that just passed, to check earlier forecasts. At most every 20 minutes, and only when a forecast is due.
 - `api.rainviewer.com` and `tilecache.rainviewer.com` for the list of radar images and their tiles, and `tile.openstreetmap.org` for the map under them, only while the **Radar** tab is open. They receive the numbers of the tiles in view, which tell the area you look at, not the place of your city in it.
 - `api.github.com` for the latest release of Skysplit. Nothing about you or your Mac is sent.
-- With **Tailscale Sync** on, the devices you sync with, directly: there is no server in between. They receive your cities, your settings and the name of your Mac, and your API keys if you checked the box, all encrypted with your passphrase. On your local network, the Mac also advertises its name as a `_skysplit-sync._tcp` service.
+- With **Tailscale Sync** on, the devices you sync with, directly: there is no server in between. They receive your cities, your settings and the name of your Mac, and your weather API keys unless you unchecked the box, all encrypted, with your passphrase if you set one. On your local network, the Mac also advertises its name as a `_skysplit-sync._tcp` service.
 
 Weather data by [Open-Meteo.com](https://open-meteo.com/) and [MET Norway](https://api.met.no/), both under CC BY 4.0. Radar by [RainViewer](https://www.rainviewer.com/). Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, under ODbL.
 
@@ -135,11 +137,11 @@ Weather data by [Open-Meteo.com](https://open-meteo.com/) and [MET Norway](https
 ./test.sh
 ```
 
-This compiles `Sources/Core` together with `Tests/RunTests.swift` and runs the result. The tests cover the consensus rules, forecast alignment, parsing of the services, unit conversion, chart scales and the caches. They also cover the tile math of the radar, the answer of RainViewer, the scoring, ranking and bias notes of the accuracy engine, the comparison of versions for updates and the keyboard shortcuts. For sync, they cover the key and the frames against values computed by other implementations, tampered, old and replayed frames, the merge of bundles, what it does to the settings of the Mac, the detection of Tailscale addresses and whole exchanges over TCP on the loopback. They never touch the network beyond the loopback, nor the keychain.
+This compiles `Sources/Core` together with `Tests/RunTests.swift` and runs the result. The tests cover the consensus rules, forecast alignment, parsing of the services, unit conversion, chart scales and the caches. They also cover the tile math of the radar, the answer of RainViewer, the scoring, ranking and bias notes of the accuracy engine, the comparison of versions for updates and the keyboard shortcuts. For sync, they cover the key and the frames against values computed by other implementations, tampered, old and replayed frames, the merge of bundles, what it does to the settings of the Mac, the detection of Tailscale addresses and whole exchanges over TCP on the loopback. They also cover the file of the passphrase and the API keys, and how it takes over from the keychain. They never touch the network beyond the loopback, nor the keychain.
 
 | Path | Contents |
 |:--|:--|
-| `Sources/Core` | Models, parsing, consensus, units and caches, plus the map math, the accuracy engine and the release check. Foundation and CryptoKit only, but for sync: `SyncCrypto` (CommonCrypto), `SyncBundle`, `SyncState` and `SyncTransport` (Network) |
+| `Sources/Core` | Models, parsing, consensus, units and caches, plus the map math, the accuracy engine and the release check. Foundation and CryptoKit only, but for sync: `SyncCrypto` (CommonCrypto), `SyncBundle`, `SyncState`, `SyncSecretFile` and `SyncTransport` (Network) |
 | `Sources/App` | Menu-bar item, popover and views, radar loading, login item and update checker, plus `TailscaleSyncService` and its window. AppKit, SwiftUI, Network and Security |
 | `Tests/RunTests.swift` | Test runner without XCTest, so the Command Line Tools are enough |
 | `Tools/MakeIcon.swift` | Draws the app icon at build time |
@@ -150,6 +152,6 @@ To render the popover to a picture without opening it:
 build/SkysplitBar.app/Contents/MacOS/SkysplitBar --snapshot popover.png --city Lisbon --metric wind --dark
 ```
 
-Other options are `--step 1|3`, `--pin <hour>`, `--height <points>`, `--search <text>` and `--tab models|radar|accuracy`. With `--accuracy-demo`, the **Accuracy** tab is filled with made-up checks, to see it without waiting for real ones. With `--sync-demo`, the picture is the **Tailscale Sync** window with made-up devices. A snapshot fetches live forecasts and leaves your settings, caches, accuracy history and keychain alone.
+Other options are `--step 1|3`, `--pin <hour>`, `--height <points>`, `--search <text>` and `--tab models|radar|accuracy`. With `--accuracy-demo`, the **Accuracy** tab is filled with made-up checks, to see it without waiting for real ones. With `--sync-demo`, the picture is the **Tailscale Sync** window with made-up devices. Add `blank` (the default), `passphrase`, `trouble`, `empty` or `off` to choose what is in it. A snapshot fetches live forecasts and leaves your settings, caches, accuracy history, API keys and keychain alone.
 
 The version is `VERSION` in `build.sh`. The update check compares it with the version in the name of the `SkysplitBar-macos-v<version>.zip` of the latest GitHub release, so a release has to carry a zip with that name to be offered.

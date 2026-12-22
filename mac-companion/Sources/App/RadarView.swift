@@ -503,7 +503,7 @@ private struct PlaybackPanel: View {
                 }
                 .font(.system(size: 9.5))
                 .monospacedDigit()
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
             }
 
             Button {
@@ -562,12 +562,13 @@ private struct FrameScrubber: View {
                 Capsule()
                     .fill(Color.primary.opacity(0.12))
                     .frame(height: 4)
-                    .padding(.horizontal, inset)
+                    // As far as the edge of the first and last marks.
+                    .padding(.horizontal, inset - 2)
                 if count > 0 {
                     Capsule()
                         .fill(Theme.brandMiddle)
-                        .frame(width: max(x(radar.frameIndex) - inset, 0), height: 4)
-                        .offset(x: inset)
+                        .frame(width: max(x(radar.frameIndex) - inset + 2, 0), height: 4)
+                        .offset(x: inset - 2)
                     ForEach(0..<count, id: \.self) { index in
                         Circle()
                             .fill(markColor(index))
@@ -642,7 +643,7 @@ private struct RadarLegend: View {
             }
         }
         .font(.system(size: 10))
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(.secondary)
         .lineLimit(1)
         .accessibilityElement(children: .combine)
     }

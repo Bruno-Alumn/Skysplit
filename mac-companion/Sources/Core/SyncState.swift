@@ -17,11 +17,11 @@ struct SyncUnitDefaults: Equatable, Sendable {
     var clock24h = true
 }
 
-/// What is remembered of the last sync. It never holds API keys: those are in the keychain.
+/// What is remembered of the last sync. It never holds API keys: those are in `FileSecretStore`.
 struct SyncRecord: Codable, Equatable, Sendable {
     /// The bundle as it was last sent or merged, without its API keys.
     var bundle = SyncBundle()
-    /// When the API keys in the keychain were last changed, on whichever device.
+    /// When the API keys were last changed, on whichever device.
     var apiKeysUpdatedAt: Int64 = 0
     /// What the settings of the Mac were when each section was written. A section is only stamped again when
     /// they are no longer the same, so receiving a section never counts as a change made here.
@@ -124,7 +124,7 @@ enum SyncReconciler {
     struct Outcome: Equatable {
         /// The settings the Mac must now have.
         var settings: SyncLocalSettings
-        /// The API keys to put in the keychain. Nil when those the Mac has are still the most recent.
+        /// The API keys to keep. Nil when those the Mac has are still the most recent.
         var apiKeys: [String: String]?
     }
 
@@ -266,7 +266,7 @@ enum SyncReconciler {
 
 // MARK: - Secrets
 
-/// Where the passphrase and the API keys are kept. The keychain in the app, memory in tests.
+/// Where the passphrase and the API keys are kept: `FileSecretStore` in the app, memory in snapshots.
 protocol SyncSecretStore: AnyObject, Sendable {
     func secret(for account: String) -> String?
     /// - Parameter value: nil or empty removes it.

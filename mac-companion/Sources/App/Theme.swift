@@ -45,6 +45,11 @@ enum Theme {
         }
     }
 
+    /// For words. The orange of the system is too light to be read on a light background.
+    static func warning(_ scheme: ColorScheme) -> Color {
+        color(for: .medium, scheme: scheme)
+    }
+
     /// Background of a cell of the matrix. It stays light enough for the text to be readable in both themes.
     ///
     /// - Parameter value: in the unit of the forecasts, so that colors don't change with the displayed unit.

@@ -30,24 +30,32 @@ import java.net.SocketException
 object TailscaleAddressDetector {
 
     /**
-     * @param address 4 bytes
+     * @param address 4 bytes (IPv4) or 16 bytes (IPv6)
      */
     fun isTailscaleAddress(address: ByteArray): Boolean {
-        return address.size == 4 &&
-            address[0] == 100.toByte() &&
-            // 100.64.0.0 to 100.127.255.255
-            (address[1].toInt() and 0xC0) == 0x40
+        return when (address.size) {
+            4 -> address[0] == 100.toByte() &&
+                // 100.64.0.0 to 100.127.255.255
+                (address[1].toInt() and 0xC0) == 0x40
+            16 -> address[0] == 0xfd.toByte() &&
+                address[1] == 0x7a.toByte() &&
+                address[2] == 0x11.toByte() &&
+                address[3] == 0x5c.toByte() &&
+                address[4] == 0xa1.toByte() &&
+                address[5] == 0xe0.toByte()
+            else -> false
+        }
     }
 
     fun isTailscaleAddress(address: InetAddress): Boolean {
-        return address is Inet4Address && isTailscaleAddress(address.address)
+        return isTailscaleAddress(address.address)
     }
 
     /**
      * @return such as “100.96.171.48”
      */
     fun find(addresses: Iterable<InetAddress>): String? {
-        return addresses.firstOrNull { isTailscaleAddress(it) }?.hostAddress
+        return addresses.firstOrNull { it is Inet4Address && isTailscaleAddress(it) }?.hostAddress
     }
 
     /**
