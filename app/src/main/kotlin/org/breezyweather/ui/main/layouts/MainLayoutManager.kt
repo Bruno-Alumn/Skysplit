@@ -25,11 +25,7 @@ class MainLayoutManager(
     spanCount: Int,
 ) : GridLayoutManager(context, spanCount, RecyclerView.VERTICAL, false) {
 
-    /**
-     * Whether to stay at the same position, and to reuse cards at the same place, next time data changes
-     */
-    var keepPosition = false
-
+    private var mResetPending = false
     private var mDataSetChanged = false
     private val childHeightMap = mutableMapOf<Int, Int>()
 
@@ -43,9 +39,20 @@ class MainLayoutManager(
         mDataSetChanged = true
     }
 
+    /**
+     * Go back to the top, with new cards, next time data changes. By default, we stay at the same position and cards are
+     * reused.
+     *
+     * Changes are only handled during the next layout. Until then, other updates don’t cancel it.
+     */
+    fun resetOnNextChange() {
+        mResetPending = true
+    }
+
     override fun onItemsChanged(recyclerView: RecyclerView) {
         super.onItemsChanged(recyclerView)
-        if (keepPosition) return
+        if (!mResetPending) return
+        mResetPending = false
         scrollToPosition(0)
         mDataSetChanged = true
     }

@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -66,13 +67,21 @@ import org.breezyweather.ui.compare.CompareFormatter
 import org.breezyweather.ui.compare.CompareOptions
 import org.breezyweather.ui.compare.cellColor
 import org.breezyweather.ui.compare.color
+import kotlin.math.max
 
-private val HeaderHeight = 40.dp
-private val RowHeight = 42.dp
-private val ConsensusHeight = 50.dp
-private val ModelColumnWidth = 92.dp
-private val HourWidth = 46.dp
-private val ThreeHourWidth = 54.dp
+/**
+ * Names of models and hours are in different columns, so sizes must be the same. They follow the font size of the system.
+ */
+private class MatrixSizes(fontScale: Float) {
+    val header = 40.dp * fontScale
+    val row = 42.dp * fontScale
+    val consensus = 50.dp * fontScale
+
+    // Names can be truncated: keep some space for values
+    val modelWidth = 92.dp * fontScale.coerceAtMost(1.4f)
+    val hourWidth = 46.dp * fontScale
+    val threeHourWidth = 54.dp * fontScale
+}
 
 private const val NO_DATA = "–"
 
@@ -93,9 +102,11 @@ internal fun CompareMatrix(
     val columns = remember(data, options.stepHours) { data.getColumns(options.stepHours) }
     val dayStarts = remember(data) { data.days.associateBy { it.firstIndex } }
     val arrow = painterResource(R.drawable.ic_arrow_upward_alt)
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val sizes = remember(fontScale) { MatrixSizes(fontScale) }
 
     Row(modifier = modifier.fillMaxWidth()) {
-        ModelColumn(data, options, formatter)
+        ModelColumn(data, options, formatter, sizes)
         LazyRow(
             state = listState,
             contentPadding = PaddingValues(end = 12.dp),
@@ -108,6 +119,7 @@ internal fun CompareMatrix(
                     options = options,
                     formatter = formatter,
                     arrow = arrow,
+                    sizes = sizes,
                     // The first block of 3 hours may have started before the current hour
                     dayOffset = dayStarts[column.firstIndex]?.offset,
                     hasSeparator = index != 0 && column.firstIndex in dayStarts,
@@ -123,12 +135,13 @@ private fun ModelColumn(
     data: CompareData,
     options: CompareOptions,
     formatter: CompareFormatter,
+    sizes: MatrixSizes,
 ) {
-    Column(modifier = Modifier.width(ModelColumnWidth)) {
+    Column(modifier = Modifier.width(sizes.modelWidth)) {
         Box(
             contentAlignment = Alignment.BottomStart,
             modifier = Modifier
-                .height(HeaderHeight)
+                .height(sizes.header)
                 .padding(start = 16.dp, bottom = 6.dp)
         ) {
             formatter.unitName(options.metric)?.let {
@@ -144,7 +157,7 @@ private fun ModelColumn(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
-                    .height(RowHeight)
+                    .height(sizes.row)
                     .padding(start = 16.dp, end = 4.dp)
             ) {
                 ModelDot(color = model.color)
@@ -162,7 +175,7 @@ private fun ModelColumn(
             contentAlignment = Alignment.CenterStart,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(ConsensusHeight)
+                .height(sizes.consensus)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .padding(start = 16.dp, end = 4.dp)
         ) {
@@ -185,6 +198,7 @@ private fun MatrixColumn(
     options: CompareOptions,
     formatter: CompareFormatter,
     arrow: Painter,
+    sizes: MatrixSizes,
     dayOffset: Int?,
     hasSeparator: Boolean,
     onClick: () -> Unit,
@@ -194,7 +208,7 @@ private fun MatrixColumn(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .width(if (options.stepHours == 1) HourWidth else ThreeHourWidth)
+            .width(if (options.stepHours == 1) sizes.hourWidth else sizes.threeHourWidth)
             .clickable(onClick = onClick)
             .drawBehind {
                 if (hasSeparator) {
@@ -204,7 +218,7 @@ private fun MatrixColumn(
             .clearAndSetSemantics {
                 // Otherwise, we would hear a list of numbers
                 contentDescription = buildString {
-                    append(formatter.weekday(column.time, full = true)).append(' ')
+                    append(formatter.weekday(max(column.time, data.comparison.grid.now), full = true)).append(' ')
                     append(formatter.time(column.time))
                     data.displayedModels.forEach { model ->
                         val value = column.samples[model.id]?.get(options.metric)
@@ -226,12 +240,12 @@ private fun MatrixColumn(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Bottom,
             modifier = Modifier
-                .height(HeaderHeight)
+                .height(sizes.header)
                 .padding(bottom = 6.dp)
         ) {
             if (dayOffset != null) {
                 Text(
-                    text = formatter.weekday(column.time),
+                    text = formatter.weekday(max(column.time, data.comparison.grid.now)),
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary,
@@ -252,7 +266,7 @@ private fun MatrixColumn(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(RowHeight)
+                    .height(sizes.row)
                     .padding(1.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(value?.let { options.metric.cellColor(it) } ?: Color.Transparent)
@@ -270,7 +284,7 @@ private fun MatrixColumn(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(ConsensusHeight)
+                .height(sizes.consensus)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
         ) {
             val envelope = column.consensus[options.metric]

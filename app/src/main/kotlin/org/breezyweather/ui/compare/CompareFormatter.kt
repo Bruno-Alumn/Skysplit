@@ -36,7 +36,9 @@ import org.breezyweather.domain.compare.Envelope
 import org.breezyweather.domain.settings.SettingsManager
 import org.breezyweather.unit.formatting.UnitWidth
 import org.breezyweather.unit.precipitation.Precipitation.Companion.millimeters
+import org.breezyweather.unit.precipitation.PrecipitationUnit
 import org.breezyweather.unit.speed.Speed.Companion.metersPerSecond
+import org.breezyweather.unit.speed.SpeedUnit
 import org.breezyweather.unit.temperature.Temperature.Companion.celsius
 import org.breezyweather.unit.temperature.TemperatureUnit
 import java.text.NumberFormat
@@ -50,12 +52,12 @@ import java.text.NumberFormat
 internal class CompareFormatter(
     private val context: Context,
     private val location: Location,
+    units: CompareUnits,
 ) {
-    private val settings = SettingsManager.getInstance(context)
-    private val temperatureUnit = settings.getTemperatureUnit(context)
-    private val speedUnit = settings.getSpeedUnit(context)
-    private val precipitationUnit = settings.getPrecipitationUnit(context)
-    private val is12Hour = context.is12Hour
+    private val temperatureUnit = units.temperature
+    private val speedUnit = units.speed
+    private val precipitationUnit = units.precipitation
+    private val is12Hour = units.is12Hour
 
     private val numberFormats = List(4) { decimals ->
         NumberFormat.getNumberInstance(context.currentLocale).apply {
@@ -190,11 +192,32 @@ internal class CompareFormatter(
     }
 }
 
+/**
+ * What the user chose in settings
+ */
+internal data class CompareUnits(
+    val temperature: TemperatureUnit,
+    val speed: SpeedUnit,
+    val precipitation: PrecipitationUnit,
+    val is12Hour: Boolean,
+) {
+    constructor(context: Context, settings: SettingsManager) : this(
+        temperature = settings.getTemperatureUnit(context),
+        speed = settings.getSpeedUnit(context),
+        precipitation = settings.getPrecipitationUnit(context),
+        is12Hour = context.is12Hour
+    )
+}
+
+/**
+ * Settings are not observable, so units are read again on each recomposition
+ */
 @Composable
 internal fun rememberCompareFormatter(location: Location): CompareFormatter {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    return remember(context, configuration, location.formattedId, location.timeZone) {
-        CompareFormatter(context, location)
+    val units = CompareUnits(context, SettingsManager.getInstance(context))
+    return remember(context, configuration, location.formattedId, location.timeZone, units) {
+        CompareFormatter(context, location, units)
     }
 }

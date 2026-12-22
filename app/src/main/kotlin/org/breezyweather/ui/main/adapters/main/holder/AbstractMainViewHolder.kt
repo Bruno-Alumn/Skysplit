@@ -113,6 +113,10 @@ abstract class AbstractMainViewHolder(
         mItemAnimator?.let {
             it.cancel()
             mItemAnimator = null
+            // Cancelled animators leave the view where it was
+            itemView.translationY = 0f
+            itemView.scaleX = 1f
+            itemView.scaleY = 1f
         }
     }
 }

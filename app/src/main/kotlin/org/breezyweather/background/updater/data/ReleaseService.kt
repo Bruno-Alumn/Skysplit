@@ -16,7 +16,6 @@
 
 package org.breezyweather.background.updater.data
 
-import org.breezyweather.BreezyWeather
 import org.breezyweather.background.updater.model.Release
 import retrofit2.Retrofit
 import javax.inject.Inject
@@ -37,7 +36,8 @@ class ReleaseService @Inject constructor(
             .baseUrl("https://api.github.com/")
             .build()
             .create(GithubApi::class.java)
-            .getLatest(BreezyWeather.instance.userAgent, org, repository)
+            // Mandatory, but the installed version must not be shared, see the privacy policy
+            .getLatest(repository, org, repository)
             .let(releaseMapper)
     }
 }

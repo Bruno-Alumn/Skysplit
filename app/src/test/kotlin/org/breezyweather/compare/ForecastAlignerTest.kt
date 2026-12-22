@@ -129,6 +129,37 @@ class ForecastAlignerTest {
     }
 
     @Test
+    fun `today changes at local midnight`() {
+        val india = TimeZone.getTimeZone("Asia/Kolkata")
+        val before = TimeGrid.create("2026-06-18T23:50:00+05:30".toMillis(), india, daysAfterToday = 1)
+        before.toDays(india).map { it.lastIndex - it.firstIndex + 1 } shouldContainExactly listOf(1, 24)
+        // Same UTC hour
+        val after = TimeGrid.create("2026-06-19T00:10:00+05:30".toMillis(), india, daysAfterToday = 1)
+        after.start shouldBe before.start
+        after.toDays(india).map { it.lastIndex - it.firstIndex + 1 } shouldContainExactly listOf(25, 24)
+    }
+
+    @Test
+    fun `3-hour blocks start on time when the clock changes`() {
+        // From 2:59 to 4:00
+        val helsinki = TimeZone.getTimeZone("Europe/Helsinki")
+        TimeGrid.create("2026-03-29T00:00:00+02:00".toMillis(), helsinki, daysAfterToday = 0)
+            .toBlocks(3, helsinki).take(3) shouldContainExactly listOf(0..2, 3..4, 5..7)
+
+        // From 23:59 to 1:00
+        val cairo = TimeZone.getTimeZone("Africa/Cairo")
+        val spring = TimeGrid.create("2026-04-23T21:00:00+02:00".toMillis(), cairo, daysAfterToday = 1)
+        spring.toBlocks(3, cairo).take(3) shouldContainExactly listOf(0..2, 3..4, 5..7)
+        spring.toDays(cairo)[1].firstIndex shouldBe 3
+
+        // 2:00 happens twice
+        val paris = TimeZone.getTimeZone("Europe/Paris")
+        val autumn = TimeGrid.create("2026-10-25T00:00:00+02:00".toMillis(), paris, daysAfterToday = 0)
+        autumn.toBlocks(1, paris).size shouldBe 25
+        autumn.toBlocks(3, paris).take(2) shouldContainExactly listOf(0..3, 4..6)
+    }
+
+    @Test
     fun `days and 3-hour blocks follow local time`() {
         val paris = TimeZone.getTimeZone("Europe/Paris")
         // 19:20 in Paris
