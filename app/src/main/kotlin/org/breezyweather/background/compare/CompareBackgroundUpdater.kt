@@ -29,6 +29,7 @@ import org.breezyweather.ui.compare.CompareDataLoader
 import org.breezyweather.ui.compare.CompareFormatter
 import org.breezyweather.ui.compare.CompareUnits
 import org.breezyweather.ui.compare.compareCoordinates
+import java.util.TimeZone
 import javax.inject.Inject
 
 /**
@@ -81,10 +82,14 @@ class CompareBackgroundUpdater @Inject constructor(
         val data = dataLoader.load(location)
         val now = System.currentTimeMillis()
         val log = settings.divergenceAlertLog
-        val divergence = DivergenceDetector
-            .detect(data.comparison, location.timeZone, settings.divergenceSensitivity)
-            .firstOrNull { !log.isAlreadySent(location.latitude, location.longitude, it, now) }
-            ?: return
+        val divergence = log.getNextAlert(
+            latitude = location.latitude,
+            longitude = location.longitude,
+            divergences = DivergenceDetector.detect(data.comparison, location.timeZone, settings.divergenceSensitivity),
+            now = now,
+            // The one of the device, as it’s about not waking up the user
+            timeZone = TimeZone.getDefault()
+        ) ?: return
         notifier.notify(
             data = data,
             divergence = divergence,

@@ -37,6 +37,48 @@ object AccuracyEngine {
     const val WINDOW_IN_DAYS = 30
 
     /**
+     * A model that is wrong in the same way a few times may only be unlucky
+     */
+    const val MIN_BIAS_SAMPLES = 8
+
+    /**
+     * In °C. Below that, the model is about as often too warm as too cold.
+     */
+    const val MIN_TEMPERATURE_BIAS = 0.5
+
+    /**
+     * In m/s
+     */
+    const val MIN_WIND_BIAS = 1.0
+
+    /**
+     * Number of times a model must have been wrong about rain to tell how it is wrong
+     */
+    const val MIN_RAIN_ERRORS = 4
+
+    /**
+     * Share of errors about rain that must be of the same kind
+     */
+    const val MIN_RAIN_ERROR_SHARE = 0.75
+
+    /**
+     * Leads are only compared to each other from that number of forecasts for each of them
+     */
+    const val MIN_LEAD_SAMPLES = 4
+
+    /**
+     * From how many verified forecasts, and how many points out of 100 ahead of the next one, a model is really the
+     * best: with fewer forecasts, a difference of 5 points is common between models that are equally good.
+     */
+    const val CLEAR_LEAD_SAMPLES = 12
+    const val CLEAR_LEAD_MARGIN = 5.0
+
+    /**
+     * Scores are made from sums of floating-point numbers
+     */
+    const val SCORE_PRECISION = 1e-9
+
+    /**
      * Older forecasts can no longer be verified
      */
     const val MAX_PENDING_AGE = 72 * HOUR_IN_MILLIS
@@ -65,6 +107,23 @@ object AccuracyEngine {
     private const val TEMPERATURE_WEIGHT = 0.5
     private const val RAIN_WEIGHT = 0.3
     private const val WIND_WEIGHT = 0.2
+
+    /**
+     * Share of the overall score
+     */
+    private val AccuracyMetric.weight: Double
+        get() = when (this) {
+            AccuracyMetric.TEMPERATURE -> TEMPERATURE_WEIGHT
+            AccuracyMetric.RAIN -> RAIN_WEIGHT
+            AccuracyMetric.WIND -> WIND_WEIGHT
+            AccuracyMetric.OVERALL -> 1.0
+        }
+
+    /**
+     * Not limited to 0, so that the average of scores is the score of the average error
+     */
+    private fun temperatureScoreOf(error: Double) = 100 * (1 - error / WORST_TEMPERATURE_ERROR)
+    private fun windScoreOf(error: Double) = 100 * (1 - error / WORST_WIND_ERROR)
 
     fun isWet(precipitation: Double): Boolean = precipitation >= WET_THRESHOLD - EPSILON
 
@@ -133,7 +192,7 @@ object AccuracyEngine {
     ): AccuracyHistory {
         val observationsByTime = observations.associateBy { it.time }
         val measurementsByTime = history.measurements.associateBy { it.time }
-        val buckets = history.buckets.associateByTo(LinkedHashMap()) { it.modelId to it.day }
+        val buckets = history.buckets.associateByTo(LinkedHashMap()) { it.key }
 
         val verified = history.pending.toGroups().filter { it.isMatured(now) }.filter { group ->
             val targetTime = group.first().targetTime
@@ -145,19 +204,20 @@ object AccuracyEngine {
                     return@filter false
                 }
                 SnapshotError(
-                    temperature = errorOf(snapshot.temperature, measurement?.temperature ?: observation?.temperature),
-                    wind = errorOf(snapshot.windSpeed, measurement?.windSpeed ?: observation?.windSpeed),
-                    isRainRight = snapshot.precipitation?.let { predicted ->
-                        rain?.let { isWet(predicted) == isWet(it) }
-                    }
+                    temperatureBias = biasOf(
+                        snapshot.temperature,
+                        measurement?.temperature ?: observation?.temperature
+                    ),
+                    windBias = biasOf(snapshot.windSpeed, measurement?.windSpeed ?: observation?.windSpeed),
+                    isRainForecast = snapshot.precipitation?.let(::isWet),
+                    isRainObserved = rain?.let(::isWet)
                 )
             }
             if (errors.all { it.isEmpty }) return@filter false
 
             group.zip(errors).filterNot { (_, error) -> error.isEmpty }.forEach { (snapshot, error) ->
-                val bucket = error.toBucket(snapshot, relativeScore = getRelativeScore(error, errors))
-                val key = bucket.modelId to bucket.day
-                buckets[key] = buckets[key]?.plus(bucket) ?: bucket
+                val bucket = error.toBucket(snapshot, relativeScores = getRelativeScores(error, errors))
+                buckets[bucket.key] = buckets[bucket.key]?.plus(bucket) ?: bucket
             }
             true
         }.flatten().toSet()
@@ -193,23 +253,44 @@ object AccuracyEngine {
         }
     }
 
+    private val AccuracyBucket.key: Triple<String, Long, Int>
+        get() = Triple(modelId, day, leadHours)
+
     private class SnapshotError(
-        val temperature: Double?,
-        val wind: Double?,
-        val isRainRight: Boolean?,
+        /**
+         * Forecast − measurement
+         */
+        val temperatureBias: Double?,
+        val windBias: Double?,
+        isRainForecast: Boolean?,
+        isRainObserved: Boolean?,
     ) {
+        val temperature = temperatureBias?.let(::abs)
+        val wind = windBias?.let(::abs)
+        val isRainRight = if (isRainForecast != null && isRainObserved != null) {
+            isRainForecast == isRainObserved
+        } else {
+            null
+        }
+
+        /**
+         * Rain was forecast, and didn’t come
+         */
+        val isFalseAlarm = isRainRight == false && isRainForecast == true
+
         val isEmpty = temperature == null && wind == null && isRainRight == null
 
         /**
-         * Weight to score of each criterion. Scores are not limited, so that their average is the score of the average.
+         * Score of each criterion that could be verified. Scores are not limited, so that their average is the score of
+         * the average.
          */
-        val scores: List<Pair<Double, Double>?> = listOf(
-            temperature?.let { TEMPERATURE_WEIGHT to 100 * (1 - it / WORST_TEMPERATURE_ERROR) },
-            isRainRight?.let { RAIN_WEIGHT to if (it) 100.0 else 0.0 },
-            wind?.let { WIND_WEIGHT to 100 * (1 - it / WORST_WIND_ERROR) }
-        )
+        val scores: Map<AccuracyMetric, Double> = listOfNotNull(
+            temperature?.let { AccuracyMetric.TEMPERATURE to temperatureScoreOf(it) },
+            isRainRight?.let { AccuracyMetric.RAIN to if (it) 100.0 else 0.0 },
+            wind?.let { AccuracyMetric.WIND to windScoreOf(it) }
+        ).toMap()
 
-        fun toBucket(snapshot: ForecastSnapshot, relativeScore: Double?) = AccuracyBucket(
+        fun toBucket(snapshot: ForecastSnapshot, relativeScores: Map<AccuracyMetric, Double>) = AccuracyBucket(
             modelId = snapshot.modelId,
             day = dayOf(snapshot.targetTime),
             sampleCount = 1,
@@ -219,20 +300,29 @@ object AccuracyEngine {
             windErrorSum = wind ?: 0.0,
             rainCount = if (isRainRight != null) 1 else 0,
             rainHits = if (isRainRight == true) 1 else 0,
-            relativeCount = if (relativeScore != null) 1 else 0,
-            relativeScoreSum = relativeScore ?: 0.0
+            relativeCount = if (relativeScores.isNotEmpty()) 1 else 0,
+            relativeScoreSum = averageOf(relativeScores.map { (metric, score) -> metric.weight to score }) ?: 0.0,
+            leadHours = snapshot.leadHours,
+            temperatureBiasSum = temperatureBias ?: 0.0,
+            windBiasSum = windBias ?: 0.0,
+            rainFalseAlarms = if (isFalseAlarm) 1 else 0,
+            temperatureRelativeCount = if (AccuracyMetric.TEMPERATURE in relativeScores) 1 else 0,
+            temperatureRelativeSum = relativeScores[AccuracyMetric.TEMPERATURE] ?: 0.0,
+            rainRelativeCount = if (AccuracyMetric.RAIN in relativeScores) 1 else 0,
+            rainRelativeSum = relativeScores[AccuracyMetric.RAIN] ?: 0.0,
+            windRelativeCount = if (AccuracyMetric.WIND in relativeScores) 1 else 0,
+            windRelativeSum = relativeScores[AccuracyMetric.WIND] ?: 0.0
         )
     }
 
     /**
-     * How much better than the average of [all] models it is, for criteria they have in common
+     * How much better than the average of [all] models it is, for each criterion they have in common
      */
-    private fun getRelativeScore(error: SnapshotError, all: List<SnapshotError>): Double? {
-        val differences = error.scores.mapIndexedNotNull { index, score ->
-            val others = all.mapNotNull { it.scores[index]?.second }
-            if (score == null || others.size < 2) null else score.first to score.second - others.average()
-        }
-        return averageOf(differences)
+    private fun getRelativeScores(error: SnapshotError, all: List<SnapshotError>): Map<AccuracyMetric, Double> {
+        return error.scores.mapNotNull { (metric, score) ->
+            val others = all.mapNotNull { it.scores[metric] }
+            if (others.size < 2) null else metric to score - others.average()
+        }.toMap()
     }
 
     private fun averageOf(scores: List<Pair<Double, Double>>): Double? {
@@ -240,8 +330,8 @@ object AccuracyEngine {
         return scores.sumOf { (weight, score) -> weight * score } / scores.sumOf { (weight, _) -> weight }
     }
 
-    private fun errorOf(predicted: Double?, actual: Double?): Double? {
-        return if (predicted != null && actual != null) abs(predicted - actual) else null
+    private fun biasOf(predicted: Double?, actual: Double?): Double? {
+        return if (predicted != null && actual != null) predicted - actual else null
     }
 
     fun prune(history: AccuracyHistory, now: Long): AccuracyHistory {
@@ -257,20 +347,11 @@ object AccuracyEngine {
     }
 
     fun getReport(history: AccuracyHistory): AccuracyReport {
-        val average = history.buckets.reduceOrNull(AccuracyBucket::plus)?.let {
-            averageOf(
-                listOfNotNull(
-                    it.temperatureError?.let { error ->
-                        TEMPERATURE_WEIGHT to 100 * (1 - error / WORST_TEMPERATURE_ERROR)
-                    },
-                    it.rainHitRate?.let { rate -> RAIN_WEIGHT to rate },
-                    it.windError?.let { error -> WIND_WEIGHT to 100 * (1 - error / WORST_WIND_ERROR) }
-                )
-            )
-        }
+        val all = history.buckets.reduceOrNull(AccuracyBucket::plus)
+        val allByLead = history.buckets.groupBy { it.leadHours }.mapValues { it.value.reduce(AccuracyBucket::plus) }
         val models = history.buckets
             .groupBy { it.modelId }
-            .mapNotNull { (_, buckets) -> buckets.reduce(AccuracyBucket::plus).toAccuracy(average) }
+            .mapNotNull { (_, buckets) -> toAccuracy(buckets, all, allByLead) }
             .sortedWith(
                 compareByDescending<ModelAccuracy> { it.sampleCount >= MIN_SAMPLES }
                     .thenByDescending { it.score }
@@ -284,8 +365,23 @@ object AccuracyEngine {
         return AccuracyReport(
             models = models,
             pendingCount = pending.sumOf { it.size },
-            nextCheckTime = pending.minOfOrNull { group -> group.maxOf { it.maturityTime } }
+            nextCheckTime = pending.minOfOrNull { group -> group.maxOf { it.maturityTime } },
+            rankingTime = if (models.any { it.rank != null }) null else getRankingTime(models, pending)
         )
+    }
+
+    /**
+     * When the first model will have been verified [MIN_SAMPLES] times, if observations are available by then
+     */
+    private fun getRankingTime(models: List<ModelAccuracy>, pending: List<List<ForecastSnapshot>>): Long? {
+        val verified = models.associate { it.modelId to it.sampleCount }
+        return pending
+            .flatMap { group -> group.map { it.modelId to group.maxOf { snapshot -> snapshot.maturityTime } } }
+            .groupBy({ it.first }, { it.second })
+            .mapNotNull { (modelId, times) ->
+                times.sorted().getOrNull(MIN_SAMPLES - (verified[modelId] ?: 0) - 1)
+            }
+            .minOrNull()
     }
 
     private val AccuracyBucket.temperatureError: Double?
@@ -296,26 +392,129 @@ object AccuracyEngine {
         get() = if (rainCount > 0) rainHits * 100.0 / rainCount else null
 
     /**
+     * Score of average errors, which is not limited to 0
+     */
+    private fun AccuracyBucket.rawScoreOf(metric: AccuracyMetric): Double? = when (metric) {
+        AccuracyMetric.TEMPERATURE -> temperatureError?.let(::temperatureScoreOf)
+        AccuracyMetric.RAIN -> rainHitRate
+        AccuracyMetric.WIND -> windError?.let(::windScoreOf)
+        AccuracyMetric.OVERALL -> averageOf(
+            AccuracyMetric.criteria.mapNotNull { criterion -> rawScoreOf(criterion)?.let { criterion.weight to it } }
+        )
+    }
+
+    /**
+     * Number of forecasts that could be compared to those of other models, and sum of differences with their average
+     */
+    private fun AccuracyBucket.relativeOf(metric: AccuracyMetric): Pair<Int, Double> = when (metric) {
+        AccuracyMetric.TEMPERATURE -> temperatureRelativeCount to temperatureRelativeSum
+        AccuracyMetric.RAIN -> rainRelativeCount to rainRelativeSum
+        AccuracyMetric.WIND -> windRelativeCount to windRelativeSum
+        AccuracyMetric.OVERALL -> relativeCount to relativeScoreSum
+    }
+
+    /**
      * Models are not always verified for the same hours: one could seem to be the best only because it was verified on calm
      * days. So its score is the average of all models, plus how much better it was than others for the same forecasts.
      * That’s the same as [scoreOf] when they were all verified for the same hours.
+     *
+     * @param all sum of all models, for the same forecasts as this bucket
      */
-    private fun AccuracyBucket.toAccuracy(average: Double?): ModelAccuracy? {
-        val score = if (relativeCount > 0 && average != null) {
-            (average + relativeScoreSum / relativeCount).coerceIn(0.0, 100.0)
-        } else {
+    private fun AccuracyBucket.adjustedScoreOf(metric: AccuracyMetric, all: AccuracyBucket?): Double? {
+        val (relativeCount, relativeSum) = relativeOf(metric)
+        val average = all?.rawScoreOf(metric)
+        return if (relativeCount > 0 && average != null) {
+            (average + relativeSum / relativeCount).coerceIn(0.0, 100.0)
+        } else if (metric == AccuracyMetric.OVERALL) {
             scoreOf(temperatureError, windError, rainHitRate)
+        } else {
+            rawScoreOf(metric)?.coerceIn(0.0, 100.0)
         }
+    }
+
+    /**
+     * @param buckets of the same model
+     * @param all sum of all models
+     * @param allByLead sum of all models for each [AccuracyBucket.leadHours]
+     */
+    private fun toAccuracy(
+        buckets: List<AccuracyBucket>,
+        all: AccuracyBucket?,
+        allByLead: Map<Int, AccuracyBucket>,
+    ): ModelAccuracy? {
+        val total = buckets.reduce(AccuracyBucket::plus)
+        // Only these ones know in which way the model was wrong
+        val byLead = buckets.filter { it.leadHours != 0 }.groupBy { it.leadHours }
+            .mapValues { it.value.reduce(AccuracyBucket::plus) }
+        val detailed = byLead.values.reduceOrNull(AccuracyBucket::plus)
         return ModelAccuracy(
-            modelId = modelId,
-            sampleCount = sampleCount,
-            temperatureError = temperatureError,
-            windError = windError,
-            rainHitRate = rainHitRate,
-            score = score ?: return null,
-            rank = null
+            modelId = total.modelId,
+            sampleCount = total.sampleCount,
+            temperatureError = total.temperatureError,
+            windError = total.windError,
+            rainHitRate = total.rainHitRate,
+            score = total.adjustedScoreOf(AccuracyMetric.OVERALL, all) ?: return null,
+            rank = null,
+            temperatureCount = total.temperatureCount,
+            windCount = total.windCount,
+            rainCount = total.rainCount,
+            criterionScores = AccuracyMetric.criteria.mapNotNull { metric ->
+                total.adjustedScoreOf(metric, all)?.let { metric to it }
+            }.toMap(),
+            temperatureBias = detailed?.temperatureBias,
+            windBias = detailed?.windBias,
+            tendencies = detailed?.tendencies.orEmpty(),
+            leads = byLead.toSortedMap().map { (leadHours, lead) ->
+                LeadAccuracy(
+                    leadHours = leadHours,
+                    sampleCount = lead.sampleCount,
+                    temperatureCount = lead.temperatureCount,
+                    temperatureError = lead.temperatureError,
+                    windCount = lead.windCount,
+                    windError = lead.windError,
+                    rainCount = lead.rainCount,
+                    rainHitRate = lead.rainHitRate,
+                    score = lead.adjustedScoreOf(AccuracyMetric.OVERALL, allByLead[leadHours])
+                )
+            }
         )
     }
+
+    private val AccuracyBucket.temperatureBias: Double?
+        get() = if (temperatureCount > 0) temperatureBiasSum / temperatureCount else null
+    private val AccuracyBucket.windBias: Double?
+        get() = if (windCount > 0) windBiasSum / windCount else null
+
+    /**
+     * Errors that mostly go the same way, when there are enough of them to be sure
+     */
+    private val AccuracyBucket.tendencies: List<AccuracyTendency>
+        get() = listOfNotNull(
+            temperatureBias?.toTendency(AccuracyMetric.TEMPERATURE, temperatureCount, MIN_TEMPERATURE_BIAS),
+            rainTendency,
+            windBias?.toTendency(AccuracyMetric.WIND, windCount, MIN_WIND_BIAS)
+        )
+
+    private fun Double.toTendency(metric: AccuracyMetric, sampleCount: Int, minimum: Double): AccuracyTendency? {
+        if (sampleCount < MIN_BIAS_SAMPLES || abs(this) < minimum - EPSILON) return null
+        return AccuracyTendency(metric, isOver = this > 0, value = this)
+    }
+
+    /**
+     * A model forecasting rain more often than it rains is wrong with rain that doesn’t come, more than with rain it
+     * didn’t see
+     */
+    private val AccuracyBucket.rainTendency: AccuracyTendency?
+        get() {
+            val errors = rainCount - rainHits
+            if (rainCount < MIN_BIAS_SAMPLES || errors < MIN_RAIN_ERRORS) return null
+            val falseAlarmShare = rainFalseAlarms.toDouble() / errors
+            return AccuracyTendency(
+                metric = AccuracyMetric.RAIN,
+                isOver = falseAlarmShare >= 0.5,
+                value = falseAlarmShare * 100
+            ).takeIf { maxOf(falseAlarmShare, 1 - falseAlarmShare) >= MIN_RAIN_ERROR_SHARE - EPSILON }
+        }
 
     /**
      * Average of the three criteria. If one is missing, others keep their relative weights.

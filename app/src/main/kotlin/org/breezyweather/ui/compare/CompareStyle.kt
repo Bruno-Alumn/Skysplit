@@ -31,6 +31,43 @@ import org.breezyweather.sources.compare.CompareError
 import kotlin.math.abs
 import kotlin.math.sqrt
 
+/**
+ * What changes with the width of the window, in dp. Foldables switch from one to the other when they are unfolded.
+ */
+internal object CompareLayout {
+    /**
+     * Width from which the chart and the table are side by side. Below that, each pane would be narrower than a phone.
+     */
+    const val TWO_PANE_MIN_WIDTH = 680f
+
+    /**
+     * On tablets, lines that are too long are hard to read
+     */
+    const val MAX_CONTENT_WIDTH = 840f
+    const val MAX_TWO_PANE_WIDTH = 1280f
+
+    private const val CHART_HEIGHT = 232f
+    private const val TWO_PANE_CHART_HEIGHT = 264f
+
+    /**
+     * Height from which a taller chart still leaves room for what is around it
+     */
+    private const val TALL_CHART_MIN_HEIGHT = 560f
+
+    fun isTwoPane(width: Float): Boolean = width >= TWO_PANE_MIN_WIDTH
+
+    fun maxContentWidth(isTwoPane: Boolean): Float = if (isTwoPane) MAX_TWO_PANE_WIDTH else MAX_CONTENT_WIDTH
+
+    /**
+     * There is more room for details on large screens, but not on phones in landscape, which are wide and short
+     *
+     * @param availableHeight height of the list which contains the chart
+     */
+    fun chartHeight(isTwoPane: Boolean, availableHeight: Float): Float {
+        return if (isTwoPane && availableHeight >= TALL_CHART_MIN_HEIGHT) TWO_PANE_CHART_HEIGHT else CHART_HEIGHT
+    }
+}
+
 internal val isDarkTheme: Boolean
     @Composable
     @ReadOnlyComposable
@@ -90,6 +127,14 @@ internal val CompareError.messageId: Int
         CompareError.SERVER -> R.string.compare_error_server
         CompareError.NOT_AVAILABLE -> R.string.compare_error_not_available
     }
+
+/**
+ * Rain displayed along with another metric
+ */
+internal val rainColor: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = if (isDarkTheme) Color(0xFF4C9BF0) else Rain
 
 private val Cold = Color(0xFF2A78D6)
 private val Hot = Color(0xFFE8552D)

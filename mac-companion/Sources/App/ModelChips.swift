@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import SwiftUI
+
+/// One chip per model, with what it says for the current hour. Clicking a chip takes the model in or out of the
+/// consensus, the chart and the matrix. Chips are also the legend of the chart.
+struct ModelChips: View {
+    @ObservedObject var store: WeatherStore
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 6) {
+            ForEach(WeatherModel.catalog) { model in
+                ModelChip(
+                    model: model,
+                    isOn: store.isEnabled(model),
+                    status: store.status(of: model),
+                    value: value(of: model)
+                ) {
+                    store.toggle(model)
+                }
+            }
+        }
+    }
+
+    private func value(of model: WeatherModel) -> String? {
+        guard let value = store.comparison?.sample(model.id, at: 0)?[store.metric] else { return nil }
+        let formatter = store.formatter
+        switch store.metric {
+        case .temperature: return formatter.temperature(value, decimals: 1)
+        case .clouds: return formatter.compact(value, metric: .clouds) + "%"
+        case .wind, .rain: return formatter.compact(value, metric: store.metric)
+        }
+    }
+}
+
+private struct ModelChip: View {
+    let model: WeatherModel
+    let isOn: Bool
+    let status: ModelStatus
+    /// For the current hour. Nil when the model is off or has no data.
+    let value: String?
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 0) {
+                Circle()
+                    .strokeBorder(model.color(scheme), lineWidth: 1.5)
+                    .background(Circle().fill(model.color(scheme).opacity(isOn ? 1 : 0)))
+                    .frame(width: 9, height: 9)
+                Text(model.shortName)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(isOn ? .primary : .secondary)
+                    .padding(.leading, 6)
+                Spacer(minLength: 4)
+                trailing
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(isHovered ? 0.1 : isOn ? 0.055 : 0.02))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(isOn ? 0.1 : 0.06), lineWidth: 0.5)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(tooltip)
+        .accessibilityLabel(model.name)
+        .accessibilityValue(isOn ? (value ?? "No data") : "Hidden")
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        switch status {
+        case .loading:
+            ProgressView().controlSize(.mini)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(.orange)
+        case let .loaded(_, isStale):
+            if isOn {
+                HStack(spacing: 3) {
+                    if isStale {
+                        Image(systemName: "clock.arrow.circlepath").font(.system(size: 9))
+                    }
+                    Text(value ?? "–")
+                        .font(.system(size: 11.5))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var tooltip: String {
+        switch status {
+        case .loading:
+            return "\(model.name): loading"
+        case let .failed(failure):
+            return "\(model.name): \(failure.message)"
+        case let .loaded(fetchedAt, isStale):
+            let time = TimeLabels(timeZone: .current).time(fetchedAt)
+            let state = isStale ? "couldn't be updated, showing the forecast of \(time)" : "updated at \(time)"
+            return "\(model.name): \(state). Click to \(isOn ? "hide" : "show")."
+        }
+    }
+}

@@ -18,6 +18,7 @@ package org.breezyweather.ui.compare.components
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -234,6 +235,8 @@ private fun Pill(
         modifier = modifier
             .clip(CircleShape)
             .background(color.copy(alpha = 0.16f))
+            // Tints are hard to see on a black background: the edge stays sharp
+            .border(1.dp, color.copy(alpha = 0.32f), CircleShape)
             .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
         if (icon != null) {

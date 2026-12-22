@@ -4,6 +4,28 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 1.2.0
+
+**Compare UI and foldable layout**
+- Adaptive two-pane layout at 680 dp and wider (built for foldables and tablets): chart and consensus summary on the left, comparison table on the right
+- Tactile hour-tick haptics and animated spring crosshair while scrubbing the chart, with edge-aware callout placement
+- Rain bar underlay on the temperature chart (consensus and wettest model), dashed consensus gust curve and directional wind arrows on the wind chart
+- Synchronized column highlight and auto-scroll in the comparison table, plus tapping a column header to move the chart cursor
+- Redesigned home screen “Model consensus” card with a 24-hour sparkline and stacked multi-model range bar
+
+**Live radar**
+- Bounded 25 MB disk LRU tile cache (7-day OSM TTL, 20-minute RainViewer TTL) so reopening Radar is immediate
+- Fling inertia, focal-point pinch zoom and animated fly-to re-center on the location pin
+- Crossfade radar frame playback with GPU bitmap pre-upload, `1x`/`2x` speed toggle, stepped dBZ legend, floating glass controls and toggleable consensus wind-stream overlay
+
+**Accuracy and divergence alerts**
+- Per-metric accuracy leaderboards (`Overall`, `Temp`, `Rain`, `Wind`) with fair day-difficulty adjustment, relative score bars, systematic warm/cool/wind/rain bias notes and 6 h vs 24 h lead-time comparisons
+- Wind-gust split detection in divergence alerts alongside rain and temperature splits, expanded per-model `BigTextStyle` notifications, quiet hours (22:00–07:00) and a 3-hour pacing guard
+
+**macOS menu bar companion**
+- New native universal (`arm64` + `x86_64`) SwiftUI/AppKit menu bar app in `mac-companion/` (`SkysplitBar.app`) comparing ECMWF, GFS, ICON, Météo-France, MET Norway and GEM with chart, hourly grid, city search and Tuckaway menu-bar manager compatibility
+
+
 # Skysplit 1.1.0
 
 **Model comparison**

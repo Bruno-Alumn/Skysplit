@@ -16,6 +16,8 @@
 
 package org.breezyweather.ui.compare.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,27 +35,40 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,6 +77,7 @@ import org.breezyweather.domain.compare.CompareMetric
 import org.breezyweather.domain.compare.Consensus
 import org.breezyweather.domain.compare.HourlySample
 import org.breezyweather.domain.compare.ModelComparison
+import org.breezyweather.ui.compare.ChartMath
 import org.breezyweather.ui.compare.CompareData
 import org.breezyweather.ui.compare.CompareFormatter
 import org.breezyweather.ui.compare.CompareOptions
@@ -88,7 +104,9 @@ private const val NO_DATA = "–"
 /**
  * One row by model, one column by hour, with their consensus at the bottom. Names of models stay visible when scrolling.
  *
- * @param onHourClick index of the hour in the grid
+ * @param cursor index in the grid of the hour selected in the chart, whose column is highlighted. It’s only read by
+ * columns, so that moving it doesn’t compose the whole table again.
+ * @param onHourSelect index of the hour in the grid, or null when the selected column is tapped again
  */
 @Composable
 internal fun CompareMatrix(
@@ -96,7 +114,8 @@ internal fun CompareMatrix(
     options: CompareOptions,
     formatter: CompareFormatter,
     listState: LazyListState,
-    onHourClick: (Int) -> Unit,
+    cursor: () -> Int?,
+    onHourSelect: (Int?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val columns = remember(data, options.stepHours) { data.getColumns(options.stepHours) }
@@ -104,6 +123,8 @@ internal fun CompareMatrix(
     val arrow = painterResource(R.drawable.ic_arrow_upward_alt)
     val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val sizes = remember(fontScale) { MatrixSizes(fontScale) }
+    val haptic = LocalHapticFeedback.current
+    val currentCursor by rememberUpdatedState(cursor)
 
     Row(modifier = modifier.fillMaxWidth()) {
         ModelColumn(data, options, formatter, sizes)
@@ -113,6 +134,10 @@ internal fun CompareMatrix(
             modifier = Modifier.weight(1f)
         ) {
             itemsIndexed(columns, key = { _, column -> column.time }) { index, column ->
+                // Only changes for the column which is selected, and the one which no longer is
+                val isSelected by remember(column) {
+                    derivedStateOf { currentCursor()?.let { it in column.firstIndex..column.lastIndex } == true }
+                }
                 MatrixColumn(
                     data = data,
                     column = column,
@@ -123,7 +148,12 @@ internal fun CompareMatrix(
                     // The first block of 3 hours may have started before the current hour
                     dayOffset = dayStarts[column.firstIndex]?.offset,
                     hasSeparator = index != 0 && column.firstIndex in dayStarts,
-                    onClick = { onHourClick(column.firstIndex) }
+                    isSelected = isSelected,
+                    onClick = {
+                        // Same as when the cursor of the chart goes through an hour
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onHourSelect(if (isSelected) null else column.firstIndex)
+                    }
                 )
             }
         }
@@ -201,21 +231,46 @@ private fun MatrixColumn(
     sizes: MatrixSizes,
     dayOffset: Int?,
     hasSeparator: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
     val separatorColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+    // Neutral, as colors of cells are values. Only read when drawing.
+    val highlight = animateFloatAsState(
+        targetValue = if (isSelected) 1f else 0f,
+        animationSpec = tween(durationMillis = 160),
+        label = "highlight"
+    )
+    val highlightColor = MaterialTheme.colorScheme.onSurface
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .width(if (options.stepHours == 1) sizes.hourWidth else sizes.threeHourWidth)
             .clickable(onClick = onClick)
-            .drawBehind {
+            .drawWithContent {
                 if (hasSeparator) {
                     drawLine(separatorColor, Offset.Zero, Offset(0f, size.height), strokeWidth = 1.dp.toPx())
                 }
+                drawContent()
+                val fraction = highlight.value
+                if (fraction > 0f) {
+                    val inset = 1.dp.toPx()
+                    val topLeft = Offset(inset, inset)
+                    val outlineSize = Size(size.width - 2 * inset, size.height - 2 * inset)
+                    val radius = CornerRadius(10.dp.toPx())
+                    drawRoundRect(highlightColor.copy(alpha = 0.06f * fraction), topLeft, outlineSize, radius)
+                    drawRoundRect(
+                        color = highlightColor.copy(alpha = 0.65f * fraction),
+                        topLeft = topLeft,
+                        size = outlineSize,
+                        cornerRadius = radius,
+                        style = Stroke(1.25.dp.toPx())
+                    )
+                }
             }
             .clearAndSetSemantics {
+                selected = isSelected
                 // Otherwise, we would hear a list of numbers
                 contentDescription = buildString {
                     append(formatter.weekday(max(column.time, data.comparison.grid.now), full = true)).append(' ')
@@ -241,7 +296,7 @@ private fun MatrixColumn(
             verticalArrangement = Arrangement.Bottom,
             modifier = Modifier
                 .height(sizes.header)
-                .padding(bottom = 6.dp)
+                .padding(bottom = 5.dp)
         ) {
             if (dayOffset != null) {
                 Text(
@@ -252,12 +307,7 @@ private fun MatrixColumn(
                     maxLines = 1
                 )
             }
-            Text(
-                text = formatter.hour(column.time),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
+            HourPill(text = formatter.hour(column.time), highlight = highlight)
         }
         data.displayedModels.forEach { model ->
             val sample = column.samples[model.id]
@@ -297,6 +347,34 @@ private fun MatrixColumn(
             )
         }
     }
+}
+
+/**
+ * Hour of a column, in a pill when it’s the one selected in the chart
+ *
+ * @param highlight from 0 to 1. Only read when drawing, so that the transition doesn’t compose anything.
+ */
+@Composable
+private fun HourPill(text: String, highlight: State<Float>) {
+    val pillColor = MaterialTheme.colorScheme.inverseSurface
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    val selectedColor = MaterialTheme.colorScheme.inverseOnSurface
+    BasicText(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = { lerp(color, selectedColor, highlight.value) },
+        softWrap = false,
+        maxLines = 1,
+        modifier = Modifier
+            .drawBehind {
+                val fraction = highlight.value
+                if (fraction > 0f) {
+                    drawRoundRect(pillColor.copy(alpha = fraction), cornerRadius = CornerRadius(size.height / 2))
+                }
+            }
+            // Hours such as “12 AM” take most of the column
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    )
 }
 
 /**
@@ -355,7 +433,7 @@ private fun CellContent(
                         .size(14.dp)
                         .graphicsLayer {
                             // The direction is where the wind comes from, whereas the arrow shows where it goes
-                            rotationZ = (windDirection + 180).toFloat()
+                            rotationZ = ChartMath.windArrowRotation(windDirection)
                         }
                 )
             }

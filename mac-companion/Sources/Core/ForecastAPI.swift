@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import Foundation
+
+/// Requests and answers of the three services. None of them needs a key.
+enum ForecastAPI {
+    /// MET Norway rejects requests that don't say who they come from.
+    static let userAgent = "SkysplitBar/1.0 (+https://github.com/Bruno-Alumn/Skysplit)"
+
+    /// Enough to fill the next 48 hours from any hour of the first day.
+    static let forecastDays = 4
+
+    private static let openMeteoHourly = [
+        "temperature_2m", "precipitation", "precipitation_probability", "cloud_cover",
+        "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m",
+    ]
+
+    /// Truncating avoids being throttled, and gives more privacy. That's about 10 m.
+    /// MET Norway doesn't accept more decimals anyway.
+    static func truncated(_ coordinate: Double) -> Double {
+        (coordinate * 10_000).rounded() / 10_000
+    }
+
+    static func openMeteoURL(modelID: String, latitude: Double, longitude: Double) -> URL {
+        url("https://api.open-meteo.com/v1/forecast", [
+            ("latitude", coordinate(latitude)),
+            ("longitude", coordinate(longitude)),
+            ("hourly", openMeteoHourly.joined(separator: ",")),
+            ("models", modelID),
+            ("forecast_days", String(forecastDays)),
+            ("timeformat", "unixtime"),
+            ("timezone", "GMT"),
+            ("wind_speed_unit", "ms"),
+        ])
+    }
+
+    static func metNorwayURL(latitude: Double, longitude: Double) -> URL {
+        url("https://api.met.no/weatherapi/locationforecast/2.0/compact", [
+            ("lat", coordinate(latitude)),
+            ("lon", coordinate(longitude)),
+        ])
+    }
+
+    static func geocodingURL(query: String, language: String = "en", count: Int = 8) -> URL {
+        url("https://geocoding-api.open-meteo.com/v1/search", [
+            ("name", query),
+            ("count", String(count)),
+            ("language", language),
+            ("format", "json"),
+        ])
+    }
+
+    static func url(for model: WeatherModel, latitude: Double, longitude: Double) -> URL {
+        switch model.source {
+        case .openMeteo: return openMeteoURL(modelID: model.id, latitude: latitude, longitude: longitude)
+        case .metNorway: return metNorwayURL(latitude: latitude, longitude: longitude)
+        }
+    }
+
+    private static func coordinate(_ value: Double) -> String {
+        String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), truncated(value))
+    }
+
+    private static func url(_ base: String, _ query: [(String, String)]) -> URL {
+        var components = URLComponents(string: base)!
+        components.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
+        return components.url!
+    }
+}
+
+enum ForecastParseError: Error, Equatable {
+    /// The service answered with an error of its own.
+    case rejected(String)
+    /// The model doesn't cover the location.
+    case noForecast
+}
+
+enum ForecastParser {
+    static func points(for model: WeatherModel, from data: Data) throws -> [ForecastPoint] {
+        switch model.source {
+        case .openMeteo: return try openMeteo(data, stepHours: model.stepHours)
+        case .metNorway: return try metNorway(data)
+        }
+    }
+
+    // MARK: - Open-Meteo
+
+    private struct OpenMeteoResponse: Decodable {
+        struct Hourly: Decodable {
+            let time: [Double]
+            let temperature: [Double?]?
+            let precipitation: [Double?]?
+            let precipitationProbability: [Double?]?
+            let cloudCover: [Double?]?
+            let windSpeed: [Double?]?
+            let windDirection: [Double?]?
+            let windGusts: [Double?]?
+
+            enum CodingKeys: String, CodingKey {
+                case time
+                case temperature = "temperature_2m"
+                case precipitation
+                case precipitationProbability = "precipitation_probability"
+                case cloudCover = "cloud_cover"
+                case windSpeed = "wind_speed_10m"
+                case windDirection = "wind_direction_10m"
+                case windGusts = "wind_gusts_10m"
+            }
+        }
+
+        let hourly: Hourly?
+        let error: Bool?
+        let reason: String?
+    }
+
+    /// Open-Meteo gives the precipitation of the preceding hour, whereas we want it for the hour that starts.
+    ///
+    /// - Parameter stepHours: step of the model. Open-Meteo always turns it into an hourly forecast.
+    static func openMeteo(_ data: Data, stepHours: Int = 1) throws -> [ForecastPoint] {
+        let response = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
+        if response.error == true { throw ForecastParseError.rejected(response.reason ?? "Unknown error") }
+        guard let hourly = response.hourly else { throw ForecastParseError.noForecast }
+
+        func value(_ values: [Double?]?, _ index: Int) -> Double? {
+            guard let values, values.indices.contains(index) else { return nil }
+            return values[index]
+        }
+
+        let points = hourly.time.enumerated().map { index, time in
+            ForecastPoint(
+                time: Date(timeIntervalSince1970: time),
+                temperature: value(hourly.temperature, index),
+                windSpeed: value(hourly.windSpeed, index),
+                windGusts: value(hourly.windGusts, index),
+                windDirection: value(hourly.windDirection, index),
+                precipitation: value(hourly.precipitation, index + 1),
+                precipitationProbability: value(hourly.precipitationProbability, index + 1),
+                cloudCover: value(hourly.cloudCover, index)
+            )
+        }
+        return try withoutEmptyEnd(points.withPrecipitationSteps(stepHours: stepHours))
+    }
+
+    // MARK: - MET Norway
+
+    private struct MetNorwayResponse: Decodable {
+        struct Properties: Decodable {
+            let timeseries: [Step]?
+        }
+
+        struct Step: Decodable {
+            let time: String
+            let data: StepData?
+        }
+
+        struct StepData: Decodable {
+            let instant: Period?
+            let next1Hours: Period?
+            let next6Hours: Period?
+
+            enum CodingKeys: String, CodingKey {
+                case instant
+                case next1Hours = "next_1_hours"
+                case next6Hours = "next_6_hours"
+            }
+        }
+
+        struct Period: Decodable {
+            let details: Details?
+        }
+
+        struct Details: Decodable {
+            let temperature: Double?
+            let cloudCover: Double?
+            let windSpeed: Double?
+            let windGusts: Double?
+            let windDirection: Double?
+            let precipitation: Double?
+            let precipitationProbability: Double?
+
+            enum CodingKeys: String, CodingKey {
+                case temperature = "air_temperature"
+                case cloudCover = "cloud_area_fraction"
+                case windSpeed = "wind_speed"
+                case windGusts = "wind_speed_of_gust"
+                case windDirection = "wind_from_direction"
+                case precipitation = "precipitation_amount"
+                case precipitationProbability = "probability_of_precipitation"
+            }
+        }
+
+        let properties: Properties?
+    }
+
+    /// MET Norway has a step of 1 hour for the first days, and then of 6 hours.
+    static func metNorway(_ data: Data) throws -> [ForecastPoint] {
+        let response = try JSONDecoder().decode(MetNorwayResponse.self, from: data)
+        let formatter = ISO8601DateFormatter()
+        let points: [ForecastPoint] = (response.properties?.timeseries ?? []).compactMap { step in
+            guard let time = formatter.date(from: step.time) else { return nil }
+            let instant = step.data?.instant?.details
+            let nextHour = step.data?.next1Hours?.details
+            let nextHours = nextHour ?? step.data?.next6Hours?.details
+            return ForecastPoint(
+                time: time,
+                temperature: instant?.temperature,
+                windSpeed: instant?.windSpeed,
+                windGusts: instant?.windGusts,
+                windDirection: instant?.windDirection,
+                precipitation: nextHours?.precipitation,
+                precipitationHours: nextHour != nil ? 1 : 6,
+                precipitationProbability: nextHours?.precipitationProbability,
+                cloudCover: instant?.cloudCover
+            )
+        }
+        return try withoutEmptyEnd(points.sorted { $0.time < $1.time })
+    }
+
+    // MARK: - Geocoding
+
+    private struct GeocodingResponse: Decodable {
+        struct Place: Decodable {
+            let id: Int
+            let name: String
+            let latitude: Double
+            let longitude: Double
+            let country: String?
+            let countryCode: String?
+            let admin1: String?
+            let timezone: String?
+
+            enum CodingKeys: String, CodingKey {
+                case id, name, latitude, longitude, country, admin1, timezone
+                case countryCode = "country_code"
+            }
+        }
+
+        /// Missing when nothing matches.
+        let results: [Place]?
+        let error: Bool?
+        let reason: String?
+    }
+
+    static func geocoding(_ data: Data) throws -> [City] {
+        let response = try JSONDecoder().decode(GeocodingResponse.self, from: data)
+        if response.error == true { throw ForecastParseError.rejected(response.reason ?? "Unknown error") }
+        return (response.results ?? []).map { place in
+            City(
+                id: place.id,
+                name: place.name,
+                region: place.admin1,
+                country: place.country,
+                countryCode: place.countryCode,
+                latitude: place.latitude,
+                longitude: place.longitude,
+                timeZoneID: place.timezone
+            )
+        }
+    }
+
+    /// Some models only cover a few days: the remaining hours are filled with nulls.
+    private static func withoutEmptyEnd(_ points: [ForecastPoint]) throws -> [ForecastPoint] {
+        var points = points
+        while let last = points.last, last.temperature == nil, last.windSpeed == nil {
+            points.removeLast()
+        }
+        if points.isEmpty { throw ForecastParseError.noForecast }
+        return points
+    }
+}

@@ -23,9 +23,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -91,6 +93,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -130,7 +133,12 @@ import kotlin.math.min
 /**
  * On tablets, lines that are too long are hard to read
  */
-internal val MaxContentWidth = 840.dp
+internal val MaxContentWidth = CompareLayout.MAX_CONTENT_WIDTH.dp
+
+/**
+ * Space around cards, and between them
+ */
+private val CardSpacing = 12.dp
 
 @Composable
 internal fun CompareScreen(
@@ -276,11 +284,13 @@ internal fun CompareContent(
                     .padding(bottom = 8.dp)
             )
             when {
-                data == null -> Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(top = 4.dp)
+                data == null -> BoxWithConstraints(
+                    contentAlignment = Alignment.TopCenter,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
                 ) {
-                    LoadingContent()
+                    LoadingContent(isTwoPane = CompareLayout.isTwoPane(maxWidth.value))
                 }
                 // Another location starts from the current hour, with its own scroll positions
                 else -> stateHolder.SaveableStateProvider("${tab.name}&${data.location.formattedId}") {
@@ -485,6 +495,38 @@ private class DaySynchronizer(
             }
         }
     }
+
+    /**
+     * Scrolls as little as possible for the hour selected in the chart to be visible, with the next one
+     */
+    fun reveal(data: CompareData, stepHours: Int, hour: Int) {
+        val columns = data.getColumns(stepHours)
+        val column = columns.indexOfLast { it.firstIndex <= hour }.coerceAtLeast(0)
+        job?.cancel()
+        job = scope.launch {
+            isScrolling = true
+            try {
+                val layout = matrixState.layoutInfo
+                val item = layout.visibleItemsInfo.firstOrNull { it.index == column }
+                if (item == null) {
+                    // Too far to see it coming, or the table is not on the screen
+                    matrixState.scrollToItem((column - 1).coerceAtLeast(0))
+                } else {
+                    val delta = ChartMath.revealDelta(
+                        itemStart = item.offset.toFloat(),
+                        itemSize = item.size.toFloat(),
+                        viewportStart = (layout.viewportStartOffset + layout.beforeContentPadding).toFloat(),
+                        viewportEnd = (layout.viewportEndOffset - layout.afterContentPadding).toFloat(),
+                        margin = item.size.toFloat()
+                    )
+                    if (delta != 0f) matrixState.animateScrollBy(delta)
+                }
+                columns.getOrNull(matrixState.firstVisibleItemIndex)?.let { firstVisibleHour = it.firstIndex }
+            } finally {
+                isScrolling = false
+            }
+        }
+    }
 }
 
 @Composable
@@ -495,6 +537,35 @@ private fun CompareList(
     focusTime: Long?,
     actions: CompareActions,
     contentPadding: PaddingValues,
+) {
+    // Changes when a foldable is unfolded, or when the window is resized: what is selected is kept
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        CompareList(
+            data = data,
+            options = options,
+            bestModelId = bestModelId,
+            focusTime = focusTime,
+            actions = actions,
+            contentPadding = contentPadding,
+            isTwoPane = CompareLayout.isTwoPane(maxWidth.value),
+            chartHeight = CompareLayout.chartHeight(CompareLayout.isTwoPane(maxWidth.value), maxHeight.value).dp
+        )
+    }
+}
+
+/**
+ * @param isTwoPane whether the chart and the table are side by side, rather than one above the other
+ */
+@Composable
+private fun CompareList(
+    data: CompareData,
+    options: CompareOptions,
+    bestModelId: String?,
+    focusTime: Long?,
+    actions: CompareActions,
+    contentPadding: PaddingValues,
+    isTwoPane: Boolean,
+    chartHeight: Dp,
 ) {
     val formatter = rememberCompareFormatter(data.location)
     val listState = rememberLazyListState()
@@ -560,11 +631,19 @@ private fun CompareList(
         }
     }
 
+    val cursorHour = { cursorTime?.let { ((it - gridStart) / HOUR_IN_MILLIS).toInt() } }
     val showHour = { hour: Int ->
         cursorTime = currentData.comparison.grid.timeAt(hour)
-        // The first chart also displays the beginning of tomorrow
-        selectedDay = if (hour in getChartRange(currentData, 0)) 0 else currentData.dayOffsetAt(hour)
+        selectedDay = when {
+            // The chart doesn’t change when it already displays this hour
+            hour in getChartRange(currentData, selectedDay) -> selectedDay
+            // The first chart also displays the beginning of tomorrow
+            hour in getChartRange(currentData, 0) -> 0
+            else -> currentData.dayOffsetAt(hour)
+        }
     }
+    // With two panes, the chart is the first card of the item which follows models
+    val chartItemIndex = if (isTwoPane) TWO_PANE_CHART_ITEM_INDEX else CHART_ITEM_INDEX
 
     // Coming from a notification
     LaunchedEffect(focusTime, data.isEmpty) {
@@ -573,15 +652,100 @@ private fun CompareList(
         if (hour in currentData.comparison.grid.indices) {
             showHour(hour)
             synchronizer.scrollTo(currentData, currentStep, hour, animate = false)
-            listState.scrollToItem(CHART_ITEM_INDEX)
+            listState.scrollToItem(chartItemIndex)
         }
         actions.onFocusHandled()
     }
 
+    val summarySection: @Composable ColumnScope.() -> Unit = {
+        CompareSummary(
+            data = data,
+            metric = options.metric,
+            formatter = formatter,
+            onTimeClick = { time ->
+                val hour = ((time - gridStart) / HOUR_IN_MILLIS).toInt()
+                showHour(hour)
+                synchronizer.scrollTo(data, options.stepHours, hour, animate = false)
+                scope.launch { listState.animateScrollToItem(chartItemIndex) }
+            }
+        )
+    }
+    val chartSection: @Composable ColumnScope.() -> Unit = {
+        MetricSwitcher(
+            selected = options.metric,
+            onSelect = actions.onMetricSelect,
+            modifier = Modifier.padding(12.dp)
+        )
+        DayTabs(
+            data = data,
+            selected = day.offset,
+            formatter = formatter,
+            onSelect = {
+                selectedDay = it
+                cursorTime = null
+                synchronizer.scrollTo(data, options.stepHours, data.days[it].firstIndex, animate = false)
+            }
+        )
+        val range = remember(data.days, day.offset) { getChartRange(data, day.offset) }
+        CompareChart(
+            data = data,
+            metric = options.metric,
+            range = range,
+            formatter = formatter,
+            cursor = { cursorHour()?.takeIf { it in range } },
+            onCursorChange = { hour ->
+                cursorTime = hour?.let { data.comparison.grid.timeAt(it) }
+                // The table follows the cursor, which highlights the same hour in both
+                if (hour != null) synchronizer.reveal(data, options.stepHours, hour)
+            },
+            modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+            height = chartHeight,
+            // Like the table, which displays it below temperatures
+            showRain = options.secondaryMetric == CompareMetric.PRECIPITATION
+        )
+    }
+    val tableSection: @Composable ColumnScope.() -> Unit = {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 12.dp)
+        ) {
+            Text(
+                text = stringResource(
+                    R.string.compare_table_title,
+                    formatter.day(
+                        data.comparison.grid.timeAt(tableDay.firstIndex),
+                        tableDay.offset,
+                        full = true
+                    )
+                ),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { heading() }
+            )
+            StepSwitcher(stepHours = options.stepHours, onSelect = actions.onStepSelect)
+        }
+        // On small screens, the table may come back with an hour that was selected in the chart in the meantime
+        LaunchedEffect(synchronizer) {
+            cursorHour()?.let { synchronizer.reveal(currentData, currentStep, it) }
+        }
+        CompareMatrix(
+            data = data,
+            options = options,
+            formatter = formatter,
+            listState = matrixState,
+            cursor = cursorHour,
+            onHourSelect = { hour -> if (hour != null) showHour(hour) else cursorTime = null }
+        )
+    }
+    val contentWidth = Modifier
+        .widthIn(max = CompareLayout.maxContentWidth(isTwoPane).dp)
+        .fillMaxWidth()
+
     LazyColumn(
         state = listState,
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(CardSpacing),
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxSize()
     ) {
@@ -589,99 +753,52 @@ private fun CompareList(
             PresetChips(
                 selected = options.preset,
                 onSelect = actions.onPresetSelect,
-                modifier = Modifier.widthIn(max = MaxContentWidth).fillMaxWidth()
+                modifier = contentWidth
             )
         }
-        if (data.isEmpty) {
-            item(key = "models") {
-                ModelSection(data, bestModelId, actions, onShowDetails = { isShowingDetails = true })
-            }
-            item(key = "empty") {
-                if (data.isLoading) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { LoadingContent() }
-                } else {
-                    ErrorContent(data, actions.onRefresh)
+        when {
+            data.isEmpty -> {
+                item(key = "models") {
+                    ModelSection(data, bestModelId, actions, contentWidth, onShowDetails = { isShowingDetails = true })
+                }
+                item(key = "empty") {
+                    if (data.isLoading) LoadingContent(isTwoPane) else ErrorContent(data, actions.onRefresh)
                 }
             }
-        } else {
-            item(key = "summary") {
-                CompareCard {
-                    CompareSummary(
-                        data = data,
-                        metric = options.metric,
-                        formatter = formatter,
-                        onTimeClick = { time ->
-                            val hour = ((time - gridStart) / HOUR_IN_MILLIS).toInt()
-                            showHour(hour)
-                            synchronizer.scrollTo(data, options.stepHours, hour, animate = false)
-                            scope.launch { listState.animateScrollToItem(CHART_ITEM_INDEX) }
-                        }
-                    )
+            // The chart and the table are next to each other, to see the hour selected in one in the other. What
+            // models agree on now is below, as it’s also what the chart starts with.
+            isTwoPane -> {
+                item(key = "models") {
+                    ModelSection(data, bestModelId, actions, contentWidth, onShowDetails = { isShowingDetails = true })
                 }
-            }
-            item(key = "models") {
-                ModelSection(data, bestModelId, actions, onShowDetails = { isShowingDetails = true })
-            }
-            item(key = "chart") {
-                CompareCard {
-                    MetricSwitcher(
-                        selected = options.metric,
-                        onSelect = actions.onMetricSelect,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                    DayTabs(
-                        data = data,
-                        selected = day.offset,
-                        formatter = formatter,
-                        onSelect = {
-                            selectedDay = it
-                            cursorTime = null
-                            synchronizer.scrollTo(data, options.stepHours, data.days[it].firstIndex, animate = false)
-                        }
-                    )
-                    val range = remember(data.days, day.offset) { getChartRange(data, day.offset) }
-                    CompareChart(
-                        data = data,
-                        metric = options.metric,
-                        range = range,
-                        formatter = formatter,
-                        cursor = {
-                            cursorTime?.let { ((it - gridStart) / HOUR_IN_MILLIS).toInt() }?.takeIf { it in range }
-                        },
-                        onCursorChange = { hour -> cursorTime = hour?.let { data.comparison.grid.timeAt(it) } },
-                        modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
-                    )
-                }
-            }
-            item(key = "table") {
-                CompareCard {
+                item(key = "panes") {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(CardSpacing),
+                        modifier = contentWidth.padding(horizontal = CardSpacing)
                     ) {
-                        Text(
-                            text = stringResource(
-                                R.string.compare_table_title,
-                                formatter.day(
-                                    data.comparison.grid.timeAt(tableDay.firstIndex),
-                                    tableDay.offset,
-                                    full = true
-                                )
-                            ),
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier
-                                .weight(1f)
-                                .semantics { heading() }
-                        )
-                        StepSwitcher(stepHours = options.stepHours, onSelect = actions.onStepSelect)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(CardSpacing),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            PaneCard(content = chartSection)
+                            PaneCard(content = summarySection)
+                        }
+                        PaneCard(modifier = Modifier.weight(1f), content = tableSection)
                     }
-                    CompareMatrix(
-                        data = data,
-                        options = options,
-                        formatter = formatter,
-                        listState = matrixState,
-                        onHourClick = showHour
-                    )
+                }
+            }
+            else -> {
+                item(key = "summary") {
+                    CompareCard(content = summarySection)
+                }
+                item(key = "models") {
+                    ModelSection(data, bestModelId, actions, contentWidth, onShowDetails = { isShowingDetails = true })
+                }
+                item(key = "chart") {
+                    CompareCard(content = chartSection)
+                }
+                item(key = "table") {
+                    CompareCard(content = tableSection)
                 }
             }
         }
@@ -719,17 +836,19 @@ private fun getChartRange(data: CompareData, dayOffset: Int): IntRange {
 }
 
 private const val CHART_ITEM_INDEX = 3
+private const val TWO_PANE_CHART_ITEM_INDEX = 2
 
 @Composable
 private fun ModelSection(
     data: CompareData,
     bestModelId: String?,
     actions: CompareActions,
+    modifier: Modifier = Modifier,
     onShowDetails: () -> Unit,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.widthIn(max = MaxContentWidth).fillMaxWidth()
+        modifier = modifier
     ) {
         ModelChips(
             data = data,
@@ -780,6 +899,23 @@ private fun DayTabs(
 
 @Composable
 internal fun CompareCard(content: @Composable ColumnScope.() -> Unit) {
+    PaneCard(
+        modifier = Modifier
+            .widthIn(max = MaxContentWidth)
+            .fillMaxWidth()
+            .padding(horizontal = CardSpacing),
+        content = content
+    )
+}
+
+/**
+ * Card which takes the width of its pane
+ */
+@Composable
+private fun PaneCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Card(
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
@@ -787,10 +923,7 @@ internal fun CompareCard(content: @Composable ColumnScope.() -> Unit) {
             contentColor = MaterialTheme.colorScheme.onSurface
         ),
         border = cardBorder(),
-        modifier = Modifier
-            .widthIn(max = MaxContentWidth)
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp),
+        modifier = modifier.fillMaxWidth(),
         content = content
     )
 }
@@ -799,22 +932,41 @@ internal fun CompareCard(content: @Composable ColumnScope.() -> Unit) {
  * Has about the same layout as the content, to avoid jumps
  */
 @Composable
-private fun LoadingContent() {
-    CompareCard { Box(modifier = Modifier.height(220.dp)) }
-    CompareCard {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.height(340.dp).padding(16.dp)
+private fun LoadingContent(isTwoPane: Boolean) {
+    if (isTwoPane) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(CardSpacing),
+            modifier = Modifier
+                .widthIn(max = CompareLayout.MAX_TWO_PANE_WIDTH.dp)
+                .fillMaxWidth()
+                .padding(horizontal = CardSpacing)
         ) {
-            repeat(4) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(if (it == 3) 0.6f else 1f)
-                        .height(if (it == 0) 48.dp else 24.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                )
+            repeat(2) {
+                PaneCard(modifier = Modifier.weight(1f)) { LoadingLines() }
             }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(CardSpacing)) {
+            CompareCard { Box(modifier = Modifier.height(220.dp)) }
+            CompareCard { LoadingLines() }
+        }
+    }
+}
+
+@Composable
+private fun LoadingLines() {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier.height(340.dp).padding(16.dp)
+    ) {
+        repeat(4) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(if (it == 3) 0.6f else 1f)
+                    .height(if (it == 0) 48.dp else 24.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            )
         }
     }
 }

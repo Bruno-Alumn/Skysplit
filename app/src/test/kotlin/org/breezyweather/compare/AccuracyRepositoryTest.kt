@@ -35,6 +35,8 @@ import kotlinx.coroutines.test.runTest
 import org.breezyweather.domain.compare.AccuracyBucket
 import org.breezyweather.domain.compare.AccuracyEngine
 import org.breezyweather.domain.compare.AccuracyHistory
+import org.breezyweather.domain.compare.AccuracyMetric
+import org.breezyweather.domain.compare.AccuracyTendency
 import org.breezyweather.domain.compare.ForecastSnapshot
 import org.breezyweather.domain.compare.HOUR_IN_MILLIS
 import org.breezyweather.domain.compare.HourlyObservation
@@ -100,6 +102,40 @@ class AccuracyRepositoryTest {
         report.models.map { it.temperatureError } shouldContainExactly listOf(0.5, 4.0)
         report.models.map { it.rainHitRate } shouldContainExactly listOf(100.0, 100.0)
         report.bestModelId shouldBe "good"
+        // Nothing tells them apart when it comes to rain and wind
+        report.bestModelIdOf(AccuracyMetric.TEMPERATURE) shouldBe "good"
+        report.rankingOf(AccuracyMetric.RAIN).map { it.score } shouldContainExactly listOf(100.0, 100.0)
+        report.leaderOf(AccuracyMetric.TEMPERATURE)?.modelId shouldBe "good"
+        report.leaderOf(AccuracyMetric.RAIN).shouldBeNull()
+    }
+
+    @Test
+    fun `tells how each model is wrong, even after a restart`() = runTest {
+        val repository = createRepository()
+        // Every 6 hours for 2 days, whereas it’s always 20 °C
+        repeat(8) {
+            repository.record(paris, listOf(forecast("warm", 21.5), forecast("cool", 19.0), forecast("right", 20.0)))
+            now += 6 * HOUR_IN_MILLIS
+            repository.verify(paris)
+        }
+
+        val report = repository.getReport(paris).value.shouldNotBeNull()
+        report.rankingOf(AccuracyMetric.TEMPERATURE).map { it.modelId to it.rank } shouldContainExactly
+            listOf("right" to 1, "cool" to 2, "warm" to 3)
+        report.models.associate { it.modelId to it.tendenciesOf(AccuracyMetric.OVERALL) } shouldBe mapOf(
+            "right" to emptyList(),
+            "cool" to listOf(AccuracyTendency(AccuracyMetric.TEMPERATURE, isOver = false, value = -1.0)),
+            "warm" to listOf(AccuracyTendency(AccuracyMetric.TEMPERATURE, isOver = true, value = 1.5))
+        )
+        // The last forecasts are still waiting for the hour they are about
+        report.models.forEach { model ->
+            model.leads.map { it.leadHours to it.sampleCount } shouldContainExactly listOf(6 to 7, 12 to 6, 24 to 4)
+        }
+        report.leaderOf(AccuracyMetric.TEMPERATURE)?.runnerUpId shouldBe "cool"
+
+        val restarted = createRepository()
+        restarted.verify(paris)
+        restarted.getReport(paris).value shouldBe report
     }
 
     @Test
@@ -220,7 +256,32 @@ class AccuracyRepositoryTest {
         val history = AccuracyHistory(
             pending = listOf(ForecastSnapshot("a", 6, START, 12.5, null, 0.2)),
             measurements = listOf(HourlyObservation(START, 12.0)),
-            buckets = listOf(AccuracyBucket("a", 20_000, 3, 3, 1.5, 2, 0.4, 3, 2))
+            buckets = listOf(
+                AccuracyBucket("a", 20_000, 3, 3, 1.5, 2, 0.4, 3, 2),
+                AccuracyBucket(
+                    modelId = "a",
+                    day = 20_000,
+                    sampleCount = 2,
+                    temperatureCount = 2,
+                    temperatureErrorSum = 1.5,
+                    windCount = 2,
+                    windErrorSum = 0.8,
+                    rainCount = 2,
+                    rainHits = 1,
+                    relativeCount = 2,
+                    relativeScoreSum = -3.5,
+                    leadHours = 24,
+                    temperatureBiasSum = -1.5,
+                    windBiasSum = 0.2,
+                    rainFalseAlarms = 1,
+                    temperatureRelativeCount = 2,
+                    temperatureRelativeSum = -4.0,
+                    rainRelativeCount = 1,
+                    rainRelativeSum = 50.0,
+                    windRelativeCount = 2,
+                    windRelativeSum = 0.25
+                )
+            )
         )
         val store = createStore()
         store.read(paris) shouldBe AccuracyHistory()
@@ -230,6 +291,39 @@ class AccuracyRepositoryTest {
 
         File(directory, "48.9_2.4.json").writeText("{\"pending\":[{")
         store.read(paris) shouldBe AccuracyHistory()
+    }
+
+    @Test
+    fun `store still reads what was written before leads were kept apart`() {
+        File(directory, "48.9_2.4.json").writeText(
+            """{"pending":[{"m":"a","l":6,"t":1781740800000,"c":12.5}],"buckets":[""" +
+                """{"m":"a","d":20622,"n":6,"cn":6,"ce":3.0,"rn":6,"rh":5,"vn":6,"vs":7.5},""" +
+                """{"m":"b","d":20622,"n":6,"cn":6,"ce":9.0,"rn":6,"rh":6,"vn":6,"vs":-7.5}]}"""
+        )
+        val history = createStore().read(paris)
+
+        history.pending.single() shouldBe ForecastSnapshot("a", 6, 1781740800000, 12.5)
+        history.buckets.first() shouldBe AccuracyBucket(
+            modelId = "a",
+            day = 20622,
+            sampleCount = 6,
+            temperatureCount = 6,
+            temperatureErrorSum = 3.0,
+            rainCount = 6,
+            rainHits = 5,
+            relativeCount = 6,
+            relativeScoreSum = 7.5
+        )
+        history.buckets.map { it.leadHours } shouldBe listOf(0, 0)
+        AccuracyEngine.getReport(history).let { report ->
+            report.models.map { it.modelId to it.rank } shouldBe listOf("a" to 1, "b" to 2)
+            report.bestModelIdOf(AccuracyMetric.TEMPERATURE) shouldBe "a"
+            report.bestModelIdOf(AccuracyMetric.RAIN) shouldBe "b"
+            report.models.forEach {
+                it.leads.shouldBeEmpty()
+                it.tendencies.shouldBeEmpty()
+            }
+        }
     }
 
     @Test

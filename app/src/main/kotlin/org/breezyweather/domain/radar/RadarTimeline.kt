@@ -48,6 +48,16 @@ data class RadarTimeline(
     }
 
     /**
+     * All frames, the ones that will be needed first at the beginning: the one being displayed, those just after and
+     * just before it so that moving to them is immediate, then the others as the animation plays them.
+     */
+    fun getLoadingOrder(current: Int): List<Int> {
+        val size = frames.size
+        val around = listOf(current, current + 1, current - 1 + size)
+        return (around + (2 until size).map { current + it }).map { it % size }.distinct()
+    }
+
+    /**
      * If the server or the device stopped updating it, don’t say that it’s now
      */
     fun isLive(now: Long): Boolean = now - frames[latestIndex].time < MAX_LIVE_AGE
