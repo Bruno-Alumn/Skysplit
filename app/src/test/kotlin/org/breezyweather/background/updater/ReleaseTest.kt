@@ -33,7 +33,7 @@ class ReleaseTest {
         assets = names.map { Release.Asset(it, "https://example.com/$it") }
     )
 
-    private fun Release.assetFor(vararg abis: String) = getDownloadLink(abis.toList(), "skysplit")
+    private fun Release.assetFor(vararg abis: String) = getDownloadAsset(abis.toList(), "skysplit")?.downloadLink
         ?.removePrefix("https://example.com/")
 
     @Test

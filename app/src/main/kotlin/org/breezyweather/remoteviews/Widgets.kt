@@ -104,6 +104,10 @@ object Widgets {
     const val MATERIAL_YOU_FORECAST_PENDING_INTENT_CODE_WEATHER = 131
     const val MATERIAL_YOU_CURRENT_PENDING_INTENT_CODE_WEATHER = 132
 
+    // Consensus.
+    const val CONSENSUS_PENDING_INTENT_CODE_COMPARE = 141
+    const val CONSENSUS_PENDING_INTENT_CODE_REFRESH = 142
+
     fun buildWidgetDayStyleText(context: Context, weather: Weather, temperatureUnit: TemperatureUnit): Array<String> {
         val texts = arrayOf(
             weather.current?.weatherText ?: "",

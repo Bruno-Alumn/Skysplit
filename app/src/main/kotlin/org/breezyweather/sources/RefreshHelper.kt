@@ -46,6 +46,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.breezyweather.BreezyWeather
 import org.breezyweather.BuildConfig
+import org.breezyweather.background.compare.CompareRefreshWorker
 import org.breezyweather.common.exceptions.ApiKeyMissingException
 import org.breezyweather.common.exceptions.LocationException
 import org.breezyweather.common.exceptions.NoNetworkException
@@ -85,6 +86,7 @@ import org.breezyweather.remoteviews.presenters.ClockDayDetailsWidgetIMP
 import org.breezyweather.remoteviews.presenters.ClockDayHorizontalWidgetIMP
 import org.breezyweather.remoteviews.presenters.ClockDayVerticalWidgetIMP
 import org.breezyweather.remoteviews.presenters.ClockDayWeekWidgetIMP
+import org.breezyweather.remoteviews.presenters.ConsensusWidgetIMP
 import org.breezyweather.remoteviews.presenters.DailyTrendWidgetIMP
 import org.breezyweather.remoteviews.presenters.DayWeekWidgetIMP
 import org.breezyweather.remoteviews.presenters.DayWidgetIMP
@@ -1113,6 +1115,10 @@ class RefreshHelper @Inject constructor(
         }
         if (MultiCityWidgetIMP.isInUse(context)) {
             MultiCityWidgetIMP.updateWidgetView(context, locationList)
+        }
+        if (ConsensusWidgetIMP.isInUse(context)) {
+            ConsensusWidgetIMP.requestUpdate(context)
+            CompareRefreshWorker.startIfMissing(context)
         }
     }
 

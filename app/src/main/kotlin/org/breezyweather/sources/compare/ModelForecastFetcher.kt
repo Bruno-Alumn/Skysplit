@@ -84,9 +84,22 @@ class HttpModelForecastFetcher @Inject constructor(
                 model = modelId,
                 hourly = OPEN_METEO_HOURLY,
                 forecastDays = FORECAST_DAYS
-            ).toForecastPoints()
+            ).toForecastPoints(stepHours = CompareModel.catalog.firstOrNull { it.id == modelId }?.stepHours ?: 1)
         }
         return points.ifEmpty { throw NoForecastException() }
+    }
+
+    /**
+     * What Open-Meteo knows about hours that are over
+     */
+    suspend fun fetchPastHours(latitude: Double, longitude: Double, pastHours: Int): List<ForecastPoint> {
+        return getOpenMeteoApi().getPastHours(
+            userAgent = BreezyWeather.instance.userAgent,
+            latitude = latitude.truncated,
+            longitude = longitude.truncated,
+            hourly = "temperature_2m,precipitation,wind_speed_10m",
+            pastHours = pastHours
+        ).toForecastPoints()
     }
 
     private val Double.truncated: Double

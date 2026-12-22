@@ -16,7 +16,11 @@
 
 package org.breezyweather.ui.compare
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -44,6 +48,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,7 +69,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +76,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -87,6 +92,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -96,12 +102,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.breezyweather.R
 import org.breezyweather.common.extensions.setSystemBarStyle
+import org.breezyweather.common.options.UpdateInterval
+import org.breezyweather.domain.compare.AccuracyReport
 import org.breezyweather.domain.compare.CompareMetric
 import org.breezyweather.domain.compare.CompareModel
 import org.breezyweather.domain.compare.HOUR_IN_MILLIS
 import org.breezyweather.domain.location.model.getPlace
+import org.breezyweather.domain.settings.SettingsManager
 import org.breezyweather.ui.common.widgets.Material3Scaffold
 import org.breezyweather.ui.common.widgets.cardBorder
+import org.breezyweather.ui.compare.components.AccuracyPane
 import org.breezyweather.ui.compare.components.CompareChart
 import org.breezyweather.ui.compare.components.CompareMatrix
 import org.breezyweather.ui.compare.components.CompareSummary
@@ -110,6 +120,8 @@ import org.breezyweather.ui.compare.components.ModelChips
 import org.breezyweather.ui.compare.components.ModelDetailsSheet
 import org.breezyweather.ui.compare.components.PresetChips
 import org.breezyweather.ui.compare.components.StepSwitcher
+import org.breezyweather.ui.compare.components.TabSwitcher
+import org.breezyweather.ui.compare.radar.RadarPane
 import org.breezyweather.ui.theme.ThemeManager
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
 import kotlin.math.max
@@ -118,7 +130,7 @@ import kotlin.math.min
 /**
  * On tablets, lines that are too long are hard to read
  */
-private val MaxContentWidth = 840.dp
+internal val MaxContentWidth = 840.dp
 
 @Composable
 internal fun CompareScreen(
@@ -129,6 +141,9 @@ internal fun CompareScreen(
     val options by viewModel.options.collectAsStateWithLifecycle()
     val locations by viewModel.locations.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val tab by viewModel.tab.collectAsStateWithLifecycle()
+    val accuracy by viewModel.accuracy.collectAsStateWithLifecycle()
+    val focusTime by viewModel.focusTime.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val resources = LocalResources.current
@@ -155,10 +170,15 @@ internal fun CompareScreen(
             options = options,
             locations = locations,
             isRefreshing = isRefreshing,
+            tab = tab,
+            accuracy = accuracy,
+            focusTime = focusTime,
             snackbarHostState = snackbarHostState,
             actions = remember(viewModel) {
                 CompareActions(
                     onBackPressed = onBackPressed,
+                    onTabSelect = viewModel::selectTab,
+                    onFocusHandled = viewModel::onFocusHandled,
                     onLocationSelect = { viewModel.selectLocation(it.formattedId) },
                     onRefresh = { viewModel.refresh(force = true) },
                     onPresetSelect = viewModel::setPreset,
@@ -180,6 +200,8 @@ internal fun CompareScreen(
 
 internal class CompareActions(
     val onBackPressed: () -> Unit = {},
+    val onTabSelect: (CompareTab) -> Unit = {},
+    val onFocusHandled: () -> Unit = {},
     val onLocationSelect: (Location) -> Unit = {},
     val onRefresh: () -> Unit = {},
     val onPresetSelect: (ComparePreset) -> Unit = {},
@@ -195,6 +217,9 @@ internal fun CompareContent(
     options: CompareOptions,
     locations: List<Location>,
     isRefreshing: Boolean,
+    tab: CompareTab,
+    accuracy: AccuracyReport?,
+    focusTime: Long?,
     snackbarHostState: SnackbarHostState,
     actions: CompareActions,
 ) {
@@ -217,6 +242,7 @@ internal fun CompareContent(
                             contentDescription = stringResource(R.string.action_refresh)
                         )
                     }
+                    CompareMenu(snackbarHostState)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -226,9 +252,11 @@ internal fun CompareContent(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { paddings ->
-        PullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = actions.onRefresh,
+        // Each tab keeps its state while another one is displayed
+        val stateHolder = rememberSaveableStateHolder()
+        val contentPadding = PaddingValues(top = 4.dp, bottom = paddings.calculateBottomPadding() + 16.dp)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxSize()
                 // Navigation bar and display cutout can be on the sides
@@ -238,24 +266,130 @@ internal fun CompareContent(
                     end = paddings.calculateEndPadding(LocalLayoutDirection.current)
                 )
         ) {
-            if (data != null) {
-                // Another location starts from the current hour, with its own scroll positions
-                key(data.location.formattedId) {
-                    CompareList(
-                        data = data,
-                        options = options,
-                        actions = actions,
-                        contentPadding = PaddingValues(top = 4.dp, bottom = paddings.calculateBottomPadding() + 16.dp)
-                    )
-                }
-            } else {
-                Column(
+            TabSwitcher(
+                tabs = CompareTab.available,
+                selected = tab,
+                onSelect = actions.onTabSelect,
+                modifier = Modifier
+                    .widthIn(max = MaxContentWidth)
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 8.dp)
+            )
+            when {
+                data == null -> Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(top = 56.dp)
+                    modifier = Modifier.padding(top = 4.dp)
                 ) {
                     LoadingContent()
                 }
+                // Another location starts from the current hour, with its own scroll positions
+                else -> stateHolder.SaveableStateProvider("${tab.name}&${data.location.formattedId}") {
+                    when (tab) {
+                        CompareTab.MODELS -> PullToRefreshBox(
+                            isRefreshing = isRefreshing,
+                            onRefresh = actions.onRefresh
+                        ) {
+                            CompareList(
+                                data = data,
+                                options = options,
+                                bestModelId = accuracy?.bestModelId,
+                                focusTime = focusTime,
+                                actions = actions,
+                                contentPadding = contentPadding
+                            )
+                        }
+                        // It can be moved in all directions, so there is no pull to refresh
+                        CompareTab.RADAR -> RadarPane(
+                            data = data,
+                            contentPadding = contentPadding
+                        )
+                        CompareTab.ACCURACY -> PullToRefreshBox(
+                            isRefreshing = isRefreshing,
+                            onRefresh = actions.onRefresh
+                        ) {
+                            AccuracyPane(
+                                data = data,
+                                report = accuracy,
+                                contentPadding = contentPadding
+                            )
+                        }
+                    }
+                }
             }
+        }
+    }
+}
+
+/**
+ * Settings that only make sense here
+ */
+@Composable
+private fun CompareMenu(snackbarHostState: SnackbarHostState) {
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val scope = rememberCoroutineScope()
+    val settings = remember(context) { SettingsManager.getInstance(context) }
+    var isExpanded by remember { mutableStateOf(false) }
+    // Can also be changed in settings
+    var isAlertEnabled by remember(isExpanded) { mutableStateOf(settings.isDivergencePushEnabled) }
+
+    fun enableAlerts() {
+        settings.isDivergencePushEnabled = true
+        isAlertEnabled = true
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                resources.getString(
+                    when {
+                        !NotificationManagerCompat.from(context).areNotificationsEnabled() ->
+                            R.string.divergence_no_notifications
+                        settings.updateInterval == UpdateInterval.INTERVAL_NEVER ->
+                            R.string.divergence_no_background_updates
+                        else -> R.string.divergence_enabled
+                    }
+                )
+            )
+        }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        enableAlerts()
+    }
+    Box {
+        IconButton(onClick = { isExpanded = true }) {
+            Icon(
+                painter = painterResource(R.drawable.ic_more_vert),
+                contentDescription = stringResource(R.string.action_more)
+            )
+        }
+        DropdownMenu(expanded = isExpanded, onDismissRequest = { isExpanded = false }) {
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text(stringResource(R.string.settings_notifications_divergence_title))
+                        Text(
+                            text = stringResource(R.string.divergence_description),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_notifications), contentDescription = null) },
+                trailingIcon = { Checkbox(checked = isAlertEnabled, onCheckedChange = null) },
+                onClick = {
+                    isExpanded = false
+                    if (isAlertEnabled) {
+                        settings.isDivergencePushEnabled = false
+                        isAlertEnabled = false
+                    } else if (
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        !NotificationManagerCompat.from(context).areNotificationsEnabled()
+                    ) {
+                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        enableAlerts()
+                    }
+                }
+            )
         }
     }
 }
@@ -357,6 +491,8 @@ private class DaySynchronizer(
 private fun CompareList(
     data: CompareData,
     options: CompareOptions,
+    bestModelId: String?,
+    focusTime: Long?,
     actions: CompareActions,
     contentPadding: PaddingValues,
 ) {
@@ -372,7 +508,7 @@ private fun CompareList(
     val gridStart = data.comparison.grid.start
     var selectedDay by rememberSaveable { mutableIntStateOf(0) }
     // Hours are relative to the start of the grid, which changes every hour, so keep the time instead
-    var cursorTime by remember { mutableStateOf<Long?>(null) }
+    var cursorTime by rememberSaveable { mutableStateOf<Long?>(null) }
     val day = data.days.getOrNull(selectedDay) ?: data.days.first()
 
     val currentData by rememberUpdatedState(data)
@@ -430,6 +566,18 @@ private fun CompareList(
         selectedDay = if (hour in getChartRange(currentData, 0)) 0 else currentData.dayOffsetAt(hour)
     }
 
+    // Coming from a notification
+    LaunchedEffect(focusTime, data.isEmpty) {
+        if (focusTime == null || data.isEmpty) return@LaunchedEffect
+        val hour = ((focusTime - currentData.comparison.grid.start) / HOUR_IN_MILLIS).toInt()
+        if (hour in currentData.comparison.grid.indices) {
+            showHour(hour)
+            synchronizer.scrollTo(currentData, currentStep, hour, animate = false)
+            listState.scrollToItem(CHART_ITEM_INDEX)
+        }
+        actions.onFocusHandled()
+    }
+
     LazyColumn(
         state = listState,
         contentPadding = contentPadding,
@@ -446,7 +594,7 @@ private fun CompareList(
         }
         if (data.isEmpty) {
             item(key = "models") {
-                ModelSection(data, actions, onShowDetails = { isShowingDetails = true })
+                ModelSection(data, bestModelId, actions, onShowDetails = { isShowingDetails = true })
             }
             item(key = "empty") {
                 if (data.isLoading) {
@@ -472,7 +620,7 @@ private fun CompareList(
                 }
             }
             item(key = "models") {
-                ModelSection(data, actions, onShowDetails = { isShowingDetails = true })
+                ModelSection(data, bestModelId, actions, onShowDetails = { isShowingDetails = true })
             }
             item(key = "chart") {
                 CompareCard {
@@ -575,6 +723,7 @@ private const val CHART_ITEM_INDEX = 3
 @Composable
 private fun ModelSection(
     data: CompareData,
+    bestModelId: String?,
     actions: CompareActions,
     onShowDetails: () -> Unit,
 ) {
@@ -584,6 +733,7 @@ private fun ModelSection(
     ) {
         ModelChips(
             data = data,
+            bestModelId = bestModelId,
             onToggle = actions.onModelToggle,
             onShowDetails = onShowDetails,
             modifier = Modifier.weight(1f)
@@ -629,7 +779,7 @@ private fun DayTabs(
 }
 
 @Composable
-private fun CompareCard(content: @Composable ColumnScope.() -> Unit) {
+internal fun CompareCard(content: @Composable ColumnScope.() -> Unit) {
     Card(
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(

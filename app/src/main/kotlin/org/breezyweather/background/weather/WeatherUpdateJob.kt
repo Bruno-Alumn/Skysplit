@@ -44,6 +44,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import org.breezyweather.BreezyWeather
+import org.breezyweather.background.compare.CompareBackgroundUpdater
 import org.breezyweather.background.updater.AppUpdateChecker
 import org.breezyweather.common.bus.EventBus
 import org.breezyweather.common.extensions.createFileInCacheDir
@@ -87,6 +88,7 @@ class WeatherUpdateJob @AssistedInject constructor(
     private val locationRepository: LocationRepository,
     private val weatherRepository: WeatherRepository,
     private val updateChecker: AppUpdateChecker,
+    private val compareUpdater: CompareBackgroundUpdater,
 ) : CoroutineWorker(context, workerParams) {
 
     private val notifier = WeatherUpdateNotifier(context)
@@ -339,6 +341,13 @@ class WeatherUpdateJob @AssistedInject constructor(
 
             // Update live wallpaper
             refreshHelper.updateWallpaperIfNecessary(locationList)
+
+            // Last, as it may need to fetch many forecasts
+            compareUpdater.onWeatherUpdated(
+                locationsToUpdate.mapNotNull { location ->
+                    newUpdates.firstOrNull { it.first.formattedId == location.formattedId }?.second
+                }
+            )
         }
 
         if (failedUpdates.isNotEmpty()) {

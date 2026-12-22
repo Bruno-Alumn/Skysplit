@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- It starts as a single line. With a second one, it also displays each model. -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:description="@string/widget_consensus_description"
+    android:initialLayout="@layout/widget_init"
+    android:previewImage="@drawable/widget_consensus_preview"
+    android:previewLayout="@layout/widget_consensus_preview"
+    android:minWidth="250dp"
+    android:minHeight="50dp"
+    android:minResizeWidth="180dp"
+    android:minResizeHeight="50dp"
+    android:maxResizeHeight="200dp"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="4"
+    android:targetCellHeight="1"
+    android:updatePeriodMillis="3600000"
+    android:widgetCategory="home_screen|keyguard"
+    tools:ignore="UnusedAttribute" />

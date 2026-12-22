@@ -11,4 +11,8 @@
         <item quantity="other">Updated every %s hours</item>
     </plurals>
 
+    <plurals name="accuracy_pending">
+        <item quantity="one">%d forecast to verify</item>
+        <item quantity="other">%d forecasts to verify</item>
+    </plurals>
 </resources>

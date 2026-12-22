@@ -35,15 +35,18 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.breezyweather.domain.compare.AccuracyReport
 import org.breezyweather.domain.compare.CompareMetric
 import org.breezyweather.domain.compare.CompareModel
 import org.breezyweather.domain.compare.CompareSelection
 import org.breezyweather.domain.compare.ModelForecast
 import org.breezyweather.domain.compare.toPrimaryForecast
 import org.breezyweather.sources.SourceManager
+import org.breezyweather.sources.compare.AccuracyRepository
 import org.breezyweather.sources.compare.CompareRepository
 import org.breezyweather.sources.compare.ModelStatus
 import javax.inject.Inject
@@ -56,6 +59,7 @@ class CompareViewModel @Inject constructor(
     private val sourceManager: SourceManager,
     private val compareRepository: CompareRepository,
     private val compareSelection: CompareSelection,
+    private val accuracyRepository: AccuracyRepository,
     private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -107,6 +111,37 @@ class CompareViewModel @Inject constructor(
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    private val mutableTab = MutableStateFlow(
+        CompareTab.available.firstOrNull { it.name == savedStateHandle.get<String>(KEY_TAB) } ?: CompareTab.MODELS
+    )
+    internal val tab: StateFlow<CompareTab> = mutableTab.asStateFlow()
+
+    /**
+     * Hour to show in the chart as soon as possible
+     */
+    val focusTime: StateFlow<Long?> = savedStateHandle.getStateFlow(CompareActivity.KEY_FOCUS_TIME, null)
+
+    /**
+     * Only with models that can be displayed for this location. Null as long as it’s loading.
+     */
+    internal val accuracy: StateFlow<AccuracyReport?> = target
+        .filterNotNull()
+        .flatMapLatest { target ->
+            val idsByAccuracyId = target.modelIds.associateBy {
+                AccuracyRepository.accuracyIdOf(it, target.location.forecastSource)
+            }
+            accuracyRepository.getReport(target.location.compareCoordinates).map { report ->
+                report?.filter(idsByAccuracyId.keys)?.let {
+                    it.copy(
+                        models = it.models.map { model ->
+                            model.copy(modelId = idsByAccuracyId.getValue(model.modelId))
+                        }
+                    )
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     init {
         viewModelScope.launch {
             _locations.value = locationRepository.getAllLocations(withParameters = false)
@@ -148,8 +183,23 @@ class CompareViewModel @Inject constructor(
                     primaryName = primaryForecast?.let { sourceManager.getSource(location.forecastSource)?.name }
                 ),
                 primaryForecast = primaryForecast
-            )
+            ).also { target ->
+                // Independent of the screen, as there may be something to fetch
+                viewModelScope.launch {
+                    accuracyRepository.record(target.location)
+                    accuracyRepository.verify(target.location.compareCoordinates)
+                }
+            }
         }
+    }
+
+    internal fun selectTab(tab: CompareTab) {
+        mutableTab.value = tab
+        savedStateHandle[KEY_TAB] = tab.name
+    }
+
+    fun onFocusHandled() {
+        savedStateHandle[CompareActivity.KEY_FOCUS_TIME] = null
     }
 
     /**
@@ -199,13 +249,18 @@ class CompareViewModel @Inject constructor(
         }
 
         return CompareOptions(
-            metric = getMetric(KEY_METRIC) ?: return CompareOptions(),
+            metric = getMetric(KEY_METRIC)
+                // Hour by hour, as it’s about a given hour
+                ?: return getMetric(CompareActivity.KEY_FOCUS_METRIC)
+                    ?.let { CompareOptions().withMetric(it).copy(stepHours = 1) }
+                    ?: CompareOptions(),
             stepHours = savedStateHandle[KEY_STEP_HOURS] ?: 1,
             secondaryMetric = getMetric(KEY_SECONDARY_METRIC)
         )
     }
 
     companion object {
+        private const val KEY_TAB = "TAB"
         private const val KEY_METRIC = "METRIC"
         private const val KEY_STEP_HOURS = "STEP_HOURS"
         private const val KEY_SECONDARY_METRIC = "SECONDARY_METRIC"

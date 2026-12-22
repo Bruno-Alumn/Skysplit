@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only used before Android 12, which displays the layout instead -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="280dp"
+    android:height="110dp"
+    android:viewportWidth="280"
+    android:viewportHeight="110">
+    <path
+        android:fillColor="@color/widget_consensus_background"
+        android:strokeColor="@color/widget_consensus_stroke"
+        android:strokeWidth="1"
+        android:pathData="M24.5,0.5h231a24,24 0 0 1 24,24v61a24,24 0 0 1 -24,24h-231a24,24 0 0 1 -24,-24v-61a24,24 0 0 1 24,-24z" />
+    <!-- 18° -->
+    <path
+        android:strokeColor="@color/widget_consensus_text"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M20,28l6,-5v30M41,37.5a7,7 0 1 1 0.1,0a7.8,7.8 0 1 1 -0.1,0M57,26a3.5,3.5 0 1 1 0.1,0" />
+    <path
+        android:strokeColor="@color/widget_consensus_text_secondary"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:pathData="M80,29h44" />
+    <path
+        android:strokeColor="@color/widget_consensus_high"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:pathData="M138,29h52" />
+    <path
+        android:strokeColor="@color/widget_consensus_text"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:pathData="M80,46h96" />
+    <path
+        android:strokeColor="@color/widget_consensus_pill"
+        android:strokeWidth="22"
+        android:strokeLineCap="round"
+        android:pathData="M27,83h38M95,83h38M163,83h38" />
+    <path
+        android:strokeColor="@color/widget_consensus_text_secondary"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M28,83h36M96,83h36M164,83h36" />
+</vector>

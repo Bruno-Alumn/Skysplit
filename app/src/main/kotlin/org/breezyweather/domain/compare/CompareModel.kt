@@ -35,6 +35,10 @@ data class CompareModel(
      */
     val updateInterval: IntRange? = null,
     /**
+     * Time between two forecasts, at least for the first days
+     */
+    val stepHours: Int = 1,
+    /**
      * Colors identify the model, they must not depend on other selected models
      */
     val lightColor: Long,
@@ -56,6 +60,7 @@ data class CompareModel(
             shortName = "ECMWF",
             resolutionInKm = 25.0..25.0,
             updateInterval = 6..6,
+            stepHours = 3,
             lightColor = 0xFF2A78D6,
             darkColor = 0xFF3987E5
         )

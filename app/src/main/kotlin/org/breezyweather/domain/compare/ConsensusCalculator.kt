@@ -47,7 +47,7 @@ object ConsensusCalculator {
         val envelopes = CompareMetric.entries
             .mapNotNull { metric -> envelopeOf(available.mapNotNull { it[metric] })?.let { metric to it } }
             .toMap()
-        val rainAgreement = rainAgreementOf(available.mapNotNull { it.precipitation })
+        val rainAgreement = rainAgreementOf(available.mapNotNull { it.rainAmount })
         return Consensus(
             envelopes = envelopes,
             windGusts = envelopeOf(available.mapNotNull { it.windGusts }),
@@ -74,13 +74,18 @@ object ConsensusCalculator {
         )
     }
 
-    fun rainAgreementOf(precipitation: List<Double>): RainAgreement? {
-        if (precipitation.isEmpty()) return null
+    /**
+     * @param amounts see [HourlySample.rainAmount]
+     */
+    fun rainAgreementOf(amounts: List<Double>): RainAgreement? {
+        if (amounts.isEmpty()) return null
         return RainAgreement(
-            rainyModels = precipitation.count { it >= RAIN_THRESHOLD - EPSILON },
-            totalModels = precipitation.size
+            rainyModels = amounts.count { isRain(it) },
+            totalModels = amounts.size
         )
     }
+
+    fun isRain(amount: Double): Boolean = amount >= RAIN_THRESHOLD - EPSILON
 
     /**
      * Confidence is the weakest of temperature and rain confidences: models agreeing on the temperature don’t help much

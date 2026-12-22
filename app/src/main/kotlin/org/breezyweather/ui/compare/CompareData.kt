@@ -176,6 +176,20 @@ internal class CompareData(
     }
 }
 
+internal enum class CompareTab {
+    MODELS,
+    RADAR,
+    ACCURACY,
+    ;
+
+    companion object {
+        /**
+         * RainViewer is not libre, so the radar is not in this flavor
+         */
+        val available: List<CompareTab> = entries.filter { it != RADAR || BuildConfig.FLAVOR != "freenet" }
+    }
+}
+
 /**
  * Combinations of settings for common uses
  */

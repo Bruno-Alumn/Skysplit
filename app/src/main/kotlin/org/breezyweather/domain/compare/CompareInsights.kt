@@ -143,7 +143,7 @@ object CompareInsights {
      */
     fun findRainOutlook(comparison: ModelComparison, hours: Int): RainAgreement? {
         val totals = comparison.samples.values.mapNotNull { samples ->
-            samples.take(hours).mapNotNull { it?.precipitation }.takeIf { it.isNotEmpty() }?.max()
+            samples.take(hours).mapNotNull { it?.rainAmount }.takeIf { it.isNotEmpty() }?.max()
         }
         return ConsensusCalculator.rainAgreementOf(totals)
     }

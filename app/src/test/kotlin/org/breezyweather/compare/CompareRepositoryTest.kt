@@ -31,6 +31,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -56,6 +57,7 @@ class CompareRepositoryTest {
     private val paris = CompareCoordinates(48.8566, 2.3522)
     private val points = listOf(ForecastPoint(time = START, temperature = 12.0, precipitation = 0.3))
     private val requests = mutableListOf<String>()
+    private val updates = mutableListOf<List<String>>()
 
     private var clockOffset = START
 
@@ -71,8 +73,43 @@ class CompareRepositoryTest {
             diskCache = createCache(),
             scope = CoroutineScope(SupervisorJob() + dispatcher),
             ioDispatcher = dispatcher,
-            clock = { clock() }
+            clock = { clock() },
+            onUpdated = { _, forecasts -> updates.add(forecasts.map { it.modelId }) }
         )
+    }
+
+    @Test
+    fun `tells which forecasts are new once all of them are available`() = runTest {
+        val repository = createRepository { modelId, _, _ ->
+            when (modelId) {
+                "slow" -> delay(1000)
+                "broken" -> throw IOException()
+            }
+            points
+        }
+        launch { repository.refresh(paris, listOf("slow", "fast", "broken")) }
+        launch { repository.refresh(paris, listOf("other")) }
+        runCurrent()
+        updates.shouldBeEmpty()
+        advanceUntilIdle()
+        updates.single() shouldContainExactlyInAnyOrder listOf("slow", "fast", "other")
+
+        // Nothing new
+        repository.refresh(paris, listOf("slow", "fast"))
+        advanceUntilIdle()
+        updates.size shouldBe 1
+        repository.refresh(paris, listOf("fast"), force = true)
+        advanceUntilIdle()
+        updates.last() shouldContainExactly listOf("fast")
+    }
+
+    @Test
+    fun `gets what is already there without fetching`() = runTest {
+        createRepository { _, _, _ -> points }.refresh(paris, listOf("a"))
+        requests.clear()
+        val restarted = createRepository { _, _, _ -> points }
+        restarted.getCached(paris, listOf("a", "b")).mapValues { it.value.points } shouldBe mapOf("a" to points)
+        requests.shouldBeEmpty()
     }
 
     @Test

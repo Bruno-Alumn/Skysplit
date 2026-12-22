@@ -32,6 +32,18 @@ interface CompareOpenMeteoApi {
         @Query("hourly") hourly: String,
         @Query("forecast_days") forecastDays: Int,
     ): CompareOpenMeteoResult
+
+    /**
+     * Hours that are over, and the current one
+     */
+    @GET("v1/forecast?timezone=GMT&timeformat=unixtime&wind_speed_unit=ms&forecast_hours=1")
+    suspend fun getPastHours(
+        @Header("User-Agent") userAgent: String,
+        @Query("latitude") latitude: Double,
+        @Query("longitude") longitude: Double,
+        @Query("hourly") hourly: String,
+        @Query("past_hours") pastHours: Int,
+    ): CompareOpenMeteoResult
 }
 
 interface CompareMetNorwayApi {

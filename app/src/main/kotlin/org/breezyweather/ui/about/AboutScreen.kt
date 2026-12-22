@@ -48,7 +48,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -60,6 +59,7 @@ import kotlinx.coroutines.launch
 import org.breezyweather.BreezyWeather
 import org.breezyweather.BuildConfig
 import org.breezyweather.R
+import org.breezyweather.background.updater.AppUpdateDownloadJob
 import org.breezyweather.background.updater.interactor.GetApplicationRelease
 import org.breezyweather.common.extensions.currentLocale
 import org.breezyweather.common.extensions.plus
@@ -101,7 +101,6 @@ internal fun AboutScreen(
     val context = LocalContext.current
     val activity = LocalActivity.current
 
-    val uriHandler = LocalUriHandler.current
     val linkToOpen = rememberSaveable { mutableStateOf("") }
     val dialogLinkOpenState = rememberSaveable { mutableStateOf(false) }
 
@@ -257,12 +256,9 @@ internal fun AboutScreen(
                                                                 R.string.about_update_available,
                                                                 result.release.version
                                                             ),
-                                                            context.getString(R.string.action_download)
+                                                            context.getString(R.string.action_update)
                                                         ) {
-                                                            uriHandler.openUri(
-                                                                result.release.getDownloadLink()
-                                                                    ?: result.release.releaseLink
-                                                            )
+                                                            AppUpdateDownloadJob.start(context, result.release)
                                                         }
                                                     }
 

@@ -22,9 +22,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import org.breezyweather.background.updater.AppUpdateDownloadJob
+import org.breezyweather.background.updater.model.Release
 import org.breezyweather.background.weather.WeatherUpdateJob
 import org.breezyweather.common.extensions.cancelNotification
 import org.breezyweather.common.extensions.notificationManager
+import org.breezyweather.remoteviews.Notifications
 import org.breezyweather.BuildConfig.APPLICATION_ID as ID
 
 /*
@@ -44,6 +47,8 @@ class NotificationReceiver : BroadcastReceiver() {
         when (intent.action) {
             // Cancel weather update and dismiss notification
             ACTION_CANCEL_WEATHER_UPDATE -> cancelWeatherUpdate(context)
+            // Download the new version, which replaces the notification
+            ACTION_DOWNLOAD_UPDATE -> downloadUpdate(context, intent)
         }
     }
 
@@ -65,10 +70,52 @@ class NotificationReceiver : BroadcastReceiver() {
         WeatherUpdateJob.stop(context)
     }
 
+    private fun downloadUpdate(context: Context, intent: Intent) {
+        AppUpdateDownloadJob.start(
+            context = context,
+            version = intent.getStringExtra(AppUpdateDownloadJob.KEY_VERSION) ?: return,
+            releaseLink = intent.getStringExtra(AppUpdateDownloadJob.KEY_RELEASE_LINK) ?: return,
+            asset = Release.Asset(
+                name = "",
+                downloadLink = intent.getStringExtra(AppUpdateDownloadJob.KEY_DOWNLOAD_LINK) ?: return,
+                size = intent.getLongExtra(AppUpdateDownloadJob.KEY_SIZE, 0L),
+                digest = intent.getStringExtra(AppUpdateDownloadJob.KEY_DIGEST)
+            )
+        )
+    }
+
     companion object {
         private const val NAME = "NotificationReceiver"
 
         private const val ACTION_CANCEL_WEATHER_UPDATE = "$ID.$NAME.CANCEL_WEATHER_UPDATE"
+        private const val ACTION_DOWNLOAD_UPDATE = "$ID.$NAME.DOWNLOAD_UPDATE"
+
+        /**
+         * Returns [PendingIntent] that downloads a new version of the app
+         *
+         * @param context context of application
+         * @return [PendingIntent]
+         */
+        internal fun downloadUpdatePendingBroadcast(
+            context: Context,
+            release: Release,
+            asset: Release.Asset,
+        ): PendingIntent {
+            val intent = Intent(context, NotificationReceiver::class.java).apply {
+                action = ACTION_DOWNLOAD_UPDATE
+                putExtra(AppUpdateDownloadJob.KEY_VERSION, release.version)
+                putExtra(AppUpdateDownloadJob.KEY_RELEASE_LINK, release.releaseLink)
+                putExtra(AppUpdateDownloadJob.KEY_DOWNLOAD_LINK, asset.downloadLink)
+                putExtra(AppUpdateDownloadJob.KEY_SIZE, asset.size)
+                putExtra(AppUpdateDownloadJob.KEY_DIGEST, asset.digest)
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                0,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
 
         /**
          * Returns [PendingIntent] that starts a service which stops the weather update

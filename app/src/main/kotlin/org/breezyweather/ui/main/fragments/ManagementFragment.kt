@@ -340,7 +340,9 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
                     }
                     if (BreezyWeather.instance.isGitHubUpdateCheckerEnabled) {
                         AnimatedVisibilitySlideVertically(
-                            hasNotificationPermission == true && !notificationAppUpdateCheckDismissed
+                            hasNotificationPermission == true &&
+                                !notificationAppUpdateCheckDismissed &&
+                                !SettingsManager.getInstance(requireContext()).isAppUpdateCheckEnabled
                         ) {
                             Column {
                                 NotificationCard(

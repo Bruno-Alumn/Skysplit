@@ -58,7 +58,10 @@ object ForecastAligner {
                     .mapNotNull { it.precipitationProbability }
                     .maxOrNull(),
                 cloudCover = interpolate(time, previous, next, ForecastPoint::cloudCover),
-                humidity = interpolate(time, previous, next, ForecastPoint::humidity)
+                humidity = interpolate(time, previous, next, ForecastPoint::humidity),
+                precipitationStep = points.overlapping(cursor, time)
+                    .mapNotNull { it.longStep }
+                    .maxByOrNull { it.total }
             ).takeUnless { it.isEmpty }
         }
     }
@@ -105,6 +108,10 @@ object ForecastAligner {
         }
         return total.takeIf { covered * 2 >= HOUR_IN_MILLIS }
     }
+
+    private val ForecastPoint.longStep: PrecipitationStep?
+        get() = precipitationStep
+            ?: precipitation?.takeIf { precipitationHours > 1 }?.let { PrecipitationStep(time, precipitationHours, it) }
 
     private val ForecastPoint.precipitationEnd: Long
         get() = time + max(1, precipitationHours) * HOUR_IN_MILLIS

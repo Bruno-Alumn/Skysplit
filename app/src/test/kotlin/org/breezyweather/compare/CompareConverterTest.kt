@@ -31,7 +31,11 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.serialization.json.Json
+import org.breezyweather.domain.compare.ForecastAligner
 import org.breezyweather.domain.compare.HOUR_IN_MILLIS
+import org.breezyweather.domain.compare.ModelForecast
+import org.breezyweather.domain.compare.PrecipitationStep
+import org.breezyweather.domain.compare.TimeGrid
 import org.breezyweather.domain.compare.hasDistinctPrimarySource
 import org.breezyweather.domain.compare.toPrimaryForecast
 import org.breezyweather.sources.compare.json.CompareMetNorwayResult
@@ -72,6 +76,31 @@ class CompareConverterTest {
         points.map { it.precipitationProbability } shouldContainExactly listOf(40.0, 10.0, null)
         points[0].windDirection shouldBe 180.0
         points[0].cloudCover.shouldBeNull()
+    }
+
+    @Test
+    fun `totals of 3 hours that Open-Meteo spread over 3 hours are restored`() {
+        fun rainAmounts(precipitation: String, stepHours: Int): List<Double?> {
+            val points = json.decodeFromString<CompareOpenMeteoResult>(
+                """{"hourly":{"time":[${List(8) { START / 1000 + it * 3600 }.joinToString()}],
+                "temperature_2m":[1,1,1,1,1,1,1,1],"precipitation":[$precipitation]}}"""
+            ).toForecastPoints(stepHours)
+            return ForecastAligner.align(ModelForecast("a", START, points), TimeGrid(START, 7)).map { it!!.rainAmount }
+        }
+
+        // The first value is for the hour before
+        rainAmounts("5,0.03,0.03,0.03,0.07,0.07,0.07,0.07", 3) shouldBe listOf(0.1, 0.1, 0.1, 0.2, 0.2, 0.2, 0.07)
+        // The step is not known, but that can’t be a coincidence
+        rainAmounts("5,0.03,0.03,0.03,0.07,0.07,0.07,0.07", 1) shouldBe listOf(0.1, 0.1, 0.1, 0.2, 0.2, 0.2, 0.07)
+        // Real hourly forecast
+        rainAmounts("5,0.0,0.2,0.0,0.1,0.2,0.1,0.0", 1) shouldBe listOf(0.0, 0.2, 0.0, 0.1, 0.2, 0.1, 0.0)
+        // Totals must still be the same
+        val points = json.decodeFromString<CompareOpenMeteoResult>(
+            """{"hourly":{"time":[${List(4) { START / 1000 + it * 3600 }.joinToString()}],
+                "temperature_2m":[1,1,1,1],"precipitation":[0,0.5,0.5,0.5]}}"""
+        ).toForecastPoints(3)
+        points.mapNotNull { it.precipitation }.sum() shouldBe 1.5
+        points.first().precipitationStep shouldBe PrecipitationStep(START, 3, 1.5)
     }
 
     @Test

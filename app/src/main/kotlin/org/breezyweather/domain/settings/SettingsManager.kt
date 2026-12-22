@@ -18,6 +18,7 @@ package org.breezyweather.domain.settings
 
 import android.content.Context
 import android.os.Build
+import kotlinx.serialization.json.Json
 import org.breezyweather.BreezyWeather
 import org.breezyweather.BuildConfig
 import org.breezyweather.common.bus.EventBus
@@ -30,6 +31,9 @@ import org.breezyweather.common.options.appearance.BackgroundAnimationMode
 import org.breezyweather.common.options.appearance.CardDisplay
 import org.breezyweather.common.options.appearance.DailyTrendDisplay
 import org.breezyweather.common.options.appearance.HourlyTrendDisplay
+import org.breezyweather.domain.compare.DivergenceAlertLog
+import org.breezyweather.domain.compare.DivergenceSensitivity
+import org.breezyweather.ui.main.utils.StatementManager
 import org.breezyweather.unit.distance.DistanceUnit
 import org.breezyweather.unit.precipitation.PrecipitationUnit
 import org.breezyweather.unit.pressure.PressureUnit
@@ -95,6 +99,7 @@ class SettingsManager private constructor(
     }
 
     private val config = ConfigStore(context)
+    private val statementManager = StatementManager(context)
 
     // App updates
     var lastVersionCode: Int
@@ -103,11 +108,17 @@ class SettingsManager private constructor(
         }
         get() = config.getInt("last_version_code", 0)
 
+    /**
+     * Enabled by default, except for users of an older version who were asked, and closed the card without accepting
+     */
     var isAppUpdateCheckEnabled: Boolean
         set(value) {
             config.edit().putBoolean("app_update_check_switch", value).apply()
         }
-        get() = config.getBoolean("app_update_check_switch", false)
+        get() = config.getBoolean(
+            "app_update_check_switch",
+            BuildConfig.FLAVOR != "freenet" && !statementManager.isAppUpdateCheckDialogAlreadyShown
+        )
 
     var isAppUpdateCheckPromptAlreadyAsked: Boolean
         set(value) {
@@ -327,6 +338,28 @@ class SettingsManager private constructor(
     /**
      * Use CompareSelection instead of accessing it directly
      */
+    var isDivergencePushEnabled: Boolean
+        set(value) {
+            config.edit().putBoolean("divergence_notification_switch", value).apply()
+        }
+        get() = config.getBoolean("divergence_notification_switch", false)
+
+    var divergenceSensitivity: DivergenceSensitivity
+        set(value) {
+            config.edit().putString("divergence_sensitivity", value.id).apply()
+        }
+        get() = DivergenceSensitivity.getInstance(config.getString("divergence_sensitivity", null))
+
+    var divergenceAlertLog: DivergenceAlertLog
+        set(value) {
+            config.edit().putString("divergence_alert_log", Json.encodeToString(value)).apply()
+        }
+        get() = try {
+            config.getString("divergence_alert_log", null)?.let { Json.decodeFromString(it) }
+        } catch (_: IllegalArgumentException) {
+            null
+        } ?: DivergenceAlertLog()
+
     var compareModels: String?
         set(value) {
             config.edit().putString("compare_models", value).apply()

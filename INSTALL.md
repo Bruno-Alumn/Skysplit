@@ -4,7 +4,7 @@ Go to [Releases page](https://github.com/breezy-weather/breezy-weather/releases)
 
 Install it and you’re done!
 
-After adding your first location, you will be asked if you want to be notified of app updates. We highly recommend you enable it.
+If you allow notifications, you will be notified of app updates. You can disable it from Settings > Notifications.
 
 
 # Detailed instructions

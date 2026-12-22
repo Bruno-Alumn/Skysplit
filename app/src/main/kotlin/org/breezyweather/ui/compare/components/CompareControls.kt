@@ -16,6 +16,7 @@
 
 package org.breezyweather.ui.compare.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -51,6 +52,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +66,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.breezyweather.R
@@ -73,6 +76,7 @@ import org.breezyweather.sources.compare.ModelStatus
 import org.breezyweather.ui.compare.CompareData
 import org.breezyweather.ui.compare.CompareFormatter
 import org.breezyweather.ui.compare.ComparePreset
+import org.breezyweather.ui.compare.CompareTab
 import org.breezyweather.ui.compare.color
 import org.breezyweather.ui.compare.iconId
 import org.breezyweather.ui.compare.messageId
@@ -117,6 +121,7 @@ internal fun PresetChips(
 @Composable
 internal fun ModelChips(
     data: CompareData,
+    bestModelId: String?,
     onToggle: (CompareModel) -> Unit,
     onShowDetails: () -> Unit,
     modifier: Modifier = Modifier,
@@ -130,6 +135,7 @@ internal fun ModelChips(
             ModelChip(
                 model = model,
                 isSelected = model.id in data.selectedIds,
+                isBest = model.id == bestModelId,
                 status = data.statuses[model.id],
                 onClick = { onToggle(model) },
                 onLongClick = onShowDetails
@@ -143,6 +149,7 @@ internal fun ModelChips(
 private fun ModelChip(
     model: CompareModel,
     isSelected: Boolean,
+    isBest: Boolean,
     status: ModelStatus?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -190,6 +197,7 @@ private fun ModelChip(
             },
             maxLines = 1
         )
+        if (isBest) RankBadge(rank = 1)
         if (isSelected && status?.error != null && !status.isLoading) {
             Icon(
                 imageVector = Icons.Default.Warning,
@@ -215,6 +223,54 @@ private fun StatusDot(model: CompareModel, isSelected: Boolean, status: ModelSta
                 modifier = Modifier
                     .size(10.dp)
                     .border(1.5.dp, model.color, CircleShape)
+            )
+        }
+    }
+}
+
+@Composable
+internal fun TabSwitcher(
+    tabs: List<CompareTab>,
+    selected: CompareTab,
+    onSelect: (CompareTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(4.dp)
+            .selectableGroup()
+    ) {
+        tabs.forEach { tab ->
+            val isSelected = tab == selected
+            val background by animateColorAsState(
+                if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
+            )
+            Text(
+                text = stringResource(
+                    when (tab) {
+                        CompareTab.MODELS -> R.string.compare_models
+                        CompareTab.RADAR -> R.string.compare_radar
+                        CompareTab.ACCURACY -> R.string.compare_accuracy
+                    }
+                ),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(CircleShape)
+                    .background(background)
+                    .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(tab) })
+                    .padding(vertical = 10.dp, horizontal = 4.dp)
             )
         }
     }

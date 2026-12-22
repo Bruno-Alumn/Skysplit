@@ -506,6 +506,7 @@
     <string name="action_translate">Translate</string>
     <string name="action_translate_no_app">No translation app found</string>
     <string name="action_download">Download</string>
+    <string name="action_update">Update</string>
     <string name="action_show_errors">Tap to see details</string>
     <string name="action_show">Show</string>
     <string name="action_enable">Enable</string>
@@ -565,6 +566,17 @@
     <string name="widget_multi_city">Multi city</string>
     <string name="widget_material_you_forecast">Material You – Forecast</string>
     <string name="widget_material_you_current">Material You – Current</string>
+    <string name="widget_consensus">Model consensus</string>
+    <string name="widget_consensus_description">What weather models agree on: temperature, spread and rain for the next 12 hours</string>
+    <!-- Must be as short as possible. Number of models such as 5/5, number of hours -->
+    <string name="widget_consensus_dry">%1$s dry next %2$dh</string>
+    <!-- Must be as short as possible. Number of models such as 4/5, time when rain begins -->
+    <string name="widget_consensus_rain">%1$s rain · %2$s</string>
+    <string name="widget_consensus_empty">Tap to compare</string>
+    <!-- Agreement between models. Must be as short as possible. -->
+    <string name="widget_consensus_agreement_high">High</string>
+    <string name="widget_consensus_agreement_medium">Medium</string>
+    <string name="widget_consensus_agreement_low">Split</string>
     <string name="widget_refreshing">Refreshing</string>
     <string name="widget_ellipsis">…</string>
     <string name="widget_label_view_style">View style</string>
@@ -915,6 +927,14 @@
     <string name="notification_style_native">Native</string>
     <string name="notification_style_cities">Cities</string>
     <string name="notification_app_update_available">New version available!</string>
+    <!-- Version -->
+    <string name="notification_app_update_downloading">Downloading %s</string>
+    <!-- Version -->
+    <string name="notification_app_update_downloaded">%s is ready</string>
+    <string name="notification_app_update_install">Tap to install</string>
+    <!-- Version -->
+    <string name="notification_app_update_error">Couldn’t download %s</string>
+    <string name="notification_app_update_open_browser">Tap to open the release page</string>
     <!-- About -->
     <string name="about_app">About app</string>
     <string name="about_check_for_app_updates">Check for app updates</string>
@@ -1404,4 +1424,58 @@
     <string name="compare_model_resolution">%s km grid</string>
     <string name="compare_model_met_norway">Based on ECMWF outside the Nordic countries</string>
     <string name="compare_attribution">Open-Meteo.com (CC BY 4.0) • MET Norway (CC BY 4.0)</string>
+
+    <string name="compare_radar">Radar</string>
+    <string name="compare_accuracy">Accuracy</string>
+    <!-- Name of the city -->
+    <string name="accuracy_title">Most accurate in %s</string>
+    <!-- Number of days -->
+    <string name="accuracy_period">Last %d days</string>
+    <!-- Name of the city, then progress such as 2/6 -->
+    <string name="accuracy_learning">Learning accuracy for %1$s · %2$s checks</string>
+    <!-- Progress, such as 2/6 -->
+    <string name="accuracy_checks">%s checks</string>
+    <!-- “24 forecasts to verify”, then a time -->
+    <string name="accuracy_pending_from">%1$s, from %2$s</string>
+    <string name="accuracy_no_pending">Forecasts will be verified after the next update</string>
+    <string name="accuracy_rank" translatable="false">#%d</string>
+    <string name="accuracy_most_accurate">Most accurate model</string>
+    <string name="accuracy_samples">Checks</string>
+    <string name="accuracy_explanation">Each time models are updated, what they say for 6, 12 and 24 hours later is saved on your device. Once the time has come, it is compared to what Open-Meteo has for that hour, or to the measurement of your weather source when there is one. As the former partly comes from models as well, small differences don’t mean much, and models it relies on have an advantage. Open-Meteo itself is not ranked when it’s your weather source.\n\nTemp and Wind are average errors. Rain is how often the model was right about whether it would rain. The score out of 100 combines them: half for temperature, 30% for rain and 20% for wind. It is adjusted when models were not checked for the same hours, so that none of them benefits from easier days.</string>
+    <string name="radar_now">Now</string>
+    <!-- When the last image is too old to be called “Now” -->
+    <string name="radar_latest">Latest image</string>
+    <string name="radar_past">%d min ago</string>
+    <string name="radar_forecast">+%d min forecast</string>
+    <string name="radar_play">Play</string>
+    <string name="radar_pause">Pause</string>
+    <string name="radar_zoom_in">Zoom in</string>
+    <string name="radar_zoom_out">Zoom out</string>
+    <string name="radar_center">Center on the location</string>
+    <string name="radar_timeline">Time of the radar image</string>
+    <!-- Name of the city -->
+    <string name="radar_map_description">Rain radar around %s</string>
+    <!-- Speed with its unit -->
+    <string name="radar_wind_description">Wind: %s</string>
+    <string name="radar_light_rain">Light</string>
+    <string name="radar_heavy_rain">Heavy</string>
+    <string name="radar_error">Couldn’t load the radar. Check your connection.</string>
+    <string name="radar_error_tiles">Some images are missing</string>
+    <string name="notification_channel_divergence">Model disagreements</string>
+    <string name="settings_notifications_divergence_title">Divergence alerts</string>
+    <string name="settings_notifications_divergence_sensitivity_title">Sensitivity of divergence alerts</string>
+    <string name="settings_notifications_divergence_sensitivity_standard">Standard</string>
+    <string name="settings_notifications_divergence_sensitivity_strict">Strict (only the largest ones)</string>
+    <string name="divergence_description">When models sharply disagree about the next 36 hours</string>
+    <string name="divergence_enabled">You will be notified when models sharply disagree</string>
+    <string name="divergence_no_notifications">Notifications are disabled in Android settings</string>
+    <string name="divergence_no_background_updates">Enable background updates in settings to receive alerts</string>
+    <!-- Day and time -->
+    <string name="divergence_rain_title">Rain split · %s</string>
+    <!-- Name of the wettest model, amount, number of dry models such as 3/5 -->
+    <string name="divergence_rain_text">%1$s expects %2$s in 3 hours, while %3$s models stay dry</string>
+    <!-- Day and time -->
+    <string name="divergence_temperature_title">Temperature split · %s</string>
+    <!-- Name of the hottest model, temperature, name of the coldest model, temperature -->
+    <string name="divergence_temperature_text">%1$s says %2$s, but %3$s says %4$s</string>
 </resources>

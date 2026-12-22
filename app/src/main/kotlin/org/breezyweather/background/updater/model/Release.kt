@@ -30,7 +30,7 @@ data class Release(
 ) {
 
     /**
-     * Get the download link of the APK that best fits this device.
+     * Get the APK that best fits this device.
      *
      * Order of preference:
      * 1. APK built for one of the [supportedAbis], most preferred ABI first (`skysplit-arm64-v8a-v1.0.0.apk`)
@@ -41,17 +41,17 @@ data class Release(
      *
      * @return null if there is no compatible APK, in which case [releaseLink] should be opened instead
      */
-    fun getDownloadLink(
+    fun getDownloadAsset(
         supportedAbis: List<String> = Build.SUPPORTED_ABIS.toList(),
         prefix: String = BuildConfig.GITHUB_RELEASE_PREFIX,
-    ): String? {
+    ): Asset? {
         val apks = assets.filter { asset ->
             asset.downloadLink.startsWith("https://") &&
                 asset.name.endsWith(".apk", ignoreCase = true) &&
                 EXCLUDED_VARIANTS.none { asset.name.contains(it, ignoreCase = true) }
         }
         val (official, others) = apks.partition { it.name.startsWith(prefix, ignoreCase = true) }
-        return (selectApk(official, supportedAbis) ?: selectApk(others, supportedAbis))?.downloadLink
+        return selectApk(official, supportedAbis) ?: selectApk(others, supportedAbis)
     }
 
     private fun selectApk(apks: List<Asset>, supportedAbis: List<String>): Asset? {
@@ -66,6 +66,14 @@ data class Release(
     data class Asset(
         val name: String,
         val downloadLink: String,
+        /**
+         * In bytes, or 0 if unknown
+         */
+        val size: Long = 0L,
+        /**
+         * Such as `sha256:0123…`
+         */
+        val digest: String? = null,
     ) {
         /**
          * ABI mentioned in the file name, or null if there is none
