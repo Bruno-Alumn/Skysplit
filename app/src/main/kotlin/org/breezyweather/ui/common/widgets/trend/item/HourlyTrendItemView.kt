@@ -31,6 +31,7 @@ import org.breezyweather.common.extensions.fontScaleToApply
 import org.breezyweather.common.extensions.getTypefaceFromTextAppearance
 import org.breezyweather.ui.common.widgets.trend.TrendRecyclerView
 import org.breezyweather.ui.common.widgets.trend.chart.AbsChartItemView
+import org.breezyweather.ui.theme.compose.TABULAR_NUMBERS
 import kotlin.math.roundToInt
 
 /**
@@ -73,6 +74,7 @@ class HourlyTrendItemView @JvmOverloads constructor(
         setWillNotDraw(false)
         mHourTextPaint.apply {
             typeface = getContext().getTypefaceFromTextAppearance(R.style.title_text)
+            fontFeatureSettings = TABULAR_NUMBERS
             textSize = getContext().resources.getDimensionPixelSize(R.dimen.title_text_size).toFloat()
         }
         setTextColor(Color.BLACK)

@@ -28,6 +28,7 @@ import org.breezyweather.R
 import org.breezyweather.common.extensions.dpToPx
 import org.breezyweather.common.extensions.fontScaleToApply
 import org.breezyweather.common.extensions.getTypefaceFromTextAppearance
+import org.breezyweather.ui.theme.compose.TABULAR_NUMBERS
 
 /**
  * Double histogram view.
@@ -110,6 +111,8 @@ class DoubleHistogramView @JvmOverloads constructor(
         mSecondaryHistogramPillMargin = getContext().dpToPx(SECONDARY_HISTOGRAM_PILL_MARGIN_DIP).toInt()
 
         mPaint.typeface = getContext().getTypefaceFromTextAppearance(R.style.title_text)
+
+        mPaint.fontFeatureSettings = TABULAR_NUMBERS
         mHistogramAlphas = floatArrayOf(1f, 1f)
     }
 

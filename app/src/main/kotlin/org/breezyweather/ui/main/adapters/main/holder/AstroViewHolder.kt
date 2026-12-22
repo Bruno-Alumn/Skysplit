@@ -196,15 +196,15 @@ abstract class AstroViewHolder(parent: ViewGroup, val isSun: Boolean) : Abstract
 
     protected fun getPathAnimatorDuration(): Long {
         val duration = max(
-            1000 + 3000.0 * (mCurrentTime - mStartTime) / (mEndTime - mStartTime),
+            400 + 600.0 * (mCurrentTime - mStartTime) / (mEndTime - mStartTime),
             0.0
         ).toLong()
-        return min(duration, 4000)
+        return min(duration, 1000)
     }
 
     protected val phaseAnimatorDuration: Long
         get() {
-            val duration = max(0.0, mPhaseAngle / 360.0 * 1000 + 1000).toLong()
-            return min(duration, 2000)
+            val duration = max(0.0, mPhaseAngle / 360.0 * 400 + 400).toLong()
+            return min(duration, 800)
         }
 }

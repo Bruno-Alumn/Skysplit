@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
     <!-- app. -->
-    <string name="app_name">Sää</string>
     <!-- keyword. -->
     <string name="location_current">Nykyinen sijainti</string>
     <string name="daily_today_short">Tänään</string>
@@ -798,6 +797,6 @@
     <string name="settings_source_api_key_invalid">Arvo ei ole odotetussa muodossa</string>
     <string name="settings_main_background_title">Säähän perustuva tausta</string>
     <string name="settings_regional_preference">Alueellinen mieltymys</string>
-    <string name="content_provider_permission_label">Lue Breezy Weather -tietoja</string>
-    <string name="content_provider_permission_description">saat Breezy Weatherin säätietoja, mukaan lukien sijaintiesi koordinaatit, kuten nykyisen sijaintisi, jos olet lisännyt sen</string>
+    <string name="content_provider_permission_label">Lue Skysplit -tietoja</string>
+    <string name="content_provider_permission_description">saat Skysplitin säätietoja, mukaan lukien sijaintiesi koordinaatit, kuten nykyisen sijaintisi, jos olet lisännyt sen</string>
 </resources>

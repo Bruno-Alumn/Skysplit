@@ -18,32 +18,30 @@ package org.breezyweather.ui.theme.compose
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 
-// Set of Material typography styles to start with
-val Typography = Typography(
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 24.sp,
-        letterSpacing = 0.5.sp
+/**
+ * All digits have the same width, so that numbers are aligned in tables, and don’t move when they are updated
+ */
+const val TABULAR_NUMBERS = "tnum"
+
+private fun TextStyle.withTabularNumbers() = copy(fontFeatureSettings = TABULAR_NUMBERS)
+
+val Typography = Typography().run {
+    copy(
+        displayLarge = displayLarge.withTabularNumbers(),
+        displayMedium = displayMedium.withTabularNumbers(),
+        displaySmall = displaySmall.withTabularNumbers(),
+        headlineLarge = headlineLarge.withTabularNumbers(),
+        headlineMedium = headlineMedium.withTabularNumbers(),
+        headlineSmall = headlineSmall.withTabularNumbers(),
+        titleLarge = titleLarge.withTabularNumbers(),
+        titleMedium = titleMedium.withTabularNumbers(),
+        titleSmall = titleSmall.withTabularNumbers(),
+        bodyLarge = bodyLarge.withTabularNumbers(),
+        bodyMedium = bodyMedium.withTabularNumbers(),
+        bodySmall = bodySmall.withTabularNumbers(),
+        labelLarge = labelLarge.withTabularNumbers(),
+        labelMedium = labelMedium.withTabularNumbers(),
+        labelSmall = labelSmall.withTabularNumbers()
     )
-    /* Other default text styles to override
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Normal,
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
-        letterSpacing = 0.sp
-    ),
-    labelSmall = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 16.sp,
-        letterSpacing = 0.5.sp
-    )*/
-)
+}

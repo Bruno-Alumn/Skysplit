@@ -59,8 +59,6 @@ import androidx.lifecycle.Observer
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import breezyweather.data.location.LocationRepository
-import breezyweather.data.weather.WeatherRepository
 import breezyweather.domain.location.model.Location
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -102,12 +100,6 @@ class MainActivity : BreezyActivity(), HomeFragment.Callback, ManagementFragment
 
     @Inject
     lateinit var sourceManager: SourceManager
-
-    @Inject
-    lateinit var locationRepository: LocationRepository
-
-    @Inject
-    lateinit var weatherRepository: WeatherRepository
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var viewModel: MainActivityViewModel
@@ -229,7 +221,7 @@ class MainActivity : BreezyActivity(), HomeFragment.Callback, ManagementFragment
         super.onCreate(savedInstanceState)
 
         if (isLaunch) {
-            Migrations.upgrade(applicationContext, sourceManager, locationRepository, weatherRepository)
+            Migrations.upgrade(applicationContext)
         }
 
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -877,6 +869,10 @@ class MainActivity : BreezyActivity(), HomeFragment.Callback, ManagementFragment
     // interface.
 
     // main fragment callback.
+    override fun onCompareIconClicked() {
+        IntentHelper.startCompareActivity(this, viewModel.currentLocation.value?.location?.formattedId)
+    }
+
     override fun onEditIconClicked() {
         if (viewModel.loading.value) {
             SnackbarHelper.showSnackbar(getString(R.string.message_please_wait_refresh))

@@ -30,6 +30,7 @@ enum class CardDisplay(
 ) : BaseEnum {
 
     CARD_NOWCAST("nowcast", R.string.precipitation_nowcasting),
+    CARD_COMPARE("compare", R.string.compare_card_title),
     CARD_DAILY_FORECAST(
         "daily_forecast",
         R.string.daily_forecast,

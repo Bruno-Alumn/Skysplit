@@ -29,6 +29,7 @@ import breezyweather.domain.location.model.Location
 import org.breezyweather.common.options.appearance.DetailScreen
 import org.breezyweather.ui.about.AboutActivity
 import org.breezyweather.ui.alert.AlertActivity
+import org.breezyweather.ui.compare.CompareActivity
 import org.breezyweather.ui.details.DetailsActivity
 import org.breezyweather.ui.main.MainActivity
 import org.breezyweather.ui.search.SearchActivity
@@ -112,6 +113,14 @@ object IntentHelper {
                 if (chart != null) {
                     putExtra(DetailsActivity.KEY_CURRENT_PAGE, chart.id)
                 }
+            }
+        )
+    }
+
+    fun startCompareActivity(activity: Activity, formattedId: String?) {
+        activity.startActivity(
+            Intent(activity, CompareActivity::class.java).apply {
+                putExtra(CompareActivity.KEY_FORMATTED_LOCATION_ID, formattedId)
             }
         )
     }

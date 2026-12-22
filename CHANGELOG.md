@@ -4,7 +4,26 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
-# Version 6.2.3 (not yet released)
+# Skysplit 1.0.0
+
+First release of Skysplit, forked from Breezy Weather 6.2.3 (LGPL-3.0). Changes below this version are those of Breezy Weather.
+
+**Model comparison**
+- Compare screen - ECMWF, GFS, ICON, Météo-France, MET Norway, GEM and your own source on the same chart and in the same table, no API key needed
+- Compare screen - Consensus (median), spread, agreement between models, biggest split and best outdoor window for the next 48 hours
+- Compare screen - Presets for wind, rain and temperature
+- Main screen - Add “Model consensus” card, which can be hidden or moved like the others
+
+**Design and performance**
+- True black dark theme, with thin borders instead of shadows
+- Lighter header, tighter cards, digits that no longer move when values change
+- Shorter animations, and refreshing no longer resets the scroll position
+
+**Updates**
+- App updates are checked on Skysplit GitHub releases, and the APK that matches your device is offered
+
+
+# Breezy Weather 6.2.3 (not yet released upstream)
 
 **Improvements and fixes**
 - Main screen settings - You can now reset blocks, daily trends, hourly trends to default order

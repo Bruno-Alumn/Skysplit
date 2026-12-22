@@ -145,6 +145,11 @@
             android:theme="@style/BreezyWeatherTheme" />
 
         <activity
+            android:name=".ui.compare.CompareActivity"
+            android:label="@string/compare_title"
+            android:theme="@style/BreezyWeatherTheme" />
+
+        <activity
             android:name=".ui.alert.AlertActivity"
             android:label="@string/alerts"
             android:theme="@style/BreezyWeatherTheme" />

@@ -54,7 +54,7 @@ class HeaderViewHolder(parent: ViewGroup) : AbstractMainViewHolder(
     private val mFeelsLike: TextView = itemView.findViewById(R.id.container_main_header_feels_like)
     private val mTemperatureRange: TextView = itemView.findViewById(R.id.container_main_header_temperature_range)
     private var mTemperatureFrom = 0
-    private var mTemperatureTo = 0
+    private var mTemperatureTo: Int? = null
 
     @SuppressLint("SetTextI18n")
     override fun onBindView(
@@ -95,12 +95,13 @@ class HeaderViewHolder(parent: ViewGroup) : AbstractMainViewHolder(
                     temperatureUnit,
                     unitWidth = UnitWidth.LONG
                 )
-                mTemperatureFrom = mTemperatureTo
-                mTemperatureTo = it.toDouble(temperatureUnit).roundToInt()
+                val temperature = it.toDouble(temperatureUnit).roundToInt()
+                // The first time, display it immediately instead of counting from 0
+                mTemperatureFrom = mTemperatureTo ?: temperature
+                mTemperatureTo = temperature
                 mTemperature.isAnimEnabled = itemAnimationEnabled
-                mTemperature.duration = (abs(mTemperatureTo - mTemperatureFrom) * 20.0)
-                    .coerceAtLeast(1000.0) // at least 1 second
-                    .coerceAtMost(2000.0) // no longer than 2 seconds
+                mTemperature.duration = (abs(temperature - mTemperatureFrom) * 20)
+                    .coerceIn(200, 400)
                     .milliseconds
                 mTemperatureUnitView.text = temperatureUnit.getNominativeUnit(context)
             } ?: run {
@@ -146,8 +147,7 @@ class HeaderViewHolder(parent: ViewGroup) : AbstractMainViewHolder(
 
     override fun getEnterAnimator(pendingAnimatorList: List<Animator>): Animator {
         val a: Animator = ObjectAnimator.ofFloat(itemView, "alpha", 0f, 1f)
-        a.duration = 300
-        a.startDelay = 100
+        a.duration = 180
         a.interpolator = FastOutSlowInInterpolator()
         return a
     }
@@ -155,9 +155,11 @@ class HeaderViewHolder(parent: ViewGroup) : AbstractMainViewHolder(
     @SuppressLint("DefaultLocale")
     override fun onEnterScreen() {
         super.onEnterScreen()
-        mTemperature.setNumberString(
-            mTemperatureFrom.format(decimals = 0, locale = context.currentLocale),
-            mTemperatureTo.format(decimals = 0, locale = context.currentLocale)
-        )
+        mTemperatureTo?.let { temperature ->
+            mTemperature.setNumberString(
+                mTemperatureFrom.format(decimals = 0, locale = context.currentLocale),
+                temperature.format(decimals = 0, locale = context.currentLocale)
+            )
+        }
     }
 }

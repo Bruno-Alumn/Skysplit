@@ -6,7 +6,7 @@
     <gradient
         android:angle="270"
         android:startColor="#335A7E"
-        android:centerColor="#435A6F"
-        android:endColor="#303742" />
+        android:centerColor="#1E2832"
+        android:endColor="#000000" />
 
 </shape>

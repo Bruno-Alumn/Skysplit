@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
     <!-- app. -->
-    <string name="app_name">Počasí</string>
     <!-- keyword. -->
     <string name="location_current">Aktuální poloha</string>
     <string name="daily_today_short">Dnes</string>
@@ -779,8 +778,8 @@
     <string name="common_weather_text_mostly_cloudy">Převážně zataženo</string>
     <string name="visibility_scale">Stupnice viditelnosti</string>
     <string name="cloud_cover_scale">Stupnice oblačnosti</string>
-    <string name="content_provider_permission_label">Číst data Breezy Weather</string>
-    <string name="content_provider_permission_description">získávat informace o počasí z Breezy Weather, včetně souřadnic vašich míst, jako je vaše aktuální poloha, pokud jste ji přidali</string>
+    <string name="content_provider_permission_label">Číst data Skysplit</string>
+    <string name="content_provider_permission_description">získávat informace o počasí z Skysplit, včetně souřadnic vašich míst, jako je vaše aktuální poloha, pokud jste ji přidali</string>
     <string name="broadcast_source_breezy_weather_update_notifier">Oznamování aktualizací místa %s</string>
     <string name="action_add_as_location">Přidat jako místo</string>
     <string name="settings_regional_preference">Regionální preference</string>

@@ -34,6 +34,7 @@ import org.breezyweather.common.extensions.dpToPx
 import org.breezyweather.common.extensions.fontScaleToApply
 import org.breezyweather.common.extensions.getTypefaceFromTextAppearance
 import org.breezyweather.ui.common.widgets.DayNightShaderWrapper
+import org.breezyweather.ui.theme.compose.TABULAR_NUMBERS
 
 /**
  * Polyline and histogram view.
@@ -119,6 +120,7 @@ class PolylineAndHistogramView @JvmOverloads constructor(
         mSecondaryHistogramPaddingVertical = getContext().dpToPx(SECONDARY_HISTOGRAM_PILL_PADDING_VERTICAL_DIP).toInt()
         mSecondaryHistogramMarginBottom = getContext().dpToPx(SECONDARY_HISTOGRAM_PILL_MARGIN_BOTTOM_DIP).toInt()
         mPaint.typeface = getContext().getTypefaceFromTextAppearance(R.style.title_text)
+        mPaint.fontFeatureSettings = TABULAR_NUMBERS
         mShaderWrapper = DayNightShaderWrapper(measuredWidth, measuredHeight)
         setShadowColors(Color.BLACK, Color.GRAY, true)
     }

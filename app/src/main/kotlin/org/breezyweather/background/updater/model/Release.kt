@@ -19,13 +19,6 @@ package org.breezyweather.background.updater.model
 import android.os.Build
 import org.breezyweather.BuildConfig
 
-/*
- * Taken from Mihon
- * Apache License, Version 2.0
- *
- * https://github.com/mihonapp/mihon/blob/c83037eeab3b180c7b82355331131df6950f5d45/domain/src/main/java/tachiyomi/domain/release/model/Release.kt
- */
-
 /**
  * Contains information about the latest release.
  */
@@ -33,29 +26,65 @@ data class Release(
     val version: String,
     val info: String,
     val releaseLink: String,
-    private val assets: List<String>,
+    private val assets: List<Asset> = emptyList(),
 ) {
 
     /**
-     * Get download link of latest release from the assets.
-     * @return download link of latest release.
+     * Get the download link of the APK that best fits this device.
+     *
+     * Order of preference:
+     * 1. APK built for one of the [supportedAbis], most preferred ABI first (`skysplit-arm64-v8a-v1.0.0.apk`)
+     * 2. Universal APK (`skysplit-universal-v1.0.0.apk`)
+     * 3. APK which doesn’t mention any ABI (`skysplit-v1.0.0.apk`)
+     *
+     * Assets starting with [prefix] are looked up first, but a release named slightly differently still works.
+     *
+     * @return null if there is no compatible APK, in which case [releaseLink] should be opened instead
      */
-    fun getDownloadLink(): String {
-        val apkVariant = when (Build.SUPPORTED_ABIS[0]) {
-            "arm64-v8a" -> "-arm64-v8a"
-            "armeabi-v7a" -> "-armeabi-v7a"
-            "x86" -> "-x86"
-            "x86_64" -> "-x86_64"
-            else -> ""
+    fun getDownloadLink(
+        supportedAbis: List<String> = Build.SUPPORTED_ABIS.toList(),
+        prefix: String = BuildConfig.GITHUB_RELEASE_PREFIX,
+    ): String? {
+        val apks = assets.filter { asset ->
+            asset.downloadLink.startsWith("https://") &&
+                asset.name.endsWith(".apk", ignoreCase = true) &&
+                EXCLUDED_VARIANTS.none { asset.name.contains(it, ignoreCase = true) }
         }
+        val (official, others) = apks.partition { it.name.startsWith(prefix, ignoreCase = true) }
+        return (selectApk(official, supportedAbis) ?: selectApk(others, supportedAbis))?.downloadLink
+    }
 
-        return assets.find {
-            it.startsWith("${BuildConfig.GITHUB_RELEASE_PREFIX}$apkVariant-") && !it.contains("freenet")
-        } ?: assets[0] // FIXME
+    private fun selectApk(apks: List<Asset>, supportedAbis: List<String>): Asset? {
+        return supportedAbis.firstNotNullOfOrNull { abi -> apks.firstOrNull { it.abi == abi } }
+            ?: apks.firstOrNull { it.name.contains("universal", ignoreCase = true) }
+            ?: apks.firstOrNull { it.abi == null }
     }
 
     /**
-     * Assets class containing download url.
+     * File attached to a release
      */
-    data class Assets(val downloadLink: String)
+    data class Asset(
+        val name: String,
+        val downloadLink: String,
+    ) {
+        /**
+         * ABI mentioned in the file name, or null if there is none
+         */
+        val abi: String?
+            get() {
+                val normalizedName = name.lowercase().replace('_', '-')
+                return when {
+                    "arm64" in normalizedName -> "arm64-v8a"
+                    "armeabi" in normalizedName || "armv7" in normalizedName -> "armeabi-v7a"
+                    // Must be checked before x86
+                    "x86-64" in normalizedName || "x64" in normalizedName -> "x86_64"
+                    "x86" in normalizedName -> "x86"
+                    else -> null
+                }
+            }
+    }
+
+    companion object {
+        private val EXCLUDED_VARIANTS = arrayOf("freenet", "debug", "unsigned")
+    }
 }

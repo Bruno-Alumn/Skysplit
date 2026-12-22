@@ -59,6 +59,7 @@ class SettingsManager private constructor(
         }
 
         const val DEFAULT_CARD_DISPLAY = "nowcast" +
+            "&compare" +
             "&daily_forecast" +
             "&hourly_forecast" +
             "&precipitation" +
@@ -322,6 +323,15 @@ class SettingsManager private constructor(
             notifySettingsChanged()
         }
         get() = config.getBoolean("main_screen_background", true)
+
+    /**
+     * Use CompareSelection instead of accessing it directly
+     */
+    var compareModels: String?
+        set(value) {
+            config.edit().putString("compare_models", value).apply()
+        }
+        get() = config.getString("compare_models", null)
 
     var isTrendHorizontalLinesEnabled: Boolean
         set(value) {

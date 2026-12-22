@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Vær</string>
     <string name="alerts_to_follow">Kommende farevarsler, trykk her for å se dem.</string>
     <string name="daily_yesterday_short">I går</string>
     <string name="daily_today_short">I dag</string>
@@ -312,7 +311,7 @@
     <string name="widget_style_oreo">Oreo</string>
     <string name="widget_style_nano">Nano</string>
     <string name="settings_background_updates">Bakgrunnsoppdateringer</string>
-    <string name="settings_weather_source_freenet_disclaimer">Flere værkilder er tilgjengelig fra andre versjoner av Breezy Weather. Trykk her for mer informasjon.</string>
+    <string name="settings_weather_source_freenet_disclaimer">Flere værkilder er tilgjengelig fra andre versjoner av Skysplit. Trykk her for mer informasjon.</string>
     <string name="settings_per_location_theme">Tema</string>
     <string name="settings_location_access_precise_title">Enhetens GPS-bruk</string>
     <string name="widget_style_rectangle">Rektangel</string>

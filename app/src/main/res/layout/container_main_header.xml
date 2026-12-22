@@ -20,6 +20,7 @@
 
         <org.breezyweather.ui.main.widgets.TextRelativeClock
             android:id="@+id/refreshTimeText"
+            android:alpha="0.75"
             android:textSize="@dimen/content_text_size"
             android:textColor="?attr/colorSurfaceInverse"
             android:maxLines="1"
@@ -57,13 +58,12 @@
 
     <TextView
         android:id="@+id/container_main_header_weather_condition_description"
-        android:textStyle="bold"
         android:includeFontPadding="false"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="@dimen/small_margin"
         android:layout_gravity="center"
-        android:textFontWeight="300"
+        android:textFontWeight="500"
         android:textAppearance="?attr/textAppearanceTitleLarge"
         android:textColor="?attr/colorSurfaceInverse"
         tools:text="Sunny"
@@ -77,13 +77,12 @@
         <org.breezyweather.ui.common.widgets.NumberAnimTextView
             android:id="@+id/container_main_header_temperature_value"
             android:layout_width="wrap_content"
-            android:layout_marginTop="-10dp"
+            android:layout_marginTop="-4dp"
             android:textSize="@dimen/main_title_text_size"
             android:includeFontPadding="false"
             android:singleLine="true"
             android:letterSpacing="0"
-            android:textStyle="bold"
-            android:textFontWeight="700"
+            android:textFontWeight="500"
             android:layout_centerHorizontal="true"
             android:importantForAccessibility="no"
             android:textColor="?attr/colorSurfaceInverse"
@@ -93,9 +92,9 @@
 
         <TextView
             android:id="@+id/container_main_header_temperature_unit"
-            android:layout_marginTop="5dp"
-            android:textSize="50sp"
-            android:textFontWeight="700"
+            android:layout_marginTop="8dp"
+            android:textSize="36sp"
+            android:textFontWeight="500"
             android:includeFontPadding="false"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -108,14 +107,13 @@
 
     <TextView
         android:id="@+id/container_main_header_feels_like"
-        android:textStyle="bold"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
         android:maxLines="1"
         android:ellipsize="end"
-        android:textFontWeight="300"
-        android:layout_marginTop="-10dp"
+        android:textFontWeight="500"
+        android:layout_marginTop="-4dp"
         android:layout_marginBottom="8dp"
         android:textAppearance="?attr/textAppearanceTitleLarge"
         android:textColor="?attr/colorSurfaceInverse"
@@ -124,13 +122,12 @@
 
     <TextView
         android:id="@+id/container_main_header_temperature_range"
-        android:textStyle="bold"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
         android:maxLines="1"
         android:ellipsize="end"
-        android:textFontWeight="300"
+        android:textFontWeight="500"
         android:textAppearance="?attr/textAppearanceTitleMedium"
         android:textColor="?attr/colorSurfaceInverse"
         tools:text="Day: 30° • Night: 14°"

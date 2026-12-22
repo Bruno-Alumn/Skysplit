@@ -2,7 +2,7 @@
 <resources>
 
     <!-- theme -->
-    <color name="colorSplashScreen">#141c2c</color>
+    <color name="colorSplashScreen">#000000</color>
 
     <!-- widget S. -->
 
@@ -28,12 +28,12 @@
     <color name="md_theme_errorContainer">#8C1D18</color>
     <color name="md_theme_onError">#601410</color>
     <color name="md_theme_onErrorContainer">#F9DEDC</color>
-    <color name="md_theme_background">@android:color/system_neutral1_1000</color>
+    <color name="md_theme_background">#000000</color>
     <color name="md_theme_onBackground">@android:color/system_neutral1_0</color>
-    <color name="md_theme_surface">@android:color/system_neutral1_900</color>
+    <color name="md_theme_surface">#111318</color>
     <color name="md_theme_onSurface">@android:color/system_neutral1_100</color>
-    <color name="md_theme_surfaceVariant">@android:color/system_neutral2_700</color>
-    <color name="md_theme_onSurfaceVariant">@android:color/system_neutral2_200</color>
+    <color name="md_theme_surfaceVariant">#252830</color>
+    <color name="md_theme_onSurfaceVariant">#B4B8C2</color>
     <color name="md_theme_inverseOnSurface">@android:color/system_neutral1_900</color>
     <color name="md_theme_inverseSurface">@android:color/system_neutral1_100</color>
     <color name="md_theme_inversePrimary">@android:color/system_accent1_900</color>

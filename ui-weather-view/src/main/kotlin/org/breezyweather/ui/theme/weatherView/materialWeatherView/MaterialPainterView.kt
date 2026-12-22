@@ -303,7 +303,8 @@ class MaterialPainterView(
         context.sensorManager?.registerListener(
             mGravityListener,
             gravitySensor,
-            SensorManager.SENSOR_DELAY_FASTEST
+            // 50 Hz is enough for a parallax effect
+            SensorManager.SENSOR_DELAY_GAME
         )
 
         if (orientationListener.canDetectOrientation()) {

@@ -17,6 +17,7 @@
 package org.breezyweather.ui.common.widgets
 
 import android.content.Context
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.breezyweather.R
+import org.breezyweather.ui.theme.compose.OledBackground
 import kotlin.math.ln
 
 // helper.
@@ -70,6 +72,10 @@ fun getWidgetSurfaceColor(
 ): Color {
     if (elevation == 0.dp) {
         return surface
+    }
+    // A tint would be barely visible on black
+    if (surface == OledBackground) {
+        return MaterialTheme.colorScheme.surfaceContainer
     }
 
     return MaterialTheme
@@ -227,5 +233,18 @@ fun Material3ExpressiveCardListItem(
         containerColor = getWidgetSurfaceColor(elevation, surface),
         contentColor = onSurface
     ),
+    border = cardBorder(),
     content = content
 )
+
+/**
+ * Cards don’t have enough contrast with a black background. In light theme, a tint is enough.
+ */
+@Composable
+fun cardBorder(): BorderStroke? {
+    return if (MaterialTheme.colorScheme.surface == OledBackground) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    } else {
+        null
+    }
+}

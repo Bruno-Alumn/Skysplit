@@ -23,9 +23,11 @@ configure<ApplicationExtension> {
     namespace = "org.breezyweather"
 
     defaultConfig {
-        applicationId = "org.breezyweather"
-        versionCode = 60203
-        versionName = "6.2.3"
+        // Distinct from the upstream "org.breezyweather" so that both apps can be installed side by side.
+        // The namespace is kept as is to make it easy to merge changes from upstream.
+        applicationId = "io.github.brunoalumn.skysplit"
+        versionCode = 10000
+        versionName = "1.0.0"
 
         buildConfigField("String", "COMMIT_COUNT", "\"${getCommitCount()}\"")
         buildConfigField("String", "COMMIT_SHA", "\"${getGitSha()}\"")
@@ -50,12 +52,37 @@ configure<ApplicationExtension> {
         }
     }
 
+    val localProperties = Properties()
+    if (project.rootProject.file("local.properties").canRead()) {
+        localProperties.load(project.rootProject.file("local.properties").inputStream())
+    }
+
+    // Release signing: keystore path and credentials are only read from local.properties, which is never committed.
+    // OTA updates only install if every release is signed with the same key.
+    val releaseSigning = localProperties.getProperty("skysplit.signing.store_file")
+        ?.let { project.rootProject.file(it) }
+        ?.takeIf { it.canRead() }
+        ?.let { keystore ->
+            signingConfigs.create("release") {
+                storeFile = keystore
+                storePassword = localProperties.getProperty("skysplit.signing.store_password")
+                keyAlias = localProperties.getProperty("skysplit.signing.key_alias")
+                keyPassword = localProperties.getProperty("skysplit.signing.key_password")
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    if (releaseSigning == null) {
+        logger.info("No release keystore configured in local.properties: release APKs will be unsigned")
+    }
+
     buildTypes {
         named("debug") {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-r${getCommitCount()}"
         }
         named("release") {
+            signingConfig = releaseSigning
             isShrinkResources = true
             isMinifyEnabled = true
             isDebuggable = false
@@ -64,10 +91,6 @@ configure<ApplicationExtension> {
         }
     }
 
-    val localProperties = Properties()
-    if (project.rootProject.file("local.properties").canRead()) {
-        localProperties.load(project.rootProject.file("local.properties").inputStream())
-    }
     val globalProperties = Properties()
     if (project.rootProject.file("gradle.properties").canRead()) {
         globalProperties.load(project.rootProject.file("gradle.properties").inputStream())

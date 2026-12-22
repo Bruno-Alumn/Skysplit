@@ -1,0 +1,641 @@
+/*
+ * This file is part of Skysplit, a fork of Breezy Weather.
+ *
+ * Skysplit is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Lesser General Public License as published by the
+ * Free Software Foundation, version 3 of the License.
+ *
+ * Skysplit is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with Skysplit. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+package org.breezyweather.ui.compare
+
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import breezyweather.domain.location.model.Location
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import org.breezyweather.R
+import org.breezyweather.common.extensions.setSystemBarStyle
+import org.breezyweather.domain.compare.CompareMetric
+import org.breezyweather.domain.compare.CompareModel
+import org.breezyweather.domain.compare.HOUR_IN_MILLIS
+import org.breezyweather.domain.location.model.getPlace
+import org.breezyweather.ui.common.widgets.Material3Scaffold
+import org.breezyweather.ui.common.widgets.cardBorder
+import org.breezyweather.ui.compare.components.CompareChart
+import org.breezyweather.ui.compare.components.CompareMatrix
+import org.breezyweather.ui.compare.components.CompareSummary
+import org.breezyweather.ui.compare.components.MetricSwitcher
+import org.breezyweather.ui.compare.components.ModelChips
+import org.breezyweather.ui.compare.components.ModelDetailsSheet
+import org.breezyweather.ui.compare.components.PresetChips
+import org.breezyweather.ui.compare.components.StepSwitcher
+import org.breezyweather.ui.theme.ThemeManager
+import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
+
+/**
+ * On tablets, lines that are too long are hard to read
+ */
+private val MaxContentWidth = 840.dp
+
+@Composable
+internal fun CompareScreen(
+    onBackPressed: () -> Unit,
+    viewModel: CompareViewModel = viewModel(),
+) {
+    val data by viewModel.data.collectAsStateWithLifecycle()
+    val options by viewModel.options.collectAsStateWithLifecycle()
+    val locations by viewModel.locations.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val resources = LocalResources.current
+
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refresh(force = false)
+        onPauseOrDispose { }
+    }
+
+    val location = data?.location
+    val isLightTheme = if (location != null) {
+        ThemeManager.isLightTheme(LocalContext.current, location)
+    } else {
+        !isSystemInDarkTheme()
+    }
+    val activity = LocalActivity.current
+    LaunchedEffect(isLightTheme) {
+        activity?.window?.setSystemBarStyle(isLightTheme)
+    }
+
+    BreezyWeatherTheme(!isLightTheme) {
+        CompareContent(
+            data = data,
+            options = options,
+            locations = locations,
+            isRefreshing = isRefreshing,
+            snackbarHostState = snackbarHostState,
+            actions = remember(viewModel) {
+                CompareActions(
+                    onBackPressed = onBackPressed,
+                    onLocationSelect = { viewModel.selectLocation(it.formattedId) },
+                    onRefresh = { viewModel.refresh(force = true) },
+                    onPresetSelect = viewModel::setPreset,
+                    onMetricSelect = viewModel::setMetric,
+                    onStepSelect = viewModel::setStepHours,
+                    onModelToggle = {
+                        if (!viewModel.toggleModel(it.id)) {
+                            scope.launch {
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                snackbarHostState.showSnackbar(resources.getString(R.string.compare_keep_one_model))
+                            }
+                        }
+                    }
+                )
+            }
+        )
+    }
+}
+
+internal class CompareActions(
+    val onBackPressed: () -> Unit = {},
+    val onLocationSelect: (Location) -> Unit = {},
+    val onRefresh: () -> Unit = {},
+    val onPresetSelect: (ComparePreset) -> Unit = {},
+    val onMetricSelect: (CompareMetric) -> Unit = {},
+    val onStepSelect: (Int) -> Unit = {},
+    val onModelToggle: (CompareModel) -> Unit = {},
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CompareContent(
+    data: CompareData?,
+    options: CompareOptions,
+    locations: List<Location>,
+    isRefreshing: Boolean,
+    snackbarHostState: SnackbarHostState,
+    actions: CompareActions,
+) {
+    Material3Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { LocationSelector(data?.location, locations, actions.onLocationSelect) },
+                navigationIcon = {
+                    IconButton(onClick = actions.onBackPressed) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back)
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = actions.onRefresh, enabled = data != null && !isRefreshing) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_sync),
+                            contentDescription = stringResource(R.string.action_refresh)
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surface
+                )
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { paddings ->
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = actions.onRefresh,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = paddings.calculateTopPadding())
+        ) {
+            if (data != null) {
+                CompareList(
+                    data = data,
+                    options = options,
+                    actions = actions,
+                    contentPadding = PaddingValues(top = 4.dp, bottom = paddings.calculateBottomPadding() + 16.dp)
+                )
+            } else {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(top = 56.dp)
+                ) {
+                    LoadingContent()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocationSelector(
+    location: Location?,
+    locations: List<Location>,
+    onSelect: (Location) -> Unit,
+) {
+    var isExpanded by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    Box {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(
+                    enabled = locations.size > 1,
+                    onClickLabel = stringResource(R.string.action_location_list),
+                    onClick = { isExpanded = true }
+                )
+                .padding(vertical = 4.dp, horizontal = 8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = location?.getPlace(context).orEmpty(),
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stringResource(R.string.compare_title),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+            if (locations.size > 1) {
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+            }
+        }
+        DropdownMenu(expanded = isExpanded, onDismissRequest = { isExpanded = false }) {
+            locations.forEach {
+                DropdownMenuItem(
+                    text = { Text(it.getPlace(context)) },
+                    leadingIcon = if (it.isCurrentPosition) {
+                        { Icon(painterResource(R.drawable.ic_location), contentDescription = null) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        isExpanded = false
+                        onSelect(it)
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Keeps the chart and the table on the same day
+ */
+private class DaySynchronizer(
+    private val scope: CoroutineScope,
+    val matrixState: LazyListState,
+) {
+    /**
+     * First hour visible in the table. Used to stay at the same place when changing the step.
+     */
+    var firstVisibleHour by mutableIntStateOf(0)
+
+    /**
+     * When we scroll to a day, the table goes through others
+     */
+    var isScrolling by mutableStateOf(false)
+        private set
+    private var job: Job? = null
+
+    fun scrollTo(data: CompareData, stepHours: Int, hour: Int, animate: Boolean) {
+        job?.cancel()
+        job = scope.launch {
+            isScrolling = true
+            try {
+                val column = data.getColumns(stepHours).indexOfLast { it.firstIndex <= hour }.coerceAtLeast(0)
+                if (animate) matrixState.animateScrollToItem(column) else matrixState.scrollToItem(column)
+                firstVisibleHour = hour
+            } finally {
+                isScrolling = false
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompareList(
+    data: CompareData,
+    options: CompareOptions,
+    actions: CompareActions,
+    contentPadding: PaddingValues,
+) {
+    val formatter = rememberCompareFormatter(data.location)
+    val listState = rememberLazyListState()
+    val matrixState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val synchronizer = remember { DaySynchronizer(scope, matrixState) }
+    var isShowingDetails by rememberSaveable { mutableStateOf(false) }
+
+    // Hours are relative to the start of the grid, so they are no longer valid when it changes
+    val gridStart = data.comparison.grid.start
+    var selectedDay by rememberSaveable(data.location.formattedId) { mutableIntStateOf(0) }
+    var cursor by remember(data.location.formattedId, gridStart) { mutableStateOf<Int?>(null) }
+    val day = data.days.getOrNull(selectedDay) ?: data.days.first()
+
+    val currentData by rememberUpdatedState(data)
+    val currentStep by rememberUpdatedState(options.stepHours)
+    LaunchedEffect(synchronizer) {
+        snapshotFlow { matrixState.firstVisibleItemIndex to matrixState.isScrollInProgress }
+            .collect { (column, isScrollInProgress) ->
+                if (!isScrollInProgress || synchronizer.isScrolling) return@collect
+                val hour = currentData.getColumns(currentStep).getOrNull(column)?.firstIndex ?: return@collect
+                synchronizer.firstVisibleHour = hour
+                val visibleDay = currentData.dayOffsetAt(hour)
+                if (visibleDay != selectedDay) {
+                    selectedDay = visibleDay
+                    cursor = null
+                }
+            }
+    }
+    LaunchedEffect(options.stepHours) {
+        synchronizer.scrollTo(currentData, options.stepHours, synchronizer.firstVisibleHour, animate = false)
+    }
+
+    val showHour = { hour: Int ->
+        cursor = hour
+        // The first chart also displays the beginning of tomorrow
+        selectedDay = if (hour in getChartRange(currentData, 0)) 0 else currentData.dayOffsetAt(hour)
+    }
+
+    LazyColumn(
+        state = listState,
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        item(key = "presets") {
+            PresetChips(
+                selected = options.preset,
+                onSelect = actions.onPresetSelect,
+                modifier = Modifier.widthIn(max = MaxContentWidth).fillMaxWidth()
+            )
+        }
+        if (data.isEmpty) {
+            item(key = "models") {
+                ModelSection(data, actions, onShowDetails = { isShowingDetails = true })
+            }
+            item(key = "empty") {
+                if (data.isLoading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { LoadingContent() }
+                } else {
+                    ErrorContent(data, actions.onRefresh)
+                }
+            }
+        } else {
+            item(key = "summary") {
+                CompareCard {
+                    CompareSummary(
+                        data = data,
+                        metric = options.metric,
+                        formatter = formatter,
+                        onTimeClick = { time ->
+                            val hour = ((time - gridStart) / HOUR_IN_MILLIS).toInt()
+                            showHour(hour)
+                            synchronizer.scrollTo(data, options.stepHours, hour, animate = false)
+                            scope.launch { listState.animateScrollToItem(CHART_ITEM_INDEX) }
+                        }
+                    )
+                }
+            }
+            item(key = "models") {
+                ModelSection(data, actions, onShowDetails = { isShowingDetails = true })
+            }
+            item(key = "chart") {
+                CompareCard {
+                    MetricSwitcher(
+                        selected = options.metric,
+                        onSelect = actions.onMetricSelect,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                    DayTabs(
+                        data = data,
+                        selected = day.offset,
+                        formatter = formatter,
+                        onSelect = {
+                            selectedDay = it
+                            cursor = null
+                            synchronizer.scrollTo(data, options.stepHours, data.days[it].firstIndex, animate = false)
+                        }
+                    )
+                    CompareChart(
+                        data = data,
+                        metric = options.metric,
+                        range = remember(data.days, day.offset) { getChartRange(data, day.offset) },
+                        formatter = formatter,
+                        cursor = { cursor },
+                        onCursorChange = { cursor = it },
+                        modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
+                    )
+                }
+            }
+            item(key = "table") {
+                CompareCard {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 12.dp)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.compare_table_title,
+                                formatter.day(data.comparison.grid.timeAt(day.firstIndex), day.offset, full = true)
+                            ),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { heading() }
+                        )
+                        StepSwitcher(stepHours = options.stepHours, onSelect = actions.onStepSelect)
+                    }
+                    CompareMatrix(
+                        data = data,
+                        options = options,
+                        formatter = formatter,
+                        listState = matrixState,
+                        onHourClick = showHour
+                    )
+                }
+            }
+        }
+        item(key = "attribution") {
+            Text(
+                text = listOfNotNull(
+                    data.lastUpdate?.let { stringResource(R.string.compare_updated_at, formatter.time(it)) },
+                    stringResource(R.string.compare_attribution)
+                ).joinToString("\n"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+            )
+        }
+    }
+
+    if (isShowingDetails) {
+        ModelDetailsSheet(
+            data = data,
+            formatter = formatter,
+            onToggle = actions.onModelToggle,
+            onDismiss = { isShowingDetails = false }
+        )
+    }
+}
+
+/**
+ * Next 24 hours for today, so that there is always something to see in the evening. Otherwise, from midnight to midnight.
+ */
+private fun getChartRange(data: CompareData, dayOffset: Int): IntRange {
+    val day = data.days.getOrNull(dayOffset) ?: data.days.first()
+    val lastIndex = data.comparison.grid.size - 1
+    return if (day.offset == 0) 0..minOf(24, lastIndex) else day.firstIndex..minOf(day.lastIndex + 1, lastIndex)
+}
+
+private const val CHART_ITEM_INDEX = 3
+
+@Composable
+private fun ModelSection(
+    data: CompareData,
+    actions: CompareActions,
+    onShowDetails: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.widthIn(max = MaxContentWidth).fillMaxWidth()
+    ) {
+        ModelChips(
+            data = data,
+            onToggle = actions.onModelToggle,
+            onShowDetails = onShowDetails,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(onClick = onShowDetails, modifier = Modifier.padding(end = 8.dp)) {
+            Icon(
+                imageVector = Icons.Default.Info,
+                contentDescription = stringResource(R.string.compare_models_details),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun DayTabs(
+    data: CompareData,
+    selected: Int,
+    formatter: CompareFormatter,
+    onSelect: (Int) -> Unit,
+) {
+    PrimaryScrollableTabRow(
+        selectedTabIndex = selected,
+        edgePadding = 12.dp,
+        minTabWidth = 72.dp,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        divider = {}
+    ) {
+        data.days.forEach { day ->
+            Tab(
+                selected = day.offset == selected,
+                onClick = { onSelect(day.offset) },
+                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = {
+                    Text(
+                        text = formatter.day(data.comparison.grid.timeAt(day.firstIndex), day.offset),
+                        maxLines = 1
+                    )
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompareCard(content: @Composable ColumnScope.() -> Unit) {
+    Card(
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
+        border = cardBorder(),
+        modifier = Modifier
+            .widthIn(max = MaxContentWidth)
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp),
+        content = content
+    )
+}
+
+/**
+ * Has about the same layout as the content, to avoid jumps
+ */
+@Composable
+private fun LoadingContent() {
+    CompareCard { Box(modifier = Modifier.height(220.dp)) }
+    CompareCard {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.height(340.dp).padding(16.dp)
+        ) {
+            repeat(4) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(if (it == 3) 0.6f else 1f)
+                        .height(if (it == 0) 48.dp else 24.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorContent(data: CompareData, onRetry: () -> Unit) {
+    val error = data.models.filter { it.id in data.selectedIds }.firstNotNullOfOrNull { data.statuses[it.id]?.error }
+    CompareCard {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp)
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_cloud),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(40.dp)
+            )
+            Text(
+                text = stringResource(error?.messageId ?: R.string.compare_no_data),
+                style = MaterialTheme.typography.bodyLarge,
+                textAlign = TextAlign.Center
+            )
+            FilledTonalButton(onClick = onRetry) {
+                Text(stringResource(R.string.compare_retry))
+            }
+        }
+    }
+}

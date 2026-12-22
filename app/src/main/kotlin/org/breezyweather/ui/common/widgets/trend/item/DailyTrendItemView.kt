@@ -30,6 +30,7 @@ import org.breezyweather.common.extensions.fontScaleToApply
 import org.breezyweather.common.extensions.getTypefaceFromTextAppearance
 import org.breezyweather.ui.common.widgets.trend.TrendRecyclerView
 import org.breezyweather.ui.common.widgets.trend.chart.AbsChartItemView
+import org.breezyweather.ui.theme.compose.TABULAR_NUMBERS
 import kotlin.math.roundToInt
 
 /**
@@ -86,10 +87,12 @@ class DailyTrendItemView @JvmOverloads constructor(
         setWillNotDraw(false)
         mWeekTextPaint.apply {
             typeface = getContext().getTypefaceFromTextAppearance(R.style.title_text)
+            fontFeatureSettings = TABULAR_NUMBERS
             textSize = getContext().resources.getDimensionPixelSize(R.dimen.title_text_size).toFloat()
         }
         mDateTextPaint.apply {
             typeface = getContext().getTypefaceFromTextAppearance(R.style.content_text)
+            fontFeatureSettings = TABULAR_NUMBERS
             textSize = getContext().resources.getDimensionPixelSize(R.dimen.content_text_size).toFloat()
         }
         setTextColor(Color.BLACK, Color.GRAY)
