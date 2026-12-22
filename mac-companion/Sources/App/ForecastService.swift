@@ -87,6 +87,12 @@ struct ForecastService: Sendable {
         }
     }
 
+    /// What the weather was during the last hours, to verify what models said about them.
+    func observations(latitude: Double, longitude: Double, pastHours: Int) async throws -> [HourlyObservation] {
+        let url = ForecastAPI.pastHoursURL(latitude: latitude, longitude: longitude, pastHours: pastHours)
+        return try ForecastParser.observations(try await data(from: url))
+    }
+
     func searchCities(_ query: String, language: String) async throws -> [City] {
         do {
             let data = try await data(from: ForecastAPI.geocodingURL(query: query, language: language))

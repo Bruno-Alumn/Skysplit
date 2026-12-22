@@ -94,70 +94,11 @@ import org.breezyweather.ui.compare.rememberCompareFormatter
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/**
- * Not in string resources yet
- */
-private object AccuracyText {
-    const val OVERALL = "Overall"
-
-    // Name of the city
-    const val TOP_MODEL = "Top model for %s"
-
-    // Name of the city, then what models are ranked by
-    const val TOP_MODEL_FOR_METRIC = "Top model for %1\$s · %2\$s"
-
-    // Score, number of points, name of the second model
-    const val LEADER_OVERALL = "Score %1\$s, %2\$d points ahead of %3\$s"
-
-    // Error such as ±0.8°, name of the second model
-    const val LEADER_ERROR = "%1\$s average error, ahead of %2\$s"
-
-    // Percentage, name of the second model
-    const val LEADER_RAIN = "Right about rain %1\$s of the time, ahead of %2\$s"
-
-    // Names of the two best models
-    const val TOO_CLOSE = "Too close to call between %1\$s and %2\$s"
-
-    // Name of the best model, progress such as 9/12
-    const val TO_CONFIRM = "%1\$s is ahead · %2\$s checks to confirm"
-
-    // What models are ranked by
-    const val BEST_FOR = "Best for %s"
-
-    // What models are ranked by, progress such as 2/6
-    const val COLLECTING = "Collecting %1\$s checks · %2\$s"
-
-    // Day and time
-    const val RANKING_TIME = "First ranking expected around %s"
-
-    // Number of hours between a forecast and the hour it is about
-    const val LEAD = "%d h ahead"
-
-    // Number of hours, score
-    const val LEAD_SCORE = "%1\$d h ahead: %2\$s"
-
-    // Difference of temperature with its sign, such as +1.2°
-    const val WARM_BIAS = "%s warm bias"
-    const val COOL_BIAS = "%s cool bias"
-
-    // Speed
-    const val WIND_OVERESTIMATED = "Wind overestimated by %s"
-    const val WIND_UNDERESTIMATED = "Wind underestimated by %s"
-    const val RAIN_FALSE_ALARMS = "Rain often forecast for nothing"
-    const val RAIN_MISSED = "Rain often missed"
-
-    // Number of checks
-    const val EXPLANATION = "Temp, Rain and Wind rank models by that criterion alone. Bars compare each model to the " +
-        "best one. “6 h ahead” and “24 h ahead” tell how much a model loses when it looks further ahead. A bias is " +
-        "only shown when a model was wrong in the same way over at least %d checks: with a warm bias, expect a bit " +
-        "less heat than what the model says."
-}
-
 private val AccuracyMetric.label: String
     @Composable
     @ReadOnlyComposable
     get() = when (this) {
-        AccuracyMetric.OVERALL -> AccuracyText.OVERALL
+        AccuracyMetric.OVERALL -> stringResource(R.string.accuracy_metric_overall)
         AccuracyMetric.TEMPERATURE -> stringResource(R.string.compare_metric_temperature)
         AccuracyMetric.RAIN -> stringResource(R.string.compare_metric_rain)
         AccuracyMetric.WIND -> stringResource(R.string.compare_metric_wind)
@@ -176,16 +117,24 @@ private fun CompareFormatter.accuracyValue(metric: AccuracyMetric, value: Double
 /**
  * Such as “+1.2° warm bias”
  */
+@Composable
+@ReadOnlyComposable
 private fun CompareFormatter.tendency(tendency: AccuracyTendency): String = when (tendency.metric) {
     AccuracyMetric.TEMPERATURE -> {
         val bias = meanError(CompareMetric.TEMPERATURE, abs(tendency.value))
-        if (tendency.isOver) AccuracyText.WARM_BIAS.format("+$bias") else AccuracyText.COOL_BIAS.format("−$bias")
+        if (tendency.isOver) {
+            stringResource(R.string.accuracy_bias_warm, "+$bias")
+        } else {
+            stringResource(R.string.accuracy_bias_cool, "−$bias")
+        }
     }
-    AccuracyMetric.WIND -> {
-        val bias = meanError(CompareMetric.WIND, abs(tendency.value))
-        (if (tendency.isOver) AccuracyText.WIND_OVERESTIMATED else AccuracyText.WIND_UNDERESTIMATED).format(bias)
-    }
-    else -> if (tendency.isOver) AccuracyText.RAIN_FALSE_ALARMS else AccuracyText.RAIN_MISSED
+    AccuracyMetric.WIND -> stringResource(
+        if (tendency.isOver) R.string.accuracy_wind_overestimated else R.string.accuracy_wind_underestimated,
+        meanError(CompareMetric.WIND, abs(tendency.value))
+    )
+    else -> stringResource(
+        if (tendency.isOver) R.string.accuracy_rain_false_alarms else R.string.accuracy_rain_missed
+    )
 }
 
 /**
@@ -238,7 +187,7 @@ internal fun AccuracyPane(
             ) {
                 listOf(
                     stringResource(R.string.accuracy_explanation),
-                    AccuracyText.EXPLANATION.format(AccuracyEngine.MIN_BIAS_SAMPLES)
+                    stringResource(R.string.accuracy_explanation_details, AccuracyEngine.MIN_BIAS_SAMPLES)
                 ).forEach {
                     Text(
                         text = it,
@@ -283,7 +232,8 @@ private fun ColumnScope.LearningContent(
             )
             report.rankingTime?.takeIf { it > System.currentTimeMillis() }?.let { time ->
                 Text(
-                    text = AccuracyText.RANKING_TIME.format(
+                    text = stringResource(
+                        R.string.accuracy_ranking_time,
                         stringResource(
                             R.string.compare_day_and_time,
                             formatter.day(time, data.dayOffsetAt(time)),
@@ -447,7 +397,11 @@ private fun MetricLearning(report: AccuracyReport, metric: AccuracyMetric) {
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
     ) {
         Text(
-            text = AccuracyText.COLLECTING.format(metric.label, "$done/${AccuracyEngine.MIN_SAMPLES}"),
+            text = stringResource(
+                R.string.accuracy_collecting,
+                metric.label,
+                "$done/${AccuracyEngine.MIN_SAMPLES}"
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -482,12 +436,13 @@ private fun Standing(
     val margin = (best.second.score ?: return) - (runnerUp.second.score ?: return)
     Text(
         text = if (margin >= AccuracyEngine.CLEAR_LEAD_MARGIN - AccuracyEngine.SCORE_PRECISION) {
-            AccuracyText.TO_CONFIRM.format(
+            stringResource(
+                R.string.accuracy_to_confirm,
                 best.first.shortName,
                 "${best.second.sampleCount}/${AccuracyEngine.CLEAR_LEAD_SAMPLES}"
             )
         } else {
-            AccuracyText.TOO_CLOSE.format(best.first.shortName, runnerUp.first.shortName)
+            stringResource(R.string.accuracy_too_close, best.first.shortName, runnerUp.first.shortName)
         },
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -525,9 +480,9 @@ private fun LeaderBanner(
         Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
             Text(
                 text = if (metric == AccuracyMetric.OVERALL) {
-                    AccuracyText.TOP_MODEL.format(place)
+                    stringResource(R.string.accuracy_top_model, place)
                 } else {
-                    AccuracyText.TOP_MODEL_FOR_METRIC.format(place, metric.label)
+                    stringResource(R.string.accuracy_top_model_for_metric, place, metric.label)
                 },
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
@@ -549,10 +504,14 @@ private fun LeaderBanner(
             }
             Text(
                 text = when (metric) {
-                    AccuracyMetric.OVERALL ->
-                        AccuracyText.LEADER_OVERALL.format(value, leader.margin.roundToInt(), runnerUp.shortName)
-                    AccuracyMetric.RAIN -> AccuracyText.LEADER_RAIN.format(value, runnerUp.shortName)
-                    else -> AccuracyText.LEADER_ERROR.format(value, runnerUp.shortName)
+                    AccuracyMetric.OVERALL -> stringResource(
+                        R.string.accuracy_leader_overall,
+                        value,
+                        leader.margin.roundToInt(),
+                        runnerUp.shortName
+                    )
+                    AccuracyMetric.RAIN -> stringResource(R.string.accuracy_leader_rain, value, runnerUp.shortName)
+                    else -> stringResource(R.string.accuracy_leader_error, value, runnerUp.shortName)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -579,7 +538,7 @@ private fun CriterionWinners(
     if (winners.isEmpty()) return
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         winners.forEach { (metric, model, accuracy) ->
-            val label = AccuracyText.BEST_FOR.format(metric.label)
+            val label = stringResource(R.string.accuracy_best_for, metric.label)
             Column(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier
@@ -699,7 +658,7 @@ private fun ModelScore(
                 } else {
                     comparedLeads.forEach { leadHours ->
                         Statistic(
-                            label = AccuracyText.LEAD.format(leadHours),
+                            label = stringResource(R.string.accuracy_lead, leadHours),
                             value = getLeadValue(accuracy, leadHours, metric, formatter)
                         )
                     }
@@ -760,7 +719,9 @@ private fun ModelInsights(accuracy: ModelAccuracy, metric: AccuracyMetric, forma
     // Leads have their own columns when models are ranked by a single criterion
     val leads = if (metric == AccuracyMetric.OVERALL) {
         comparedLeads.mapNotNull { leadHours ->
-            getLeadValue(accuracy, leadHours, metric, formatter)?.let { AccuracyText.LEAD_SCORE.format(leadHours, it) }
+            getLeadValue(accuracy, leadHours, metric, formatter)?.let {
+                stringResource(R.string.accuracy_lead_score, leadHours, it)
+            }
         }.takeIf { it.size == comparedLeads.size }
     } else {
         null

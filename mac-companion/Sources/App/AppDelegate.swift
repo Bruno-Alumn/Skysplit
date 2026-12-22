@@ -25,10 +25,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-        let directory = caches?
+        let forecasts = caches?
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "io.github.brunoalumn.skysplit.mac")
             .appendingPathComponent("forecasts")
-        let controller = StatusController(store: WeatherStore(cache: ForecastCache(directory: directory)))
+        let tiles = caches?
+            .appendingPathComponent("SkysplitBar")
+            .appendingPathComponent(TileDiskCache.directoryName)
+        let store = WeatherStore(
+            cache: ForecastCache(directory: forecasts),
+            accuracy: AccuracyStore(directory: AccuracyStore.defaultDirectory),
+            radarTiles: tiles.map { TileDiskCache(directory: $0) }
+        )
+        let controller = StatusController(store: store, updates: UpdateChecker(), loginItem: LoginItem())
         controller.start()
         self.controller = controller
     }

@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import SwiftUI
+
+/// Which models were right lately for this city: what they said 6, 12 and 24 hours ahead, compared to what happened.
+struct AccuracySection: View {
+    @ObservedObject var store: WeatherStore
+
+    @State private var metric = AccuracyMetric.overall
+
+    var body: some View {
+        ScrollView(.vertical) {
+            VStack(spacing: 12) {
+                Picker("Ranked by", selection: $metric) {
+                    ForEach(AccuracyMetric.allCases, id: \.self) { metric in
+                        Text(AccuracyLabels.title(of: metric)).tag(metric)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                let report = store.accuracy ?? AccuracyReport()
+                let ranking = report.ranking(of: metric)
+                if report.isLearning(metric) {
+                    LearningCard(report: report, metric: metric, labels: store.timeLabels)
+                } else {
+                    LeaderCard(
+                        report: report,
+                        ranking: ranking,
+                        metric: metric,
+                        cityName: store.city?.name ?? "",
+                        formatter: store.formatter
+                    )
+                }
+                Leaderboard(ranking: ranking, metric: metric, formatter: store.formatter)
+                Text(Self.explanation)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(Theme.margin)
+        }
+    }
+
+    private static let explanation = "At each update, what every model says for 6, 12 and 24 hours later is saved on "
+        + "your Mac. Once that hour is over, it is compared to what Open-Meteo has for it. As that partly comes from "
+        + "models too, small gaps don't mean much. The score out of 100 is half temperature, 30% rain and 20% wind, "
+        + "over the last \(AccuracyEngine.windowInDays) days."
+}
+
+// MARK: - Header
+
+/// Shown until a first model was verified often enough to be ranked.
+private struct LearningCard: View {
+    let report: AccuracyReport
+    let metric: AccuracyMetric
+    let labels: TimeLabels
+
+    var body: some View {
+        let checks = min(report.checkCount(of: metric), AccuracyEngine.minSamples)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "hourglass")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.brandMiddle)
+                Text(AccuracyLabels.learning(report, metric: metric))
+                    .font(.system(size: 14, weight: .semibold))
+                    .monospacedDigit()
+            }
+            ProgressView(value: Double(checks), total: Double(AccuracyEngine.minSamples))
+                .tint(Theme.brandMiddle)
+                .accessibilityHidden(true)
+            Text(detail)
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Theme.margin)
+        .card()
+        .accessibilityElement(children: .combine)
+    }
+
+    private var detail: String {
+        guard report.pendingCount > 0 else {
+            return "Forecasts will be saved at the next update, and verified once their hour is over."
+        }
+        var parts = ["\(report.pendingCount) forecasts are waiting for their hour"]
+        if let next = report.nextCheckTime {
+            parts.append(next <= Date() ? "next check at the next update" : "next check \(labels.dayTime(next))")
+        }
+        var text = parts.joined(separator: " · ") + "."
+        if let ranking = report.rankingTime, ranking > Date() {
+            text += " First ranking expected \(labels.dayTime(ranking))."
+        }
+        return text
+    }
+}
+
+/// The model that was right the most often, and how far ahead it is.
+private struct LeaderCard: View {
+    let report: AccuracyReport
+    let ranking: [ModelRanking]
+    let metric: AccuracyMetric
+    let cityName: String
+    let formatter: UnitFormatter
+
+    var body: some View {
+        if let best = ranking.first(where: { $0.rank == 1 }) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(cityName.isEmpty ? title : "\(title) in \(cityName)")
+                    .textCase(.uppercase)
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.8)
+                    .opacity(0.8)
+                    .lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(WeatherModel.named(best.modelID)?.name ?? best.modelID)
+                        .font(.system(size: 22, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Spacer(minLength: 4)
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(AccuracyLabels.value(of: best.accuracy, metric: metric, formatter: formatter) ?? "–")
+                            .font(.system(size: 22, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                        Text(AccuracyLabels.unit(of: metric))
+                            .font(.system(size: 9.5, weight: .medium))
+                            .opacity(0.8)
+                    }
+                    .fixedSize()
+                }
+                Text(standing(of: best))
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                    .opacity(0.9)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Theme.margin)
+            .background(Theme.brandGradient)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: Theme.brandStart.opacity(0.25), radius: 8, y: 3)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// A model is only called the most accurate when it is clearly ahead.
+    private var title: String {
+        report.leader(of: metric) != nil ? "Most accurate" : "Ahead so far"
+    }
+
+    /// How sure it is, in a sentence.
+    private func standing(of best: ModelRanking) -> String {
+        let period = "Last \(AccuracyEngine.windowInDays) days · \(AccuracyLabels.checks(best.sampleCount))"
+        let ranked = ranking.filter { $0.rank != nil }
+        guard ranked.count >= 2, let first = ranked[0].score, let second = ranked[1].score else {
+            return "\(period) · the only model verified often enough so far"
+        }
+        let runnerUp = WeatherModel.named(ranked[1].modelID)?.shortName ?? ranked[1].modelID
+        let margin = UnitFormatter.fixed(first - second, 0)
+        if report.leader(of: metric) != nil {
+            return "\(period) · \(margin) points ahead of \(runnerUp)"
+        }
+        return "\(period) · too close to \(runnerUp) to call yet"
+    }
+}
+
+// MARK: - Leaderboard
+
+private struct Leaderboard: View {
+    let ranking: [ModelRanking]
+    let metric: AccuracyMetric
+    let formatter: UnitFormatter
+
+    var body: some View {
+        // Models that were never verified are listed too, so that all of them are always there.
+        let known = Set(ranking.map(\.modelID))
+        let waiting = WeatherModel.catalog.filter { !known.contains($0.id) }
+        VStack(spacing: 0) {
+            ForEach(Array(ranking.enumerated()), id: \.element.modelID) { index, model in
+                if index > 0 { Divider().opacity(0.5) }
+                LeaderboardRow(model: model, metric: metric, formatter: formatter)
+            }
+            ForEach(waiting) { model in
+                if !ranking.isEmpty || model != waiting.first { Divider().opacity(0.5) }
+                WaitingRow(model: model, checks: 0)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 2)
+        .card()
+    }
+}
+
+private struct LeaderboardRow: View {
+    let model: ModelRanking
+    let metric: AccuracyMetric
+    let formatter: UnitFormatter
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if let rank = model.rank {
+            ranked(rank)
+        } else {
+            WaitingRow(model: WeatherModel.named(model.modelID), id: model.modelID, checks: model.sampleCount)
+        }
+    }
+
+    private func ranked(_ rank: Int) -> some View {
+        let catalog = WeatherModel.named(model.modelID)
+        let color = catalog?.color(scheme) ?? .secondary
+        return HStack(alignment: .top, spacing: 8) {
+            Text("#\(rank)")
+                .font(.system(size: 11, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(rank == 1 ? .primary : .secondary)
+                .frame(width: 20, alignment: .leading)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Circle().fill(color).frame(width: 8, height: 8)
+                    Text(catalog?.shortName ?? model.modelID)
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer(minLength: 4)
+                    Text(AccuracyLabels.value(of: model.accuracy, metric: metric, formatter: formatter) ?? "–")
+                        .font(.system(size: 12, weight: .semibold))
+                        .monospacedDigit()
+                }
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.08))
+                        Capsule()
+                            .fill(color)
+                            .frame(width: max(proxy.size.width * (model.relativeScore ?? 0), 4))
+                    }
+                }
+                .frame(height: 4)
+                ForEach(notes, id: \.self) { note in
+                    Text(note)
+                        .font(.system(size: 10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.vertical, 8)
+        .help(catalog?.name ?? model.modelID)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Number \(rank): \(catalog?.name ?? model.modelID)")
+    }
+
+    /// What is behind the place of the model, and the way it is wrong when it is.
+    private var notes: [String] {
+        let accuracy = model.accuracy
+        var first = [AccuracyLabels.checks(model.sampleCount)]
+        if metric == .overall {
+            first += AccuracyMetric.criteria.compactMap { criterion in
+                AccuracyLabels.value(of: accuracy, metric: criterion, formatter: formatter).map { value in
+                    criterion == .rain ? "\(value) rain" : criterion == .wind ? "\(value) wind" : value
+                }
+            }
+        } else {
+            first.append(AccuracyLabels.unit(of: metric))
+        }
+        var notes = [first.joined(separator: " · ")]
+        let tendencies = accuracy.tendencies(of: metric).map { AccuracyLabels.note(for: $0, formatter: formatter) }
+        if !tendencies.isEmpty { notes.append(tendencies.joined(separator: " · ")) }
+        if metric == .overall, let leads = AccuracyLabels.leads(of: accuracy) { notes.append(leads) }
+        return notes
+    }
+}
+
+/// A model that was not verified often enough to have a place.
+private struct WaitingRow: View {
+    let model: WeatherModel?
+    var id = ""
+    let checks: Int
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("–")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .frame(width: 20, alignment: .leading)
+            Circle()
+                .strokeBorder(model?.color(scheme) ?? .secondary, lineWidth: 1.5)
+                .frame(width: 8, height: 8)
+            Text(model?.shortName ?? id)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Text("\(min(checks, AccuracyEngine.minSamples))/\(AccuracyEngine.minSamples) checks")
+                .font(.system(size: 11))
+                .monospacedDigit()
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 7)
+        .help(model?.name ?? id)
+        .accessibilityElement(children: .combine)
+    }
+}

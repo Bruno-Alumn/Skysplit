@@ -33,6 +33,26 @@ enum ForecastAPI {
         ])
     }
 
+    /// What Open-Meteo knows about hours that are over, to verify what models said about them.
+    ///
+    /// - Parameter pastHours: how far to go back in time.
+    static func pastHoursURL(latitude: Double, longitude: Double, pastHours: Int) -> URL {
+        url("https://api.open-meteo.com/v1/forecast", [
+            ("latitude", coordinate(latitude)),
+            ("longitude", coordinate(longitude)),
+            ("hourly", "temperature_2m,precipitation,wind_speed_10m"),
+            ("past_hours", String(min(max(pastHours, 1), maxPastHours))),
+            // The rain of an hour is given at the end of it.
+            ("forecast_hours", "2"),
+            ("timeformat", "unixtime"),
+            ("timezone", "GMT"),
+            ("wind_speed_unit", "ms"),
+        ])
+    }
+
+    /// A bit more than what `AccuracyEngine` waits for.
+    static let maxPastHours = 96
+
     static func metNorwayURL(latitude: Double, longitude: Double) -> URL {
         url("https://api.met.no/weatherapi/locationforecast/2.0/compact", [
             ("lat", coordinate(latitude)),
@@ -138,6 +158,29 @@ enum ForecastParser {
             )
         }
         return try withoutEmptyEnd(points.withPrecipitationSteps(stepHours: stepHours))
+    }
+
+    /// What the weather was, hour by hour. The rain of an hour is the one of the next entry, so the last one has none.
+    static func observations(_ data: Data) throws -> [HourlyObservation] {
+        let response = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
+        if response.error == true { throw ForecastParseError.rejected(response.reason ?? "Unknown error") }
+        guard let hourly = response.hourly else { throw ForecastParseError.noForecast }
+
+        func value(_ values: [Double?]?, _ index: Int) -> Double? {
+            guard let values, values.indices.contains(index) else { return nil }
+            return values[index]
+        }
+        return hourly.time.enumerated().compactMap { index, time in
+            let observation = HourlyObservation(
+                time: Date(timeIntervalSince1970: time),
+                temperature: value(hourly.temperature, index),
+                windSpeed: value(hourly.windSpeed, index),
+                precipitation: value(hourly.precipitation, index + 1)
+            )
+            let isEmpty = observation.temperature == nil && observation.windSpeed == nil
+                && observation.precipitation == nil
+            return isEmpty ? nil : observation
+        }
     }
 
     // MARK: - MET Norway

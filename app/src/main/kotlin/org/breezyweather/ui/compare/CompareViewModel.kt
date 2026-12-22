@@ -16,6 +16,8 @@
 
 package org.breezyweather.ui.compare
 
+import android.app.Application
+import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -44,6 +46,8 @@ import org.breezyweather.domain.compare.CompareMetric
 import org.breezyweather.domain.compare.CompareModel
 import org.breezyweather.domain.compare.CompareSelection
 import org.breezyweather.domain.compare.ModelForecast
+import org.breezyweather.domain.compare.OutdoorPreset
+import org.breezyweather.domain.compare.OutdoorPresetStore
 import org.breezyweather.domain.compare.toPrimaryForecast
 import org.breezyweather.sources.SourceManager
 import org.breezyweather.sources.compare.AccuracyRepository
@@ -54,6 +58,7 @@ import javax.inject.Inject
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class CompareViewModel @Inject constructor(
+    application: Application,
     private val locationRepository: LocationRepository,
     private val weatherRepository: WeatherRepository,
     private val sourceManager: SourceManager,
@@ -85,6 +90,23 @@ class CompareViewModel @Inject constructor(
 
     private val mutableOptions = MutableStateFlow(restoreOptions())
     internal val options: StateFlow<CompareOptions> = mutableOptions.asStateFlow()
+
+    /**
+     * Only matters here, so it has its own file rather than being one of the settings of the app
+     */
+    private val outdoorPresetStore = application
+        .getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+        .let { preferences ->
+            OutdoorPresetStore(
+                read = { preferences.getString(KEY_OUTDOOR_PRESET, null) },
+                write = { preferences.edit().putString(KEY_OUTDOOR_PRESET, it).apply() }
+            )
+        }
+
+    /**
+     * Activity the best outdoor window is for
+     */
+    val outdoorPreset: StateFlow<OutdoorPreset> = outdoorPresetStore.preset
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
@@ -230,6 +252,8 @@ class CompareViewModel @Inject constructor(
         return compareSelection.toggle(modelId, target.modelIds)
     }
 
+    fun setOutdoorPreset(preset: OutdoorPreset) = outdoorPresetStore.select(preset)
+
     internal fun setPreset(preset: ComparePreset) = updateOptions { CompareOptions(preset) }
     internal fun setMetric(metric: CompareMetric) = updateOptions { it.withMetric(metric) }
     internal fun setStepHours(stepHours: Int) = updateOptions { it.copy(stepHours = stepHours) }
@@ -264,5 +288,8 @@ class CompareViewModel @Inject constructor(
         private const val KEY_METRIC = "METRIC"
         private const val KEY_STEP_HOURS = "STEP_HOURS"
         private const val KEY_SECONDARY_METRIC = "SECONDARY_METRIC"
+
+        private const val PREFERENCES_NAME = "compare"
+        private const val KEY_OUTDOOR_PRESET = "outdoor_preset"
     }
 }

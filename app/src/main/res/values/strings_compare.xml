@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <!-- Accuracy of models -->
+    <!-- All criteria together, next to Temp, Rain and Wind. Must be as short as possible -->
+    <string name="accuracy_metric_overall">Overall</string>
+    <!-- Name of the city -->
+    <string name="accuracy_top_model">Top model for %s</string>
+    <!-- Name of the city, then what models are ranked by -->
+    <string name="accuracy_top_model_for_metric">Top model for %1$s · %2$s</string>
+    <!-- Score, number of points (at least 5), name of the second model -->
+    <string name="accuracy_leader_overall">Score %1$s, %2$d points ahead of %3$s</string>
+    <!-- Error such as ±0.8°, name of the second model -->
+    <string name="accuracy_leader_error">%1$s average error, ahead of %2$s</string>
+    <!-- Percentage, name of the second model -->
+    <string name="accuracy_leader_rain">Right about rain %1$s of the time, ahead of %2$s</string>
+    <!-- Names of the two best models -->
+    <string name="accuracy_too_close">Too close to call between %1$s and %2$s</string>
+    <!-- Name of the best model, progress such as 9/12 -->
+    <string name="accuracy_to_confirm">%1$s is ahead · %2$s checks to confirm</string>
+    <!-- What models are ranked by -->
+    <string name="accuracy_best_for">Best for %s</string>
+    <!-- What models are ranked by, progress such as 2/6 -->
+    <string name="accuracy_collecting">Collecting %1$s checks · %2$s</string>
+    <!-- Day and time -->
+    <string name="accuracy_ranking_time">First ranking expected around %s</string>
+    <!-- Number of hours between a forecast and the hour it is about -->
+    <string name="accuracy_lead">%d h ahead</string>
+    <!-- Number of hours, score -->
+    <string name="accuracy_lead_score">%1$d h ahead: %2$s</string>
+    <!-- Difference of temperature with its sign, such as +1.2° -->
+    <string name="accuracy_bias_warm">%s warm bias</string>
+    <!-- Difference of temperature with its sign, such as −1.2° -->
+    <string name="accuracy_bias_cool">%s cool bias</string>
+    <!-- Speed with its unit -->
+    <string name="accuracy_wind_overestimated">Wind overestimated by %s</string>
+    <!-- Speed with its unit -->
+    <string name="accuracy_wind_underestimated">Wind underestimated by %s</string>
+    <string name="accuracy_rain_false_alarms">Rain often forecast for nothing</string>
+    <string name="accuracy_rain_missed">Rain often missed</string>
+    <!-- Number of checks -->
+    <string name="accuracy_explanation_details">Temp, Rain and Wind rank models by that criterion alone. Bars compare each model to the best one. “6 h ahead” and “24 h ahead” tell how much a model loses when it looks further ahead. A bias is only shown when a model was wrong in the same way over at least %d checks: with a warm bias, expect a bit less heat than what the model says.</string>
+
+    <!-- Divergence alerts -->
+    <!-- Name of the city -->
+    <string name="divergence_gust_title">Wind gust split · %s</string>
+    <!-- Wettest model with its amount such as “ICON 12 mm”, then models that stay dry. Must be as short as possible -->
+    <string name="divergence_statement_rain">%1$s rain vs %2$s dry</string>
+    <!-- Windiest model with its gusts such as “ICON 62 km/h”, then models that stay calm. Must be as short as possible -->
+    <string name="divergence_statement_gust">%1$s gusts vs %2$s calm</string>
+    <!-- Hottest model with its temperature such as “GFS 31°”, then the coldest one -->
+    <string name="divergence_statement_temperature">%1$s vs %2$s</string>
+    <!-- End of a list of models: all of them but the last one such as “ECMWF, GFS”, then the last one -->
+    <string name="divergence_model_list_end">%1$s &amp; %2$s</string>
+    <!-- Number of models that disagree, then number of models (at least 3) -->
+    <string name="divergence_model_count">%1$d of %2$d models</string>
+
+    <!-- Radar -->
+    <!-- Name of the button that says how fast the animation is -->
+    <string name="radar_speed">Playback speed</string>
+    <!-- How many times faster than normal -->
+    <string name="radar_speed_label" translatable="false">%d×</string>
+    <!-- Speed of the animation, for screen readers -->
+    <string name="radar_speed_normal">Normal</string>
+    <!-- Speed of the animation, for screen readers: 2 or more -->
+    <string name="radar_speed_multiple">%d times as fast</string>
+    <!-- For screen readers, after “Double-tap to” -->
+    <string name="radar_speed_change">change the playback speed</string>
+    <string name="radar_attribution_map">© OpenStreetMap contributors</string>
+</resources>

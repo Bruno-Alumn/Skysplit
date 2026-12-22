@@ -4,6 +4,20 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 1.3.0
+
+**Android**
+- Added 1-tap **Share** in the Compare top bar to render and share a 1080 px OLED PNG comparison card (consensus temp, spread, rain agreement, 24 h curve, per-model breakdown and best window) through Android's Share Sheet
+- Added activity-tailored **Best outdoor window** presets (**General**, **Cycling**, **Hiking**, **Water / Wind**) with criteria shown in your wind unit and persisted across launches
+- Upgraded the **Model consensus** OLED home screen widget with three responsive size tiers (`4x1` compact, standard with per-model pill strip, and `4x2` expanded with insight footer and freshness timestamp)
+- Externalized Compare, Accuracy, Divergence and Radar strings into `strings_compare.xml` with TalkBack labels, removed duplicate 40 MB OkHttp radar caching in favor of the single 25 MB LRU tile cache, and persisted Radar wind-overlay and speed settings across restarts
+
+**macOS menu bar companion (`SkysplitBar.app`)**
+- Added a native **Radar** tab with RainViewer past-2h precipitation frames over themed OpenStreetMap tiles, 20 MB LRU disk cache, playback scrubber, `1x`/`2x` speed, pan/zoom and consensus wind arrow
+- Added a 30-day **Accuracy** tab scoring +6 h, +12 h and +24 h snapshots locally across `Overall`, `Temp`, `Rain` and `Wind` with bias notes
+- Added **Launch at Login** (`SMAppService.mainApp`), built-in GitHub Releases update checking (`SkysplitBar-macos-v*.zip`), and keyboard shortcuts (`⌘R`, `1`/`2`/`3`, `←`/`→`, `Space`) while preserving Tuckaway menu-bar manager compatibility
+
+
 # Skysplit 1.2.0
 
 **Compare UI and foldable layout**

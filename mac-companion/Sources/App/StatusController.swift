@@ -7,13 +7,18 @@ import SwiftUI
 @MainActor
 final class StatusController: NSObject, NSPopoverDelegate {
     private let store: WeatherStore
+    private let updates: UpdateChecker
+    private let loginItem: LoginItem
+    private var keyMonitor: Any?
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private var timer: Timer?
     private var observation: AnyCancellable?
 
-    init(store: WeatherStore) {
+    init(store: WeatherStore, updates: UpdateChecker, loginItem: LoginItem) {
         self.store = store
+        self.updates = updates
+        self.loginItem = loginItem
         super.init()
     }
 
@@ -32,7 +37,9 @@ final class StatusController: NSObject, NSPopoverDelegate {
         popover.behavior = .transient
         popover.delegate = self
         popover.contentSize = Theme.popoverSize
-        popover.contentViewController = NSHostingController(rootView: PopoverView(store: store))
+        popover.contentViewController = NSHostingController(
+            rootView: PopoverView(store: store, updates: updates, loginItem: loginItem)
+        )
 
         // Published values change just after this fires, hence the hop to the next turn of the run loop.
         observation = store.objectWillChange
@@ -96,13 +103,65 @@ final class StatusController: NSObject, NSPopoverDelegate {
         guard let button = statusItem.button else { return }
         store.tick()
         // A menu-bar app is never active by itself, and the search field needs the keyboard.
+        loginItem.refresh()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
+        store.isPopoverOpen = true
+        startKeyMonitor()
     }
 
     func popoverDidClose(_ notification: Notification) {
+        stopKeyMonitor()
+        store.isPopoverOpen = false
         store.scrubber.reset()
+    }
+
+    // MARK: - Keyboard
+
+    /// ⌘R, 1, 2, 3, the arrows and the space bar work wherever the focus is in the popover, except while typing.
+    private func startKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            self?.handleKey(event) == true ? nil : event
+        }
+    }
+
+    private func stopKeyMonitor() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+    }
+
+    /// - Returns: whether the key was used, and must go no further.
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard
+            popover.isShown,
+            let window = popover.contentViewController?.view.window, event.window === window,
+            store.city != nil, !store.isSearching,
+            // What is typed goes to the field that has the focus.
+            !(window.firstResponder is NSText)
+        else { return false }
+
+        let key: ShortcutKey
+        switch event.keyCode {
+        case 123: key = .leftArrow
+        case 124: key = .rightArrow
+        case 49: key = .space
+        default:
+            guard let characters = event.charactersIgnoringModifiers?.lowercased(), !characters.isEmpty else {
+                return false
+            }
+            key = .character(characters)
+        }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard let command = PopoverShortcuts.command(
+            for: key,
+            tab: store.tab,
+            isCommandDown: modifiers == .command,
+            hasOtherModifiers: !modifiers.subtracting(.command).isEmpty
+        ) else { return false }
+        store.perform(command)
+        return true
     }
 
     /// Right-click: what must stay reachable when the popover can't be used.
@@ -112,6 +171,27 @@ final class StatusController: NSObject, NSPopoverDelegate {
         refresh.target = self
         menu.addItem(refresh)
         menu.addItem(.separator())
+
+        loginItem.refresh()
+        let login = NSMenuItem(title: "Launch at Login", action: #selector(toggleLoginItem), keyEquivalent: "")
+        login.target = self
+        login.state = loginItem.isEnabled ? .on : .off
+        menu.addItem(login)
+
+        if let release = updates.availableRelease {
+            let download = NSMenuItem(
+                title: "Download Skysplit \(release.version)…", action: #selector(downloadUpdate), keyEquivalent: ""
+            )
+            download.target = self
+            menu.addItem(download)
+        }
+        let check = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        check.target = self
+        menu.addItem(check)
+        menu.addItem(.separator())
+        if let version = updates.currentVersion {
+            menu.addItem(NSMenuItem(title: "Skysplit \(version)", action: nil, keyEquivalent: ""))
+        }
         menu.addItem(NSMenuItem(title: "Quit Skysplit", action: #selector(NSApplication.terminate), keyEquivalent: "q"))
 
         // The menu is only attached for the time of the click, otherwise it would replace the popover.
@@ -128,6 +208,55 @@ final class StatusController: NSObject, NSPopoverDelegate {
 
     @objc private func tick() {
         store.tick()
+        updates.checkIfDue()
+    }
+
+    // MARK: - Login item and updates
+
+    @objc private func toggleLoginItem() {
+        loginItem.toggle()
+        if let failure = loginItem.failure {
+            alert("Launch at Login", failure)
+        }
+    }
+
+    @objc private func downloadUpdate() {
+        if let release = updates.availableRelease { updates.download(release) }
+    }
+
+    /// From the menu, there is no popover to show the answer in.
+    @objc private func checkForUpdates() {
+        Task {
+            let current = updates.currentVersion.map { "Skysplit \($0)" } ?? "This version"
+            switch await updates.check() {
+            case let .available(release):
+                let download = alert(
+                    "Skysplit \(release.version) is available",
+                    "\(current) is the one you have. The download is a zip of the new app, to put in place of this one.",
+                    buttons: ["Download", "Later"]
+                )
+                if download { updates.download(release) }
+            case .upToDate:
+                alert("You're up to date", "\(current) is the latest one.")
+            case .failed:
+                alert("Couldn't check for updates", "GitHub couldn't be reached. Check your connection and try again.")
+            case .idle, .checking:
+                break
+            }
+            updates.dismiss()
+        }
+    }
+
+    /// - Returns: whether the first button was chosen.
+    @discardableResult
+    private func alert(_ title: String, _ text: String, buttons: [String] = ["OK"]) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        buttons.forEach { alert.addButton(withTitle: $0) }
+        // A menu-bar app is never active by itself, and the alert would open behind everything else.
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     @objc private func didWake() {

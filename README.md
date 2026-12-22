@@ -39,14 +39,14 @@ affiliated with or endorsed by Breezy Weather.
 - Fetches ECMWF IFS, NOAA GFS, DWD ICON, Météo-France, MET Norway, GEM and your active primary weather source in parallel, with no API key needed.
 - Overlaid multi-line chart with a min-max consensus band, dashed median curve, rain-bar underlay, wind-gust curve, directional arrows and haptic hour-tick scrubbing.
 - Synchronized hourly and 3-hourly comparison table with thermal, wind-direction, gust and rain color coding, active-column highlight, pinned model column and consensus summary row.
-- Adaptive two-pane foldable and tablet layout (680 dp and wider), quick presets (**All-round**, **Wind & Gusts**, **Rain Watch**, **Temp & Sky**), plus automatic **Biggest split** and **Best outdoor window** highlights for the next 48 hours.
+- Adaptive two-pane foldable and tablet layout (680 dp and wider), quick presets (**All-round**, **Wind & Gusts**, **Rain Watch**, **Temp & Sky**), activity-tailored **Best outdoor window** presets (**General**, **Cycling**, **Hiking**, **Water / Wind**), 1-tap PNG comparison sharing, plus automatic **Biggest split** highlights for the next 48 hours.
 
 **Accuracy, radar and alerts**
 
 - **Accuracy** tab records 6, 12 and 24-hour model forecasts locally and ranks models overall and per metric (**Temp**, **Rain**, **Wind**) over 30 days, with systematic bias and lead-time notes.
 - **Radar** tab renders the last 2 hours of RainViewer precipitation frames over disk-cached OpenStreetMap tiles with crossfade playback, focal pinch-zoom, fling inertia and a toggleable consensus wind-stream overlay.
 - Optional **Divergence alerts** notify you when models sharply disagree on upcoming rain, gusts or temperature in the next 36 hours, with per-model breakdowns and overnight quiet hours.
-- Home screen **Model consensus** card (24-hour sparkline and stacked model range bar) and always-black **Model consensus** home screen widget.
+- Home screen **Model consensus** card (24-hour sparkline and stacked model range bar) and responsive 3-tier always-black **Model consensus** home screen widget (`4x1` to `4x2`).
 
 **Cleaner interface and self-updates**
 
@@ -86,8 +86,9 @@ Releases for updates automatically in the standard flavor.
 
 A native SwiftUI and AppKit menu bar app in [`mac-companion/`](mac-companion/README.md)
 puts the live consensus temperature and model spread in your macOS menu bar
-(macOS 13 or later, Apple Silicon and Intel) with an interactive chart, hourly
-matrix and city search, using no API key.
+(macOS 13 or later, Apple Silicon and Intel) with **Models**, **Radar** and
+**Accuracy** tabs, city search, Launch at Login and GitHub update checking,
+using no API key.
 
 ```sh
 cd mac-companion && ./build.sh && open build/SkysplitBar.app

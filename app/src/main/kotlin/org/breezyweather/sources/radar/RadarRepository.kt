@@ -43,10 +43,9 @@ import kotlin.coroutines.resumeWithException
 /**
  * Images of the radar, and the map behind them
  *
- * @param client must have a cache: OpenStreetMap doesn’t allow downloading the same tiles again and again
+ * @param client HTTP client for OpenStreetMap and RainViewer tiles (disk caching is handled by [tileCache])
  * @param clock for the limit of requests: must never go backwards
- * @param tileCache tiles that are kept on the device between two launches, null to only rely on the cache of
- * [client]. By default, it’s next to that one.
+ * @param tileCache tiles that are kept on the device between two launches, null to disable disk caching.
  */
 class RadarRepository(
     private val client: OkHttpClient,
@@ -134,9 +133,12 @@ class RadarRepository(
     private suspend fun downloadTile(url: String): Bitmap {
         val isMap = url.startsWith(MAP_HOST)
         val builder = Request.Builder().url(url)
-        val bytes = semaphore.withPermit {
-            // What the cache of the client has doesn’t count for the limit
-            execute(builder.cacheControl(ONLY_IF_CACHED)).use { it.readTile() }
+        val bytes = if (client.cache != null) {
+            semaphore.withPermit {
+                execute(builder.cacheControl(ONLY_IF_CACHED)).use { it.readTile() }
+            }
+        } else {
+            null
         } ?: run {
             if (!isMap) radarLimiter.acquire()
             semaphore.withPermit {

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -110,6 +111,7 @@ import org.breezyweather.domain.compare.AccuracyReport
 import org.breezyweather.domain.compare.CompareMetric
 import org.breezyweather.domain.compare.CompareModel
 import org.breezyweather.domain.compare.HOUR_IN_MILLIS
+import org.breezyweather.domain.compare.OutdoorPreset
 import org.breezyweather.domain.location.model.getPlace
 import org.breezyweather.domain.settings.SettingsManager
 import org.breezyweather.ui.common.widgets.Material3Scaffold
@@ -152,9 +154,11 @@ internal fun CompareScreen(
     val tab by viewModel.tab.collectAsStateWithLifecycle()
     val accuracy by viewModel.accuracy.collectAsStateWithLifecycle()
     val focusTime by viewModel.focusTime.collectAsStateWithLifecycle()
+    val outdoorPreset by viewModel.outdoorPreset.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val resources = LocalResources.current
+    var isSharing by remember { mutableStateOf(false) }
 
     LifecycleResumeEffect(viewModel) {
         viewModel.refresh(force = false)
@@ -171,6 +175,8 @@ internal fun CompareScreen(
     LaunchedEffect(isLightTheme) {
         activity?.window?.setSystemBarStyle(isLightTheme)
     }
+    // The list of apps is displayed above the activity
+    val shareContext = activity ?: LocalContext.current
 
     BreezyWeatherTheme(!isLightTheme) {
         CompareContent(
@@ -181,8 +187,10 @@ internal fun CompareScreen(
             tab = tab,
             accuracy = accuracy,
             focusTime = focusTime,
+            outdoorPreset = outdoorPreset,
+            isSharing = isSharing,
             snackbarHostState = snackbarHostState,
-            actions = remember(viewModel) {
+            actions = remember(viewModel, shareContext) {
                 CompareActions(
                     onBackPressed = onBackPressed,
                     onTabSelect = viewModel::selectTab,
@@ -192,6 +200,30 @@ internal fun CompareScreen(
                     onPresetSelect = viewModel::setPreset,
                     onMetricSelect = viewModel::setMetric,
                     onStepSelect = viewModel::setStepHours,
+                    onOutdoorPresetSelect = viewModel::setOutdoorPreset,
+                    onShare = share@{
+                        val current = viewModel.data.value ?: return@share
+                        if (isSharing) return@share
+                        isSharing = true
+                        scope.launch {
+                            val result = try {
+                                CompareShare.share(shareContext, current, viewModel.outdoorPreset.value)
+                            } finally {
+                                isSharing = false
+                            }
+                            val message = when (result) {
+                                CompareShare.Result.SHARED -> null
+                                CompareShare.Result.NO_DATA -> resources.getString(R.string.compare_no_data)
+                                CompareShare.Result.NO_APP -> resources.getString(R.string.action_share_no_app)
+                                // Not translated yet
+                                CompareShare.Result.FAILED -> "Couldn’t create the image"
+                            }
+                            if (message != null) {
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                snackbarHostState.showSnackbar(message)
+                            }
+                        }
+                    },
                     onModelToggle = {
                         if (!viewModel.toggleModel(it.id)) {
                             scope.launch {
@@ -216,6 +248,8 @@ internal class CompareActions(
     val onMetricSelect: (CompareMetric) -> Unit = {},
     val onStepSelect: (Int) -> Unit = {},
     val onModelToggle: (CompareModel) -> Unit = {},
+    val onOutdoorPresetSelect: (OutdoorPreset) -> Unit = {},
+    val onShare: () -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -230,6 +264,8 @@ internal fun CompareContent(
     focusTime: Long?,
     snackbarHostState: SnackbarHostState,
     actions: CompareActions,
+    outdoorPreset: OutdoorPreset = OutdoorPreset.GENERAL,
+    isSharing: Boolean = false,
 ) {
     Material3Scaffold(
         topBar = {
@@ -244,6 +280,13 @@ internal fun CompareContent(
                     }
                 },
                 actions = {
+                    // An image of what models say, for those who don’t have the app
+                    IconButton(onClick = actions.onShare, enabled = data?.isEmpty == false && !isSharing) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = stringResource(R.string.action_share)
+                        )
+                    }
                     IconButton(onClick = actions.onRefresh, enabled = data != null && !isRefreshing) {
                         Icon(
                             painter = painterResource(R.drawable.ic_sync),
@@ -304,6 +347,7 @@ internal fun CompareContent(
                                 options = options,
                                 bestModelId = accuracy?.bestModelId,
                                 focusTime = focusTime,
+                                outdoorPreset = outdoorPreset,
                                 actions = actions,
                                 contentPadding = contentPadding
                             )
@@ -535,6 +579,7 @@ private fun CompareList(
     options: CompareOptions,
     bestModelId: String?,
     focusTime: Long?,
+    outdoorPreset: OutdoorPreset,
     actions: CompareActions,
     contentPadding: PaddingValues,
 ) {
@@ -545,6 +590,7 @@ private fun CompareList(
             options = options,
             bestModelId = bestModelId,
             focusTime = focusTime,
+            outdoorPreset = outdoorPreset,
             actions = actions,
             contentPadding = contentPadding,
             isTwoPane = CompareLayout.isTwoPane(maxWidth.value),
@@ -562,6 +608,7 @@ private fun CompareList(
     options: CompareOptions,
     bestModelId: String?,
     focusTime: Long?,
+    outdoorPreset: OutdoorPreset,
     actions: CompareActions,
     contentPadding: PaddingValues,
     isTwoPane: Boolean,
@@ -667,7 +714,9 @@ private fun CompareList(
                 showHour(hour)
                 synchronizer.scrollTo(data, options.stepHours, hour, animate = false)
                 scope.launch { listState.animateScrollToItem(chartItemIndex) }
-            }
+            },
+            outdoorPreset = outdoorPreset,
+            onOutdoorPresetSelect = actions.onOutdoorPresetSelect
         )
     }
     val chartSection: @Composable ColumnScope.() -> Unit = {

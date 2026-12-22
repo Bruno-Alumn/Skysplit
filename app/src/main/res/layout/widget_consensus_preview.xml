@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- What the widget looks like when it is added, with models that fit in most launchers -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@android:id/background"
@@ -10,6 +11,8 @@
     android:orientation="vertical"
     android:paddingStart="16dp"
     android:paddingEnd="8dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="10dp"
     android:theme="@android:style/Theme.DeviceDefault"
     tools:ignore="UnusedAttribute,HardcodedText">
 
@@ -25,6 +28,7 @@
             android:layout_height="wrap_content"
             android:fontFeatureSettings="tnum"
             android:includeFontPadding="false"
+            android:letterSpacing="-0.02"
             android:maxLines="1"
             android:textColor="@color/widget_consensus_text"
             android:textSize="38dp"
@@ -34,14 +38,14 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="14dp"
+            android:layout_marginStart="12dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:baselineAligned="true"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
@@ -50,6 +54,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
                     android:maxLines="1"
                     android:textColor="@color/widget_consensus_text_secondary"
                     android:textSize="12sp"
@@ -59,26 +64,36 @@
                     android:id="@+id/widget_consensus_spread"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/widget_consensus_pill_high"
                     android:fontFamily="sans-serif-medium"
                     android:fontFeatureSettings="tnum"
                     android:maxLines="1"
+                    android:paddingStart="7dp"
+                    android:paddingTop="2dp"
+                    android:paddingEnd="7dp"
+                    android:paddingBottom="2dp"
                     android:textColor="@color/widget_consensus_high"
-                    android:textSize="12sp"
+                    android:textSize="11sp"
                     android:text="±0.9° · High" />
             </LinearLayout>
 
             <TextView
                 android:id="@+id/widget_consensus_rain"
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="3dp"
+                android:background="@drawable/widget_consensus_pill"
                 android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
                 android:fontFeatureSettings="tnum"
                 android:maxLines="1"
+                android:paddingStart="7dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="7dp"
+                android:paddingBottom="2dp"
                 android:textColor="@color/widget_consensus_text"
-                android:textSize="14sp"
+                android:textSize="12sp"
                 android:text="5/5 dry next 12h" />
         </LinearLayout>
 
@@ -110,26 +125,31 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
+        android:layout_marginEnd="8dp"
         android:orientation="horizontal">
 
         <TextView
             android:id="@+id/widget_consensus_model1"
             style="@style/BreezyWeather.Widget.Consensus.Pill"
-            android:text="ECMWF 18°" />
+            android:ellipsize="end"
+            android:text="● ECMWF 18°" />
 
         <TextView
             android:id="@+id/widget_consensus_model2"
             style="@style/BreezyWeather.Widget.Consensus.Pill"
-            android:text="GFS 17°" />
+            android:ellipsize="end"
+            android:text="● GFS 17°" />
 
         <TextView
             android:id="@+id/widget_consensus_model3"
             style="@style/BreezyWeather.Widget.Consensus.Pill"
-            android:text="ICON 19°" />
+            android:ellipsize="end"
+            android:text="● ICON 19°" />
 
         <TextView
-            android:id="@+id/widget_consensus_model4"
+            android:id="@+id/widget_consensus_more"
             style="@style/BreezyWeather.Widget.Consensus.Pill"
-            android:text="MET No 18°" />
+            android:ellipsize="end"
+            android:text="+2" />
     </LinearLayout>
 </LinearLayout>
