@@ -4,6 +4,15 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 1.4.0
+
+**Encrypted Tailscale Config Sync (Android and macOS)**
+- Added opt-in peer-to-peer encrypted sync across your Tailscale devices (Android phones and macOS `SkysplitBar.app`) over TCP port `47835` with optional local LAN mDNS discovery (`_skysplit-sync._tcp`)
+- Uses `PBKDF2WithHmacSHA256` (100,000 iterations) and `AES-256-GCM` (`SKS1:` wire framing) with ±120 s clock-skew and replay protection, performing a full bidirectional per-section merge in a single round-trip
+- Syncs saved cities and primary weather sources, Compare model selection, units, outdoor presets, Radar preferences, divergence settings, and optionally private weather source API keys (such as AEMET) end-to-end without any cloud server
+- Added **Settings › Tailscale sync** on Android (detected `100.x` Tailscale IP, passphrase generator, peer ping test, sync-now summary, foreground/background and 6-hour periodic sync) and **Tailscale Sync…** on macOS `SkysplitBar.app` (auto-lists Android tailnet peers, Login Keychain key storage, and ⌘V Edit menu support)
+
+
 # Skysplit 1.3.0
 
 **Android**

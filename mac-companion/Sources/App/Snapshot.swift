@@ -13,6 +13,8 @@ struct SnapshotOptions {
     var tab: PopoverTab?
     /// Fills the Accuracy tab with made-up checks, as it takes days to get real ones.
     var hasAccuracyDemo = false
+    /// Draws the window of Tailscale Sync with made-up devices, instead of the popover.
+    var hasSyncDemo = false
     /// Shows the city search with this text typed in, instead of the forecast.
     var searchQuery: String?
     /// Taller than the popover, to show what would need scrolling.
@@ -33,6 +35,7 @@ struct SnapshotOptions {
         pinnedHour = value(of: "--pin").flatMap { Int($0) }
         tab = value(of: "--tab").flatMap(PopoverTab.init(rawValue:))
         hasAccuracyDemo = arguments.contains("--accuracy-demo")
+        hasSyncDemo = arguments.contains("--sync-demo")
         searchQuery = value(of: "--search")
         height = value(of: "--height").flatMap { Double($0) }.map { CGFloat($0) }
         isDark = arguments.contains("--dark")
@@ -52,6 +55,34 @@ enum Snapshot {
         if let metric = options.metric { store.metric = metric }
         if let stepHours = options.stepHours { store.stepHours = stepHours }
         if let tab = options.tab { store.tab = tab }
+
+        if options.hasSyncDemo {
+            Task {
+                // Neither the network nor the keychain are touched.
+                let sync = TailscaleSyncService(
+                    store: store, preferences: preferences, secrets: MemorySecretStore(), isLive: false
+                )
+                sync.loadDemo()
+                let view = NSHostingView(
+                    rootView: TailscaleSyncView(service: sync).background(Color(nsColor: .windowBackgroundColor))
+                )
+                let frame = NSRect(origin: .zero, size: TailscaleSyncView.size)
+                view.frame = frame
+                let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                window.appearance = NSAppearance(named: options.isDark ? .darkAqua : .aqua)
+                window.backgroundColor = .windowBackgroundColor
+                window.contentView = view
+                view.layoutSubtreeIfNeeded()
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                if let failure = write(view, frame: frame, to: options.output) {
+                    FileHandle.standardError.write(Data("\(failure)\n".utf8))
+                    exit(1)
+                }
+                print("Wrote \(options.output.path)")
+                exit(0)
+            }
+            return
+        }
 
         Task {
             var failure: String?
@@ -197,6 +228,11 @@ enum Snapshot {
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
 
+        return write(hosting, frame: frame, to: options.output)
+    }
+
+    /// - Returns: what went wrong, if anything.
+    private static func write(_ view: NSView, frame: NSRect, to output: URL) -> String? {
         let scale = 2
         guard let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil,
@@ -211,14 +247,14 @@ enum Snapshot {
             bitsPerPixel: 0
         ) else { return "Couldn't create the picture." }
         bitmap.size = frame.size
-        hosting.cacheDisplay(in: frame, to: bitmap)
+        view.cacheDisplay(in: frame, to: bitmap)
 
         guard let png = bitmap.representation(using: .png, properties: [:]) else { return "Couldn't encode the picture." }
         do {
-            try png.write(to: options.output)
+            try png.write(to: output)
             return nil
         } catch {
-            return "Couldn't write \(options.output.path): \(error.localizedDescription)"
+            return "Couldn't write \(output.path): \(error.localizedDescription)"
         }
     }
 }

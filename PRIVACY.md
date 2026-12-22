@@ -14,6 +14,8 @@ To find out which models are the most accurate, forecasts of the places where yo
 
 The Radar tab of the Compare screen (which is not in the `freenet` flavor) downloads images of the area you’re looking at from [OpenStreetMap](https://osmfoundation.org/wiki/Privacy_Policy) and [RainViewer](https://www.rainviewer.com/privacy.html). Nothing is requested from them unless you open this tab.
 
+Optional Tailscale sync (off by default) exchanges your saved cities, model selection, units, preferences and, if you explicitly turn on API key sync, your configured source API keys directly with peers you add over TCP port 47835 using PBKDF2-HMAC-SHA256 and AES-256-GCM encryption. No third-party sync server is used.
+
 Skysplit can optionally share your location and weather data with other apps. Please review their privacy policy before you decide to grant them permission.
 
 This privacy policy may be updated any time, for example to clarify a use case or in case a feature gets added. In that case, it will be mentioned in the changelog. You can always access the latest version of the privacy policy from Settings > Info icon > Privacy policy.

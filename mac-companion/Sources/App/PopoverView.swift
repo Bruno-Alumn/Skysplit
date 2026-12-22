@@ -7,13 +7,15 @@ struct PopoverView: View {
     @ObservedObject var updates: UpdateChecker
     @ObservedObject var loginItem: LoginItem
     var height = Theme.popoverSize.height
+    /// Opens the window of Tailscale Sync.
+    var openSync: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
             if store.isSearching || store.city == nil {
                 CitySearchView(store: store, isPresented: $store.isSearching)
             } else {
-                HeaderBar(store: store, updates: updates, loginItem: loginItem)
+                HeaderBar(store: store, updates: updates, loginItem: loginItem, openSync: openSync)
                 Divider().opacity(0.6)
                 Picker("View", selection: $store.tab) {
                     ForEach(PopoverTab.allCases, id: \.self) { tab in
@@ -131,6 +133,7 @@ private struct HeaderBar: View {
     @ObservedObject var store: WeatherStore
     @ObservedObject var updates: UpdateChecker
     @ObservedObject var loginItem: LoginItem
+    let openSync: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -188,6 +191,7 @@ private struct HeaderBar: View {
                 .pickerStyle(.inline)
                 Divider()
                 Toggle("Launch at Login", isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set($0) }))
+                Button("Tailscale Sync…", action: openSync)
                 if let release = updates.availableRelease {
                     Button("Download Skysplit \(release.version)…") { updates.download(release) }
                 }

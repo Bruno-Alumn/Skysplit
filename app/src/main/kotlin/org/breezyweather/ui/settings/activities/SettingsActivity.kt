@@ -37,6 +37,7 @@ import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.launch
+import org.breezyweather.background.sync.TailscaleSyncManager
 import org.breezyweather.common.activities.BreezyActivity
 import org.breezyweather.common.bus.EventBus
 import org.breezyweather.common.extensions.hasPermission
@@ -55,6 +56,7 @@ import org.breezyweather.ui.settings.compose.ModulesSettingsScreen
 import org.breezyweather.ui.settings.compose.NotificationsSettingsScreen
 import org.breezyweather.ui.settings.compose.RootSettingsView
 import org.breezyweather.ui.settings.compose.SettingsScreenRouter
+import org.breezyweather.ui.settings.compose.TailscaleSyncSettingsScreen
 import org.breezyweather.ui.settings.compose.UnitSettingsScreen
 import org.breezyweather.ui.settings.compose.WeatherSourcesSettingsScreen
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
@@ -68,6 +70,8 @@ class SettingsActivity : BreezyActivity() {
     @Inject lateinit var sourceManager: SourceManager
 
     @Inject lateinit var refreshHelper: RefreshHelper
+
+    @Inject lateinit var tailscaleSyncManager: TailscaleSyncManager
 
     companion object {
         const val KEY_SETTINGS_ACTIVITY_START_DESTINATION =
@@ -108,6 +112,11 @@ class SettingsActivity : BreezyActivity() {
             BreezyWeatherTheme {
                 ContentView()
             }
+        }
+
+        // What was changed on other devices is there before the user looks for it
+        if (savedInstanceState == null) {
+            tailscaleSyncManager.requestQuietSync(delayMillis = 0L)
         }
 
         EventBus.instance.with(SettingsChangedMessage::class.java).observeAutoRemove(this) {
@@ -309,6 +318,12 @@ class SettingsActivity : BreezyActivity() {
                     worldwideSources = sourceManager
                         .getSupportedFeatureSources(SourceFeature.FORECAST, Location()),
                     configurableSources = sourceManager.getConfigurableSources()
+                )
+            }
+            composable(SettingsScreenRouter.TailscaleSync.route) {
+                TailscaleSyncSettingsScreen(
+                    syncManager = tailscaleSyncManager,
+                    onNavigateBack = { onBack() }
                 )
             }
             composable(SettingsScreenRouter.Debug.route) {

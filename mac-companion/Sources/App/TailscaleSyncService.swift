@@ -1,0 +1,608 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import Combine
+import Foundation
+import Network
+import Security
+import SystemConfiguration
+
+// MARK: - Keychain
+
+/// The passphrase and the API keys, in the login keychain of the Mac. They are never written anywhere else, and
+/// never logged.
+final class KeychainSecretStore: SyncSecretStore {
+    private static let service = "io.github.brunoalumn.skysplit.mac.sync"
+
+    private func query(_ account: String) -> [CFString: Any] {
+        [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: Self.service,
+            kSecAttrAccount: account,
+        ]
+    }
+
+    func secret(for account: String) -> String? {
+        var query = query(account)
+        query[kSecReturnData] = true
+        query[kSecMatchLimit] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    @discardableResult
+    func setSecret(_ value: String?, for account: String) -> Bool {
+        guard let value, !value.isEmpty else {
+            let status = SecItemDelete(query(account) as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let data = Data(value.utf8)
+        let status = SecItemUpdate(query(account) as CFDictionary, [kSecValueData: data] as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
+        var item = query(account)
+        item[kSecValueData] = data
+        item[kSecAttrLabel] = "Skysplit Tailscale Sync"
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+}
+
+// MARK: - Service
+
+/// Syncs cities, models, units and, when asked to, private API keys with Skysplit on other devices: phones of the
+/// tailnet, and devices of the local network that advertise `_skysplit-sync._tcp`. Everything is encrypted with a
+/// passphrase that all devices share. Nothing listens and nothing is sent until the user turns it on.
+@MainActor
+final class TailscaleSyncService: ObservableObject {
+    enum ListenerStatus: Equatable {
+        case off
+        /// Sync is on, but there is no passphrase to encrypt with.
+        case needsPassphrase
+        case starting
+        case listening
+        case failed(String)
+    }
+
+    /// What is going on with a peer, or what came out of the last try.
+    enum PeerActivity: Equatable {
+        case testing
+        case syncing
+        case reachable(milliseconds: Int)
+        case synced(Date)
+        case failed(String)
+    }
+
+    struct Incoming: Equatable {
+        var name: String
+        var date: Date
+    }
+
+    static let autoSyncInterval: TimeInterval = 15 * 60
+
+    @Published private(set) var isEnabled: Bool
+    /// False until the keychain was read: there is nothing to edit before that.
+    @Published private(set) var isReady = false
+    @Published private(set) var passphrase = ""
+    @Published private(set) var syncsAPIKeys: Bool
+    @Published private(set) var aemetKey = ""
+    /// The 100.x.y.z address of this Mac. Nil when Tailscale is not connected.
+    @Published private(set) var localAddress: String?
+    @Published private(set) var listener = ListenerStatus.off
+    @Published private(set) var peers: [SyncPeer] = []
+    @Published private(set) var activity: [String: PeerActivity] = [:]
+    @Published private(set) var lastSynced: [String: Date]
+    /// The last device that synced with this Mac by itself.
+    @Published private(set) var lastIncoming: Incoming?
+    /// False when the devices of the tailnet can't be listed, and have to be added by hand.
+    @Published private(set) var canListTailnet = true
+    @Published private(set) var isSyncingAll = false
+    /// Why the passphrase or a key could not be saved.
+    @Published private(set) var failure: String?
+
+    /// How this Mac names itself to other devices.
+    let deviceName: String
+
+    private let store: WeatherStore
+    private let preferences: Preferences
+    private let secrets: SyncSecretStore
+    /// False never touches the network, for snapshots.
+    private let isLive: Bool
+
+    private var record: SyncRecord
+    private var apiKeys: [String: String] = [:]
+    private var session: SyncSession?
+    private let syncListener = SyncListener()
+    private var browser: NWBrowser?
+    private var tailnet: [TailscalePeer] = []
+    private var services: [(name: String, domain: String)] = []
+    private var observation: AnyCancellable?
+    private var lastAutoSync: Date?
+    /// Something changed while a sync was running: another one follows.
+    private var isSyncQueued = false
+
+    init(
+        store: WeatherStore,
+        preferences: Preferences = Preferences(),
+        secrets: SyncSecretStore = KeychainSecretStore(),
+        isLive: Bool = true
+    ) {
+        self.store = store
+        self.preferences = preferences
+        self.secrets = secrets
+        self.isLive = isLive
+        deviceName = (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? "Mac"
+        isEnabled = preferences.isSyncEnabled
+        syncsAPIKeys = preferences.syncsAPIKeys
+        record = preferences.syncRecord
+        lastSynced = preferences.syncLastSynced
+    }
+
+    // MARK: - Starting and stopping
+
+    /// Called once, when the app opens. A Mac that doesn't sync never reads the keychain.
+    func start() {
+        // A setting that changes here is stamped right away, then sent.
+        observation = store.objectWillChange
+            .debounce(for: .seconds(1.5), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.storeDidChange() }
+        guard isEnabled else { return }
+        Task {
+            await loadSecrets()
+            activate()
+        }
+    }
+
+    /// Called when the window opens.
+    func windowDidOpen() {
+        localAddress = TailscaleNetwork.localAddress()
+        Task {
+            await loadSecrets()
+            await refreshPeers()
+        }
+    }
+
+    /// Called every minute, and when the Mac wakes up.
+    func tick(now: Date = Date()) {
+        guard isLive, isEnabled, session != nil else { return }
+        localAddress = TailscaleNetwork.localAddress()
+        if case .failed = listener { startListener() }
+        if lastAutoSync.map({ now.timeIntervalSince($0) >= Self.autoSyncInterval }) ?? true {
+            Task { await syncAllPeers() }
+        }
+    }
+
+    func setEnabled(_ isOn: Bool) {
+        guard isOn != isEnabled else { return }
+        isEnabled = isOn
+        preferences.isSyncEnabled = isOn
+        if isOn {
+            Task {
+                await loadSecrets()
+                activate()
+            }
+        } else {
+            deactivate()
+        }
+    }
+
+    private func activate() {
+        guard isEnabled, isLive else { return }
+        localAddress = TailscaleNetwork.localAddress()
+        startListener()
+        startBrowser()
+        Task { await syncAllPeers() }
+    }
+
+    private func deactivate() {
+        syncListener.stop()
+        listener = .off
+        browser?.cancel()
+        browser = nil
+        services = []
+        activity = [:]
+        rebuildPeers()
+    }
+
+    /// The keychain may ask the user for permission, which takes as long as the user takes: not on the main thread.
+    private func loadSecrets() async {
+        guard !isReady else { return }
+        let secrets = secrets
+        let (passphrase, keys) = await Task.detached {
+            (secrets.secret(for: SyncSecretAccount.passphrase) ?? "", secrets.apiKeys)
+        }.value
+        guard !isReady else { return }
+        self.passphrase = passphrase
+        apiKeys = keys
+        aemetKey = keys[SyncAPIKeys.aemet] ?? ""
+        session = try? SyncSession(passphrase: passphrase, deviceName: deviceName)
+        isReady = true
+    }
+
+    // MARK: - Passphrase and keys
+
+    /// - Returns: false for a passphrase that is too short, which is not saved. An empty one removes it.
+    @discardableResult
+    func setPassphrase(_ text: String) -> Bool {
+        let passphrase = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isReady else { return false }
+        guard passphrase.isEmpty || passphrase.count >= SyncCrypto.minPassphraseLength else { return false }
+        guard passphrase != self.passphrase else { return true }
+        failure = secrets.setSecret(passphrase, for: SyncSecretAccount.passphrase)
+            ? nil
+            : "The passphrase could not be saved in the keychain. It is kept until Skysplit quits."
+        self.passphrase = passphrase
+        session = try? SyncSession(passphrase: passphrase, deviceName: deviceName)
+        // What other devices answered was with the passphrase that is no longer the one.
+        activity = [:]
+        if isEnabled {
+            startListener()
+            Task { await syncAllPeers() }
+        }
+        return true
+    }
+
+    func generatePassphrase() {
+        setPassphrase(SyncCrypto.generatePassphrase())
+    }
+
+    func setSyncsAPIKeys(_ isOn: Bool) {
+        guard isOn != syncsAPIKeys else { return }
+        syncsAPIKeys = isOn
+        preferences.syncsAPIKeys = isOn
+        if isOn, isEnabled { Task { await syncAllPeers() } }
+    }
+
+    /// An empty key removes it from this Mac. Other devices keep theirs: nothing never replaces a key.
+    func setAEMETKey(_ text: String) {
+        guard isReady else { return }
+        guard let key = SyncAPIKeys.cleaned(text) else {
+            failure = "That is too long to be an API key."
+            return
+        }
+        guard key != aemetKey else { return }
+        var keys = apiKeys
+        keys[SyncAPIKeys.aemet] = key.isEmpty ? nil : key
+        saveAPIKeys(keys)
+        record.apiKeysUpdatedAt = SyncReconciler.stamp(SyncCrypto.milliseconds(), after: record.apiKeysUpdatedAt)
+        preferences.syncRecord = record
+        if isEnabled, syncsAPIKeys { Task { await syncAllPeers() } }
+    }
+
+    private func saveAPIKeys(_ keys: [String: String]) {
+        apiKeys = keys
+        aemetKey = keys[SyncAPIKeys.aemet] ?? ""
+        failure = secrets.saveAPIKeys(keys)
+            ? nil
+            : "The API key could not be saved in the keychain. It is kept until Skysplit quits."
+    }
+
+    // MARK: - Bundles
+
+    /// What this Mac has to say, sections that changed here being stamped now.
+    private func outgoingBundle(now: Int64) -> SyncBundle {
+        var record = record
+        let bundle = SyncReconciler.outgoing(
+            record: &record,
+            local: store.syncSettings,
+            apiKeys: syncsAPIKeys ? apiKeys : nil,
+            defaults: Preferences.syncUnitDefaults,
+            now: now
+        )
+        save(record)
+        return bundle
+    }
+
+    /// Merges what another device says with what this Mac has, and makes the result the settings of the Mac.
+    ///
+    /// - Returns: the merged bundle, which is what both devices now have.
+    private func take(_ remote: SyncBundle, now: Int64) -> SyncBundle {
+        let merged = SyncBundle.merge(
+            local: outgoingBundle(now: now),
+            remote: syncsAPIKeys ? remote : remote.withoutAPIKeys()
+        )
+        var record = record
+        let outcome = SyncReconciler.incorporate(merged, record: &record, local: store.syncSettings)
+        store.apply(outcome.settings)
+        // Should the store have kept something of its own, that is not a change to send back.
+        SyncReconciler.adopt(store.syncSettings, in: &record)
+        save(record)
+        if let keys = outcome.apiKeys { saveAPIKeys(keys) }
+        return merged
+    }
+
+    private func save(_ record: SyncRecord) {
+        guard record != self.record else { return }
+        self.record = record
+        preferences.syncRecord = record
+    }
+
+    private func storeDidChange() {
+        guard isLive, isEnabled, session != nil else { return }
+        guard SyncReconciler.hasLocalChanges(store.syncSettings, since: record) else { return }
+        _ = outgoingBundle(now: SyncCrypto.milliseconds())
+        Task { await syncAllPeers() }
+    }
+
+    // MARK: - Listening
+
+    private func startListener() {
+        guard isEnabled, isLive else { return }
+        guard session != nil else {
+            syncListener.stop()
+            listener = .needsPassphrase
+            return
+        }
+        // What answers reads the passphrase of the moment: a new one needs no new listener.
+        guard listener != .listening, listener != .starting else { return }
+        listener = .starting
+        syncListener.start(
+            port: SyncCrypto.port,
+            serviceName: deviceName,
+            onState: { [weak self] state in
+                Task { @MainActor in self?.listenerDidChange(state) }
+            },
+            handler: { [weak self] frame, remoteHost in
+                await self?.answer(frame, from: remoteHost)
+            }
+        )
+    }
+
+    private func listenerDidChange(_ state: SyncListener.State) {
+        guard isEnabled, session != nil else { return }
+        switch state {
+        case .ready:
+            listener = .listening
+        case let .failed(reason):
+            listener = .failed(reason)
+        case .stopped:
+            break
+        }
+    }
+
+    /// Answers a frame another device sent. Nil closes the connection without a word.
+    private func answer(_ frame: String, from remoteHost: String?) -> String? {
+        guard isEnabled, var session else { return nil }
+        let now = SyncCrypto.milliseconds()
+        var sender: String?
+        let reply = session.answer(frame, now: now) { remote, name in
+            sender = name
+            return take(remote, now: now)
+        }
+        // The session remembers which frames it has seen.
+        self.session = session
+        if reply != nil, let sender {
+            let date = Date()
+            lastIncoming = Incoming(name: sender.isEmpty ? (remoteHost ?? "A device") : sender, date: date)
+            if let peer = SyncPeerList.peer(at: remoteHost, in: peers) { noteSynced(peer, at: date) }
+        }
+        return reply
+    }
+
+    // MARK: - Peers
+
+    /// Looks again at which devices are on the tailnet.
+    func refreshPeers() async {
+        guard isLive else { return }
+        localAddress = TailscaleNetwork.localAddress()
+        if let status = await Self.tailscaleStatus() {
+            tailnet = TailscaleNetwork.peers(fromStatusJSON: status)
+            canListTailnet = true
+        } else {
+            tailnet = []
+            canListTailnet = false
+        }
+        rebuildPeers()
+    }
+
+    func addPeer(_ entry: String) {
+        let host = SyncPeerList.normalized(entry)
+        var manual = preferences.syncManualPeers
+        guard !host.isEmpty, !manual.contains(host) else { return }
+        manual.append(host)
+        preferences.syncManualPeers = manual
+        rebuildPeers()
+    }
+
+    func removePeer(_ peer: SyncPeer) {
+        guard let entry = peer.manualEntry else { return }
+        preferences.syncManualPeers = preferences.syncManualPeers.filter { SyncPeerList.normalized($0) != entry }
+        activity[peer.id] = nil
+        rebuildPeers()
+    }
+
+    private func rebuildPeers() {
+        peers = SyncPeerList.assemble(
+            tailscale: tailnet,
+            bonjour: services,
+            manual: preferences.syncManualPeers,
+            ownServiceName: deviceName
+        )
+    }
+
+    private func startBrowser() {
+        guard browser == nil else { return }
+        let browser = NWBrowser(for: .bonjour(type: SyncCrypto.bonjourType, domain: nil), using: .tcp)
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            let found: [(name: String, domain: String)] = results.compactMap { result in
+                guard case let .service(name, _, domain, _) = result.endpoint else { return nil }
+                return (name, domain)
+            }
+            Task { @MainActor in
+                guard let self, self.browser != nil else { return }
+                self.services = found
+                self.rebuildPeers()
+            }
+        }
+        browser.start(queue: .main)
+        self.browser = browser
+    }
+
+    /// What `tailscale status --json` answers. Nil when Tailscale is not installed, or doesn't answer.
+    private nonisolated static func tailscaleStatus() async -> Data? {
+        await Task.detached { () -> Data? in
+            let candidates = [
+                "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+                "/usr/local/bin/tailscale",
+                "/opt/homebrew/bin/tailscale",
+            ]
+            guard let path = candidates.first(where: FileManager.default.isExecutableFile(atPath:)) else { return nil }
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = ["status", "--json"]
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = FileHandle.nullDevice
+            do {
+                try process.run()
+            } catch {
+                return nil
+            }
+            // It answers in a few milliseconds, or not at all.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
+                if process.isRunning { process.terminate() }
+            }
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return process.terminationStatus == 0 && !data.isEmpty ? data : nil
+        }.value
+    }
+
+    // MARK: - Asking
+
+    private func endpoint(of peer: SyncPeer) -> NWEndpoint {
+        switch peer.route {
+        case let .host(host):
+            return .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: SyncCrypto.port) ?? .any)
+        case let .bonjour(name, domain):
+            return .service(name: name, type: SyncCrypto.bonjourType, domain: domain, interface: nil)
+        }
+    }
+
+    /// Checks that a peer answers, and how fast.
+    @discardableResult
+    func pingPeer(_ peer: SyncPeer) async -> Bool {
+        guard isEnabled, let session else { return false }
+        activity[peer.id] = .testing
+        do {
+            let request = try session.request(type: SyncEnvelope.ping, now: SyncCrypto.milliseconds())
+            let started = DispatchTime.now().uptimeNanoseconds
+            let answer = try await SyncClient.exchange(with: endpoint(of: peer), frame: request.frame)
+            let elapsed = Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
+            _ = try session.reply(answer, to: request.envelope, now: SyncCrypto.milliseconds())
+            activity[peer.id] = .reachable(milliseconds: elapsed)
+            return true
+        } catch {
+            activity[peer.id] = .failed(Self.describe(error))
+            return false
+        }
+    }
+
+    /// Sends what this Mac has to a peer, and takes what it answers.
+    @discardableResult
+    func sync(with peer: SyncPeer) async -> Bool {
+        guard isEnabled, let session else { return false }
+        activity[peer.id] = .syncing
+        do {
+            let now = SyncCrypto.milliseconds()
+            let request = try session.request(type: SyncEnvelope.exchange, bundle: outgoingBundle(now: now), now: now)
+            let answer = try await SyncClient.exchange(with: endpoint(of: peer), frame: request.frame)
+            let received = SyncCrypto.milliseconds()
+            let reply = try session.reply(answer, to: request.envelope, now: received)
+            // Sync may have been turned off while waiting.
+            guard isEnabled else { return false }
+            _ = take(reply.bundle ?? SyncBundle(), now: received)
+            let date = Date()
+            noteSynced(peer, at: date)
+            activity[peer.id] = .synced(date)
+            return true
+        } catch {
+            activity[peer.id] = .failed(Self.describe(error))
+            return false
+        }
+    }
+
+    /// Syncs with every peer that may answer. When one of them brings something new, the others are told too: the
+    /// Mac is what two phones that never meet sync through.
+    func syncAllPeers() async {
+        guard isLive, isEnabled, session != nil else { return }
+        guard !isSyncingAll else {
+            isSyncQueued = true
+            return
+        }
+        isSyncingAll = true
+        lastAutoSync = Date()
+        await refreshPeers()
+
+        let before = record
+        let reached = await syncAll(peers.filter { $0.isOnline != false })
+        if record != before, reached.count > 1 {
+            _ = await syncAll(reached)
+        }
+        isSyncingAll = false
+        if isSyncQueued {
+            isSyncQueued = false
+            await syncAllPeers()
+        }
+    }
+
+    /// - Returns: the peers that answered.
+    private func syncAll(_ targets: [SyncPeer]) async -> [SyncPeer] {
+        await withTaskGroup(of: SyncPeer?.self) { group in
+            for peer in targets {
+                group.addTask { await self.sync(with: peer) ? peer : nil }
+            }
+            var reached: [SyncPeer] = []
+            for await peer in group {
+                if let peer { reached.append(peer) }
+            }
+            return reached
+        }
+    }
+
+    private func noteSynced(_ peer: SyncPeer, at date: Date) {
+        lastSynced[peer.id] = date
+        preferences.syncLastSynced = lastSynced
+    }
+
+    /// A few words for the row of the peer.
+    private static func describe(_ error: Error) -> String {
+        switch error {
+        case SyncTransportError.timedOut:
+            return "No answer"
+        case SyncTransportError.unreachable:
+            return "Not listening"
+        case SyncTransportError.noReply:
+            return "Refused: check the passphrase and the clock"
+        case SyncCryptoError.authenticationFailed, SyncCryptoError.malformedFrame:
+            return "Another passphrase"
+        case SyncCryptoError.clockSkew:
+            return "Clocks are over 2 minutes apart"
+        default:
+            return "Failed"
+        }
+    }
+
+    // MARK: - Snapshots
+
+    /// Made-up devices, to see the window without a tailnet.
+    func loadDemo() {
+        let now = Date()
+        isEnabled = true
+        isReady = true
+        passphrase = "kq7hd-m3wpx-8ctne-v52bj-yfa9r"
+        syncsAPIKeys = true
+        aemetKey = "eyJhbGciOiJIUzI1NiJ9.demo"
+        localAddress = "100.101.102.103"
+        listener = .listening
+        tailnet = [
+            TailscalePeer(name: "oppo-find-n5", address: "100.88.14.2", os: "android", isOnline: true),
+            TailscalePeer(name: "brunos-s24-ultra", address: "100.76.201.9", os: "android", isOnline: true),
+            TailscalePeer(name: "brunos-z-flip5", address: "100.92.7.31", os: "android", isOnline: false),
+        ]
+        rebuildPeers()
+        lastSynced = ["ts:100.88.14.2": now.addingTimeInterval(-140), "ts:100.92.7.31": now.addingTimeInterval(-3 * 86_400)]
+        activity = ["ts:100.88.14.2": .synced(now.addingTimeInterval(-140)), "ts:100.76.201.9": .reachable(milliseconds: 38)]
+        lastIncoming = Incoming(name: "oppo-find-n5", date: now.addingTimeInterval(-140))
+    }
+}

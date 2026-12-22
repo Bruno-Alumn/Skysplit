@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 //
 // Standalone test runner: no XCTest, no package. Run it with ./test.sh
+import CryptoKit
 import Foundation
 
 // MARK: - Harness
@@ -295,6 +296,195 @@ private func simulate(
     return history
 }
 
+// MARK: - Sync fixtures
+
+private struct MissingValue: Error {}
+
+/// The value, or a failure of the test when there is none.
+private func unwrap<T>(_ value: T?) throws -> T {
+    guard let value else { throw MissingValue() }
+    return value
+}
+
+private func expectSyncError(_ expected: SyncCryptoError, line: Int = #line, _ body: () throws -> Void) {
+    do {
+        try body()
+        expect(false, "expected \(expected) to be thrown", line: line)
+    } catch let error as SyncCryptoError {
+        expectEqual(error, expected, line: line)
+    } catch {
+        expect(false, "expected \(expected), got \(error)", line: line)
+    }
+}
+
+private func hex(_ key: SymmetricKey) -> String {
+    key.withUnsafeBytes { $0.map { String(format: "%02x", $0) }.joined() }
+}
+
+/// Parsed JSON, to compare what is written with what is expected whatever the order of the keys.
+private func jsonObject(_ data: Data) -> NSDictionary? {
+    (try? JSONSerialization.jsonObject(with: data)) as? NSDictionary
+}
+
+private let syncPassphrase = "correct horse battery staple"
+/// What `hashlib.pbkdf2_hmac("sha256", passphrase, b"skysplit-tailscale-sync-v1", 100000, 32)` gives in Python.
+private let syncKeyHex = "8dbcaa7667a2fd9e9a01f6117b48ee6b52a2e3709ad74f6c71f10772487c7f53"
+private let pingJSON = #"{"v":1,"id":"000102030405060708090a0b0c0d0e0f","ts":1797940800000,"from":"pixel","type":"PING"}"#
+/// `pingJSON` sealed with that key and the nonce 00 01 … 0b by `AESGCM` of the Python `cryptography` package.
+private let pingFrame = "SKS1:AAECAwQFBgcICQoLD4SpM2Tfwfc186FPfTjL5QUcETBZdF0S+1ZxSaWpr/T4ZdEhnQY3C2pX9Fp9XXu7qupSzW9ueHORbKX+"
+    + "53Y/+OjitNQe0ifs9YtsgyRch5AwZ8ulOL593Y3kvj+ZdpAp5C7CskeRL2jLZb6kvUWK"
+
+/// Noon, in milliseconds.
+private let syncNow: Int64 = 1_797_940_800_000
+
+/// A bundle as Skysplit for Android writes it.
+private let androidBundleJSON = """
+{
+  "schemaVersion": 1,
+  "cities": {
+    "updatedAt": 1797940795000,
+    "items": [
+      {"name": "Madrid", "country": "Spain", "latitude": 40.4165, "longitude": -3.70256,
+       "timeZone": "Europe/Madrid", "forecastSource": "aemet"},
+      {"name": "Lisboa", "country": "Portugal", "latitude": 38.7169, "longitude": -9.1333,
+       "timeZone": "Europe/Lisbon", "forecastSource": "metno"}
+    ]
+  },
+  "compareModels": {"updatedAt": 1797940795000, "selectedIds": ["ecmwf_ifs", "gfs"]},
+  "units": {"updatedAt": 1797940795000, "temperature": "F", "speed": "mph", "precipitation": "in", "clock24h": false},
+  "preferences": {"updatedAt": 1797940795000, "outdoorPreset": "CYCLING", "radarWindOverlay": true,
+                  "radarSpeed": 2, "divergenceAlerts": true, "divergenceStrict": false},
+  "apiKeys": {"updatedAt": 1797940790000, "keys": {"aemet": "phone-aemet-key"}}
+}
+"""
+
+private func androidBundle() throws -> SyncBundle {
+    try JSONDecoder().decode(SyncBundle.self, from: Data(androidBundleJSON.utf8))
+}
+
+private let syncLisbon = City(
+    id: 2_267_057, name: "Lisbon", region: "Lisbon District", country: "Portugal", countryCode: "PT",
+    latitude: 38.71667, longitude: -9.13333, timeZoneID: "Europe/Lisbon"
+)
+private let syncOslo = City(id: 3_143_244, name: "Oslo", country: "Norway", latitude: 59.91273, longitude: 10.74609)
+
+private func macSettings(_ cities: [City] = [syncLisbon]) -> SyncLocalSettings {
+    SyncLocalSettings(cities: cities, disabledModelIDs: [], temperatureUnit: .celsius, windUnit: .kmh)
+}
+
+/// A device that syncs as the Mac does, for both ends of a connection.
+private final class SyncTestDevice: @unchecked Sendable {
+    private let lock = NSLock()
+    private var session: SyncSession
+    private var record = SyncRecord()
+    private var settingsValue: SyncLocalSettings
+    private var keys: [String: String]
+    private let syncsAPIKeys: Bool
+    private var nowValue = syncNow
+
+    init(name: String, passphrase: String, settings: SyncLocalSettings, keys: [String: String] = [:], syncsAPIKeys: Bool = true) throws {
+        session = try SyncSession(passphrase: passphrase, deviceName: name)
+        settingsValue = settings
+        self.keys = keys
+        self.syncsAPIKeys = syncsAPIKeys
+    }
+
+    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+
+    var settings: SyncLocalSettings { locked { settingsValue } }
+    var apiKeys: [String: String] { locked { keys } }
+    var stored: SyncBundle { locked { record.bundle } }
+
+    func change(now: Int64, _ body: (inout SyncLocalSettings) -> Void) {
+        locked {
+            nowValue = now
+            body(&settingsValue)
+        }
+    }
+
+    /// The user types a key on this device.
+    func setKey(_ value: String, now: Int64) {
+        locked {
+            keys[SyncAPIKeys.aemet] = value
+            record.apiKeysUpdatedAt = SyncReconciler.stamp(now, after: record.apiKeysUpdatedAt)
+        }
+    }
+
+    private func outgoing() -> SyncBundle {
+        SyncReconciler.outgoing(record: &record, local: settingsValue, apiKeys: syncsAPIKeys ? keys : nil, now: nowValue)
+    }
+
+    private func take(_ remote: SyncBundle) -> SyncBundle {
+        let merged = SyncBundle.merge(local: outgoing(), remote: syncsAPIKeys ? remote : remote.withoutAPIKeys())
+        let outcome = SyncReconciler.incorporate(merged, record: &record, local: settingsValue)
+        settingsValue = outcome.settings
+        if let newKeys = outcome.apiKeys { keys = newKeys }
+        return merged
+    }
+
+    /// What the listener does with a frame.
+    func answer(_ frame: String) -> String? {
+        locked {
+            var session = self.session
+            defer { self.session = session }
+            return session.answer(frame, now: nowValue) { remote, _ in take(remote) }
+        }
+    }
+
+    func request(type: String) throws -> (frame: String, envelope: SyncEnvelope) {
+        try locked {
+            try session.request(type: type, bundle: type == SyncEnvelope.exchange ? outgoing() : nil, now: nowValue)
+        }
+    }
+
+    /// Takes in the answer to `request`.
+    @discardableResult
+    func finish(_ frame: String, request: SyncEnvelope) throws -> SyncEnvelope {
+        try locked {
+            let reply = try session.reply(frame, to: request, now: nowValue)
+            if let bundle = reply.bundle { _ = take(bundle) }
+            return reply
+        }
+    }
+}
+
+/// Resumes once, with the first value it is given.
+private final class FirstValue<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Never>?
+
+    init(_ continuation: CheckedContinuation<Value, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ value: Value) {
+        lock.lock()
+        let continuation = continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(returning: value)
+    }
+}
+
+/// Starts a listener that only this Mac can reach, on a port the system chooses.
+///
+/// - Returns: the port. 0 when it could not listen.
+private func listenOnLoopback(_ listener: SyncListener, device: SyncTestDevice) async -> UInt16 {
+    await withCheckedContinuation { continuation in
+        let first = FirstValue<UInt16>(continuation)
+        listener.start(port: 0, loopbackOnly: true, onState: { state in
+            switch state {
+            case let .ready(port): first.resume(port)
+            case .failed, .stopped: first.resume(0)
+            }
+        }, handler: { frame, _ in device.answer(frame) })
+    }
+}
+
 // MARK: - Tests
 
 @main
@@ -336,6 +526,16 @@ enum RunTests {
         releaseTests()
         print("Keyboard")
         navigationTests()
+        print("Sync encryption")
+        syncCryptoTests()
+        print("Sync bundle")
+        syncBundleTests()
+        print("Sync with the settings of the Mac")
+        syncReconcilerTests()
+        print("Tailscale")
+        tailscaleTests()
+        print("Sync over TCP")
+        await syncTransportTests()
 
         print("")
         if failures.isEmpty {
@@ -2492,6 +2692,998 @@ enum RunTests {
             expectEqual(PopoverShortcuts.step(from: 47, by: 1, count: 48), 47)
             expectEqual(PopoverShortcuts.step(from: 60, by: 1, count: 48), 47)
             expectEqual(PopoverShortcuts.step(from: 3, by: 1, count: 0), nil)
+        }
+    }
+
+    // MARK: Sync encryption
+
+    static func syncCryptoTests() {
+        test("the key is PBKDF2-HMAC-SHA256 of the passphrase, as on Android") {
+            expectEqual(SyncCrypto.salt, "skysplit-tailscale-sync-v1")
+            expectEqual(SyncCrypto.iterations, 100_000)
+            expectEqual(hex(try SyncCrypto.deriveKey(passphrase: syncPassphrase)), syncKeyHex)
+            // The passphrase is taken as UTF-8.
+            expectEqual(
+                hex(try SyncCrypto.deriveKey(passphrase: "contraseña-☂️")),
+                "b4dcecd4406c333bc36486733fb521f9296686583f4b859546b3b86ae5ad695c"
+            )
+            expect(try SyncCrypto.deriveKey(passphrase: syncPassphrase + " ") != SyncCrypto.deriveKey(passphrase: syncPassphrase))
+            expectSyncError(.emptyPassphrase) { _ = try SyncCrypto.deriveKey(passphrase: "") }
+        }
+
+        test("a frame is SKS1: and the base64 of nonce, ciphertext and tag") {
+            let key = try SyncCrypto.deriveKey(passphrase: syncPassphrase)
+            let nonce = try AES.GCM.Nonce(data: Data(0..<12))
+            let frame = try SyncCrypto.seal(Data(pingJSON.utf8), key: key, nonce: nonce)
+            // Byte for byte what another implementation of AES-256-GCM writes.
+            expectEqual(frame, pingFrame)
+            expect(!frame.contains("\n"))
+
+            let combined = Data(base64Encoded: String(frame.dropFirst(5)))
+            expectEqual(combined?.count, 12 + pingJSON.utf8.count + 16)
+            expectEqual(combined.map { Array($0.prefix(12)) }, Array(0..<12))
+            expectEqual(String(decoding: try SyncCrypto.open(pingFrame, key: key), as: UTF8.self), pingJSON)
+            // As it comes off the wire.
+            expectEqual(String(decoding: try SyncCrypto.open(pingFrame + "\r\n", key: key), as: UTF8.self), pingJSON)
+        }
+
+        test("the frame of the tests of Skysplit for Android reads the same here") {
+            // The same passphrase, key, nonce, text and frame as in SyncCryptoTest.kt of the Android app.
+            let key = try SyncCrypto.deriveKey(passphrase: "skysplit-test-passphrase")
+            expectEqual(hex(key), "64babfa056fee4211990af15386d38a753e33f47f516daecf06f37aa39bd5ff0")
+            let text = #"{"v":1,"id":"000102030405060708090a0b0c0d0e0f","ts":1734880000000,"from":"test-device","type":"PING"}"#
+            let frame = "SKS1:AAECAwQFBgcICQoLU94A/I6X6IndxdxFJ0z4BICRq4WWmRJEpv3X0VTee2mrcPAdLojJpRZD8ygx"
+                + "20HKK27kj2fh6chFWHM5I6OWIAgscr3jdMNxCXwWWrnwr45X6Nz+aUkewqkAcToY1MnEazxxtnZB4wC/2HA7ATvQQ35/6tus"
+            expectEqual(String(decoding: try SyncCrypto.open(frame, key: key), as: UTF8.self), text)
+            expectEqual(try SyncCrypto.seal(Data(text.utf8), key: key, nonce: try AES.GCM.Nonce(data: Data(0..<12))), frame)
+            let envelope = try SyncSession(key: key, deviceName: "mac").open(frame)
+            expectEqual(envelope, SyncEnvelope(
+                id: "000102030405060708090a0b0c0d0e0f", ts: 1_734_880_000_000, from: "test-device", type: "PING"
+            ))
+        }
+
+        test("each frame has its own nonce") {
+            let key = try SyncCrypto.deriveKey(passphrase: syncPassphrase)
+            let first = try SyncCrypto.seal(Data("hello".utf8), key: key)
+            let second = try SyncCrypto.seal(Data("hello".utf8), key: key)
+            expect(first != second)
+            expect(first.hasPrefix("SKS1:"))
+            expectEqual(try SyncCrypto.open(first, key: key), Data("hello".utf8))
+            expectEqual(try SyncCrypto.open(second, key: key), Data("hello".utf8))
+            // Nothing to encrypt still gives a nonce and a tag.
+            expectEqual(try SyncCrypto.open(try SyncCrypto.seal(Data(), key: key), key: key), Data())
+        }
+
+        test("a frame that was altered, or sealed with another passphrase, is refused") {
+            let key = try SyncCrypto.deriveKey(passphrase: syncPassphrase)
+            var bytes = try unwrap(Data(base64Encoded: String(pingFrame.dropFirst(5))))
+            for index in [0, 12, bytes.count / 2, bytes.count - 1] {
+                bytes[index] ^= 0x01
+                expectSyncError(.authenticationFailed) {
+                    _ = try SyncCrypto.open("SKS1:" + bytes.base64EncodedString(), key: key)
+                }
+                bytes[index] ^= 0x01
+            }
+            expectSyncError(.authenticationFailed) {
+                _ = try SyncCrypto.open("SKS1:" + bytes.dropLast().base64EncodedString(), key: key)
+            }
+            let other = try SyncCrypto.deriveKey(passphrase: "another passphrase")
+            expectSyncError(.authenticationFailed) { _ = try SyncCrypto.open(pingFrame, key: other) }
+        }
+
+        test("what is not a frame is refused") {
+            let key = try SyncCrypto.deriveKey(passphrase: syncPassphrase)
+            expectSyncError(.malformedFrame) { _ = try SyncCrypto.open("", key: key) }
+            expectSyncError(.malformedFrame) { _ = try SyncCrypto.open(String(pingFrame.dropFirst(5)), key: key) }
+            expectSyncError(.malformedFrame) { _ = try SyncCrypto.open("SKS2:" + pingFrame.dropFirst(5), key: key) }
+            expectSyncError(.malformedFrame) { _ = try SyncCrypto.open("SKS1:not base64!", key: key) }
+            // Shorter than a nonce and a tag.
+            expectSyncError(.malformedFrame) {
+                _ = try SyncCrypto.open("SKS1:" + Data(repeating: 7, count: 27).base64EncodedString(), key: key)
+            }
+            expectSyncError(.malformedFrame) { _ = try SyncCrypto.open("GET / HTTP/1.1", key: key) }
+        }
+
+        test("base64 without padding or with the URL-safe alphabet is read too") {
+            let key = try SyncCrypto.deriveKey(passphrase: syncPassphrase)
+            // 13 bytes: the base64 of the frame ends with padding, and has + or / in it sooner or later.
+            for _ in 0..<20 {
+                let frame = try SyncCrypto.seal(Data("thirteen byte".utf8), key: key)
+                let urlSafe = frame
+                    .replacingOccurrences(of: "+", with: "-")
+                    .replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: "=", with: "")
+                expectEqual(try SyncCrypto.open(urlSafe, key: key), Data("thirteen byte".utf8))
+            }
+        }
+
+        test("an envelope has the fields of Android, and no bundle in a PING") {
+            let session = try SyncSession(passphrase: syncPassphrase, deviceName: "mac")
+            let envelope = try session.open(pingFrame)
+            expectEqual(envelope, SyncEnvelope(id: "000102030405060708090a0b0c0d0e0f", ts: syncNow, from: "pixel", type: "PING"))
+
+            let (frame, sent) = try session.request(type: SyncEnvelope.ping, now: syncNow)
+            let written = jsonObject(try SyncCrypto.open(frame, key: session.key))
+            expectEqual(written, ["v": 1, "id": sent.id, "ts": syncNow, "from": "mac", "type": "PING"] as NSDictionary)
+            // 16 random bytes in hexadecimal.
+            expectEqual(sent.id.count, 32)
+            expect(sent.id.allSatisfy { $0.isHexDigit && !$0.isUppercase })
+            expect(sent.id != (try session.request(type: SyncEnvelope.ping, now: syncNow)).envelope.id)
+
+            let exchange = try session.request(type: SyncEnvelope.exchange, bundle: try androidBundle(), now: syncNow)
+            let exchanged = jsonObject(try SyncCrypto.open(exchange.frame, key: session.key))
+            expectEqual(exchanged?["type"] as? String, "SYNC_EXCHANGE")
+            expectEqual(exchanged?["bundle"] as? NSDictionary, jsonObject(Data(androidBundleJSON.utf8)))
+        }
+
+        test("an envelope of another version, or that is not one, is refused") {
+            let session = try SyncSession(passphrase: syncPassphrase, deviceName: "mac")
+            func frame(_ json: String) throws -> String {
+                try SyncCrypto.seal(Data(json.utf8), key: session.key)
+            }
+            expectSyncError(.unsupportedVersion) {
+                _ = try session.open(try frame(#"{"v":2,"id":"a","ts":1797940800000,"from":"x","type":"PING"}"#))
+            }
+            expectSyncError(.malformedEnvelope) { _ = try session.open(try frame("not json")) }
+            expectSyncError(.malformedEnvelope) { _ = try session.open(try frame(#"{"v":1,"type":"PING"}"#)) }
+        }
+
+        test("frames more than two minutes old or early are refused") {
+            var replays = SyncReplayGuard()
+            func envelope(_ id: String, _ offset: Int64) -> SyncEnvelope {
+                SyncEnvelope(id: id, ts: syncNow + offset, from: "pixel", type: SyncEnvelope.ping)
+            }
+            try replays.admit(envelope("a", 0), now: syncNow)
+            try replays.admit(envelope("b", -120_000), now: syncNow)
+            try replays.admit(envelope("c", 120_000), now: syncNow)
+            expectSyncError(.clockSkew) { try replays.admit(envelope("d", -120_001), now: syncNow) }
+            expectSyncError(.clockSkew) { try replays.admit(envelope("e", 120_001), now: syncNow) }
+            // A frame that was refused for its age is not remembered.
+            try replays.admit(envelope("d", -120_001), now: syncNow - 1)
+        }
+
+        test("a frame is only accepted once") {
+            var replays = SyncReplayGuard()
+            let envelope = SyncEnvelope(id: "a", ts: syncNow, from: "pixel", type: SyncEnvelope.ping)
+            try replays.admit(envelope, now: syncNow)
+            expectSyncError(.replayed) { try replays.admit(envelope, now: syncNow) }
+            expectSyncError(.replayed) { try replays.admit(envelope, now: syncNow + 119_000) }
+            // Later, it is its age that refuses it, for as long as it is kept.
+            expectSyncError(.clockSkew) { try replays.admit(envelope, now: syncNow + 121_000) }
+            expectSyncError(.clockSkew) { try replays.admit(envelope, now: syncNow + 600_000) }
+
+            var session = try SyncSession(passphrase: syncPassphrase, deviceName: "mac")
+            expectEqual(try session.receive(pingFrame, now: syncNow + 5).type, "PING")
+            expectSyncError(.replayed) { _ = try session.receive(pingFrame, now: syncNow + 6) }
+            // Another session of the same device has not seen it.
+            var other = try SyncSession(passphrase: syncPassphrase, deviceName: "mac")
+            expectEqual(try other.receive(pingFrame, now: syncNow).id, "000102030405060708090a0b0c0d0e0f")
+            expectSyncError(.clockSkew) { _ = try other.receive(pingFrame, now: syncNow + 120_001) }
+        }
+
+        test("PING is answered by PONG, with re: and the id") {
+            var mac = try SyncSession(passphrase: syncPassphrase, deviceName: "mac")
+            let phone = try SyncSession(passphrase: syncPassphrase, deviceName: "pixel")
+            let ping = try phone.request(type: SyncEnvelope.ping, now: syncNow)
+            let answer = try unwrap(mac.answer(ping.frame, now: syncNow + 40) { bundle, _ in bundle })
+            let pong = try phone.reply(answer, to: ping.envelope, now: syncNow + 80)
+            expectEqual(pong, SyncEnvelope(id: "re:" + ping.envelope.id, ts: syncNow + 40, from: "mac", type: "PONG"))
+            // The same frame again is a replay.
+            expectEqual(mac.answer(ping.frame, now: syncNow + 90) { bundle, _ in bundle }, nil)
+        }
+
+        test("an exchange is answered by SYNC_ACK and the merged bundle") {
+            var mac = try SyncSession(passphrase: syncPassphrase, deviceName: "mac")
+            let phone = try SyncSession(passphrase: syncPassphrase, deviceName: "pixel")
+            let sent = try androidBundle()
+            let request = try phone.request(type: SyncEnvelope.exchange, bundle: sent, now: syncNow)
+            var received: (SyncBundle, String)?
+            let merged = SyncBundle(units: SyncUnits(updatedAt: 7, temperature: "C", speed: "kt", precipitation: "mm", clock24h: true))
+            let answer = try unwrap(mac.answer(request.frame, now: syncNow) { bundle, from in
+                received = (bundle, from)
+                return merged
+            })
+            expectEqual(received?.0, sent)
+            expectEqual(received?.1, "pixel")
+            let reply = try phone.reply(answer, to: request.envelope, now: syncNow)
+            expectEqual(reply.id, "re:" + request.envelope.id)
+            expectEqual(reply.type, "SYNC_ACK")
+            expectEqual(reply.from, "mac")
+            expectEqual(reply.bundle, merged)
+        }
+
+        test("what can't be trusted or understood gets no answer") {
+            var mac = try SyncSession(passphrase: syncPassphrase, deviceName: "mac")
+            let stranger = try SyncSession(passphrase: "another passphrase", deviceName: "stranger")
+            let phone = try SyncSession(passphrase: syncPassphrase, deviceName: "pixel")
+            var wasAsked = false
+            let exchange: (SyncBundle, String) -> SyncBundle = { bundle, _ in
+                wasAsked = true
+                return bundle
+            }
+            let foreign = try stranger.request(type: SyncEnvelope.exchange, bundle: SyncBundle(), now: syncNow)
+            expectEqual(mac.answer(foreign.frame, now: syncNow, exchange: exchange), nil)
+            let late = try phone.request(type: SyncEnvelope.exchange, bundle: SyncBundle(), now: syncNow - 130_000)
+            expectEqual(mac.answer(late.frame, now: syncNow, exchange: exchange), nil)
+            let unknown = try phone.request(type: "SYNC_WIPE", bundle: SyncBundle(), now: syncNow)
+            expectEqual(mac.answer(unknown.frame, now: syncNow, exchange: exchange), nil)
+            expectEqual(mac.answer("hello", now: syncNow, exchange: exchange), nil)
+            expect(!wasAsked)
+        }
+
+        test("an answer to something else, or an old one, is refused") {
+            var mac = try SyncSession(passphrase: syncPassphrase, deviceName: "mac")
+            let phone = try SyncSession(passphrase: syncPassphrase, deviceName: "pixel")
+            let first = try phone.request(type: SyncEnvelope.ping, now: syncNow)
+            let second = try phone.request(type: SyncEnvelope.ping, now: syncNow)
+            let answer = try unwrap(mac.answer(first.frame, now: syncNow) { bundle, _ in bundle })
+            expectSyncError(.unexpectedReply) { _ = try phone.reply(answer, to: second.envelope, now: syncNow) }
+            expectSyncError(.clockSkew) { _ = try phone.reply(answer, to: first.envelope, now: syncNow + 120_001) }
+            // A PONG doesn't answer an exchange.
+            let exchange = SyncEnvelope(id: first.envelope.id, ts: syncNow, from: "pixel", type: SyncEnvelope.exchange)
+            expectSyncError(.unexpectedReply) { _ = try phone.reply(answer, to: exchange, now: syncNow) }
+            // What was asked is not its own answer.
+            expectSyncError(.unexpectedReply) { _ = try phone.reply(first.frame, to: first.envelope, now: syncNow) }
+        }
+
+        test("a generated passphrase is long, and easy to type") {
+            let passphrase = SyncCrypto.generatePassphrase()
+            let groups = passphrase.split(separator: "-")
+            expectEqual(groups.count, 5)
+            expect(groups.allSatisfy { $0.count == 5 })
+            expect(passphrase.allSatisfy { $0 == "-" || ("a"..."z").contains($0) || ("2"..."9").contains($0) })
+            expect(!passphrase.contains("l") && !passphrase.contains("o"))
+            expect(passphrase != SyncCrypto.generatePassphrase())
+        }
+    }
+
+    // MARK: Sync bundle
+
+    static func syncBundleTests() {
+        test("a bundle of Android is read, and written back the same") {
+            let bundle = try androidBundle()
+            expectEqual(bundle.schemaVersion, 1)
+            expectEqual(bundle.cities?.updatedAt, 1_797_940_795_000)
+            expectEqual(bundle.cities?.items.map(\.name), ["Madrid", "Lisboa"])
+            expectEqual(bundle.cities?.items.first, SyncCity(
+                name: "Madrid", country: "Spain", latitude: 40.4165, longitude: -3.70256,
+                timeZone: "Europe/Madrid", forecastSource: "aemet"
+            ))
+            expectEqual(bundle.compareModels, SyncCompareModels(updatedAt: 1_797_940_795_000, selectedIds: ["ecmwf_ifs", "gfs"]))
+            expectEqual(bundle.units, SyncUnits(
+                updatedAt: 1_797_940_795_000, temperature: "F", speed: "mph", precipitation: "in", clock24h: false
+            ))
+            expectEqual(bundle.preferences, SyncPreferences(
+                updatedAt: 1_797_940_795_000, outdoorPreset: "CYCLING", radarWindOverlay: true, radarSpeed: 2,
+                divergenceAlerts: true, divergenceStrict: false
+            ))
+            expectEqual(bundle.apiKeys, SyncAPIKeys(updatedAt: 1_797_940_790_000, keys: ["aemet": "phone-aemet-key"]))
+
+            let written = try JSONEncoder().encode(bundle)
+            expectEqual(jsonObject(written), jsonObject(Data(androidBundleJSON.utf8)))
+            expectEqual(try JSONDecoder().decode(SyncBundle.self, from: written), bundle)
+        }
+
+        test("a section that is missing or can't be read is left out, and the others are used") {
+            let json = """
+            {"schemaVersion": 1,
+             "units": {"updatedAt": 5, "temperature": "C", "speed": "kt", "precipitation": "mm", "clock24h": true},
+             "cities": {"updatedAt": "yesterday", "items": []},
+             "compareModels": {"updatedAt": 9},
+             "somethingNew": {"updatedAt": 3}}
+            """
+            let bundle = try JSONDecoder().decode(SyncBundle.self, from: Data(json.utf8))
+            expectEqual(bundle.cities, nil)
+            expectEqual(bundle.units?.speed, "kt")
+            expectEqual(bundle.compareModels, SyncCompareModels(updatedAt: 9, selectedIds: []))
+            expectEqual(bundle.preferences, nil)
+            expectEqual(bundle.apiKeys, nil)
+            // Sections that are not there are not written either.
+            let keys = jsonObject(try JSONEncoder().encode(bundle))?.allKeys.compactMap { $0 as? String }.sorted()
+            expectEqual(keys, ["compareModels", "schemaVersion", "units"])
+            expectEqual(try JSONDecoder().decode(SyncBundle.self, from: Data("{}".utf8)), SyncBundle())
+        }
+
+        test("nothing never replaces a city or a key, and something replaces nothing") {
+            let cities = SyncCities(updatedAt: 100, items: [SyncCity(
+                name: "Madrid", country: "Spain", latitude: 40.4165, longitude: -3.70256, timeZone: "", forecastSource: ""
+            )])
+            let keys = SyncAPIKeys(updatedAt: 100, keys: ["aemet": "key"])
+            func merged(local: (Int64, Bool), remote: (Int64, Bool)) -> (cities: Int64?, keys: Int64?) {
+                let bundle = SyncBundle.merge(
+                    local: SyncBundle(
+                        cities: SyncCities(updatedAt: local.0, items: local.1 ? cities.items : []),
+                        apiKeys: SyncAPIKeys(updatedAt: local.0, keys: local.1 ? keys.keys : [:])
+                    ),
+                    remote: SyncBundle(
+                        cities: SyncCities(updatedAt: remote.0, items: remote.1 ? cities.items : []),
+                        apiKeys: SyncAPIKeys(updatedAt: remote.0, keys: remote.1 ? keys.keys : [:])
+                    )
+                )
+                return (bundle.cities?.updatedAt, bundle.apiKeys?.updatedAt)
+            }
+            // A device that has none, even more recently, doesn't remove ours.
+            expect(merged(local: (100, true), remote: (200, false)) == (100, 100))
+            // Unless we have none either.
+            expect(merged(local: (100, false), remote: (200, false)) == (200, 200))
+            expect(merged(local: (100, true), remote: (200, true)) == (200, 200))
+            expect(merged(local: (100, false), remote: (200, true)) == (200, 200))
+            // Older is older, whatever it holds.
+            expect(merged(local: (200, false), remote: (100, true)) == (200, 200))
+            expect(merged(local: (200, true), remote: (100, true)) == (200, 200))
+
+            // Changed at the same time: each keeps its own, except that something replaces nothing. That is the
+            // first sync of a new phone with a Mac, which both say that the other knows better.
+            let ours = SyncBundle(cities: SyncCities(updatedAt: 0, items: []), apiKeys: SyncAPIKeys(updatedAt: 0, keys: [:]))
+            let theirs = SyncBundle(cities: SyncCities(updatedAt: 0, items: cities.items), apiKeys: SyncAPIKeys(updatedAt: 0, keys: keys.keys))
+            expectEqual(SyncBundle.merge(local: ours, remote: theirs), theirs)
+            expectEqual(SyncBundle.merge(local: theirs, remote: ours), theirs)
+            expectEqual(SyncBundle.merge(local: theirs, remote: theirs), theirs)
+            expectEqual(SyncBundle.merge(local: ours, remote: ours), ours)
+
+            // Other sections have no such thing as nothing.
+            let celsius = SyncBundle(units: SyncUnits(updatedAt: 5, temperature: "C", speed: "km/h", precipitation: "mm", clock24h: true))
+            let fahrenheit = SyncBundle(units: SyncUnits(updatedAt: 5, temperature: "F", speed: "mph", precipitation: "in", clock24h: false))
+            expectEqual(SyncBundle.merge(local: celsius, remote: fahrenheit), celsius)
+            expectEqual(SyncBundle.merge(local: fahrenheit, remote: celsius), fahrenheit)
+        }
+
+        test("a pasted key loses its spaces and line breaks") {
+            expectEqual(SyncAPIKeys.cleaned("  eyJhbGciOi.J9\n"), "eyJhbGciOi.J9")
+            expectEqual(SyncAPIKeys.cleaned("eyJh\r\n bGci\tOi\u{0}J9"), "eyJhbGciOiJ9")
+            expectEqual(SyncAPIKeys.cleaned(" \n"), "")
+            expectEqual(SyncAPIKeys.cleaned(String(repeating: "a", count: 1024))?.count, 1024)
+            expectEqual(SyncAPIKeys.cleaned(String(repeating: "a", count: 1025)), nil)
+            expectEqual(SyncCrypto.minPassphraseLength, 8)
+        }
+
+        test("the most recent section wins, section by section") {
+            let phone = try androidBundle()
+            let oslo = SyncCity(name: "Oslo", country: "Norway", latitude: 59.91273, longitude: 10.74609, timeZone: "", forecastSource: "")
+            let mac = SyncBundle(
+                cities: SyncCities(updatedAt: 1_797_940_799_000, items: [oslo]),
+                compareModels: SyncCompareModels(updatedAt: 1_797_940_000_000, selectedIds: ["metno"]),
+                units: SyncUnits(updatedAt: 1_797_940_795_001, temperature: "C", speed: "kt", precipitation: "mm", clock24h: true),
+                preferences: nil,
+                apiKeys: SyncAPIKeys(updatedAt: 1_797_940_790_000, keys: ["aemet": "mac-aemet-key"])
+            )
+            let merged = SyncBundle.merge(local: mac, remote: phone)
+            expectEqual(merged.cities, mac.cities)
+            expectEqual(merged.compareModels, phone.compareModels)
+            expectEqual(merged.units, mac.units)
+            // Ours has none.
+            expectEqual(merged.preferences, phone.preferences)
+            // Same stamp: ours stays.
+            expectEqual(merged.apiKeys, mac.apiKeys)
+            expectEqual(merged.schemaVersion, 1)
+
+            // Seen from the phone, only the tie differs: each side keeps its own.
+            let mirrored = SyncBundle.merge(local: phone, remote: mac)
+            expectEqual(mirrored.cities, merged.cities)
+            expectEqual(mirrored.compareModels, merged.compareModels)
+            expectEqual(mirrored.units, merged.units)
+            expectEqual(mirrored.preferences, merged.preferences)
+            expectEqual(mirrored.apiKeys, phone.apiKeys)
+        }
+
+        test("merging again changes nothing, and both sides end up with the same bundle") {
+            let phone = try androidBundle()
+            var mac = SyncBundle(
+                units: SyncUnits(updatedAt: 1_797_940_799_000, temperature: "C", speed: "kt", precipitation: "mm", clock24h: true)
+            )
+            mac.apiKeys = SyncAPIKeys(updatedAt: 3, keys: [:])
+            let merged = SyncBundle.merge(local: mac, remote: phone)
+            expectEqual(SyncBundle.merge(local: merged, remote: phone), merged)
+            expectEqual(SyncBundle.merge(local: merged, remote: mac), merged)
+            expectEqual(SyncBundle.merge(local: merged, remote: merged), merged)
+            // The phone takes the answer of the Mac in.
+            expectEqual(SyncBundle.merge(local: phone, remote: merged), merged)
+            expectEqual(SyncBundle.merge(local: SyncBundle(), remote: phone), phone)
+            expectEqual(SyncBundle.merge(local: phone, remote: SyncBundle()), phone)
+        }
+
+        test("API keys are left out for a device that doesn't sync them") {
+            let bundle = try androidBundle()
+            let without = bundle.withoutAPIKeys()
+            expectEqual(without.apiKeys, nil)
+            expectEqual(without.cities, bundle.cities)
+            let json = String(decoding: try JSONEncoder().encode(without), as: UTF8.self)
+            expect(!json.contains("apiKeys") && !json.contains("phone-aemet-key"))
+        }
+
+        test("models have the same names on every device") {
+            expectEqual(SyncModelID.canonical, ["ecmwf_ifs", "gfs", "icon", "meteofrance", "metno", "gem"])
+            expectEqual(WeatherModel.catalog.map { SyncModelID.canonical(forLocal: $0.id) }, SyncModelID.canonical)
+            expectEqual(SyncModelID.canonical.map(SyncModelID.local(forCanonical:)), WeatherModel.catalog.map(\.id))
+            expectEqual(SyncModelID.local(forCanonical: "ecmwf_ifs"), "ecmwf_ifs025")
+            expectEqual(SyncModelID.local(forCanonical: "GFS"), "gfs_seamless")
+            // The name Open-Meteo gives is understood too.
+            expectEqual(SyncModelID.local(forCanonical: "icon_seamless"), "icon_seamless")
+            expectEqual(SyncModelID.local(forCanonical: "ukmo"), nil)
+            expectEqual(SyncModelID.canonical(forLocal: "ukmo_seamless"), nil)
+        }
+
+        test("units have the same names on every device") {
+            expectEqual(TemperatureUnit.allCases.map(SyncUnitName.temperature), ["C", "F"])
+            expectEqual(WindUnit.allCases.map(SyncUnitName.speed), ["km/h", "mph", "kt", "m/s"])
+            for unit in TemperatureUnit.allCases {
+                expectEqual(SyncUnitName.temperatureUnit(SyncUnitName.temperature(unit)), unit)
+            }
+            for unit in WindUnit.allCases {
+                expectEqual(SyncUnitName.windUnit(SyncUnitName.speed(unit)), unit)
+            }
+            expectEqual(SyncUnitName.temperatureUnit("K"), nil)
+            expectEqual(SyncUnitName.windUnit("bft"), nil)
+        }
+    }
+
+    // MARK: Sync with the settings of the Mac
+
+    static func syncReconcilerTests() {
+        test("what the Mac had before its first sync counts as the oldest") {
+            var record = SyncRecord()
+            let bundle = SyncReconciler.outgoing(
+                record: &record, local: macSettings(), apiKeys: nil,
+                defaults: SyncUnitDefaults(precipitation: "in", clock24h: false), now: syncNow
+            )
+            expectEqual(bundle.cities, SyncCities(updatedAt: 0, items: [SyncCity(
+                name: "Lisbon", country: "Portugal", latitude: 38.71667, longitude: -9.13333,
+                timeZone: "Europe/Lisbon", forecastSource: "openmeteo"
+            )]))
+            expectEqual(bundle.compareModels, SyncCompareModels(updatedAt: 0, selectedIds: SyncModelID.canonical))
+            expectEqual(bundle.units, SyncUnits(updatedAt: 0, temperature: "C", speed: "km/h", precipitation: "in", clock24h: false))
+            // The Mac has none of the settings of that section.
+            expectEqual(bundle.preferences, nil)
+            expectEqual(bundle.apiKeys, nil)
+            expectEqual(record.bundle, bundle)
+            expect(!SyncReconciler.hasLocalChanges(macSettings(), since: record))
+
+            // A phone that already syncs wins everything.
+            let merged = SyncBundle.merge(local: bundle, remote: try androidBundle().withoutAPIKeys())
+            expectEqual(merged, try androidBundle().withoutAPIKeys())
+        }
+
+        test("a section is stamped when its setting changes on the Mac, and only then") {
+            var record = SyncRecord()
+            var settings = macSettings()
+            _ = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow)
+            let unchanged = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow + 1000)
+            expectEqual(unchanged.cities?.updatedAt, 0)
+            expectEqual(unchanged.units?.updatedAt, 0)
+
+            settings.windUnit = .knots
+            expect(SyncReconciler.hasLocalChanges(settings, since: record))
+            let units = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow + 2000)
+            expectEqual(units.units, SyncUnits(updatedAt: syncNow + 2000, temperature: "C", speed: "kt", precipitation: "mm", clock24h: true))
+            expectEqual(units.cities?.updatedAt, 0)
+            expectEqual(units.compareModels?.updatedAt, 0)
+
+            settings.disabledModelIDs = [WeatherModel.gem.id, WeatherModel.icon.id]
+            settings.cities.append(syncOslo)
+            let both = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow + 3000)
+            expectEqual(both.compareModels, SyncCompareModels(
+                updatedAt: syncNow + 3000, selectedIds: ["ecmwf_ifs", "gfs", "meteofrance", "metno"]
+            ))
+            expectEqual(both.cities?.updatedAt, syncNow + 3000)
+            expectEqual(both.cities?.items.map(\.name), ["Lisbon", "Oslo"])
+            expectEqual(both.cities?.items.last?.timeZone, "")
+            expectEqual(both.units?.updatedAt, syncNow + 2000)
+            expect(!SyncReconciler.hasLocalChanges(settings, since: record))
+        }
+
+        test("a change made here is more recent than what it replaces, whatever the clocks say") {
+            expectEqual(SyncReconciler.stamp(1000, after: 500), 1000)
+            expectEqual(SyncReconciler.stamp(1000, after: 1000), 1001)
+            expectEqual(SyncReconciler.stamp(1000, after: 5000), 5001)
+
+            // The phone is a day ahead.
+            var record = SyncRecord()
+            var settings = macSettings()
+            var ahead = try androidBundle().withoutAPIKeys()
+            ahead.units?.updatedAt = syncNow + 86_400_000
+            let merged = SyncBundle.merge(
+                local: SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow), remote: ahead
+            )
+            settings = SyncReconciler.incorporate(merged, record: &record, local: settings).settings
+            settings.temperatureUnit = .celsius
+            let bundle = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow + 1000)
+            expectEqual(bundle.units?.updatedAt, syncNow + 86_400_001)
+            expectEqual(bundle.units?.temperature, "C")
+        }
+
+        test("what a phone says becomes the settings of the Mac") {
+            var record = SyncRecord()
+            let settings = macSettings()
+            let local = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow)
+            let merged = SyncBundle.merge(local: local, remote: try androidBundle().withoutAPIKeys())
+            let outcome = SyncReconciler.incorporate(merged, record: &record, local: settings)
+
+            expectEqual(outcome.settings.temperatureUnit, .fahrenheit)
+            expectEqual(outcome.settings.windUnit, .mph)
+            expectEqual(outcome.settings.disabledModelIDs, ["icon_seamless", "meteofrance_seamless", "metno", "gem_seamless"])
+            expectEqual(outcome.settings.cities.map(\.name), ["Madrid", "Lisbon"])
+            // Lisbon is the city the Mac already had: it stays as it was.
+            expectEqual(outcome.settings.cities.last, syncLisbon)
+            let madrid = try unwrap(outcome.settings.cities.first)
+            expect(madrid.id < 0)
+            expectEqual(madrid.country, "Spain")
+            expectEqual(madrid.timeZoneID, "Europe/Madrid")
+            expectClose(madrid.latitude, 40.4165)
+            expectEqual(outcome.apiKeys, nil)
+            expectEqual(record.bundle, merged)
+        }
+
+        test("receiving a section is not a change made here") {
+            var record = SyncRecord()
+            var settings = macSettings()
+            let phone = try androidBundle().withoutAPIKeys()
+            let merged = SyncBundle.merge(
+                local: SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow), remote: phone
+            )
+            settings = SyncReconciler.incorporate(merged, record: &record, local: settings).settings
+            expect(!SyncReconciler.hasLocalChanges(settings, since: record))
+
+            // Sent back as it came: with the stamps, the names and the sources of the phone.
+            let again = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow + 60_000)
+            expectEqual(again, phone)
+            // Taking it in once more changes nothing.
+            let outcome = SyncReconciler.incorporate(again, record: &record, local: settings)
+            expectEqual(outcome.settings, settings)
+        }
+
+        test("a city keeps its source on Android when the Mac changes the list") {
+            var record = SyncRecord()
+            var settings = macSettings()
+            let merged = SyncBundle.merge(
+                local: SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow),
+                remote: try androidBundle().withoutAPIKeys()
+            )
+            settings = SyncReconciler.incorporate(merged, record: &record, local: settings).settings
+            settings.cities.append(syncOslo)
+            let bundle = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow + 1000)
+            // Cities that stay are sent as the phone has them, to the last decimal: it would take a city that is
+            // 20 m away for another one. On the Mac, Lisboa is still the Lisbon it had.
+            expectEqual(bundle.cities?.items.dropLast(), try androidBundle().cities?.items.dropLast(0))
+            expectEqual(bundle.cities?.items.map(\.name), ["Madrid", "Lisboa", "Oslo"])
+            expectEqual(bundle.cities?.items.map(\.forecastSource), ["aemet", "metno", "openmeteo"])
+            expectEqual(bundle.cities?.items.map(\.country), ["Spain", "Portugal", "Norway"])
+            expectEqual(settings.cities.map(\.name), ["Madrid", "Lisbon", "Oslo"])
+            // What the Mac doesn't set stays as the phone chose.
+            expectEqual(bundle.units, try androidBundle().units)
+            expectEqual(bundle.preferences, try androidBundle().preferences)
+        }
+
+        test("a city from a phone gets the same id each time, and never the id of a real one") {
+            let first = SyncReconciler.syntheticID(latitude: 40.4168, longitude: -3.70256)
+            expectEqual(first, SyncReconciler.syntheticID(latitude: 40.41682, longitude: -3.70258))
+            expectEqual(first, -130_417_176_298)
+            expect(first != SyncReconciler.syntheticID(latitude: 40.4168, longitude: -3.6))
+            expect(SyncReconciler.syntheticID(latitude: -90, longitude: -180) < 0)
+            expect(SyncReconciler.syntheticID(latitude: 90, longitude: 180) < 0)
+        }
+
+        test("a list without a city that can be shown leaves those of the Mac alone") {
+            let known = [syncLisbon, syncOslo]
+            expectEqual(SyncReconciler.localCities([], known: known), known)
+            let broken = [
+                SyncCity(name: "Nowhere", country: "", latitude: 123, longitude: 0, timeZone: "", forecastSource: ""),
+                SyncCity(name: "NaN", country: "", latitude: .nan, longitude: 0, timeZone: "", forecastSource: ""),
+                SyncCity(name: " ", country: "", latitude: 1, longitude: 1, timeZone: "", forecastSource: ""),
+            ]
+            expectEqual(SyncReconciler.localCities(broken, known: known), known)
+
+            // The same place twice is one city, and a time zone that is not one is forgotten.
+            let twice = [
+                SyncCity(name: "Oslo", country: "Norge", latitude: 59.913, longitude: 10.746, timeZone: "", forecastSource: ""),
+                SyncCity(name: "Oslo sentrum", country: "", latitude: 59.9127, longitude: 10.7461, timeZone: "", forecastSource: ""),
+                SyncCity(name: "Bergen", country: "", latitude: 60.39, longitude: 5.32, timeZone: "Mars/Olympus", forecastSource: ""),
+            ]
+            let cities = SyncReconciler.localCities(twice, known: known)
+            expectEqual(cities.map(\.name), ["Oslo", "Bergen"])
+            expectEqual(cities.first, syncOslo)
+            expectEqual(cities.last?.timeZoneID, nil)
+            expectEqual(cities.last?.country, nil)
+        }
+
+        test("at least one model stays on, and models the Mac doesn't have are passed on") {
+            expectEqual(SyncReconciler.disabledModelIDs(selected: [], current: ["metno"]), ["metno"])
+            expectEqual(SyncReconciler.disabledModelIDs(selected: ["ukmo"], current: ["metno"]), ["metno"])
+            expectEqual(
+                SyncReconciler.disabledModelIDs(selected: ["ukmo", "metno"], current: []),
+                Set(WeatherModel.catalog.map(\.id)).subtracting(["metno"])
+            )
+            expectEqual(SyncReconciler.disabledModelIDs(selected: SyncModelID.canonical, current: ["metno"]), [])
+
+            expectEqual(
+                SyncReconciler.selectedIDs(disabled: ["gfs_seamless"], previous: ["ukmo", "gfs", "jma"]),
+                ["ecmwf_ifs", "icon", "meteofrance", "metno", "gem", "ukmo", "jma"]
+            )
+            expectEqual(SyncReconciler.selectedIDs(disabled: [], previous: []), SyncModelID.canonical)
+        }
+
+        test("a unit the Mac doesn't know leaves its own") {
+            var record = SyncRecord()
+            let settings = macSettings()
+            _ = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow)
+            let odd = SyncBundle(units: SyncUnits(updatedAt: 9, temperature: "K", speed: "mph", precipitation: "mm", clock24h: true))
+            let outcome = SyncReconciler.incorporate(odd, record: &record, local: settings)
+            expectEqual(outcome.settings.temperatureUnit, .celsius)
+            expectEqual(outcome.settings.windUnit, .mph)
+            // Sections that were not in the bundle are still remembered.
+            expectEqual(record.bundle.cities?.items.map(\.name), ["Lisbon"])
+            expectEqual(record.bundle.units?.temperature, "K")
+        }
+
+        test("API keys only travel when asked to, and the most recent ones win") {
+            var record = SyncRecord()
+            let settings = macSettings()
+            let without = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow)
+            expectEqual(without.apiKeys, nil)
+
+            let empty = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: [:], now: syncNow)
+            expectEqual(empty.apiKeys, SyncAPIKeys(updatedAt: 0, keys: [:]))
+
+            // The phone has a key, and the Mac none yet.
+            let merged = SyncBundle.merge(local: empty, remote: try androidBundle())
+            let outcome = SyncReconciler.incorporate(merged, record: &record, local: settings)
+            expectEqual(outcome.apiKeys, ["aemet": "phone-aemet-key"])
+            expectEqual(record.apiKeysUpdatedAt, 1_797_940_790_000)
+            // Taken in once.
+            expectEqual(SyncReconciler.incorporate(merged, record: &record, local: outcome.settings).apiKeys, nil)
+
+            let with = SyncReconciler.outgoing(record: &record, local: outcome.settings, apiKeys: ["aemet": "phone-aemet-key"], now: syncNow)
+            expectEqual(with.apiKeys, try androidBundle().apiKeys)
+            // An older key of another device changes nothing.
+            var older = SyncBundle()
+            older.apiKeys = SyncAPIKeys(updatedAt: 1_797_940_000_000, keys: ["aemet": "stale"])
+            let kept = SyncBundle.merge(local: with, remote: older)
+            expectEqual(SyncReconciler.incorporate(kept, record: &record, local: outcome.settings).apiKeys, nil)
+        }
+
+        test("what is remembered of a sync never holds a key") {
+            var record = SyncRecord()
+            let settings = macSettings()
+            let local = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: ["aemet": "mac-secret-key"], now: syncNow)
+            expectEqual(local.apiKeys?.keys, ["aemet": "mac-secret-key"])
+            _ = SyncReconciler.incorporate(SyncBundle.merge(local: local, remote: try androidBundle()), record: &record, local: settings)
+            expectEqual(record.bundle.apiKeys, nil)
+
+            let preferences = Preferences(defaults: MemoryDefaults())
+            preferences.syncRecord = record
+            expectEqual(preferences.syncRecord, record)
+            let saved = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+            expect(!saved.contains("secret") && !saved.contains("phone-aemet-key") && !saved.contains("apiKeys\""))
+        }
+
+        test("the passphrase and the keys are kept apart from the settings") {
+            let secrets = MemorySecretStore()
+            expectEqual(secrets.secret(for: SyncSecretAccount.passphrase), nil)
+            expectEqual(secrets.apiKeys, [:])
+            secrets.setSecret("abcde-fghij", for: SyncSecretAccount.passphrase)
+            expect(secrets.saveAPIKeys(["aemet": "key", "other": ""]))
+            expectEqual(secrets.secret(for: SyncSecretAccount.passphrase), "abcde-fghij")
+            expectEqual(secrets.apiKeys, ["aemet": "key"])
+            expectEqual(secrets.secret(for: SyncSecretAccount.apiKeys), #"{"aemet":"key"}"#)
+            secrets.apiKeys = [:]
+            expectEqual(secrets.secret(for: SyncSecretAccount.apiKeys), nil)
+            secrets.setSecret("", for: SyncSecretAccount.passphrase)
+            expectEqual(secrets.secret(for: SyncSecretAccount.passphrase), nil)
+        }
+
+        test("preferences remember what sync needs, and it is off at first") {
+            let preferences = Preferences(defaults: MemoryDefaults())
+            expect(!preferences.isSyncEnabled)
+            expect(!preferences.syncsAPIKeys)
+            expectEqual(preferences.syncRecord, SyncRecord())
+            expectEqual(preferences.syncManualPeers, [])
+            expectEqual(preferences.syncLastSynced, [:])
+
+            preferences.isSyncEnabled = true
+            preferences.syncsAPIKeys = true
+            preferences.syncManualPeers = ["nas", "100.64.0.9"]
+            preferences.syncLastSynced = ["ts:100.101.102.103": noon]
+            expect(preferences.isSyncEnabled)
+            expect(preferences.syncsAPIKeys)
+            expectEqual(preferences.syncManualPeers, ["nas", "100.64.0.9"])
+            expectEqual(preferences.syncLastSynced, ["ts:100.101.102.103": noon])
+        }
+    }
+
+    // MARK: Tailscale
+
+    static func tailscaleTests() {
+        test("Tailscale addresses are those of 100.64.0.0/10") {
+            for address in ["100.64.0.0", "100.64.0.1", "100.101.102.103", "100.127.255.255", "100.100.100.100"] {
+                expect(TailscaleNetwork.isTailscaleAddress(address), address)
+            }
+            for address in [
+                "100.63.255.255", "100.128.0.0", "100.0.0.1", "100.255.0.1", "10.0.0.5", "192.168.1.20", "127.0.0.1",
+                "101.64.0.1", "169.254.10.10", "fd7a:115c:a1e0::1", "100.64.0", "100.64.0.1.2", "100.64.0.256",
+                "100.64..1", "100.64.0.x", "", "oppo-find-n5", "100.٦٤.0.1",
+            ] {
+                expect(!TailscaleNetwork.isTailscaleAddress(address), address)
+            }
+            // The name of the interface can follow.
+            expect(TailscaleNetwork.isTailscaleAddress("100.101.102.103%utun4"))
+            expectEqual(TailscaleNetwork.ipv4Bytes("100.101.102.103"), [100, 101, 102, 103])
+        }
+
+        test("the address of this Mac on the tailnet is found among those of its interfaces") {
+            expectEqual(
+                TailscaleNetwork.tailscaleAddress(among: ["127.0.0.1", "192.168.1.20", "100.101.102.103", "100.64.0.2"]),
+                "100.101.102.103"
+            )
+            expectEqual(TailscaleNetwork.tailscaleAddress(among: ["127.0.0.1", "192.168.1.20", "fd7a:115c:a1e0::1"]), nil)
+            expectEqual(TailscaleNetwork.tailscaleAddress(among: []), nil)
+
+            // The real interfaces: the loopback is always there, and all of them are IPv4.
+            let addresses = TailscaleNetwork.interfaceAddresses()
+            expect(addresses.contains("127.0.0.1"), "got \(addresses)")
+            expect(addresses.allSatisfy { TailscaleNetwork.ipv4Bytes($0) != nil }, "got \(addresses)")
+            if let local = TailscaleNetwork.localAddress() {
+                expect(TailscaleNetwork.isTailscaleAddress(local) && addresses.contains(local))
+            }
+        }
+
+        let statusJSON = """
+        {"BackendState": "Running",
+         "Self": {"HostName": "Mac", "DNSName": "mac.tail1234.ts.net.", "OS": "macOS", "Online": true,
+                  "TailscaleIPs": ["100.90.0.1"]},
+         "Peer": {
+           "nodekey:1": {"HostName": "localhost", "DNSName": "oppo-find-n5.tail1234.ts.net.", "OS": "android",
+                         "Online": true, "TailscaleIPs": ["100.101.102.103", "fd7a:115c:a1e0::1"]},
+           "nodekey:2": {"HostName": "localhost", "DNSName": "brunos-s24-ultra.tail1234.ts.net.", "OS": "android",
+                         "Online": false, "TailscaleIPs": ["fd7a:115c:a1e0::2", "100.64.0.7"]},
+           "nodekey:3": {"HostName": "nas", "DNSName": "", "OS": "linux", "Online": true, "TailscaleIPs": ["100.70.1.1"]},
+           "nodekey:4": {"HostName": "apple-tv", "DNSName": "apple-tv.tail1234.ts.net.", "OS": "tvOS", "Online": true,
+                         "TailscaleIPs": ["fd7a:115c:a1e0::4"]},
+           "nodekey:5": {"HostName": "Studio", "DNSName": "studio.tail1234.ts.net.", "OS": "macOS",
+                         "TailscaleIPs": ["100.80.2.2"]}
+         }}
+        """
+
+        test("the devices of the tailnet are read from what Tailscale answers") {
+            let peers = TailscaleNetwork.peers(fromStatusJSON: Data(statusJSON.utf8))
+            // Phones first. All Android phones call themselves "localhost": their MagicDNS name is used.
+            expectEqual(peers.map(\.name), ["brunos-s24-ultra", "oppo-find-n5", "nas", "studio"])
+            expectEqual(peers.map(\.address), ["100.64.0.7", "100.101.102.103", "100.70.1.1", "100.80.2.2"])
+            expectEqual(peers.map(\.isOnline), [false, true, true, false])
+            expectEqual(peers.map(\.isAndroid), [true, true, false, false])
+            expectEqual(TailscaleNetwork.peers(fromStatusJSON: Data("{}".utf8)), [])
+            expectEqual(TailscaleNetwork.peers(fromStatusJSON: Data("Tailscale is stopped.".utf8)), [])
+        }
+
+        test("phones are listed by themselves, and other devices when they are named") {
+            let tailnet = TailscaleNetwork.peers(fromStatusJSON: Data(statusJSON.utf8))
+            let phones = SyncPeerList.assemble(tailscale: tailnet, bonjour: [], manual: [], ownServiceName: nil)
+            expectEqual(phones.map(\.name), ["brunos-s24-ultra", "oppo-find-n5"])
+            expectEqual(phones.map(\.id), ["ts:100.64.0.7", "ts:100.101.102.103"])
+            expectEqual(phones.map(\.route), [.host("100.64.0.7"), .host("100.101.102.103")])
+            expectEqual(phones.map(\.isOnline), [false, true])
+            expectEqual(phones.map(\.manualEntry), [nil, nil])
+
+            let peers = SyncPeerList.assemble(
+                tailscale: tailnet,
+                bonjour: [("Pixel 9", "local."), ("Bruno's Mac", "local."), ("Pixel 9", "local.")],
+                manual: [" Studio.tail1234.ts.net. ", "100.70.1.1", "example.org", "OPPO-find-n5", ""],
+                ownServiceName: "Bruno's Mac"
+            )
+            expectEqual(peers.map(\.name), ["brunos-s24-ultra", "oppo-find-n5", "nas", "studio", "Pixel 9", "example.org"])
+            expectEqual(peers.map(\.origin), [.tailscale, .tailscale, .tailscale, .tailscale, .localNetwork, .manual])
+            expectEqual(peers.map(\.manualEntry), [nil, "oppo-find-n5", "100.70.1.1", "studio.tail1234.ts.net", nil, "example.org"])
+            expectEqual(peers[4].route, .bonjour(name: "Pixel 9", domain: "local."))
+            expectEqual(peers[5].route, .host("example.org"))
+            expectEqual(peers[5].isOnline, nil)
+            expectEqual(Set(peers.map(\.id)).count, peers.count)
+
+            // Where an incoming sync comes from tells which peer it is.
+            expectEqual(SyncPeerList.peer(at: "100.101.102.103", in: peers)?.name, "oppo-find-n5")
+            expectEqual(SyncPeerList.peer(at: "192.168.1.50", in: peers), nil)
+            expectEqual(SyncPeerList.peer(at: nil, in: peers), nil)
+        }
+    }
+
+    // MARK: Sync over TCP
+
+    static func syncTransportTests() async {
+        test("frames are lines") {
+            expectEqual(SyncTransport.splitLine(Data("SKS1:abc".utf8))?.line, nil)
+            let one = SyncTransport.splitLine(Data("SKS1:abc\n".utf8))
+            expectEqual(one?.line, "SKS1:abc")
+            expectEqual(one?.rest, Data())
+            let two = SyncTransport.splitLine(Data("SKS1:abc\r\nSKS1:def\nSK".utf8))
+            expectEqual(two?.line, "SKS1:abc")
+            expectEqual(two.flatMap { SyncTransport.splitLine($0.rest)?.line }, "SKS1:def")
+            expectEqual(two.flatMap { SyncTransport.splitLine($0.rest)?.rest }, Data("SK".utf8))
+            expectEqual(SyncCrypto.port, 47835)
+            expectEqual(SyncCrypto.bonjourType, "_skysplit-sync._tcp")
+        }
+
+        await asyncTest("a phone and a Mac sync over a real connection") {
+            let mac = try SyncTestDevice(name: "mac", passphrase: syncPassphrase, settings: macSettings())
+            mac.setKey("mac-aemet-key", now: syncNow - 1000)
+            // The phone changed its settings 5 seconds ago, and has no key.
+            let phone = try SyncTestDevice(
+                name: "pixel", passphrase: syncPassphrase,
+                settings: SyncLocalSettings(cities: [syncOslo], disabledModelIDs: [], temperatureUnit: .celsius, windUnit: .kmh)
+            )
+            phone.change(now: syncNow - 5000) { _ in }
+            _ = try phone.request(type: SyncEnvelope.exchange)
+            phone.change(now: syncNow - 5000) { settings in
+                settings.temperatureUnit = .fahrenheit
+                settings.windUnit = .mph
+                settings.disabledModelIDs = ["metno", "gem_seamless"]
+                settings.cities = [syncOslo, syncLisbon]
+            }
+            _ = try phone.request(type: SyncEnvelope.exchange)
+            phone.change(now: syncNow) { _ in }
+
+            let listener = SyncListener()
+            let port = await listenOnLoopback(listener, device: mac)
+            defer { listener.stop() }
+            guard port != 0 else {
+                expect(false, "could not listen on the loopback")
+                return
+            }
+
+            // Latency check.
+            let ping = try phone.request(type: SyncEnvelope.ping)
+            let pong = try phone.finish(try await SyncClient.exchange(host: "127.0.0.1", port: port, frame: ping.frame), request: ping.envelope)
+            expectEqual(pong.type, "PONG")
+            expectEqual(pong.id, "re:" + ping.envelope.id)
+            expectEqual(pong.from, "mac")
+            expectEqual(pong.bundle, nil)
+
+            // The exchange.
+            let request = try phone.request(type: SyncEnvelope.exchange)
+            let answer = try await SyncClient.exchange(host: "127.0.0.1", port: port, frame: request.frame)
+            expect(answer.hasPrefix("SKS1:") && !answer.contains("\n"))
+            let acknowledgement = try phone.finish(answer, request: request.envelope)
+            expectEqual(acknowledgement.type, "SYNC_ACK")
+            expectEqual(acknowledgement.id, "re:" + request.envelope.id)
+
+            // The settings of the phone, which are more recent, are now those of the Mac.
+            expectEqual(mac.settings.temperatureUnit, .fahrenheit)
+            expectEqual(mac.settings.windUnit, .mph)
+            expectEqual(mac.settings.disabledModelIDs, ["metno", "gem_seamless"])
+            expectEqual(mac.settings.cities.map(\.name), ["Oslo", "Lisbon"])
+            // Lisbon was already on the Mac and stays as it was. Oslo is new there.
+            expectEqual(mac.settings.cities.last, syncLisbon)
+            expectEqual(mac.settings.cities.first?.id, SyncReconciler.syntheticID(latitude: 59.91273, longitude: 10.74609))
+            expectEqual(mac.settings.cities.first?.country, "Norway")
+            expectEqual(phone.settings.cities, [syncOslo, syncLisbon])
+            // The key typed on the Mac is now on the phone.
+            expectEqual(phone.apiKeys, ["aemet": "mac-aemet-key"])
+            expectEqual(mac.apiKeys, ["aemet": "mac-aemet-key"])
+            expectEqual(mac.stored, phone.stored)
+            expectEqual(acknowledgement.bundle?.withoutAPIKeys(), mac.stored)
+            expectEqual(acknowledgement.bundle?.units?.updatedAt, syncNow - 5000)
+            expectEqual(acknowledgement.bundle?.apiKeys, SyncAPIKeys(updatedAt: syncNow - 1000, keys: ["aemet": "mac-aemet-key"]))
+
+            // A change on the Mac goes the other way with the next exchange.
+            mac.change(now: syncNow + 10_000) { $0.windUnit = .knots }
+            phone.change(now: syncNow + 10_000) { _ in }
+            let second = try phone.request(type: SyncEnvelope.exchange)
+            try phone.finish(try await SyncClient.exchange(host: "127.0.0.1", port: port, frame: second.frame), request: second.envelope)
+            expectEqual(phone.settings.windUnit, .knots)
+            expectEqual(phone.settings.temperatureUnit, .fahrenheit)
+            expectEqual(mac.stored, phone.stored)
+            expectEqual(phone.stored.units?.updatedAt, syncNow + 10_000)
+
+            // The same frame sent again is a replay: the Mac closes the connection without a word.
+            do {
+                _ = try await SyncClient.exchange(host: "127.0.0.1", port: port, frame: second.frame)
+                expect(false, "a replayed frame was answered")
+            } catch {
+                expectEqual(error as? SyncTransportError, .noReply)
+            }
+        }
+
+        await asyncTest("a device with another passphrase gets no answer, and changes nothing") {
+            let mac = try SyncTestDevice(name: "mac", passphrase: syncPassphrase, settings: macSettings())
+            let stranger = try SyncTestDevice(
+                name: "stranger", passphrase: "another passphrase",
+                settings: SyncLocalSettings(cities: [syncOslo], disabledModelIDs: ["metno"], temperatureUnit: .fahrenheit, windUnit: .mph)
+            )
+            stranger.change(now: syncNow) { $0.windUnit = .knots }
+            let listener = SyncListener()
+            let port = await listenOnLoopback(listener, device: mac)
+            defer { listener.stop() }
+            guard port != 0 else {
+                expect(false, "could not listen on the loopback")
+                return
+            }
+            for type in [SyncEnvelope.ping, SyncEnvelope.exchange] {
+                let request = try stranger.request(type: type)
+                do {
+                    _ = try await SyncClient.exchange(host: "127.0.0.1", port: port, frame: request.frame)
+                    expect(false, "a frame sealed with another passphrase was answered")
+                } catch {
+                    expectEqual(error as? SyncTransportError, .noReply)
+                }
+            }
+            do {
+                _ = try await SyncClient.exchange(host: "127.0.0.1", port: port, frame: "GET / HTTP/1.1")
+                expect(false, "something that is not a frame was answered")
+            } catch {
+                expectEqual(error as? SyncTransportError, .noReply)
+            }
+            expectEqual(mac.settings, macSettings())
+            expectEqual(mac.stored, SyncBundle())
+        }
+
+        await asyncTest("a device that doesn't sync API keys neither sends nor takes them") {
+            let mac = try SyncTestDevice(
+                name: "mac", passphrase: syncPassphrase, settings: macSettings(), keys: ["aemet": "mac-only-key"], syncsAPIKeys: false
+            )
+            let phone = try SyncTestDevice(name: "pixel", passphrase: syncPassphrase, settings: macSettings([syncOslo]))
+            phone.setKey("phone-key", now: syncNow - 1000)
+            let listener = SyncListener()
+            let port = await listenOnLoopback(listener, device: mac)
+            defer { listener.stop() }
+            guard port != 0 else {
+                expect(false, "could not listen on the loopback")
+                return
+            }
+            let request = try phone.request(type: SyncEnvelope.exchange)
+            let reply = try phone.finish(
+                try await SyncClient.exchange(host: "127.0.0.1", port: port, frame: request.frame), request: request.envelope
+            )
+            expectEqual(reply.bundle?.apiKeys, nil)
+            expectEqual(mac.apiKeys, ["aemet": "mac-only-key"])
+            expectEqual(phone.apiKeys, ["aemet": "phone-key"])
+        }
+
+        await asyncTest("listening again on the same port works right away") {
+            let mac = try SyncTestDevice(name: "mac", passphrase: syncPassphrase, settings: macSettings())
+            let listener = SyncListener()
+            let port = await listenOnLoopback(listener, device: mac)
+            defer { listener.stop() }
+            guard port != 0 else {
+                expect(false, "could not listen on the loopback")
+                return
+            }
+            // As when sync is turned off and on again, or after the Mac wakes up.
+            for _ in 0..<3 {
+                let again: UInt16 = await withCheckedContinuation { continuation in
+                    let first = FirstValue<UInt16>(continuation)
+                    listener.start(port: port, loopbackOnly: true, onState: { state in
+                        switch state {
+                        case let .ready(port): first.resume(port)
+                        case .failed, .stopped: first.resume(0)
+                        }
+                    }, handler: { frame, _ in mac.answer(frame) })
+                }
+                expectEqual(again, port)
+                let ping = try mac.request(type: SyncEnvelope.ping)
+                let answer = try await SyncClient.exchange(host: "127.0.0.1", port: port, frame: ping.frame)
+                expect(answer.hasPrefix("SKS1:"))
+            }
+        }
+
+        await asyncTest("a device that is not listening is told from one that doesn't answer") {
+            // Nothing listens on a port that was just let go.
+            let listener = SyncListener()
+            let mac = try SyncTestDevice(name: "mac", passphrase: syncPassphrase, settings: macSettings())
+            let port = await listenOnLoopback(listener, device: mac)
+            let stopped: Bool = await withCheckedContinuation { continuation in
+                let first = FirstValue<Bool>(continuation)
+                listener.stop { state in first.resume(state == .stopped) }
+            }
+            expect(stopped)
+            guard port != 0 else {
+                expect(false, "could not listen on the loopback")
+                return
+            }
+            let ping = try mac.request(type: SyncEnvelope.ping)
+            do {
+                _ = try await SyncClient.exchange(host: "127.0.0.1", port: port, frame: ping.frame, timeout: 3)
+                expect(false, "a port nothing listens on answered")
+            } catch let error as SyncTransportError {
+                if case .unreachable = error {} else { expect(false, "got \(error)") }
+            } catch {
+                expect(false, "got \(error)")
+            }
         }
     }
 }

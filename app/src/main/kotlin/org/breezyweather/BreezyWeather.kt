@@ -28,7 +28,9 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import androidx.work.WorkInfo
 import androidx.work.WorkQuery
+import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
+import org.breezyweather.background.sync.TailscaleSyncManager
 import org.breezyweather.common.activities.BreezyActivity
 import org.breezyweather.common.extensions.uiModeManager
 import org.breezyweather.common.extensions.workManager
@@ -78,6 +80,9 @@ class BreezyWeather : Application(), Configuration.Provider {
     @Inject
     lateinit var workerFactory: HiltWorkerFactory
 
+    @Inject
+    lateinit var tailscaleSyncManager: Lazy<TailscaleSyncManager>
+
     override fun onCreate() {
         super.onCreate()
 
@@ -90,6 +95,9 @@ class BreezyWeather : Application(), Configuration.Provider {
             // if the app wants to be displayed in dark mode before it launches so that the splash
             // screen can be displayed accordingly.
             setDayNightMode()
+
+            // Other processes have no activity
+            tailscaleSyncManager.get().attach(this)
         }
 
         /*

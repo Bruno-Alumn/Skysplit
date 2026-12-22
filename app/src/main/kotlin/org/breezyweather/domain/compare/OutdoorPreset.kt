@@ -209,4 +209,12 @@ class OutdoorPresetStore(
         _preset.value = preset
         write(preset.id)
     }
+
+    companion object {
+        /**
+         * Where the id of the preset is kept on the device
+         */
+        const val PREFERENCES_NAME = "compare"
+        const val KEY_OUTDOOR_PRESET = "outdoor_preset"
+    }
 }

@@ -95,11 +95,11 @@ class CompareViewModel @Inject constructor(
      * Only matters here, so it has its own file rather than being one of the settings of the app
      */
     private val outdoorPresetStore = application
-        .getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+        .getSharedPreferences(OutdoorPresetStore.PREFERENCES_NAME, Context.MODE_PRIVATE)
         .let { preferences ->
             OutdoorPresetStore(
-                read = { preferences.getString(KEY_OUTDOOR_PRESET, null) },
-                write = { preferences.edit().putString(KEY_OUTDOOR_PRESET, it).apply() }
+                read = { preferences.getString(OutdoorPresetStore.KEY_OUTDOOR_PRESET, null) },
+                write = { preferences.edit().putString(OutdoorPresetStore.KEY_OUTDOOR_PRESET, it).apply() }
             )
         }
 
@@ -288,8 +288,5 @@ class CompareViewModel @Inject constructor(
         private const val KEY_METRIC = "METRIC"
         private const val KEY_STEP_HOURS = "STEP_HOURS"
         private const val KEY_SECONDARY_METRIC = "SECONDARY_METRIC"
-
-        private const val PREFERENCES_NAME = "compare"
-        private const val KEY_OUTDOOR_PRESET = "outdoor_preset"
     }
 }

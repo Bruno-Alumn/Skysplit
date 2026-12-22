@@ -27,4 +27,5 @@ sealed class SettingsScreenRouter(val route: String) {
     object Unit : SettingsScreenRouter("org.breezyweather.ui.settings.unit")
     object Widgets : SettingsScreenRouter("org.breezyweather.ui.settings.widgets")
     object Debug : SettingsScreenRouter("org.breezyweather.ui.settings.debug")
+    object TailscaleSync : SettingsScreenRouter("org.breezyweather.ui.settings.tailscale_sync")
 }
