@@ -48,11 +48,15 @@ When weather for the location(s) is done refreshing in the background, the follo
     - You will NOT receive notifications of precipitation for locations other than your first location
     - You will NOT receive notifications of precipitation if the precipitation minute by minute source for your first location doesn’t support precipitation minute by minute for your country/location
     - You will NOT receive notifications of precipitation if `Settings` > `Notifications` > `Notifications of precipitation` is not enabled
+- If divergence alerts are enabled or if the “Model consensus” widget is used, forecasts of the selected models that are older than 15 minutes are updated for the first location
+    - A notification is sent if models sharply disagree about the next 36 hours: at least 3 mm of rain in 3 hours for one of them while at least 40% see none, or 5 °C between two of them from 7:00 to 22:00. With the strict sensitivity, it’s 6 mm, 50% and 7 °C
+    - You will NOT receive another notification about the same event (6 hours before or after) for 12 hours
+- Forecasts of models saved a few hours before are compared to what really happened, for locations where models were compared
 - If used, widgets are updated with the latest weather data
 - If used, the notification-widget is updated with the latest weather data
 - If enabled, weather data of the first location is sent to Gadgetbridge
 - Shortcuts (available on long press on icon on home screen) are updated
-- If enabled and if it’s been more than 24 hours since last check, app updates are checked
+- If enabled (which is the default in the standard flavor) and if it’s been more than 24 hours since last check, app updates are checked
 
 
 ## Manual weather update
@@ -66,7 +70,7 @@ This can happen when:
 - [Open-Meteo] You change weather models used
 
 When weather refresh for the location begins, the following task is executed:
-- If enabled and if it’s been more than 24 hours since last check, app updates are checked
+- If enabled (which is the default in the standard flavor) and if it’s been more than 24 hours since last check, app updates are checked
 
 When weather for the location is done refreshing manually, the following tasks are executed:
 - If used, widgets are updated with the latest weather data

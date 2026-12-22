@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.breezyweather.domain.compare.ModelForecast
@@ -87,6 +88,7 @@ data class ModelStatus(
  * What we already have is always emitted first, and then each model as soon as it’s available.
  *
  * @param scope requests are shared between screens, and survive them
+ * @param onUpdated called in [scope] with new forecasts, once there is no other model being updated for the location
  */
 class CompareRepository(
     private val fetcher: ModelForecastFetcher,
@@ -94,6 +96,7 @@ class CompareRepository(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher,
     private val clock: () -> Long,
+    private val onUpdated: suspend (CompareCoordinates, List<ModelForecast>) -> Unit = { _, _ -> },
 ) {
     /**
      * Most recently used locations are last
@@ -104,6 +107,11 @@ class CompareRepository(
         true
     )
     private val requests = HashMap<Pair<CompareCoordinates, String>, Request>()
+
+    /**
+     * New forecasts [onUpdated] doesn’t know yet. Protected by [requests].
+     */
+    private val newForecasts = HashMap<CompareCoordinates, MutableMap<String, ModelForecast>>()
 
     @Volatile
     private var isPruned = false
@@ -126,6 +134,18 @@ class CompareRepository(
         force: Boolean = false,
     ) {
         modelIds.map { getOrStartRequest(coordinates, it, force) }.awaitAll()
+    }
+
+    /**
+     * What we already have, without fetching anything
+     */
+    suspend fun getCached(coordinates: CompareCoordinates, modelIds: Collection<String>): Map<String, ModelForecast> {
+        val current = getStatuses(coordinates).value
+        return withContext(ioDispatcher) {
+            modelIds.mapNotNull { modelId ->
+                (current[modelId]?.forecast ?: diskCache.read(coordinates, modelId))?.let { modelId to it }
+            }.toMap()
+        }
     }
 
     private fun getMutableStatuses(coordinates: CompareCoordinates) = synchronized(statuses) {
@@ -159,7 +179,7 @@ class CompareRepository(
                             val isUpToDate = (getStatuses(coordinates).value[modelId]?.lastAttempt ?: 0L) > startedAt
                             update(coordinates, modelId, force && !isUpToDate)
                         } finally {
-                            synchronized(requests) { if (requests[key] === request) requests.remove(key) }
+                            onRequestCompleted(key, request)
                         }
                     },
                     isForced = force
@@ -168,6 +188,24 @@ class CompareRepository(
                 request.job
             }
         }.also { it.start() }
+    }
+
+    private fun onRequestCompleted(key: Pair<CompareCoordinates, String>, request: Request) {
+        val (coordinates, _) = key
+        val forecasts = synchronized(requests) {
+            if (requests[key] === request) requests.remove(key)
+            if (requests.keys.any { it.first == coordinates }) null else newForecasts.remove(coordinates)
+        } ?: return
+        scope.launch {
+            try {
+                onUpdated(coordinates, forecasts.values.toList())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Must not prevent forecasts from being displayed
+                e.printStackTrace()
+            }
+        }
     }
 
     private suspend fun update(coordinates: CompareCoordinates, modelId: String, force: Boolean) {
@@ -199,6 +237,7 @@ class CompareRepository(
             }
             val forecast = ModelForecast(modelId = modelId, fetchedAt = clock(), points = result)
             setStatus { it.copy(forecast = forecast, error = null, lastAttempt = forecast.fetchedAt) }
+            synchronized(requests) { newForecasts.getOrPut(coordinates) { LinkedHashMap() }[modelId] = forecast }
             withContext(ioDispatcher) { diskCache.write(coordinates, forecast) }
         } catch (e: CancellationException) {
             throw e

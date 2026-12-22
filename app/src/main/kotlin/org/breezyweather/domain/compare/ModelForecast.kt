@@ -18,6 +18,7 @@ package org.breezyweather.domain.compare
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlin.math.roundToLong
 
 /**
  * Forecast of a single weather model, as provided by its source: steps may be irregular (every hour during the first
@@ -36,6 +37,22 @@ data class ModelForecast(
      * Sorted by time
      */
     @SerialName("p") val points: List<ForecastPoint>,
+)
+
+/**
+ * Period for which a model only gives a total: we know the amount, but not when it falls
+ */
+@Serializable
+data class PrecipitationStep(
+    /**
+     * Epoch in milliseconds
+     */
+    @SerialName("t") val start: Long,
+    @SerialName("h") val hours: Int,
+    /**
+     * In mm
+     */
+    @SerialName("p") val total: Double,
 )
 
 @Serializable
@@ -77,4 +94,36 @@ data class ForecastPoint(
      * In %
      */
     @SerialName("rh") val humidity: Double? = null,
+    /**
+     * When the model has a longer step than this point, because its total was spread over several hours by the server
+     */
+    @SerialName("ps") val precipitationStep: PrecipitationStep? = null,
 )
+
+/**
+ * Some models only have a total every 3 hours. Open-Meteo spreads it evenly, as if it was a model with an hourly step:
+ * 0.2 mm become 0.07 mm for each hour, which looks like a dry weather. Restores the initial total.
+ *
+ * @param stepHours step of the model, if it’s known to be longer than an hour. Others switch to 3 hours after a few days,
+ * which is guessed: they would hardly ever give the same non-zero amount 3 times in a row otherwise.
+ */
+fun List<ForecastPoint>.withPrecipitationSteps(stepHours: Int = 1): List<ForecastPoint> {
+    val stepDuration = SPREAD_STEP_HOURS * HOUR_IN_MILLIS
+    val steps = groupBy { Math.floorDiv(it.time, stepDuration) }.mapNotNull { (index, points) ->
+        val amounts = points.mapNotNull { it.precipitation }
+        val isSpread = amounts.size == SPREAD_STEP_HOURS &&
+            points.all { it.precipitationHours == 1 } &&
+            (stepHours == SPREAD_STEP_HOURS || (amounts.first() > 0 && amounts.all { it == amounts.first() }))
+        if (!isSpread) return@mapNotNull null
+        index to PrecipitationStep(
+            start = index * stepDuration,
+            hours = SPREAD_STEP_HOURS,
+            // Each hour was rounded to 0.01 mm
+            total = (amounts.sum() * 20).roundToLong() / 20.0
+        )
+    }.toMap()
+    if (steps.isEmpty()) return this
+    return map { it.copy(precipitationStep = steps[Math.floorDiv(it.time, stepDuration)]) }
+}
+
+private const val SPREAD_STEP_HOURS = 3

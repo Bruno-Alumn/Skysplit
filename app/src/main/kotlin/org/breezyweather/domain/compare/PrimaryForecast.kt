@@ -25,6 +25,7 @@ import org.breezyweather.unit.temperature.TemperatureUnit
 
 private const val OPEN_METEO_SOURCE_ID = "openmeteo"
 private const val OPEN_METEO_MODELS_PARAMETER = "weatherModels"
+private const val OPEN_METEO_BEST_MATCH = "best_match"
 private const val MET_NORWAY_SOURCE_ID = "metno"
 private const val BRIGHT_SKY_SOURCE_ID = "brightsky"
 
@@ -61,6 +62,16 @@ val Location.hasDistinctPrimarySource: Boolean
             .let { it.isNullOrEmpty() || it !in openMeteoModelsInCatalog }
         else -> true
     }
+
+/**
+ * Whether the main source is what Open-Meteo considers as the best for this place. The accuracy of models is deduced
+ * from it, so it can’t be verified: it would always win.
+ */
+val Location.isPrimarySourceReference: Boolean
+    get() = forecastSource == OPEN_METEO_SOURCE_ID &&
+        parameters[OPEN_METEO_SOURCE_ID]
+            ?.get(OPEN_METEO_MODELS_PARAMETER)
+            .let { it.isNullOrEmpty() || it == OPEN_METEO_BEST_MATCH }
 
 /**
  * Forecast of the main source, as already saved for the location
@@ -102,6 +113,6 @@ fun Weather.toPrimaryForecast(sourceId: String): ModelForecast? {
                     ?: HOUR_IN_MILLIS
                 point.copy(precipitationHours = (step / HOUR_IN_MILLIS).toInt().coerceIn(1, 6))
             }
-        }
+        }.let { if (sourceId == OPEN_METEO_SOURCE_ID) it.withPrecipitationSteps() else it }
     )
 }

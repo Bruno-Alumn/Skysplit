@@ -17,6 +17,7 @@
 package org.breezyweather.background.updater
 
 import android.annotation.SuppressLint
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -71,10 +72,70 @@ internal class AppUpdateNotifier(
             clearActions()
             addAction(
                 android.R.drawable.stat_sys_download_done,
-                context.getString(R.string.action_download),
+                context.getString(R.string.action_update),
                 // Directly get the APK matching this device when there is one
-                getOpenLinkIntent(release.getDownloadLink() ?: release.releaseLink)
+                release.getDownloadAsset()
+                    ?.let { NotificationReceiver.downloadUpdatePendingBroadcast(context, release, it) }
+                    ?: getOpenLinkIntent(release.releaseLink)
             )
+        }
+        notificationBuilder.show()
+    }
+
+    /**
+     * @param progress percentage, or null if unknown
+     */
+    fun buildProgress(version: String, progress: Int?): Notification {
+        return context.notificationBuilder(Notifications.CHANNEL_APP_UPDATE) {
+            setContentTitle(context.getString(R.string.notification_app_update_downloading, version))
+            setSmallIcon(android.R.drawable.stat_sys_download)
+            setProgress(100, progress ?: 0, progress == null)
+            setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            setOngoing(true)
+            setOnlyAlertOnce(true)
+            setSilent(true)
+            // Otherwise, Android waits for 10 seconds, and the download would already be over
+            setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        }.build()
+    }
+
+    fun showProgress(version: String, progress: Int?) {
+        context.notify(Notifications.ID_APP_UPDATE_DOWNLOAD, buildProgress(version, progress))
+    }
+
+    /**
+     * The user may have left the app since the beginning of the download
+     */
+    fun promptInstall(version: String, installIntent: Intent) {
+        showResult(
+            title = context.getString(R.string.notification_app_update_downloaded, version),
+            text = context.getString(R.string.notification_app_update_install),
+            intent = PendingIntent.getActivity(
+                context,
+                Notifications.ID_APP_UPDATE_DOWNLOAD,
+                installIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        )
+    }
+
+    fun showDownloadError(version: String, releaseLink: String) {
+        showResult(
+            title = context.getString(R.string.notification_app_update_error, version),
+            text = context.getString(R.string.notification_app_update_open_browser),
+            intent = getOpenLinkIntent(releaseLink)
+        )
+    }
+
+    private fun showResult(title: String, text: String, intent: PendingIntent) {
+        // The other one is removed at the end of the job
+        with(notificationBuilder) {
+            setContentTitle(title)
+            setContentText(text)
+            setSmallIcon(android.R.drawable.stat_sys_download_done)
+            setContentIntent(intent)
+            setAutoCancel(true)
+            clearActions()
         }
         notificationBuilder.show()
     }

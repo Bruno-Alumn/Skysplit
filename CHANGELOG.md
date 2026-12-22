@@ -4,6 +4,23 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 1.1.0
+
+**Model comparison**
+- Compare screen - New “Accuracy” tab: what each model says for 6, 12 and 24 hours later is saved on your device, then compared to what really happened. Once there are 6 checks, models are ranked by their average errors over the last 30 days
+- Compare screen - New “Radar” tab: rain of the last 2 hours on a native map, with the current wind (not in the `freenet` flavor)
+- Notifications - New optional alert when models sharply disagree about rain or temperature in the next 36 hours, from the menu of the Compare screen or from Settings > Notifications
+- Widgets - New “Model consensus” widget, always black
+- Fix light rain being ignored for models that only have a forecast every 3 or 6 hours
+
+**Updates**
+- New versions are downloaded and installed from the app. Android still asks you to confirm.
+- Checking for updates is now enabled by default (not in the `freenet` flavor). You can disable it from Settings > Notifications.
+
+**Privacy**
+- The privacy policy was updated for the radar, accuracy checks, background comparisons and update checks
+
+
 # Skysplit 1.0.0
 
 First release of Skysplit, forked from Breezy Weather 6.2.3 (LGPL-3.0). Changes below this version are those of Breezy Weather.

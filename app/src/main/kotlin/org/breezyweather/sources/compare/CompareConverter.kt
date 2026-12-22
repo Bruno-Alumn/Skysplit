@@ -17,13 +17,16 @@
 package org.breezyweather.sources.compare
 
 import org.breezyweather.domain.compare.ForecastPoint
+import org.breezyweather.domain.compare.withPrecipitationSteps
 import org.breezyweather.sources.compare.json.CompareMetNorwayResult
 import org.breezyweather.sources.compare.json.CompareOpenMeteoResult
 
 /**
  * Open-Meteo gives precipitation of the preceding hour, whereas we want it for the hour that starts
+ *
+ * @param stepHours of the model. It’s always converted to an hourly forecast by Open-Meteo.
  */
-internal fun CompareOpenMeteoResult.toForecastPoints(): List<ForecastPoint> {
+internal fun CompareOpenMeteoResult.toForecastPoints(stepHours: Int = 1): List<ForecastPoint> {
     val hourly = hourly ?: return emptyList()
     return hourly.time.mapIndexed { i, time ->
         ForecastPoint(
@@ -37,7 +40,7 @@ internal fun CompareOpenMeteoResult.toForecastPoints(): List<ForecastPoint> {
             cloudCover = hourly.cloudCover?.getOrNull(i),
             humidity = hourly.humidity?.getOrNull(i)
         )
-    }.withoutEmptyEnd()
+    }.withPrecipitationSteps(stepHours).withoutEmptyEnd()
 }
 
 /**

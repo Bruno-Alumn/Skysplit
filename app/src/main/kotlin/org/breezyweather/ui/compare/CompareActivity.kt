@@ -36,5 +36,15 @@ class CompareActivity : BreezyActivity() {
 
     companion object {
         const val KEY_FORMATTED_LOCATION_ID = "FORMATTED_LOCATION_ID"
+
+        /**
+         * Hour to show in the chart, in milliseconds. Shows the current one if missing.
+         */
+        const val KEY_FOCUS_TIME = "FOCUS_TIME"
+
+        /**
+         * Name of the metric to show in the chart
+         */
+        const val KEY_FOCUS_METRIC = "FOCUS_METRIC"
     }
 }

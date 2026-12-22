@@ -23,6 +23,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -34,12 +38,14 @@ import org.breezyweather.background.forecast.TodayForecastNotificationJob
 import org.breezyweather.background.forecast.TomorrowForecastNotificationJob
 import org.breezyweather.common.extensions.plus
 import org.breezyweather.common.options.UpdateInterval
+import org.breezyweather.domain.compare.DivergenceSensitivity
 import org.breezyweather.domain.settings.SettingsManager
 import org.breezyweather.ui.common.composables.AnimatedVisibilitySlideVertically
 import org.breezyweather.ui.common.widgets.Material3Scaffold
 import org.breezyweather.ui.common.widgets.generateCollapsedScrollBehavior
 import org.breezyweather.ui.common.widgets.insets.FitStatusBarTopAppBar
 import org.breezyweather.ui.settings.preference.bottomInsetItem
+import org.breezyweather.ui.settings.preference.composables.ListPreferenceViewWithCard
 import org.breezyweather.ui.settings.preference.composables.PreferenceScreen
 import org.breezyweather.ui.settings.preference.composables.PreferenceViewWithCard
 import org.breezyweather.ui.settings.preference.composables.SwitchPreferenceView
@@ -63,6 +69,9 @@ fun NotificationsSettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val scrollBehavior = generateCollapsedScrollBehavior()
+    var isDivergencePushEnabled by remember {
+        mutableStateOf(SettingsManager.getInstance(context).isDivergencePushEnabled)
+    }
 
     Material3Scaffold(
         modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -165,9 +174,53 @@ fun NotificationsSettingsScreen(
                         SettingsManager.getInstance(context).updateInterval != UpdateInterval.INTERVAL_NEVER,
                     enabled = SettingsManager.getInstance(context).updateInterval != UpdateInterval.INTERVAL_NEVER &&
                         hasNotificationPermission,
-                    isLast = true,
                     onValueChanged = {
                         SettingsManager.getInstance(context).isPrecipitationPushEnabled = it
+                    }
+                )
+            }
+            smallSeparatorItem()
+            switchPreferenceItem(R.string.settings_notifications_divergence_title) { id ->
+                SwitchPreferenceView(
+                    titleId = id,
+                    summaryOnId = R.string.divergence_description,
+                    summaryOffId = if (SettingsManager.getInstance(context).updateInterval !=
+                        UpdateInterval.INTERVAL_NEVER
+                    ) {
+                        R.string.divergence_description
+                    } else {
+                        R.string.settings_unavailable_no_background_updates
+                    },
+                    checked = isDivergencePushEnabled &&
+                        SettingsManager.getInstance(context).updateInterval != UpdateInterval.INTERVAL_NEVER,
+                    enabled = SettingsManager.getInstance(context).updateInterval != UpdateInterval.INTERVAL_NEVER &&
+                        hasNotificationPermission,
+                    onValueChanged = {
+                        SettingsManager.getInstance(context).isDivergencePushEnabled = it
+                        isDivergencePushEnabled = it
+                    }
+                )
+            }
+            smallSeparatorItem()
+            listPreferenceItem(R.string.settings_notifications_divergence_sensitivity_title) { id ->
+                val valueArray = DivergenceSensitivity.entries.map { it.id }.toTypedArray()
+                val nameArray = arrayOf(
+                    stringResource(R.string.settings_notifications_divergence_sensitivity_standard),
+                    stringResource(R.string.settings_notifications_divergence_sensitivity_strict)
+                )
+                ListPreferenceViewWithCard(
+                    title = stringResource(id),
+                    summary = { _, value -> nameArray[valueArray.indexOf(value).coerceAtLeast(0)] },
+                    selectedKey = SettingsManager.getInstance(context).divergenceSensitivity.id,
+                    valueArray = valueArray,
+                    nameArray = nameArray,
+                    enabled = isDivergencePushEnabled &&
+                        SettingsManager.getInstance(context).updateInterval != UpdateInterval.INTERVAL_NEVER &&
+                        hasNotificationPermission,
+                    isLast = true,
+                    onValueChanged = {
+                        SettingsManager.getInstance(context).divergenceSensitivity =
+                            DivergenceSensitivity.getInstance(it)
                     }
                 )
             }

@@ -3,4 +3,8 @@
     <external-cache-path
         name="ext_cache_files"
         path="." />
+    <!-- New versions of the app, see AppUpdateDownloadJob -->
+    <cache-path
+        name="updates"
+        path="updates/" />
 </paths>

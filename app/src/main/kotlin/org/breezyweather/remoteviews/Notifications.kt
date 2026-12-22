@@ -61,6 +61,9 @@ object Notifications {
     private const val ID_ALERT_GROUP = 2000
     private const val ID_PRECIPITATION = 3000
 
+    const val CHANNEL_DIVERGENCE = "divergence_alerts"
+    const val ID_DIVERGENCE = 3001
+
     const val CHANNEL_FORECAST = "forecast"
     const val ID_TODAY_FORECAST = 2
     const val ID_TOMORROW_FORECAST = 3
@@ -80,6 +83,7 @@ object Notifications {
     const val CHANNEL_APP_UPDATE = "app_apk_update_channel"
     const val ID_APP_UPDATER = 11
     const val ID_APP_UPDATE_PROMPT = 12
+    const val ID_APP_UPDATE_DOWNLOAD = 13
 
     /**
      * Notification channel used for crash log file sharing.
@@ -119,6 +123,10 @@ object Notifications {
             listOf(
                 buildNotificationChannel(CHANNEL_ALERT, IMPORTANCE_HIGH) {
                     setName(context.getString(R.string.notification_channel_alerts))
+                    setGroup(GROUP_BREEZY_WEATHER)
+                },
+                buildNotificationChannel(CHANNEL_DIVERGENCE, IMPORTANCE_DEFAULT) {
+                    setName(context.getString(R.string.notification_channel_divergence))
                     setGroup(GROUP_BREEZY_WEATHER)
                 },
                 buildNotificationChannel(CHANNEL_FORECAST, IMPORTANCE_DEFAULT) {

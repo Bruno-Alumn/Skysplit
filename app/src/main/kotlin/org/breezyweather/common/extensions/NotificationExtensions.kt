@@ -47,7 +47,7 @@ fun Context.notify(
     notify(id, notification)
 }
 
-fun Context.notify(id: Int, notification: Notification) {
+fun Context.notify(id: Int, notification: Notification, tag: String? = null) {
     if (
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         ContextCompat.checkSelfPermission(
@@ -58,7 +58,7 @@ fun Context.notify(id: Int, notification: Notification) {
         return
     }
 
-    NotificationManagerCompat.from(this).notify(id, notification)
+    NotificationManagerCompat.from(this).notify(tag, id, notification)
 }
 
 fun Context.cancelNotification(id: Int) {

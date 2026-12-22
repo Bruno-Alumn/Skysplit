@@ -27,6 +27,7 @@ import androidx.annotation.RequiresApi
 import androidx.core.net.toUri
 import breezyweather.domain.location.model.Location
 import org.breezyweather.common.options.appearance.DetailScreen
+import org.breezyweather.domain.compare.CompareMetric
 import org.breezyweather.ui.about.AboutActivity
 import org.breezyweather.ui.alert.AlertActivity
 import org.breezyweather.ui.compare.CompareActivity
@@ -118,11 +119,24 @@ object IntentHelper {
     }
 
     fun startCompareActivity(activity: Activity, formattedId: String?) {
-        activity.startActivity(
-            Intent(activity, CompareActivity::class.java).apply {
-                putExtra(CompareActivity.KEY_FORMATTED_LOCATION_ID, formattedId)
-            }
-        )
+        activity.startActivity(buildCompareActivityIntent(activity, formattedId))
+    }
+
+    /**
+     * @param focusTime hour to show in the chart
+     * @param focusMetric what to show in the chart
+     */
+    fun buildCompareActivityIntent(
+        context: Context,
+        formattedId: String?,
+        focusTime: Long? = null,
+        focusMetric: CompareMetric? = null,
+    ): Intent {
+        return Intent(context, CompareActivity::class.java).apply {
+            putExtra(CompareActivity.KEY_FORMATTED_LOCATION_ID, formattedId)
+            if (focusTime != null) putExtra(CompareActivity.KEY_FOCUS_TIME, focusTime)
+            if (focusMetric != null) putExtra(CompareActivity.KEY_FOCUS_METRIC, focusMetric.name)
+        }
     }
 
     fun startAlertActivity(activity: Activity, formattedId: String?, alertId: String? = null) {

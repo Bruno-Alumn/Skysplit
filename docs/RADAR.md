@@ -1,10 +1,13 @@
 # Radar
 
-Breezy Weather offers no radar feature because there is no free radar API we can use that can compete with the other free websites listed below, and we don't intend to become a paid app, so it's best to just add to your homescreen a bookmark to one of the free websites below, that will be more feature-complete. Alternatively, if you are looking for a paid open source app, consider subscribing to OsmAnd Pro (also mentioned below).
+Skysplit has a simple radar in the Compare screen (except in the `freenet` flavor, as RainViewer is not libre). It displays the rain of the last 2 hours from the public API of [RainViewer](https://www.rainviewer.com/api.html), above [OpenStreetMap](https://www.openstreetmap.org/copyright).
 
-Below is a list of suggested alternatives (you can submit a pull request to add more).
+Its limits come from this API:
+- There is no forecast: RainViewer stopped providing it to other apps on January 1, 2026. Skysplit will display it again if it comes back.
+- Images are not more detailed when zooming in beyond level 7, where a pixel is about 1 km.
+- At most 100 images can be downloaded per minute, so the animation may take some time to load on large screens.
 
-Update 2026-07-02: we have been made aware of new radar opportunities, and are currently reviewing integration in Breezy Weather. In the meantime, the data below is still valid.
+Websites below are more feature-complete. You can add a bookmark to one of them to your home screen.
 
 
 ## Open source apps and Websites

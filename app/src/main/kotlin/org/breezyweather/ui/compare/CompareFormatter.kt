@@ -114,6 +114,15 @@ internal class CompareFormatter(
     }
 
     /**
+     * Average error, such as 1.2°
+     */
+    fun meanError(metric: CompareMetric, error: Double): String {
+        // Some units don’t start at 0
+        val converted = convert(metric, error) - convert(metric, 0.0)
+        return withUnit(metric, convertedValue(metric, converted, decimals = 1))
+    }
+
+    /**
      * For chart axes, which are already in the unit chosen by the user
      */
     fun tick(metric: CompareMetric, convertedValue: Double, step: Double): String {

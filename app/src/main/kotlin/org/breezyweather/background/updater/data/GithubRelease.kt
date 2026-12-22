@@ -45,6 +45,8 @@ data class GithubRelease(
 data class GitHubAssets(
     val name: String? = null,
     @SerialName("browser_download_url") val downloadLink: String,
+    val size: Long = 0L,
+    val digest: String? = null,
 )
 
 val releaseMapper: (GithubRelease) -> Release = {
@@ -55,7 +57,9 @@ val releaseMapper: (GithubRelease) -> Release = {
         it.assets.map { asset ->
             Release.Asset(
                 name = asset.name ?: asset.downloadLink.substringAfterLast('/'),
-                downloadLink = asset.downloadLink
+                downloadLink = asset.downloadLink,
+                size = asset.size,
+                digest = asset.digest
             )
         }
     )

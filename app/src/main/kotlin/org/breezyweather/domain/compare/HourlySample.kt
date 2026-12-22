@@ -29,7 +29,20 @@ data class HourlySample(
     val precipitationProbability: Double? = null,
     val cloudCover: Double? = null,
     val humidity: Double? = null,
+    /**
+     * Forecast step this hour belongs to, when it’s longer than an hour. The amount is known, but not when it falls:
+     * 0.2 mm in 3 hours are spread as 0.07 mm per hour in [precipitation], whereas an hourly model gives 0.2 mm for one
+     * of these hours.
+     */
+    val precipitationStep: PrecipitationStep? = null,
 ) {
+    /**
+     * Amount telling whether rain is forecast, whatever the step of the model is. Don’t add these values up: use
+     * [precipitation] instead.
+     */
+    val rainAmount: Double?
+        get() = precipitation?.let { maxOf(it, precipitationStep?.total ?: it) }
+
     operator fun get(metric: CompareMetric): Double? = when (metric) {
         CompareMetric.TEMPERATURE -> temperature
         CompareMetric.WIND -> windSpeed
@@ -56,6 +69,7 @@ data class HourlySample(
                 precipitation = others.mapNotNull { it.precipitation }
                     .takeIf { it.size == samples.size }
                     ?.sum(),
+                precipitationStep = others.mapNotNull { it.precipitationStep }.maxByOrNull { it.total },
                 precipitationProbability = others.mapNotNull { it.precipitationProbability }.maxOrNull()
             )
         }

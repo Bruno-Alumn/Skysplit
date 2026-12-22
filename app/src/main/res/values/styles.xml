@@ -323,4 +323,19 @@
         <item name="android:fontFamily">@font/robotoflex_family</item>
         <item name="android:textSize">50sp</item>
     </style>
+
+    <style name="BreezyWeather.Widget.Consensus.Pill" parent="">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginEnd">6dp</item>
+        <item name="android:background">@drawable/widget_consensus_pill</item>
+        <item name="android:fontFeatureSettings">tnum</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingEnd">8dp</item>
+        <item name="android:paddingTop">4dp</item>
+        <item name="android:paddingBottom">4dp</item>
+        <item name="android:textColor">@color/widget_consensus_text_secondary</item>
+        <item name="android:textSize">11sp</item>
+    </style>
 </resources>

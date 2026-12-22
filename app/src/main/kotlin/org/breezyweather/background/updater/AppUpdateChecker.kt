@@ -17,6 +17,7 @@
 package org.breezyweather.background.updater
 
 import android.content.Context
+import androidx.core.app.NotificationManagerCompat
 import org.breezyweather.BreezyWeather
 import org.breezyweather.BuildConfig
 import org.breezyweather.background.updater.interactor.GetApplicationRelease
@@ -39,6 +40,11 @@ class AppUpdateChecker @Inject constructor(
     ): GetApplicationRelease.Result {
         if (!BreezyWeather.instance.isGitHubUpdateCheckerEnabled) {
             return GetApplicationRelease.Result.UnsupportedFeature
+        }
+
+        // Don’t use the only check of the day for nothing
+        if (!forceCheck && !NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            return GetApplicationRelease.Result.NoNewUpdate
         }
 
         // Disable app update checks for older Android versions that we're going to drop support for
