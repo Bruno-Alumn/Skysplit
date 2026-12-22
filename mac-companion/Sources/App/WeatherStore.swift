@@ -229,6 +229,36 @@ final class WeatherStore: ObservableObject {
         rebuild()
     }
 
+    // MARK: - Sync
+
+    /// What of the settings travels to other devices.
+    var syncSettings: SyncLocalSettings {
+        SyncLocalSettings(
+            cities: cities, disabledModelIDs: disabledModelIDs, temperatureUnit: temperatureUnit, windUnit: windUnit
+        )
+    }
+
+    /// Takes the settings that another device chose.
+    func apply(_ settings: SyncLocalSettings) {
+        if temperatureUnit != settings.temperatureUnit { temperatureUnit = settings.temperatureUnit }
+        if windUnit != settings.windUnit { windUnit = settings.windUnit }
+
+        // At least one model stays on.
+        let allModels = Set(WeatherModel.catalog.map(\.id))
+        if settings.disabledModelIDs != disabledModelIDs, !allModels.isSubset(of: settings.disabledModelIDs) {
+            disabledModelIDs = settings.disabledModelIDs
+            preferences.disabledModelIDs = disabledModelIDs
+            rebuild()
+        }
+
+        // And there is always a city to show.
+        guard settings.cities != cities, !settings.cities.isEmpty else { return }
+        cities = settings.cities
+        preferences.cities = cities
+        if let current = city, cities.contains(where: { $0.id == current.id }) { return }
+        if let first = cities.first { select(first) }
+    }
+
     // MARK: - Refreshing
 
     /// - Parameter force: asks the servers again, even if what we have is recent enough.

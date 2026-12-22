@@ -8,7 +8,7 @@ enum SkysplitBar {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
-        // No Dock icon, no main menu: the app lives in the menu bar.
+        // No Dock icon: the app lives in the menu bar.
         app.setActivationPolicy(.accessory)
         app.run()
     }
@@ -36,8 +36,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             accuracy: AccuracyStore(directory: AccuracyStore.defaultDirectory),
             radarTiles: tiles.map { TileDiskCache(directory: $0) }
         )
-        let controller = StatusController(store: store, updates: UpdateChecker(), loginItem: LoginItem())
+        let controller = StatusController(
+            store: store, updates: UpdateChecker(), loginItem: LoginItem(), sync: TailscaleSyncService(store: store)
+        )
         controller.start()
         self.controller = controller
+        installEditMenu()
+    }
+
+    /// The app has no menu bar of its own, so this menu is never seen. It is what makes ⌘X, ⌘C, ⌘V, ⌘A and ⌘Z work
+    /// in text fields, to paste a passphrase or an API key, and ⌘W close a window.
+    private func installEditMenu() {
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        let close = edit.addItem(withTitle: "Close Window", action: #selector(closeWindow), keyEquivalent: "w")
+        close.target = self
+
+        let item = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        item.submenu = edit
+        let menu = NSMenu()
+        menu.addItem(item)
+        NSApp.mainMenu = menu
+    }
+
+    /// The popover is a window too, but not one that ⌘W closes.
+    @objc private func closeWindow() {
+        guard let window = NSApp.keyWindow, window.styleMask.contains(.closable) else { return }
+        window.performClose(nil)
     }
 }

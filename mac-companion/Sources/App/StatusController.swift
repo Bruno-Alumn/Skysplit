@@ -9,16 +9,20 @@ final class StatusController: NSObject, NSPopoverDelegate {
     private let store: WeatherStore
     private let updates: UpdateChecker
     private let loginItem: LoginItem
+    private let sync: TailscaleSyncService
+    private let syncWindow: SyncWindowController
     private var keyMonitor: Any?
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private var timer: Timer?
     private var observation: AnyCancellable?
 
-    init(store: WeatherStore, updates: UpdateChecker, loginItem: LoginItem) {
+    init(store: WeatherStore, updates: UpdateChecker, loginItem: LoginItem, sync: TailscaleSyncService) {
         self.store = store
         self.updates = updates
         self.loginItem = loginItem
+        self.sync = sync
+        syncWindow = SyncWindowController(service: sync)
         super.init()
     }
 
@@ -38,7 +42,9 @@ final class StatusController: NSObject, NSPopoverDelegate {
         popover.delegate = self
         popover.contentSize = Theme.popoverSize
         popover.contentViewController = NSHostingController(
-            rootView: PopoverView(store: store, updates: updates, loginItem: loginItem)
+            rootView: PopoverView(store: store, updates: updates, loginItem: loginItem) { [weak self] in
+                self?.showSync()
+            }
         )
 
         // Published values change just after this fires, hence the hop to the next turn of the run loop.
@@ -57,6 +63,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
             self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil
         )
         store.start()
+        sync.start()
     }
 
     // MARK: - Menu bar
@@ -178,6 +185,16 @@ final class StatusController: NSObject, NSPopoverDelegate {
         login.state = loginItem.isEnabled ? .on : .off
         menu.addItem(login)
 
+        let syncItem = NSMenuItem(title: "Tailscale Sync…", action: #selector(showSync), keyEquivalent: "")
+        syncItem.target = self
+        menu.addItem(syncItem)
+        if sync.isEnabled {
+            let syncNow = NSMenuItem(title: "Sync Now", action: #selector(syncNow), keyEquivalent: "")
+            syncNow.target = self
+            menu.addItem(syncNow)
+        }
+        menu.addItem(.separator())
+
         if let release = updates.availableRelease {
             let download = NSMenuItem(
                 title: "Download Skysplit \(release.version)…", action: #selector(downloadUpdate), keyEquivalent: ""
@@ -209,6 +226,19 @@ final class StatusController: NSObject, NSPopoverDelegate {
     @objc private func tick() {
         store.tick()
         updates.checkIfDue()
+        sync.tick()
+    }
+
+    // MARK: - Tailscale Sync
+
+    /// A window, not a sheet: the popover closes as soon as something else is clicked.
+    @objc private func showSync() {
+        if popover.isShown { popover.performClose(nil) }
+        syncWindow.show()
+    }
+
+    @objc private func syncNow() {
+        Task { await sync.syncAllPeers() }
     }
 
     // MARK: - Login item and updates

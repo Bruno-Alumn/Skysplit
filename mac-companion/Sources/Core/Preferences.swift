@@ -14,6 +14,11 @@ struct Preferences {
         static let tab = "tab"
         static let lastUpdateCheck = "lastUpdateCheck"
         static let latestRelease = "latestRelease"
+        static let syncEnabled = "syncEnabled"
+        static let syncAPIKeys = "syncAPIKeys"
+        static let syncRecord = "syncRecord"
+        static let syncManualPeers = "syncManualPeers"
+        static let syncLastSynced = "syncLastSynced"
     }
 
     private let defaults: UserDefaults
@@ -91,6 +96,52 @@ struct Preferences {
             defaults.data(forKey: Key.latestRelease).flatMap { try? JSONDecoder().decode(AppRelease.self, from: $0) }
         }
         nonmutating set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.latestRelease) }
+    }
+
+    // MARK: - Tailscale Sync
+
+    /// Off until the user turns it on: nothing listens and nothing is sent before that.
+    var isSyncEnabled: Bool {
+        get { defaults.bool(forKey: Key.syncEnabled) }
+        nonmutating set { defaults.set(newValue, forKey: Key.syncEnabled) }
+    }
+
+    /// Whether private API keys travel too.
+    var syncsAPIKeys: Bool {
+        get { defaults.bool(forKey: Key.syncAPIKeys) }
+        nonmutating set { defaults.set(newValue, forKey: Key.syncAPIKeys) }
+    }
+
+    /// What was last sent or merged. The passphrase and the API keys are not in it: they are in the keychain.
+    var syncRecord: SyncRecord {
+        get {
+            defaults.data(forKey: Key.syncRecord).flatMap { try? JSONDecoder().decode(SyncRecord.self, from: $0) }
+                ?? SyncRecord()
+        }
+        nonmutating set { defaults.set(try? JSONEncoder().encode(newValue), forKey: Key.syncRecord) }
+    }
+
+    /// Names and addresses of devices the user added by hand.
+    var syncManualPeers: [String] {
+        get { defaults.stringArray(forKey: Key.syncManualPeers) ?? [] }
+        nonmutating set { defaults.set(newValue, forKey: Key.syncManualPeers) }
+    }
+
+    /// When each peer was last synced with, by the id of the peer.
+    var syncLastSynced: [String: Date] {
+        get {
+            ((defaults.dictionary(forKey: Key.syncLastSynced) as? [String: Double]) ?? [:])
+                .mapValues(Date.init(timeIntervalSince1970:))
+        }
+        nonmutating set { defaults.set(newValue.mapValues(\.timeIntervalSince1970), forKey: Key.syncLastSynced) }
+    }
+
+    /// What the Mac says about the units it has no setting for.
+    static var syncUnitDefaults: SyncUnitDefaults {
+        SyncUnitDefaults(
+            precipitation: usesImperialUnits ? "in" : "mm",
+            clock24h: TimeLabels.prefers24Hours(.current)
+        )
     }
 
     private static var usesImperialUnits: Bool {

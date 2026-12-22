@@ -46,6 +46,20 @@ class CompareSelection(
         return true
     }
 
+    /**
+     * For what comes from another device of the user, where other models may be available
+     *
+     * @return false if nothing changed: there must be at least one model, and they may already be the selected ones
+     */
+    @Synchronized
+    fun replace(modelIds: Set<String>): Boolean {
+        val updated = modelIds.filterTo(LinkedHashSet()) { it in knownIds }
+        if (updated.isEmpty() || updated == _modelIds.value) return false
+        _modelIds.value = updated
+        write(toValue(updated))
+        return true
+    }
+
     companion object {
         private const val SEPARATOR = "&"
         private val knownIds = CompareModel.catalog.map { it.id } + CompareModel.PRIMARY_ID

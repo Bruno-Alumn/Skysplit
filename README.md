@@ -53,6 +53,7 @@ affiliated with or endorsed by Breezy Weather.
 - True-black OLED dark surfaces with hairline borders, tabular numerals (`tnum`), a lighter header and shorter transitions that preserve scroll position on refresh.
 - Retains Breezy Weather's 50+ weather sources, multi-location support, air quality, pollen, alerts and home screen widgets.
 - Built-in GitHub Releases update checker downloads the matching ABI APK (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` or universal) and hands off to Android's installer inside the app.
+- Optional **Tailscale sync** merges your cities, model selection, units, presets and (opt-in) private source API keys directly across your Android phones and Mac over AES-256-GCM encrypted TCP on port `47835`, with no cloud server.
 
 ## Install
 
@@ -81,6 +82,7 @@ Releases for updates automatically in the standard flavor.
 | Tap a **Biggest split** or **Best window** pill | Jumps the chart and table directly to that hour |
 | Tap **Settings › Main screen** | Reorder or hide the **Model consensus** card or any other weather block |
 | Tap **Settings › Notifications** | Toggle **Divergence alerts** (Standard or Strict) and background update checks |
+| Tap **Settings › Tailscale sync** | Sync cities, models, units, presets and optional API keys across your Android phones and Mac over Tailscale |
 
 ### Mac menu bar companion
 
@@ -133,6 +135,7 @@ Network requests are limited to:
 - `api.open-meteo.com` (or your custom Open-Meteo instance) and `api.met.no` (standard flavor) for the models you enable in **Compare**, sending only coordinates rounded to about 10 m.
 - `api.rainviewer.com` and OpenStreetMap tile servers, contacted only while the **Radar** tab is open (standard flavor).
 - `api.github.com` and `github.com` for checking and downloading Skysplit updates from this repository (standard flavor, configurable in **Settings › Notifications**).
+- Your own devices over Tailscale or local Wi-Fi on TCP port `47835` (sealed with PBKDF2-HMAC-SHA256 + AES-256-GCM), only when you enable **Tailscale sync** and add peers.
 
 ### Permissions
 

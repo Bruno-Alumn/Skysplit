@@ -62,10 +62,20 @@ fun RootSettingsView(
                     titleId = id,
                     iconId = R.drawable.ic_sync,
                     summaryId = R.string.settings_background_updates_summary,
-                    isFirst = true,
-                    isLast = true
+                    isFirst = true
                 ) {
                     onNavigateTo(SettingsScreenRouter.BackgroundUpdates.route)
+                }
+            }
+            smallSeparatorItem()
+            clickablePreferenceItem(R.string.settings_tailscale_sync) { id ->
+                PreferenceViewWithCard(
+                    titleId = id,
+                    iconId = R.drawable.ic_shield_lock,
+                    summaryId = R.string.settings_tailscale_sync_summary,
+                    isLast = true
+                ) {
+                    onNavigateTo(SettingsScreenRouter.TailscaleSync.route)
                 }
             }
             largeSeparatorItem()
