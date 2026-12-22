@@ -66,6 +66,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -338,12 +339,13 @@ private class DaySynchronizer(
 
     fun scrollTo(data: CompareData, stepHours: Int, hour: Int, animate: Boolean) {
         job?.cancel()
+        // Scrolling waits for the table to be displayed, which may be much later on small screens
+        firstVisibleHour = hour
         job = scope.launch {
             isScrolling = true
             try {
                 val column = data.getColumns(stepHours).indexOfLast { it.firstIndex <= hour }.coerceAtLeast(0)
                 if (animate) matrixState.animateScrollToItem(column) else matrixState.scrollToItem(column)
-                firstVisibleHour = hour
             } finally {
                 isScrolling = false
             }
@@ -390,6 +392,17 @@ private fun CompareList(
     }
     LaunchedEffect(options.stepHours) {
         synchronizer.scrollTo(currentData, options.stepHours, synchronizer.firstVisibleHour, animate = false)
+    }
+
+    // Days and hours are relative to the start of the grid: stay on the same ones when time goes by
+    var lastGridStart by rememberSaveable { mutableLongStateOf(gridStart) }
+    LaunchedEffect(gridStart) {
+        if (lastGridStart == gridStart) return@LaunchedEffect
+        val elapsedHours = ((gridStart - lastGridStart) / HOUR_IN_MILLIS).toInt()
+        lastGridStart = gridStart
+        val hour = (synchronizer.firstVisibleHour - elapsedHours).coerceIn(currentData.comparison.grid.indices)
+        if (selectedDay != 0) selectedDay = currentData.dayOffsetAt(hour)
+        synchronizer.scrollTo(currentData, currentStep, hour, animate = false)
     }
 
     // The table may display tomorrow while the chart displays the next 24 hours
@@ -478,12 +491,15 @@ private fun CompareList(
                             synchronizer.scrollTo(data, options.stepHours, data.days[it].firstIndex, animate = false)
                         }
                     )
+                    val range = remember(data.days, day.offset) { getChartRange(data, day.offset) }
                     CompareChart(
                         data = data,
                         metric = options.metric,
-                        range = remember(data.days, day.offset) { getChartRange(data, day.offset) },
+                        range = range,
                         formatter = formatter,
-                        cursor = { cursorTime?.let { ((it - gridStart) / HOUR_IN_MILLIS).toInt() } },
+                        cursor = {
+                            cursorTime?.let { ((it - gridStart) / HOUR_IN_MILLIS).toInt() }?.takeIf { it in range }
+                        },
                         onCursorChange = { hour -> cursorTime = hour?.let { data.comparison.grid.timeAt(it) } },
                         modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
                     )
