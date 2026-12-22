@@ -1,33 +1,54 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import SwiftUI
 
-/// Content of the popover: city, consensus, chart and matrix.
+/// Content of the popover: city, then what models say, the radar or how right models were.
 struct PopoverView: View {
     @ObservedObject var store: WeatherStore
+    @ObservedObject var updates: UpdateChecker
+    @ObservedObject var loginItem: LoginItem
     var height = Theme.popoverSize.height
-    @State private var isSearching = false
 
     var body: some View {
         VStack(spacing: 0) {
-            if isSearching || store.city == nil {
-                CitySearchView(store: store, isPresented: $isSearching)
+            if store.isSearching || store.city == nil {
+                CitySearchView(store: store, isPresented: $store.isSearching)
             } else {
-                HeaderBar(store: store, isSearching: $isSearching)
+                HeaderBar(store: store, updates: updates, loginItem: loginItem)
                 Divider().opacity(0.6)
-                ScrollView(.vertical) {
-                    VStack(spacing: 12) {
-                        if let comparison = store.comparison, let summary = store.summary {
-                            HeroCard(store: store, summary: summary)
-                            ModelChips(store: store)
-                            ChartSection(store: store, comparison: comparison)
-                            MatrixSection(store: store, comparison: comparison)
-                        } else {
-                            StatusCard(store: store)
-                            ModelChips(store: store)
-                        }
-                        FooterView(store: store)
+                Picker("View", selection: $store.tab) {
+                    ForEach(PopoverTab.allCases, id: \.self) { tab in
+                        Text(tab.title).tag(tab)
                     }
-                    .padding(Theme.margin)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, Theme.margin)
+                .padding(.top, 10)
+                .padding(.bottom, 2)
+                .help("Press 1, 2 or 3 to switch")
+                NoticeBar(updates: updates, loginItem: loginItem)
+
+                switch store.tab {
+                case .models:
+                    ScrollView(.vertical) {
+                        VStack(spacing: 12) {
+                            if let comparison = store.comparison, let summary = store.summary {
+                                HeroCard(store: store, summary: summary)
+                                ModelChips(store: store)
+                                ChartSection(store: store, comparison: comparison)
+                                MatrixSection(store: store, comparison: comparison)
+                            } else {
+                                StatusCard(store: store)
+                                ModelChips(store: store)
+                            }
+                            FooterView(store: store)
+                        }
+                        .padding(Theme.margin)
+                    }
+                case .radar:
+                    RadarSection(store: store, radar: store.radar)
+                case .accuracy:
+                    AccuracySection(store: store)
                 }
             }
         }
@@ -35,11 +56,81 @@ struct PopoverView: View {
     }
 }
 
+// MARK: - Notices
+
+/// A line under the tabs when there is something to tell: a newer version, or the answer to "Check for Updates".
+private struct NoticeBar: View {
+    @ObservedObject var updates: UpdateChecker
+    @ObservedObject var loginItem: LoginItem
+
+    var body: some View {
+        VStack(spacing: 6) {
+            switch updates.status {
+            case let .available(release):
+                notice("arrow.down.circle.fill", "Skysplit \(release.version) is available", tint: Theme.brandMiddle) {
+                    Button("Download") { updates.download(release) }
+                        .controlSize(.small)
+                        .help("Downloads the zip of the new app from GitHub")
+                }
+            case .checking where updates.isManualCheck:
+                notice("arrow.triangle.2.circlepath", "Checking for updates…", tint: .secondary) {
+                    ProgressView().controlSize(.small)
+                }
+            case .upToDate:
+                notice("checkmark.circle.fill", upToDate, tint: .green) { EmptyView() }
+            case .failed:
+                notice("exclamationmark.triangle.fill", "Couldn't check for updates", tint: .orange) {
+                    Button("Try Again") { Task { await updates.check() } }.controlSize(.small)
+                }
+            default:
+                EmptyView()
+            }
+            if let failure = loginItem.failure {
+                notice("exclamationmark.triangle.fill", failure, tint: .orange) { EmptyView() }
+            }
+        }
+        .padding(.horizontal, Theme.margin)
+        .padding(.top, updates.status == .idle && loginItem.failure == nil ? 0 : 8)
+        // "You're up to date" doesn't need to stay.
+        .task(id: updates.status) {
+            guard updates.status == .upToDate || updates.status == .failed else { return }
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            if !Task.isCancelled { updates.dismiss() }
+        }
+    }
+
+    private var upToDate: String {
+        updates.currentVersion.map { "You're up to date · Skysplit \($0)" } ?? "You're up to date"
+    }
+
+    private func notice<Trailing: View>(
+        _ symbol: String,
+        _ text: String,
+        tint: Color,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol).foregroundStyle(tint)
+            Text(text)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            trailing()
+        }
+        .font(.system(size: 11.5, weight: .medium))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(minHeight: 32)
+        .card()
+    }
+}
+
 // MARK: - Header
 
 private struct HeaderBar: View {
     @ObservedObject var store: WeatherStore
-    @Binding var isSearching: Bool
+    @ObservedObject var updates: UpdateChecker
+    @ObservedObject var loginItem: LoginItem
 
     var body: some View {
         HStack(spacing: 10) {
@@ -53,7 +144,7 @@ private struct HeaderBar: View {
                 }
                 .pickerStyle(.inline)
                 Divider()
-                Button("Search for a City…") { isSearching = true }
+                Button("Search for a City…") { store.isSearching = true }
             } label: {
                 Label(store.city?.name ?? "", systemImage: "mappin.and.ellipse")
                     .font(.system(size: 14, weight: .semibold))
@@ -79,7 +170,7 @@ private struct HeaderBar: View {
             }
             .buttonStyle(.borderless)
             .disabled(store.isRefreshing)
-            .help("Refresh")
+            .help("Refresh (⌘R)")
             .accessibilityLabel("Refresh")
 
             Menu {
@@ -96,6 +187,18 @@ private struct HeaderBar: View {
                 }
                 .pickerStyle(.inline)
                 Divider()
+                Toggle("Launch at Login", isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set($0) }))
+                if let release = updates.availableRelease {
+                    Button("Download Skysplit \(release.version)…") { updates.download(release) }
+                }
+                Button("Check for Updates…") {
+                    Task { await updates.check() }
+                }
+                .disabled(updates.status == .checking)
+                Divider()
+                if let version = updates.currentVersion {
+                    Text("Skysplit \(version)")
+                }
                 Button("Quit Skysplit") { NSApp.terminate(nil) }
             } label: {
                 Text("\(store.temperatureUnit.symbol) · \(store.windUnit.symbol)")
@@ -104,7 +207,7 @@ private struct HeaderBar: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Units")
+            .help("Units and settings")
         }
         .padding(.horizontal, Theme.margin)
         .frame(height: 44)

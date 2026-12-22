@@ -20,11 +20,14 @@ import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import org.breezyweather.domain.compare.CompareInsights
+import org.breezyweather.domain.compare.CompareMetric
 import org.breezyweather.domain.compare.Confidence
 import org.breezyweather.domain.compare.ConsensusSummary
 import org.breezyweather.domain.compare.ForecastPoint
 import org.breezyweather.domain.compare.HOUR_IN_MILLIS
 import org.breezyweather.domain.compare.ModelForecast
+import org.breezyweather.domain.compare.OutdoorWindow
+import org.breezyweather.domain.compare.PeakDivergence
 import org.junit.jupiter.api.Test
 import java.util.TimeZone
 
@@ -52,6 +55,21 @@ class ConsensusSummaryTest {
         }
     )
 
+    private fun divergence(highest: Double, lowest: Double) = PeakDivergence(
+        time = START + 14 * HOUR_IN_MILLIS,
+        metric = CompareMetric.TEMPERATURE,
+        highestModelId = "a",
+        highestValue = highest,
+        lowestModelId = "b",
+        lowestValue = lowest
+    )
+
+    private val window = OutdoorWindow(
+        start = START + 8 * HOUR_IN_MILLIS,
+        end = START + 12 * HOUR_IN_MILLIS,
+        confidence = Confidence.HIGH
+    )
+
     @Test
     fun `dry with everybody`() {
         val summary = summaryOf(model("a", 18.0), model("b", 20.0), model("c", 19.0))
@@ -60,6 +78,7 @@ class ConsensusSummaryTest {
         summary.confidence shouldBe Confidence.HIGH
         summary.rain shouldBe ConsensusSummary.Rain.Dry(3, 3)
         summary.modelTemperatures shouldBe listOf("a" to 18.0, "b" to 20.0, "c" to 19.0)
+        summary.modelCount shouldBe 3
     }
 
     @Test
@@ -91,6 +110,57 @@ class ConsensusSummaryTest {
         summary.temperature.shouldBeNull()
         summary.rain.shouldBeNull()
         summary.modelTemperatures shouldBe emptyList()
+        summary.modelCount shouldBe 0
+        summary.insight.shouldBeNull()
+    }
+
+    @Test
+    fun `a notable split comes before the best window`() {
+        val split = ConsensusSummary.Insight.BiggestSplit(divergence(21.0, 17.0))
+        split.spread shouldBe 4.0
+        split.time shouldBe START + 14 * HOUR_IN_MILLIS
+        ConsensusSummary.selectInsight(divergence(21.0, 17.0), window) shouldBe split
+        ConsensusSummary.selectInsight(divergence(21.0, 17.0), null) shouldBe split
+    }
+
+    @Test
+    fun `the best window comes first when models agree`() {
+        val bestWindow = ConsensusSummary.Insight.BestWindow(window)
+        bestWindow.time shouldBe START + 8 * HOUR_IN_MILLIS
+        ConsensusSummary.selectInsight(null, window) shouldBe bestWindow
+        ConsensusSummary.selectInsight(divergence(19.0, 17.0), window) shouldBe bestWindow
+        // 3° is still a high agreement, even when it’s 3.0000000000000018°
+        ConsensusSummary.selectInsight(divergence(20.0, 17.0), window) shouldBe bestWindow
+        ConsensusSummary.selectInsight(divergence(20.1, 17.1), window) shouldBe bestWindow
+    }
+
+    @Test
+    fun `a small split is better than nothing`() {
+        ConsensusSummary.selectInsight(divergence(19.0, 17.0), null) shouldBe
+            ConsensusSummary.Insight.BiggestSplit(divergence(19.0, 17.0))
+        ConsensusSummary.selectInsight(null, null).shouldBeNull()
+    }
+
+    @Test
+    fun `the insight comes from the next 48 hours of the comparison`() {
+        val warm = hourly("a", 72) { fairPoint(temperature = if (it == 14 || it == 60) 23.0 + it / 10 else 18.0) }
+        val summary = ConsensusSummary.create(compare(warm, model("b", 17.0)), 12, window)
+        summary.insight shouldBe ConsensusSummary.Insight.BiggestSplit(
+            PeakDivergence(
+                time = START + 14 * HOUR_IN_MILLIS,
+                metric = CompareMetric.TEMPERATURE,
+                highestModelId = "a",
+                highestValue = 24.0,
+                lowestModelId = "b",
+                lowestValue = 17.0
+            )
+        )
+
+        val agreement = compare(model("a"), model("b"))
+        ConsensusSummary.create(agreement, 12, window).insight shouldBe ConsensusSummary.Insight.BestWindow(window)
+        ConsensusSummary.create(agreement, 12).insight.shouldBeNull()
+        // There is nothing to compare a single model with
+        ConsensusSummary.create(compare(warm), 12).insight.shouldBeNull()
     }
 
     @Test

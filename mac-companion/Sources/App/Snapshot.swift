@@ -10,6 +10,9 @@ struct SnapshotOptions {
     var metric: Metric?
     var stepHours: Int?
     var pinnedHour: Int?
+    var tab: PopoverTab?
+    /// Fills the Accuracy tab with made-up checks, as it takes days to get real ones.
+    var hasAccuracyDemo = false
     /// Shows the city search with this text typed in, instead of the forecast.
     var searchQuery: String?
     /// Taller than the popover, to show what would need scrolling.
@@ -28,6 +31,8 @@ struct SnapshotOptions {
         metric = value(of: "--metric").flatMap(Metric.init(rawValue:))
         stepHours = value(of: "--step").flatMap { Int($0) }
         pinnedHour = value(of: "--pin").flatMap { Int($0) }
+        tab = value(of: "--tab").flatMap(PopoverTab.init(rawValue:))
+        hasAccuracyDemo = arguments.contains("--accuracy-demo")
         searchQuery = value(of: "--search")
         height = value(of: "--height").flatMap { Double($0) }.map { CGFloat($0) }
         isDark = arguments.contains("--dark")
@@ -37,16 +42,25 @@ struct SnapshotOptions {
 @MainActor
 enum Snapshot {
     static func run(_ options: SnapshotOptions) {
-        // Neither the preferences nor the cache of the real app are touched.
+        // Neither the preferences, the cache nor the history of the real app are touched.
         let preferences = Preferences(defaults: MemoryDefaults())
-        let store = WeatherStore(preferences: preferences, cache: ForecastCache(directory: nil))
+        let demo = options.hasAccuracyDemo
+            ? FileManager.default.temporaryDirectory.appendingPathComponent("SkysplitBar-demo-\(UUID().uuidString)")
+            : nil
+        let accuracy = AccuracyStore(directory: demo)
+        let store = WeatherStore(preferences: preferences, cache: ForecastCache(directory: nil), accuracy: accuracy)
         if let metric = options.metric { store.metric = metric }
         if let stepHours = options.stepHours { store.stepHours = stepHours }
+        if let tab = options.tab { store.tab = tab }
 
         Task {
             var failure: String?
             if let name = options.cityName {
                 if case let .success(cities) = await store.searchCities(name), let city = cities.first {
+                    if demo != nil {
+                        let key = AccuracyStore.key(latitude: city.latitude, longitude: city.longitude)
+                        accuracy.write(demoHistory(), for: key)
+                    }
                     store.select(city)
                 } else {
                     failure = "No city found for \"\(name)\"."
@@ -64,6 +78,7 @@ enum Snapshot {
                 }
                 failure = await render(store, options)
             }
+            if let demo { try? FileManager.default.removeItem(at: demo) }
 
             if let failure {
                 FileHandle.standardError.write(Data("\(failure)\n".utf8))
@@ -82,6 +97,63 @@ enum Snapshot {
         return false
     }
 
+    /// Three weeks of checks, some models being better than others at one thing or another.
+    private static func demoHistory(now: Date = Date()) -> AccuracyHistory {
+        // Average error on temperature and its bias in °C, share of hits and of false alarms about rain, then the
+        // same as temperature for wind in m/s.
+        // misses and alarms are how many times out of 10 rain came without being forecast, or didn't come.
+        let models: [(id: String, temperature: Double, warm: Double, misses: Int, alarms: Int, wind: Double, windy: Double)] = [
+            ("ecmwf_ifs025", 0.7, 0.1, 0, 1, 0.8, 0.2),
+            ("icon_seamless", 0.9, -0.7, 1, 0, 0.9, 0.1),
+            ("meteofrance_seamless", 1.1, 0.2, 1, 1, 1.0, 0.3),
+            ("gfs_seamless", 1.3, 0.9, 0, 3, 1.6, 1.3),
+            ("metno", 1.0, 0.0, 1, 1, 1.2, -0.2),
+        ]
+        let today = AccuracyEngine.day(of: now)
+        var history = AccuracyHistory()
+        for model in models {
+            for day in 0..<21 {
+                for (index, lead) in AccuracyEngine.leadHours.enumerated() {
+                    let count = 10
+                    // Forecasts get worse with time. The first two models are wrong about rain every other day.
+                    let factor = 1 + 0.18 * Double(index)
+                    let isQuiet = model.misses + model.alarms == 1 && day % 2 == 1
+                    let misses = isQuiet ? 0 : model.misses + (index == 2 ? 1 : 0)
+                    let alarms = isQuiet ? 0 : model.alarms
+                    history.buckets.append(AccuracyBucket(
+                        modelID: model.id,
+                        day: today - day,
+                        leadHours: lead,
+                        sampleCount: count,
+                        temperatureCount: count,
+                        temperatureErrorSum: model.temperature * factor * Double(count),
+                        windCount: count,
+                        windErrorSum: model.wind * factor * Double(count),
+                        rainCount: count,
+                        rainHits: count - misses - alarms,
+                        temperatureBiasSum: model.warm * Double(count),
+                        windBiasSum: model.windy * Double(count),
+                        rainFalseAlarms: alarms
+                    ))
+                }
+            }
+        }
+        // One model that has only just been added.
+        history.buckets.append(AccuracyBucket(
+            modelID: "gem_seamless", day: today, leadHours: 6, sampleCount: 3,
+            temperatureCount: 3, temperatureErrorSum: 3.6, windCount: 3, windErrorSum: 3, rainCount: 3, rainHits: 2
+        ))
+        return history
+    }
+
+    /// The radar is made of many pictures, which come one by one.
+    private static func waitForRadar(_ radar: RadarStore) async {
+        for _ in 0..<250 {
+            if radar.hasFailed || (radar.timeline != nil && radar.isIdle) { return }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
     /// - Returns: what went wrong, if anything.
     private static func render(_ store: WeatherStore, _ options: SnapshotOptions) async -> String? {
         let size = CGSize(width: Theme.popoverSize.width, height: options.height ?? Theme.popoverSize.height)
@@ -96,7 +168,16 @@ enum Snapshot {
                     .background(background)
             )
         } else {
-            hosting = NSHostingView(rootView: PopoverView(store: store, height: size.height).background(background))
+            hosting = NSHostingView(
+                rootView: PopoverView(
+                    store: store,
+                    // Nothing is asked to GitHub, and the login items are left alone.
+                    updates: UpdateChecker(preferences: Preferences(defaults: MemoryDefaults()), isAutomatic: false),
+                    loginItem: LoginItem(isAvailable: false),
+                    height: size.height
+                )
+                .background(background)
+            )
         }
         hosting.frame = frame
 
@@ -105,11 +186,16 @@ enum Snapshot {
         window.backgroundColor = .windowBackgroundColor
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
+        store.isPopoverOpen = true
         // Lets SwiftUI settle. The hour is pinned once the matrix is there, so that it scrolls to it like it does
         // after a click.
         try? await Task.sleep(nanoseconds: 500_000_000)
         store.scrubber.pinned = options.pinnedHour
         try? await Task.sleep(nanoseconds: 1_000_000_000)
+        if store.tab == .radar, options.searchQuery == nil {
+            await waitForRadar(store.radar)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
 
         let scale = 2
         guard let bitmap = NSBitmapImageRep(

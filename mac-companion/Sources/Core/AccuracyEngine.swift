@@ -1,0 +1,549 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import Foundation
+
+/// Compares what models said to what happened. It has no state: it returns an updated history.
+/// Same rules and thresholds as Skysplit for Android.
+enum AccuracyEngine {
+    static let leadHours = [6, 12, 24]
+
+    /// Below this amount in an hour, in mm, nobody would say it rained.
+    static let wetThreshold = 0.2
+    /// No ranking below that, it would only be luck.
+    static let minSamples = 6
+    static let windowInDays = 30
+
+    /// A model that is wrong in the same way a few times may only be unlucky.
+    static let minBiasSamples = 8
+    /// In °C. Below that, the model is about as often too warm as too cold.
+    static let minTemperatureBias = 0.5
+    /// In m/s.
+    static let minWindBias = 1.0
+    /// Number of times a model must have been wrong about rain to tell how it is wrong.
+    static let minRainErrors = 4
+    /// Share of errors about rain that must be of the same kind.
+    static let minRainErrorShare = 0.75
+
+    /// From how many verified forecasts, and how many points out of 100 ahead of the next one, a model is really the
+    /// best: with fewer forecasts, a difference of 5 points is common between models that are equally good.
+    static let clearLeadSamples = 12
+    static let clearLeadMargin = 5.0
+    /// Scores are made from sums of floating-point numbers.
+    static let scorePrecision = 1e-9
+
+    /// Older forecasts can no longer be verified.
+    static let maxPendingAge: TimeInterval = 72 * secondsPerHour
+    /// If we still don't know whether it rained after that time, only verify the rest.
+    private static let rainPatience: TimeInterval = 36 * secondsPerHour
+    /// An older forecast would be at a disadvantage.
+    private static let maxForecastAge: TimeInterval = 3 * secondsPerHour
+
+    private static let secondsPerDay: TimeInterval = 24 * secondsPerHour
+    private static let epsilon = 1e-6
+
+    // An average error of 5 °C or 5 m/s is worthless.
+    private static let worstTemperatureError = 5.0
+    private static let worstWindError = 5.0
+
+    /// Share of the overall score.
+    static func weight(of metric: AccuracyMetric) -> Double {
+        switch metric {
+        case .temperature: return 0.5
+        case .rain: return 0.3
+        case .wind: return 0.2
+        case .overall: return 1
+        }
+    }
+
+    // Not limited to 0, so that the average of scores is the score of the average error.
+    private static func temperatureScore(_ error: Double) -> Double { 100 * (1 - error / worstTemperatureError) }
+    private static func windScore(_ error: Double) -> Double { 100 * (1 - error / worstWindError) }
+
+    static func isWet(_ precipitation: Double) -> Bool {
+        precipitation >= wetThreshold - epsilon
+    }
+
+    // MARK: - Snapshots
+
+    /// Remembers what models currently predict for later. The same forecast can safely be given many times.
+    ///
+    /// Hours are counted from `now` and not from the time each forecast was fetched, so that all models are asked the
+    /// same question.
+    static func capture(_ history: AccuracyHistory, forecasts: [ModelForecast], now: Date) -> AccuracyHistory {
+        let start = closestHour(now)
+        var added: [ForecastSnapshot] = []
+        for forecast in forecasts where abs(now.timeIntervalSince(forecast.fetchedAt)) <= maxForecastAge {
+            for lead in leadHours {
+                let target = start.addingTimeInterval(Double(lead) * secondsPerHour)
+                guard let sample = ForecastAligner.align(forecast, to: TimeGrid(start: target, size: 1))[0] else {
+                    continue
+                }
+                let snapshot = ForecastSnapshot(
+                    modelID: forecast.modelID,
+                    leadHours: lead,
+                    targetTime: target,
+                    temperature: sample.temperature.map(rounded),
+                    windSpeed: sample.windSpeed.map(rounded),
+                    precipitation: sample.rainAmount.map(rounded),
+                    rainStart: sample.precipitationStep?.start,
+                    rainHours: sample.precipitationStep?.hours ?? 1
+                )
+                if snapshot.temperature == nil, snapshot.windSpeed == nil, snapshot.precipitation == nil { continue }
+                // Fetching again within the same hour is not a new forecast.
+                if history.pending.contains(where: snapshot.isSameTarget) || added.contains(where: snapshot.isSameTarget) {
+                    continue
+                }
+                added.append(snapshot)
+            }
+        }
+        if added.isEmpty { return history }
+        var updated = history
+        updated.pending += added
+        return updated
+    }
+
+    /// Models don't know the weather to a thousandth of a degree, and the file is smaller that way.
+    private static func rounded(_ value: Double) -> Double {
+        (value * 100).rounded() / 100
+    }
+
+    /// Forecasts for which the hour is over.
+    static func matured(_ history: AccuracyHistory, now: Date) -> [ForecastSnapshot] {
+        groups(history.pending).filter { isMatured($0, now: now) }.flatMap { $0 }
+    }
+
+    // MARK: - Verification
+
+    /// Verifies matured forecasts for which there is an observation, and keeps others for later.
+    static func verify(_ history: AccuracyHistory, observations: [HourlyObservation], now: Date) -> AccuracyHistory {
+        var observationsByTime: [Date: HourlyObservation] = [:]
+        for observation in observations {
+            observationsByTime[observation.time] = observation
+        }
+
+        var buckets = history.buckets
+        var indices: [BucketKey: Int] = [:]
+        for (index, bucket) in buckets.enumerated() {
+            indices[BucketKey(bucket)] = index
+        }
+
+        var verified: Set<ForecastSnapshot> = []
+        for group in groups(history.pending) where isMatured(group, now: now) {
+            let targetTime = group[0].targetTime
+            let observation = observationsByTime[targetTime]
+            var errors: [SnapshotError] = []
+            var isWaitingForRain = false
+            for snapshot in group {
+                let rain = observedRain(for: snapshot, in: observationsByTime)
+                if snapshot.precipitation != nil, rain == nil, now.timeIntervalSince(targetTime) < rainPatience {
+                    isWaitingForRain = true
+                    break
+                }
+                errors.append(SnapshotError(
+                    temperatureBias: bias(snapshot.temperature, observation?.temperature),
+                    windBias: bias(snapshot.windSpeed, observation?.windSpeed),
+                    isRainForecast: snapshot.precipitation.map(isWet),
+                    isRainObserved: rain.map(isWet)
+                ))
+            }
+            if isWaitingForRain || errors.allSatisfy(\.isEmpty) { continue }
+
+            for (snapshot, error) in zip(group, errors) where !error.isEmpty {
+                let bucket = error.bucket(for: snapshot, relativeScores: relativeScores(of: error, among: errors))
+                let key = BucketKey(bucket)
+                if let index = indices[key] {
+                    buckets[index] = buckets[index] + bucket
+                } else {
+                    indices[key] = buckets.count
+                    buckets.append(bucket)
+                }
+            }
+            verified.formUnion(group)
+        }
+
+        var updated = history
+        updated.pending = history.pending.filter { !verified.contains($0) }
+        updated.buckets = buckets
+        return prune(updated, now: now)
+    }
+
+    /// Forgets what is too old to be verified or to count.
+    static func prune(_ history: AccuracyHistory, now: Date) -> AccuracyHistory {
+        let today = day(of: now)
+        let firstDay = today - windowInDays + 1
+        // The clock of the Mac may have been changed, so there may also be things in the future.
+        let oldest = now.addingTimeInterval(-maxPendingAge)
+        let newest = now.addingTimeInterval(Double((leadHours.max() ?? 0) + 1) * secondsPerHour)
+        var pruned = history
+        pruned.pending = history.pending.filter { $0.targetTime >= oldest && $0.targetTime <= newest }
+        pruned.buckets = history.buckets.filter { $0.day >= firstDay && $0.day <= today }
+        return pruned
+    }
+
+    private struct GroupKey: Hashable {
+        let targetTime: Date
+        let leadHours: Int
+    }
+
+    private struct BucketKey: Hashable {
+        let modelID: String
+        let day: Int
+        let leadHours: Int
+
+        init(_ bucket: AccuracyBucket) {
+            modelID = bucket.modelID
+            day = bucket.day
+            leadHours = bucket.leadHours
+        }
+    }
+
+    /// Forecasts made at the same time for the same hour, by different models. They are verified together, from the
+    /// earliest hour to the latest.
+    private static func groups(_ pending: [ForecastSnapshot]) -> [[ForecastSnapshot]] {
+        var keys: [GroupKey] = []
+        var groups: [GroupKey: [ForecastSnapshot]] = [:]
+        for snapshot in pending {
+            let key = GroupKey(targetTime: snapshot.targetTime, leadHours: snapshot.leadHours)
+            if groups[key] == nil { keys.append(key) }
+            groups[key, default: []].append(snapshot)
+        }
+        return keys
+            .sorted { ($0.targetTime, $0.leadHours) < ($1.targetTime, $1.leadHours) }
+            .compactMap { groups[$0] }
+    }
+
+    private static func isMatured(_ group: [ForecastSnapshot], now: Date) -> Bool {
+        group.allSatisfy { $0.maturityTime <= now }
+    }
+
+    /// What fell during the period of the forecast. When a model has a step of 3 hours, we don't know which one of
+    /// them is wet, so being dry during one of them doesn't mean it was wrong.
+    ///
+    /// - Returns: nil if it's not known for the whole period.
+    private static func observedRain(
+        for snapshot: ForecastSnapshot,
+        in observations: [Date: HourlyObservation]
+    ) -> Double? {
+        let firstHour = floorHour(snapshot.rainStart)
+        var total = 0.0
+        for hour in 0..<max(snapshot.rainHours, 1) {
+            let time = firstHour.addingTimeInterval(Double(hour) * secondsPerHour)
+            guard let amount = observations[time]?.precipitation else { return nil }
+            total += amount
+        }
+        return total
+    }
+
+    private struct SnapshotError {
+        /// Forecast − observation.
+        let temperatureBias: Double?
+        let windBias: Double?
+        let isRainRight: Bool?
+        /// Rain was forecast, and didn't come.
+        let isFalseAlarm: Bool
+        /// Score of each criterion that could be verified. Scores are not limited, so that their average is the score
+        /// of the average.
+        let scores: [AccuracyMetric: Double]
+
+        init(temperatureBias: Double?, windBias: Double?, isRainForecast: Bool?, isRainObserved: Bool?) {
+            self.temperatureBias = temperatureBias
+            self.windBias = windBias
+            if let isRainForecast, let isRainObserved {
+                isRainRight = isRainForecast == isRainObserved
+            } else {
+                isRainRight = nil
+            }
+            isFalseAlarm = isRainRight == false && isRainForecast == true
+
+            var scores: [AccuracyMetric: Double] = [:]
+            if let temperatureBias { scores[.temperature] = temperatureScore(abs(temperatureBias)) }
+            if let isRainRight { scores[.rain] = isRainRight ? 100 : 0 }
+            if let windBias { scores[.wind] = windScore(abs(windBias)) }
+            self.scores = scores
+        }
+
+        var isEmpty: Bool { scores.isEmpty }
+
+        func bucket(for snapshot: ForecastSnapshot, relativeScores: [AccuracyMetric: Double]) -> AccuracyBucket {
+            AccuracyBucket(
+                modelID: snapshot.modelID,
+                day: AccuracyEngine.day(of: snapshot.targetTime),
+                leadHours: snapshot.leadHours,
+                sampleCount: 1,
+                temperatureCount: temperatureBias == nil ? 0 : 1,
+                temperatureErrorSum: abs(temperatureBias ?? 0),
+                windCount: windBias == nil ? 0 : 1,
+                windErrorSum: abs(windBias ?? 0),
+                rainCount: isRainRight == nil ? 0 : 1,
+                rainHits: isRainRight == true ? 1 : 0,
+                relativeCount: relativeScores.isEmpty ? 0 : 1,
+                relativeScoreSum: weightedAverage(
+                    AccuracyMetric.criteria.compactMap { metric in
+                        relativeScores[metric].map { (weight(of: metric), $0) }
+                    }
+                ) ?? 0,
+                temperatureBiasSum: temperatureBias ?? 0,
+                windBiasSum: windBias ?? 0,
+                rainFalseAlarms: isFalseAlarm ? 1 : 0,
+                temperatureRelativeCount: relativeScores[.temperature] == nil ? 0 : 1,
+                temperatureRelativeSum: relativeScores[.temperature] ?? 0,
+                rainRelativeCount: relativeScores[.rain] == nil ? 0 : 1,
+                rainRelativeSum: relativeScores[.rain] ?? 0,
+                windRelativeCount: relativeScores[.wind] == nil ? 0 : 1,
+                windRelativeSum: relativeScores[.wind] ?? 0
+            )
+        }
+    }
+
+    /// How much better than the average of `all` models it is, for each criterion they have in common.
+    private static func relativeScores(of error: SnapshotError, among all: [SnapshotError]) -> [AccuracyMetric: Double] {
+        var relative: [AccuracyMetric: Double] = [:]
+        for (metric, score) in error.scores {
+            let others = all.compactMap { $0.scores[metric] }
+            if others.count >= 2 {
+                relative[metric] = score - others.reduce(0, +) / Double(others.count)
+            }
+        }
+        return relative
+    }
+
+    private static func weightedAverage(_ scores: [(weight: Double, score: Double)]) -> Double? {
+        if scores.isEmpty { return nil }
+        return scores.reduce(0) { $0 + $1.weight * $1.score } / scores.reduce(0) { $0 + $1.weight }
+    }
+
+    private static func bias(_ predicted: Double?, _ actual: Double?) -> Double? {
+        guard let predicted, let actual else { return nil }
+        return predicted - actual
+    }
+
+    // MARK: - Report
+
+    static func report(_ history: AccuracyHistory) -> AccuracyReport {
+        let all = sum(history.buckets)
+        let allByLead = Dictionary(grouping: history.buckets, by: \.leadHours).compactMapValues(sum)
+
+        var modelIDs: [String] = []
+        var bucketsByModel: [String: [AccuracyBucket]] = [:]
+        for bucket in history.buckets {
+            if bucketsByModel[bucket.modelID] == nil { modelIDs.append(bucket.modelID) }
+            bucketsByModel[bucket.modelID, default: []].append(bucket)
+        }
+        var models = modelIDs
+            .compactMap { bucketsByModel[$0].flatMap { accuracy(of: $0, all: all, allByLead: allByLead) } }
+            .sorted { first, second in
+                let isFirstRanked = first.sampleCount >= minSamples
+                let isSecondRanked = second.sampleCount >= minSamples
+                if isFirstRanked != isSecondRanked { return isFirstRanked }
+                if first.score != second.score { return first.score > second.score }
+                if first.sampleCount != second.sampleCount { return first.sampleCount > second.sampleCount }
+                return first.modelID < second.modelID
+            }
+        for index in models.indices where models[index].sampleCount >= minSamples {
+            models[index].rank = index + 1
+        }
+
+        let pending = groups(history.pending)
+        func maturity(of group: [ForecastSnapshot]) -> Date {
+            group.map(\.maturityTime).max() ?? .distantFuture
+        }
+        return AccuracyReport(
+            models: models,
+            pendingCount: history.pending.count,
+            nextCheckTime: pending.map(maturity).min(),
+            rankingTime: models.contains { $0.rank != nil }
+                ? nil
+                : rankingTime(models: models, pending: pending.map { ($0, maturity(of: $0)) })
+        )
+    }
+
+    /// When the first model will have been verified `minSamples` times, if observations are available by then.
+    private static func rankingTime(
+        models: [ModelAccuracy],
+        pending: [(group: [ForecastSnapshot], maturity: Date)]
+    ) -> Date? {
+        var verified: [String: Int] = [:]
+        for model in models {
+            verified[model.modelID] = model.sampleCount
+        }
+        var times: [String: [Date]] = [:]
+        for (group, maturity) in pending {
+            for snapshot in group {
+                times[snapshot.modelID, default: []].append(maturity)
+            }
+        }
+        return times.compactMap { modelID, times -> Date? in
+            let index = minSamples - (verified[modelID] ?? 0) - 1
+            let sorted = times.sorted()
+            return sorted.indices.contains(index) ? sorted[index] : nil
+        }.min()
+    }
+
+    private static func sum(_ buckets: [AccuracyBucket]) -> AccuracyBucket? {
+        guard let first = buckets.first else { return nil }
+        return buckets.dropFirst().reduce(first, +)
+    }
+
+    private static func temperatureError(_ bucket: AccuracyBucket) -> Double? {
+        bucket.temperatureCount > 0 ? bucket.temperatureErrorSum / Double(bucket.temperatureCount) : nil
+    }
+
+    private static func windError(_ bucket: AccuracyBucket) -> Double? {
+        bucket.windCount > 0 ? bucket.windErrorSum / Double(bucket.windCount) : nil
+    }
+
+    private static func rainHitRate(_ bucket: AccuracyBucket) -> Double? {
+        bucket.rainCount > 0 ? Double(bucket.rainHits) * 100 / Double(bucket.rainCount) : nil
+    }
+
+    /// Score of average errors, which is not limited to 0.
+    private static func rawScore(_ bucket: AccuracyBucket, _ metric: AccuracyMetric) -> Double? {
+        switch metric {
+        case .temperature: return temperatureError(bucket).map(temperatureScore)
+        case .rain: return rainHitRate(bucket)
+        case .wind: return windError(bucket).map(windScore)
+        case .overall:
+            return weightedAverage(AccuracyMetric.criteria.compactMap { criterion in
+                rawScore(bucket, criterion).map { (weight(of: criterion), $0) }
+            })
+        }
+    }
+
+    /// Number of forecasts that could be compared to those of other models, and sum of differences with their average.
+    private static func relative(_ bucket: AccuracyBucket, _ metric: AccuracyMetric) -> (count: Int, sum: Double) {
+        switch metric {
+        case .temperature: return (bucket.temperatureRelativeCount, bucket.temperatureRelativeSum)
+        case .rain: return (bucket.rainRelativeCount, bucket.rainRelativeSum)
+        case .wind: return (bucket.windRelativeCount, bucket.windRelativeSum)
+        case .overall: return (bucket.relativeCount, bucket.relativeScoreSum)
+        }
+    }
+
+    /// Models are not always verified for the same hours: one could seem to be the best only because it was verified
+    /// on calm days. So its score is the average of all models, plus how much better it was than others for the same
+    /// forecasts. That's the same as `score` when they were all verified for the same hours.
+    ///
+    /// - Parameter all: sum of all models, for the same forecasts as this bucket.
+    private static func adjustedScore(_ bucket: AccuracyBucket, _ metric: AccuracyMetric, all: AccuracyBucket?) -> Double? {
+        let relative = relative(bucket, metric)
+        if relative.count > 0, let average = all.flatMap({ rawScore($0, metric) }) {
+            return min(max(average + relative.sum / Double(relative.count), 0), 100)
+        }
+        if metric == .overall {
+            return score(
+                temperatureError: temperatureError(bucket),
+                windError: windError(bucket),
+                rainHitRate: rainHitRate(bucket)
+            )
+        }
+        return rawScore(bucket, metric).map { min(max($0, 0), 100) }
+    }
+
+    /// - Parameters:
+    ///   - buckets: of the same model.
+    ///   - all: sum of all models.
+    ///   - allByLead: sum of all models for each lead.
+    private static func accuracy(
+        of buckets: [AccuracyBucket],
+        all: AccuracyBucket?,
+        allByLead: [Int: AccuracyBucket]
+    ) -> ModelAccuracy? {
+        guard let total = sum(buckets), let score = adjustedScore(total, .overall, all: all) else { return nil }
+        let byLead = Dictionary(grouping: buckets, by: \.leadHours).compactMapValues(sum)
+
+        var criterionScores: [AccuracyMetric: Double] = [:]
+        for metric in AccuracyMetric.criteria {
+            criterionScores[metric] = adjustedScore(total, metric, all: all)
+        }
+        return ModelAccuracy(
+            modelID: total.modelID,
+            sampleCount: total.sampleCount,
+            temperatureError: temperatureError(total),
+            windError: windError(total),
+            rainHitRate: rainHitRate(total),
+            score: score,
+            rank: nil,
+            temperatureCount: total.temperatureCount,
+            windCount: total.windCount,
+            rainCount: total.rainCount,
+            criterionScores: criterionScores,
+            temperatureBias: temperatureBias(total),
+            windBias: windBias(total),
+            tendencies: tendencies(of: total),
+            leads: byLead.keys.sorted().compactMap { lead in
+                byLead[lead].map { bucket in
+                    LeadAccuracy(
+                        leadHours: lead,
+                        sampleCount: bucket.sampleCount,
+                        temperatureCount: bucket.temperatureCount,
+                        temperatureError: temperatureError(bucket),
+                        windCount: bucket.windCount,
+                        windError: windError(bucket),
+                        rainCount: bucket.rainCount,
+                        rainHitRate: rainHitRate(bucket),
+                        score: adjustedScore(bucket, .overall, all: allByLead[lead])
+                    )
+                }
+            }
+        )
+    }
+
+    private static func temperatureBias(_ bucket: AccuracyBucket) -> Double? {
+        bucket.temperatureCount > 0 ? bucket.temperatureBiasSum / Double(bucket.temperatureCount) : nil
+    }
+
+    private static func windBias(_ bucket: AccuracyBucket) -> Double? {
+        bucket.windCount > 0 ? bucket.windBiasSum / Double(bucket.windCount) : nil
+    }
+
+    /// Errors that mostly go the same way, when there are enough of them to be sure.
+    private static func tendencies(of bucket: AccuracyBucket) -> [AccuracyTendency] {
+        func tendency(_ bias: Double?, _ metric: AccuracyMetric, count: Int, minimum: Double) -> AccuracyTendency? {
+            guard let bias, count >= minBiasSamples, abs(bias) >= minimum - epsilon else { return nil }
+            return AccuracyTendency(metric: metric, isOver: bias > 0, value: bias)
+        }
+        return [
+            tendency(temperatureBias(bucket), .temperature, count: bucket.temperatureCount, minimum: minTemperatureBias),
+            rainTendency(of: bucket),
+            tendency(windBias(bucket), .wind, count: bucket.windCount, minimum: minWindBias),
+        ].compactMap { $0 }
+    }
+
+    /// A model forecasting rain more often than it rains is wrong with rain that doesn't come, more than with rain it
+    /// didn't see.
+    private static func rainTendency(of bucket: AccuracyBucket) -> AccuracyTendency? {
+        let errors = bucket.rainCount - bucket.rainHits
+        guard bucket.rainCount >= minBiasSamples, errors >= minRainErrors else { return nil }
+        let falseAlarmShare = Double(bucket.rainFalseAlarms) / Double(errors)
+        guard max(falseAlarmShare, 1 - falseAlarmShare) >= minRainErrorShare - epsilon else { return nil }
+        return AccuracyTendency(metric: .rain, isOver: falseAlarmShare >= 0.5, value: falseAlarmShare * 100)
+    }
+
+    /// Average of the three criteria. If one is missing, others keep their relative weights.
+    static func score(temperatureError: Double?, windError: Double?, rainHitRate: Double?) -> Double? {
+        var scores: [(weight: Double, score: Double)] = []
+        if let temperatureError {
+            scores.append((weight(of: .temperature), max(temperatureScore(temperatureError), 0)))
+        }
+        if let rainHitRate {
+            scores.append((weight(of: .rain), rainHitRate))
+        }
+        if let windError {
+            scores.append((weight(of: .wind), max(windScore(windError), 0)))
+        }
+        return weightedAverage(scores)
+    }
+
+    // MARK: - Time
+
+    static func closestHour(_ time: Date) -> Date {
+        floorHour(time.addingTimeInterval(secondsPerHour / 2))
+    }
+
+    private static func floorHour(_ time: Date) -> Date {
+        Date(timeIntervalSince1970: (time.timeIntervalSince1970 / secondsPerHour).rounded(.down) * secondsPerHour)
+    }
+
+    static func day(of time: Date) -> Int {
+        Int((time.timeIntervalSince1970 / secondsPerDay).rounded(.down))
+    }
+}

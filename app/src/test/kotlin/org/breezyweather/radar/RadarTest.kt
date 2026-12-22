@@ -22,10 +22,15 @@ import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import org.breezyweather.common.di.LEGACY_RADAR_CACHE_DIRECTORY
+import org.breezyweather.common.di.createRadarClient
+import org.breezyweather.common.di.createRadarTileCache
+import org.breezyweather.common.di.deleteLegacyRadarCache
 import org.breezyweather.domain.radar.RadarCamera
 import org.breezyweather.domain.radar.RadarFlight
 import org.breezyweather.domain.radar.RadarFrame
@@ -35,9 +40,12 @@ import org.breezyweather.domain.radar.TileId
 import org.breezyweather.domain.radar.WindParticles
 import org.breezyweather.domain.radar.WindStream
 import org.breezyweather.domain.radar.WorldPoint
+import org.breezyweather.sources.radar.RadarRepository
 import org.breezyweather.sources.radar.RadarTileDiskCache
 import org.breezyweather.sources.radar.json.RainViewerResult
 import org.breezyweather.sources.radar.toTimeline
+import org.breezyweather.ui.compare.radar.RadarPreferences
+import org.breezyweather.ui.compare.radar.RadarViewModel
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -670,6 +678,123 @@ class RadarTest {
         (0 until 32).map { index ->
             WindParticles.Particle().also { particles.locate(index, 12.34, -0.4, 0.0, it) }.opacity
         } shouldBe later.map { it.third }
+    }
+
+    @Test
+    fun `tiles are only kept once on the device`() {
+        // No cache of HTTP responses next to the one of tiles
+        createRadarClient().cache shouldBe null
+
+        val legacyCache = File(directory, LEGACY_RADAR_CACHE_DIRECTORY).apply { mkdirs() }
+        File(legacyCache, "journal").writeText("libcore.io.DiskLruCache")
+        File(directory, "compare").mkdirs()
+        createRadarTileCache(directory).put(MAP_TILE, tile(100, 7), HOUR)
+
+        deleteLegacyRadarCache(directory)
+        legacyCache.exists() shouldBe false
+        // Nothing else is removed
+        directory.list().orEmpty().toList() shouldContainExactlyInAnyOrder
+            listOf("compare", RadarTileDiskCache.DIRECTORY_NAME)
+        createRadarTileCache(directory).get(MAP_TILE)?.toList() shouldBe tile(100, 7).toList()
+
+        // Nothing to remove the next time
+        deleteLegacyRadarCache(directory)
+        createRadarTileCache(directory).count shouldBe 1
+    }
+
+    /**
+     * What is kept on the device between two launches
+     */
+    private class MemoryStore : RadarPreferences.Store {
+        val values = HashMap<String, Any>()
+
+        override fun getBoolean(key: String, defaultValue: Boolean) = values[key] as? Boolean ?: defaultValue
+
+        override fun putBoolean(key: String, value: Boolean) {
+            values[key] = value
+        }
+
+        override fun getInt(key: String, defaultValue: Int) = values[key] as? Int ?: defaultValue
+
+        override fun putInt(key: String, value: Int) {
+            values[key] = value
+        }
+    }
+
+    @Test
+    fun `wind is displayed at normal speed until something else is chosen`() {
+        val preferences = RadarPreferences(MemoryStore())
+        preferences.isWindVisible shouldBe true
+        preferences.playbackSpeed shouldBe 1
+    }
+
+    @Test
+    fun `what was chosen on the radar is still there after starting again`() {
+        val store = MemoryStore()
+        RadarPreferences(store).apply {
+            isWindVisible = false
+            playbackSpeed = 2
+        }
+        RadarPreferences(store).apply {
+            isWindVisible shouldBe false
+            playbackSpeed shouldBe 2
+            // One of them doesn’t change the other one
+            isWindVisible = true
+        }
+        RadarPreferences(store).apply {
+            isWindVisible shouldBe true
+            playbackSpeed shouldBe 2
+            playbackSpeed = 1
+        }
+        RadarPreferences(store).playbackSpeed shouldBe 1
+    }
+
+    @Test
+    fun `a speed that does not exist is never kept`() {
+        val store = MemoryStore()
+        store.putInt(RadarPreferences.KEY_PLAYBACK_SPEED, 7)
+        RadarPreferences(store).playbackSpeed shouldBe 1
+
+        RadarPreferences(store).playbackSpeed = 2
+        RadarPreferences(store).playbackSpeed = 0
+        store.values[RadarPreferences.KEY_PLAYBACK_SPEED] shouldBe 1
+        // Something else was saved with this name
+        store.values[RadarPreferences.KEY_PLAYBACK_SPEED] = "fast"
+        store.values[RadarPreferences.KEY_WIND_VISIBLE] = 0
+        RadarPreferences(store).playbackSpeed shouldBe 1
+        RadarPreferences(store).isWindVisible shouldBe true
+    }
+
+    @Test
+    fun `speeds follow each other, back to the first one`() {
+        RadarPreferences.SPEEDS shouldBe listOf(1, 2)
+        RadarPreferences.nextSpeed(1) shouldBe 2
+        RadarPreferences.nextSpeed(2) shouldBe 1
+        RadarPreferences.nextSpeed(7) shouldBe 1
+    }
+
+    @Test
+    fun `the radar opens with what was chosen the last time`() {
+        val store = MemoryStore()
+        val repository = mockk<RadarRepository>(relaxed = true)
+        RadarViewModel(repository, RadarPreferences(store)).apply {
+            isWindVisible shouldBe true
+            playbackSpeed shouldBe 1
+
+            isWindVisible = false
+            playbackSpeed = 2
+            // At once, without waiting for the next launch
+            isWindVisible shouldBe false
+            playbackSpeed shouldBe 2
+            // Not a speed
+            playbackSpeed = 5
+            playbackSpeed shouldBe 1
+            playbackSpeed = 2
+        }
+        RadarViewModel(repository, RadarPreferences(store)).apply {
+            isWindVisible shouldBe false
+            playbackSpeed shouldBe 2
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

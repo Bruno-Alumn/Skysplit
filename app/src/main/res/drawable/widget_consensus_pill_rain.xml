@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Most models see rain coming. Same blue as in ConsensusWidgetIMP. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#296CB4FF" />
+    <corners android:radius="12dp" />
+</shape>

@@ -39,19 +39,30 @@ internal data class DivergenceMessage(
         get() = (listOf(summary) + predictions).joinToString("\n")
 
     /**
-     * Words that are not in string resources yet
+     * Words of a message, which come from string resources. Each of them is a format string, so that their order can
+     * change from a language to another.
      */
     data class Labels(
-        val rain: String = "rain",
-        val dry: String = "dry",
-        val gusts: String = "gusts",
-        val calm: String = "calm",
-        val versus: String = "vs",
-        val and: String = "&",
+        /**
+         * Wettest model with its amount, then models that stay dry
+         */
+        val rain: String,
+        /**
+         * Windiest model with its gusts, then models that stay calm
+         */
+        val gust: String,
+        /**
+         * Hottest model with its temperature, then the coldest one
+         */
+        val temperature: String,
+        /**
+         * All models of a list but the last one, then the last one
+         */
+        val listEnd: String,
         /**
          * Number of models that disagree, then number of models
          */
-        val modelCount: String = "%1\$d of %2\$d models",
+        val modelCount: String,
     )
 
     companion object {
@@ -64,27 +75,33 @@ internal data class DivergenceMessage(
          * @param time day and hour of [Divergence.time]
          * @param nameOf short name of a model
          * @param format a value having the unit of [Divergence.highestValue], with its unit
+         * @param labels words to put around them
          */
         fun create(
             divergence: Divergence,
             time: String,
             nameOf: (modelId: String) -> String,
             format: (value: Double) -> String,
-            labels: Labels = Labels(),
+            labels: Labels,
         ): DivergenceMessage {
             val highest = "${nameOf(divergence.highestModelId)} ${format(divergence.highestValue)}"
             val opposing = divergence.opposingModelIds.map(nameOf)
             val statement = when (divergence) {
-                is Divergence.Rain -> {
-                    val dry = opposing.joinOrCount(divergence.dryModels, divergence.totalModels, labels)
-                    "$highest ${labels.rain} ${labels.versus} $dry ${labels.dry}"
-                }
-                is Divergence.Gust -> {
-                    val calm = opposing.joinOrCount(divergence.calmModels, divergence.totalModels, labels)
-                    "$highest ${labels.gusts} ${labels.versus} $calm ${labels.calm}"
-                }
-                is Divergence.Temperature ->
-                    "$highest ${labels.versus} ${nameOf(divergence.lowestModelId)} ${format(divergence.lowestValue)}"
+                is Divergence.Rain -> String.format(
+                    labels.rain,
+                    highest,
+                    opposing.joinOrCount(divergence.dryModels, divergence.totalModels, labels)
+                )
+                is Divergence.Gust -> String.format(
+                    labels.gust,
+                    highest,
+                    opposing.joinOrCount(divergence.calmModels, divergence.totalModels, labels)
+                )
+                is Divergence.Temperature -> String.format(
+                    labels.temperature,
+                    highest,
+                    "${nameOf(divergence.lowestModelId)} ${format(divergence.lowestValue)}"
+                )
             }
             return DivergenceMessage(
                 summary = "$time · $statement",
@@ -98,7 +115,7 @@ internal data class DivergenceMessage(
         private fun List<String>.joinOrCount(count: Int, total: Int, labels: Labels): String = when {
             isEmpty() || size > MAX_NAMES -> String.format(labels.modelCount, count, total)
             size == 1 -> first()
-            else -> "${dropLast(1).joinToString(", ")} ${labels.and} ${last()}"
+            else -> String.format(labels.listEnd, dropLast(1).joinToString(", "), last())
         }
 
         /**

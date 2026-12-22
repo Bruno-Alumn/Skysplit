@@ -65,7 +65,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -93,6 +92,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -142,7 +142,6 @@ private const val LIVE_CHECK_INTERVAL = 30_000L
 private const val FRAME_DURATION = 420L
 private const val LAST_FRAME_DURATION = 1_200L
 private const val MAX_FRAME_LOADING_TIME = 8_000L
-private val PlaybackSpeeds = listOf(1, 2)
 
 /**
  * Share of the time of a frame that is spent turning into the next one
@@ -253,10 +252,10 @@ internal fun RadarPane(
     // Null for the latest one, which changes when time goes by
     var selectedTime by rememberSaveable { mutableStateOf<Long?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
-    var speed by rememberSaveable { mutableIntStateOf(PlaybackSpeeds.first()) }
+    val speed = viewModel.playbackSpeed
     // Many tiles are needed for the animation, so wait until the user asks for it
     var isAnimationNeeded by rememberSaveable { mutableStateOf(false) }
-    var isWindVisible by rememberSaveable { mutableStateOf(true) }
+    val isWindVisible = viewModel.isWindVisible
     val frameIndex = timeline?.let {
         it.frames.indexOfFirst { frame -> frame.time == selectedTime }.takeIf { index -> index >= 0 } ?: it.latestIndex
     }
@@ -428,7 +427,7 @@ internal fun RadarPane(
                     isPlaying = it
                     isAnimationNeeded = true
                 },
-                onSpeedChange = { speed = it },
+                onSpeedChange = { viewModel.playbackSpeed = it },
                 onSelect = { index ->
                     isPlaying = false
                     isAnimationNeeded = true
@@ -506,7 +505,7 @@ internal fun RadarPane(
                     onZoomIn = { zoomBy(1.0) },
                     onZoomOut = { zoomBy(-1.0) },
                     onCenter = { centerOnLocation() },
-                    onWindVisibleChange = { isWindVisible = it },
+                    onWindVisibleChange = { viewModel.isWindVisible = it },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(12.dp)
@@ -759,7 +758,7 @@ private fun Attribution(glass: GlassStyle, modifier: Modifier = Modifier) {
     Text(
         text = buildAnnotatedString {
             withLink(LinkAnnotation.Url("https://www.openstreetmap.org/copyright")) {
-                append("© OpenStreetMap contributors")
+                append(stringResource(R.string.radar_attribution_map))
             }
             append(" · ")
             withLink(LinkAnnotation.Url("https://www.rainviewer.com/")) { append("RainViewer") }
@@ -867,7 +866,10 @@ private fun FrameScrubber(
     val lastIndex = timeline?.frames?.lastIndex ?: 0
     val isEnabled = lastIndex > 0
     val description = stringResource(R.string.radar_timeline)
-    val state = timeline?.let { "${formatter.time(it.frames[index].time)}, ${getFrameName(it, index, isLive)}" }
+    val state = timeline?.let {
+        listOf(formatter.time(it.frames[index].time), getFrameName(it, index, isLive))
+            .joinToString(stringResource(org.breezyweather.unit.R.string.locale_separator))
+    }
     val activeColor = MaterialTheme.colorScheme.primary
     val onActiveColor = MaterialTheme.colorScheme.onPrimary
     val contentColor = MaterialTheme.colorScheme.onSurface
@@ -973,21 +975,38 @@ private fun FrameScrubber(
 @Composable
 private fun SpeedButton(speed: Int, isEnabled: Boolean, onSpeedChange: (Int) -> Unit) {
     val contentColor = MaterialTheme.colorScheme.onSurface
+    // “2×” alone says nothing when it’s read aloud
+    val description = stringResource(R.string.radar_speed)
+    val state = if (speed == RadarPreferences.DEFAULT_SPEED) {
+        stringResource(R.string.radar_speed_normal)
+    } else {
+        stringResource(R.string.radar_speed_multiple, speed)
+    }
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .size(ScrubberHeight)
             .clip(CircleShape)
             .background(contentColor.copy(alpha = 0.08f))
-            .clickable(enabled = isEnabled, role = Role.Button) {
-                onSpeedChange(PlaybackSpeeds[(PlaybackSpeeds.indexOf(speed) + 1) % PlaybackSpeeds.size])
+            .clickable(
+                enabled = isEnabled,
+                onClickLabel = stringResource(R.string.radar_speed_change),
+                role = Role.Button
+            ) {
+                onSpeedChange(RadarPreferences.nextSpeed(speed))
+            }
+            .semantics {
+                contentDescription = description
+                stateDescription = state
             }
     ) {
         Text(
-            text = "$speed×",
+            text = stringResource(R.string.radar_speed_label, speed),
             style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
             fontWeight = FontWeight.SemiBold,
-            color = contentColor.copy(alpha = if (isEnabled) 1f else 0.38f)
+            color = contentColor.copy(alpha = if (isEnabled) 1f else 0.38f),
+            // Said by the button
+            modifier = Modifier.clearAndSetSemantics {}
         )
     }
 }

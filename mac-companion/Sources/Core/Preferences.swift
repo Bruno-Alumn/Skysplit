@@ -11,6 +11,9 @@ struct Preferences {
         static let disabledModelIDs = "disabledModelIDs"
         static let metric = "metric"
         static let stepHours = "stepHours"
+        static let tab = "tab"
+        static let lastUpdateCheck = "lastUpdateCheck"
+        static let latestRelease = "latestRelease"
     }
 
     private let defaults: UserDefaults
@@ -67,6 +70,27 @@ struct Preferences {
     var stepHours: Int {
         get { defaults.integer(forKey: Key.stepHours) == 3 ? 3 : 1 }
         nonmutating set { defaults.set(newValue, forKey: Key.stepHours) }
+    }
+
+    var tab: PopoverTab {
+        get { defaults.string(forKey: Key.tab).flatMap(PopoverTab.init(rawValue:)) ?? .models }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Key.tab) }
+    }
+
+    /// When GitHub was last asked for a newer version, whatever the answer was.
+    var lastUpdateCheck: Date? {
+        get {
+            (defaults.object(forKey: Key.lastUpdateCheck) as? Double).map(Date.init(timeIntervalSince1970:))
+        }
+        nonmutating set { defaults.set(newValue?.timeIntervalSince1970, forKey: Key.lastUpdateCheck) }
+    }
+
+    /// What GitHub answered, so that a newer version is still offered after the app is opened again.
+    var latestRelease: AppRelease? {
+        get {
+            defaults.data(forKey: Key.latestRelease).flatMap { try? JSONDecoder().decode(AppRelease.self, from: $0) }
+        }
+        nonmutating set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.latestRelease) }
     }
 
     private static var usesImperialUnits: Bool {

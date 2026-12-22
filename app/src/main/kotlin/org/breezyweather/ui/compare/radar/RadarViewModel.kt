@@ -16,6 +16,8 @@
 
 package org.breezyweather.ui.compare.radar
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -24,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
@@ -33,12 +36,112 @@ import org.breezyweather.sources.radar.RadarRepository
 import javax.inject.Inject
 
 /**
+ * What the user chose on the radar, which is still there the next time the app is launched
+ */
+internal class RadarPreferences(
+    private val store: Store,
+) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(
+        SharedPreferencesStore(context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE))
+    )
+
+    /**
+     * Where values are kept
+     */
+    interface Store {
+        fun getBoolean(key: String, defaultValue: Boolean): Boolean
+        fun putBoolean(key: String, value: Boolean)
+        fun getInt(key: String, defaultValue: Int): Int
+        fun putInt(key: String, value: Int)
+    }
+
+    private class SharedPreferencesStore(
+        private val preferences: SharedPreferences,
+    ) : Store {
+        override fun getBoolean(key: String, defaultValue: Boolean): Boolean = try {
+            preferences.getBoolean(key, defaultValue)
+        } catch (_: ClassCastException) {
+            // Something else was saved with this name
+            defaultValue
+        }
+
+        override fun putBoolean(key: String, value: Boolean) = preferences.edit().putBoolean(key, value).apply()
+
+        override fun getInt(key: String, defaultValue: Int): Int = try {
+            preferences.getInt(key, defaultValue)
+        } catch (_: ClassCastException) {
+            defaultValue
+        }
+
+        override fun putInt(key: String, value: Int) = preferences.edit().putInt(key, value).apply()
+    }
+
+    /**
+     * Whether wind is drawn above the map
+     */
+    var isWindVisible: Boolean
+        get() = store.getBoolean(KEY_WIND_VISIBLE, true)
+        set(value) = store.putBoolean(KEY_WIND_VISIBLE, value)
+
+    /**
+     * One of [SPEEDS], whatever was saved
+     */
+    var playbackSpeed: Int
+        get() = store.getInt(KEY_PLAYBACK_SPEED, DEFAULT_SPEED).takeIf { it in SPEEDS } ?: DEFAULT_SPEED
+        set(value) = store.putInt(KEY_PLAYBACK_SPEED, value.takeIf { it in SPEEDS } ?: DEFAULT_SPEED)
+
+    companion object {
+        /**
+         * How many times faster than normal the animation can be, in the order they are offered
+         */
+        val SPEEDS = listOf(1, 2)
+        const val DEFAULT_SPEED = 1
+
+        const val FILE_NAME = "radar"
+        const val KEY_WIND_VISIBLE = "wind_visible"
+        const val KEY_PLAYBACK_SPEED = "playback_speed"
+
+        /**
+         * The one that comes after this one, back to the first one after the last one
+         */
+        fun nextSpeed(speed: Int): Int = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.size]
+    }
+}
+
+/**
  * Must only be used from the main thread
  */
 @HiltViewModel
 internal class RadarViewModel @Inject constructor(
     private val repository: RadarRepository,
+    private val preferences: RadarPreferences,
 ) : ViewModel() {
+
+    private val windVisibility = mutableStateOf(preferences.isWindVisible)
+
+    /**
+     * Remembered the next time the app is launched
+     */
+    var isWindVisible: Boolean
+        get() = windVisibility.value
+        set(value) {
+            windVisibility.value = value
+            preferences.isWindVisible = value
+        }
+
+    private val speed = mutableIntStateOf(preferences.playbackSpeed)
+
+    /**
+     * One of [RadarPreferences.SPEEDS]. Remembered the next time the app is launched.
+     */
+    var playbackSpeed: Int
+        get() = speed.intValue
+        set(value) {
+            preferences.playbackSpeed = value
+            // The one that was kept, if this one can’t be
+            speed.intValue = preferences.playbackSpeed
+        }
 
     /**
      * Null if it’s not loaded yet, or if it failed

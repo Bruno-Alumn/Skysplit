@@ -52,7 +52,16 @@ final class WeatherStore: ObservableObject {
     @Published var stepHours: Int {
         didSet { preferences.stepHours = stepHours }
     }
+    /// What the popover shows under its header.
+    @Published var tab: PopoverTab {
+        didSet { preferences.tab = tab }
+    }
+    @Published var isSearching = false
+    /// The radar only works while the popover is open.
+    @Published var isPopoverOpen = false
     @Published private(set) var disabledModelIDs: Set<String>
+    /// How right models were lately for the selected city. Nil until it was read from the disk.
+    @Published private(set) var accuracy: AccuracyReport?
     @Published private(set) var statuses: [String: ModelStatus] = [:]
     @Published private(set) var comparison: Comparison?
     @Published private(set) var isRefreshing = false
@@ -65,19 +74,35 @@ final class WeatherStore: ObservableObject {
     private(set) var daylight: [Bool] = []
 
     let scrubber = Scrubber()
+    let radar: RadarStore
 
     private let preferences: Preferences
     private let service: ForecastService
     private let cache: ForecastCache
+    private let tracker: AccuracyTracker
     private var forecasts: [String: ModelForecast] = [:]
     private var refreshTask: Task<Void, Never>?
     private var lastAttempt: Date?
     private var failedAttempts = 0
 
-    init(preferences: Preferences = Preferences(), cache: ForecastCache) {
+    /// - Parameters:
+    ///   - accuracy: where what models said is kept until it can be verified.
+    ///   - radarTiles: tiles of the radar that are kept between two launches, if any.
+    init(
+        preferences: Preferences = Preferences(),
+        cache: ForecastCache,
+        accuracy: AccuracyStore = AccuracyStore(directory: nil),
+        radarTiles: TileDiskCache? = nil
+    ) {
         self.preferences = preferences
         self.cache = cache
-        service = ForecastService(cache: cache)
+        let service = ForecastService(cache: cache)
+        self.service = service
+        tracker = AccuracyTracker(store: accuracy) { latitude, longitude, pastHours in
+            try await service.observations(latitude: latitude, longitude: longitude, pastHours: pastHours)
+        }
+        radar = RadarStore(loader: RadarTileLoader(disk: radarTiles))
+        tab = preferences.tab
         cities = preferences.cities
         city = preferences.cities.first { $0.id == preferences.selectedCityID } ?? preferences.cities.first
         temperatureUnit = preferences.temperatureUnit
@@ -131,6 +156,7 @@ final class WeatherStore: ObservableObject {
         Task {
             await cache.removeAll(olderThan: 24 * 3600)
             if city == nil { await suggestCity() }
+            loadAccuracy()
             refresh()
         }
     }
@@ -149,8 +175,10 @@ final class WeatherStore: ObservableObject {
         statuses = [:]
         lastUpdated = nil
         failedAttempts = 0
+        accuracy = nil
         scrubber.reset()
         rebuild()
+        loadAccuracy()
         refresh()
     }
 
@@ -262,6 +290,52 @@ final class WeatherStore: ObservableObject {
         failedAttempts = fresh.isEmpty ? failedAttempts + 1 : 0
         if let latest = fresh.max() { lastUpdated = latest }
         isRefreshing = false
+        updateAccuracy()
+    }
+
+    // MARK: - Accuracy
+
+    /// What is already known about the city, before anything is fetched.
+    private func loadAccuracy() {
+        guard let city else { return }
+        Task {
+            let report = await tracker.report(latitude: city.latitude, longitude: city.longitude)
+            if self.city?.id == city.id, accuracy == nil { accuracy = report }
+        }
+    }
+
+    /// Saves what models say for later, and verifies what they said earlier. Models that are hidden are followed
+    /// too: showing one again doesn't start its history over.
+    private func updateAccuracy() {
+        guard let city else { return }
+        let current = WeatherModel.catalog.compactMap { forecasts[$0.id] }
+        Task {
+            let report = await tracker.update(latitude: city.latitude, longitude: city.longitude, forecasts: current)
+            if self.city?.id == city.id { accuracy = report }
+        }
+    }
+
+    // MARK: - Keyboard
+
+    func perform(_ command: PopoverCommand) {
+        switch command {
+        case .refresh:
+            if !isRefreshing { refresh(force: true) }
+        case let .select(tab):
+            if self.tab != tab { self.tab = tab }
+        case let .step(delta):
+            if tab == .radar {
+                radar.step(delta)
+            } else if let comparison {
+                // The arrows lead: the hour under the pointer comes back when it moves.
+                let hour = PopoverShortcuts.step(from: scrubber.hour, by: delta, count: comparison.grid.size)
+                scrubber.isHoveringMatrix = false
+                scrubber.hovered = nil
+                scrubber.pinned = hour
+            }
+        case .togglePlayback:
+            radar.togglePlayback()
+        }
     }
 
     private func rebuild(now: Date = Date()) {

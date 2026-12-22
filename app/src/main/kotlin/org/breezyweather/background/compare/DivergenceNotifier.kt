@@ -64,13 +64,14 @@ internal class DivergenceNotifier(
                 formatter.time(divergence.time)
             ),
             nameOf = { names[it] ?: it },
-            format = { formatter.measure(divergence.metric, it) }
+            format = { formatter.measure(divergence.metric, it) },
+            labels = getLabels(context::getString)
         )
         // The day and the time are in the text, with what models say
         val title = when (divergence) {
             is Divergence.Rain -> context.getString(R.string.divergence_rain_title, place)
             is Divergence.Temperature -> context.getString(R.string.divergence_temperature_title, place)
-            is Divergence.Gust -> String.format(GUST_TITLE, place)
+            is Divergence.Gust -> context.getString(R.string.divergence_gust_title, place)
         }
 
         val tag = DivergenceMessage.tagOf(divergence)
@@ -111,8 +112,14 @@ internal class DivergenceNotifier(
 
     companion object {
         /**
-         * Not in string resources yet. Same as titles of other divergences, with the name of the place.
+         * @param getString what a string resource is made of, without replacing anything in it
          */
-        private const val GUST_TITLE = "Wind gust split · %s"
+        fun getLabels(getString: (id: Int) -> String) = DivergenceMessage.Labels(
+            rain = getString(R.string.divergence_statement_rain),
+            gust = getString(R.string.divergence_statement_gust),
+            temperature = getString(R.string.divergence_statement_temperature),
+            listEnd = getString(R.string.divergence_model_list_end),
+            modelCount = getString(R.string.divergence_model_count)
+        )
     }
 }

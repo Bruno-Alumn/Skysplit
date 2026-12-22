@@ -42,16 +42,6 @@ object CompareInsights {
     private const val LOOK_AHEAD_HOURS = 48
 
     /**
-     * About 25 km/h, which is a moderate breeze
-     */
-    private const val MAX_WIND_SPEED = 7.0
-
-    /**
-     * About 45 km/h
-     */
-    private const val MAX_WIND_GUSTS = 12.5
-
-    /**
      * At most one model out of five can forecast rain
      */
     private const val MAX_RAINY_MODELS_RATIO = 0.2
@@ -99,30 +89,53 @@ object CompareInsights {
     }
 
     /**
+     * Window for any activity: see [OutdoorPreset.GENERAL]
+     */
+    fun findBestOutdoorWindow(
+        comparison: ModelComparison,
+        isDaylight: (time: Long) -> Boolean,
+    ): OutdoorWindow? = findBestOutdoorWindow(comparison, OutdoorPreset.GENERAL, isDaylight)
+
+    /**
+     * Windows are periods during which each hour is suitable for the activity. The best one is the longest, with hours
+     * that are not ideal counting half as much, so that a sunny afternoon beats a slightly longer overcast day. It’s
+     * the earliest one if there are many.
+     *
+     * @param preset what the user plans to do
      * @param isDaylight whether the hour starting at the given time is during the day
      * @return null if there are no two consecutive hours of good weather in the next 48 hours
      */
     fun findBestOutdoorWindow(
         comparison: ModelComparison,
+        preset: OutdoorPreset,
         isDaylight: (time: Long) -> Boolean,
     ): OutdoorWindow? {
         var best: IntRange? = null
+        var bestScore = 0.0
         var windowStart: Int? = null
+        var score = 0.0
         val hours = comparison.nextHours
         for (index in hours.first..hours.last + 1) {
-            val isSuitable = index <= hours.last &&
-                comparison.consensus[index].isSuitableForOutdoor &&
-                isDaylight(comparison.grid.timeAt(index))
-            if (isSuitable) {
+            val weight = if (index <= hours.last && isDaylight(comparison.grid.timeAt(index))) {
+                comparison.consensus[index].outdoorWeight(preset)
+            } else {
+                0.0
+            }
+            if (weight > 0.0) {
                 if (windowStart == null) windowStart = index
+                score += weight
             } else if (windowStart != null) {
                 val window = windowStart until index
-                if (window.count() > (best?.count() ?: 0)) best = window
+                if (window.count() >= MIN_WINDOW_HOURS && score > bestScore) {
+                    best = window
+                    bestScore = score
+                }
                 windowStart = null
+                score = 0.0
             }
         }
 
-        return best?.takeIf { it.count() >= MIN_WINDOW_HOURS }?.let { window ->
+        return best?.let { window ->
             OutdoorWindow(
                 start = comparison.grid.timeAt(window.first),
                 end = comparison.grid.timeAt(window.last + 1),
@@ -151,15 +164,29 @@ object CompareInsights {
     private val ModelComparison.nextHours: IntRange
         get() = 0 until minOf(grid.size, LOOK_AHEAD_HOURS)
 
-    private val Consensus.isSuitableForOutdoor: Boolean
+    /**
+     * Whatever the activity is, it must be dry, and models must agree about it
+     */
+    private val Consensus.isDryAndCertain: Boolean
         get() {
             val rain = rainAgreement ?: return false
-            val wind = this[CompareMetric.WIND] ?: return false
+            val precipitation = this[CompareMetric.PRECIPITATION] ?: return false
             return confidence != null &&
                 confidence >= Confidence.MEDIUM &&
                 rain.ratio <= MAX_RAINY_MODELS_RATIO + 1e-6 &&
-                this[CompareMetric.PRECIPITATION]!!.median < ConsensusCalculator.RAIN_THRESHOLD &&
-                wind.median <= MAX_WIND_SPEED &&
-                (windGusts?.median ?: 0.0) <= MAX_WIND_GUSTS
+                precipitation.median < ConsensusCalculator.RAIN_THRESHOLD
         }
+
+    /**
+     * @return 0 if this hour is not suitable, see [OutdoorPreset.weightOf] otherwise
+     */
+    private fun Consensus.outdoorWeight(preset: OutdoorPreset): Double {
+        if (!isDryAndCertain) return 0.0
+        val wind = this[CompareMetric.WIND] ?: return 0.0
+        return preset.weightOf(
+            windSpeed = wind.median,
+            windGusts = windGusts?.median,
+            cloudCover = this[CompareMetric.CLOUD_COVER]?.median
+        )
+    }
 }

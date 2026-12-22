@@ -26,7 +26,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import okhttp3.Cache
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import org.breezyweather.BreezyWeather
 import org.breezyweather.domain.compare.CompareSelection
@@ -40,6 +40,7 @@ import org.breezyweather.sources.compare.ForecastDiskCache
 import org.breezyweather.sources.compare.HttpModelForecastFetcher
 import org.breezyweather.sources.compare.HttpObservationFetcher
 import org.breezyweather.sources.radar.RadarRepository
+import org.breezyweather.sources.radar.RadarTileDiskCache
 import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
@@ -88,19 +89,20 @@ class CompareModule {
     }
 
     /**
-     * Has its own HTTP client: there are hundreds of tiles, which would evict everything else from the cache
+     * Has its own HTTP client, and its own cache: there are hundreds of tiles, which would evict everything else from
+     * the cache of other requests
      */
     @Provides
     @Singleton
     fun provideRadarRepository(app: Application): RadarRepository {
+        val cacheDir = app.cacheDir
+        // Up to 40 MB that nothing reads anymore
+        CoroutineScope(Dispatchers.IO).launch { deleteLegacyRadarCache(cacheDir) }
         return RadarRepository(
-            client = OkHttpClient.Builder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .cache(Cache(File(app.cacheDir, "radar"), 40L * 1024 * 1024))
-                .build(),
+            client = createRadarClient(),
             userAgent = { BreezyWeather.instance.userAgent },
-            clock = SystemClock::elapsedRealtime
+            clock = SystemClock::elapsedRealtime,
+            tileCache = createRadarTileCache(cacheDir)
         )
     }
 
@@ -114,6 +116,34 @@ class CompareModule {
         )
     }
 }
+
+/**
+ * Tiles are only kept once on the device, by [RadarTileDiskCache]: it knows how long each kind of tile is valid, which
+ * a cache of HTTP responses would only duplicate.
+ */
+internal fun createRadarClient(): OkHttpClient {
+    return OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+}
+
+internal fun createRadarTileCache(cacheDir: File): RadarTileDiskCache {
+    return RadarTileDiskCache(
+        directory = File(cacheDir, RadarTileDiskCache.DIRECTORY_NAME),
+        maxSize = RadarTileDiskCache.MAX_SIZE,
+        clock = System::currentTimeMillis
+    )
+}
+
+/**
+ * Tiles used to be kept a second time by the HTTP client, in this directory
+ */
+internal fun deleteLegacyRadarCache(cacheDir: File) {
+    File(cacheDir, LEGACY_RADAR_CACHE_DIRECTORY).deleteRecursively()
+}
+
+internal const val LEGACY_RADAR_CACHE_DIRECTORY = "radar"
 
 /**
  * For views, which can’t be injected

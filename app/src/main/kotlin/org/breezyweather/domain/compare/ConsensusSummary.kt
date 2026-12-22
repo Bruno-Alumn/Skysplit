@@ -30,7 +30,17 @@ data class ConsensusSummary(
      * Current temperature by model id, in the same order as in the comparison
      */
     val modelTemperatures: List<Pair<String, Double>>,
+    /**
+     * What is worth knowing about the next two days. Null if there is nothing to say, see [modelCount].
+     */
+    val insight: Insight? = null,
 ) {
+    /**
+     * Number of models with a temperature for the current hour
+     */
+    val modelCount: Int
+        get() = modelTemperatures.size
+
     /**
      * What most models say about the next hours
      */
@@ -46,8 +56,48 @@ data class ConsensusSummary(
         data class Wet(override val models: Int, override val totalModels: Int, val time: Long) : Rain
     }
 
+    /**
+     * A single line to make the user want to know more
+     */
+    sealed interface Insight {
+        /**
+         * When to look at in the comparison
+         */
+        val time: Long
+
+        /**
+         * Models disagree on the temperature
+         */
+        data class BiggestSplit(val divergence: PeakDivergence) : Insight {
+            override val time: Long
+                get() = divergence.time
+
+            val spread: Double
+                get() = divergence.highestValue - divergence.lowestValue
+        }
+
+        /**
+         * Models agree, so the best time to go out can be trusted
+         */
+        data class BestWindow(val window: OutdoorWindow) : Insight {
+            override val time: Long
+                get() = window.start
+        }
+    }
+
     companion object {
-        fun create(comparison: ModelComparison, hours: Int): ConsensusSummary {
+        /**
+         * Above that, models are no longer in high agreement, which matters more than the best time to go out
+         */
+        const val NOTABLE_SPLIT = ConsensusCalculator.HIGH_CONFIDENCE_MAX_SPREAD
+
+        private const val EPSILON = 1e-6
+
+        /**
+         * @param hours how far to look for rain
+         * @param bestWindow see [CompareInsights.findBestOutdoorWindow], which needs to know when the sun is up
+         */
+        fun create(comparison: ModelComparison, hours: Int, bestWindow: OutdoorWindow? = null): ConsensusSummary {
             val now = comparison.consensus.firstOrNull()
             return ConsensusSummary(
                 temperature = now?.get(CompareMetric.TEMPERATURE),
@@ -55,8 +105,21 @@ data class ConsensusSummary(
                 rain = findRain(comparison, hours),
                 modelTemperatures = comparison.samples.mapNotNull { (modelId, samples) ->
                     samples.firstOrNull()?.temperature?.let { modelId to it }
-                }
+                },
+                insight = selectInsight(CompareInsights.findPeakDivergence(comparison), bestWindow)
             )
+        }
+
+        /**
+         * A notable split comes first, then the best window. A small split is still better than nothing.
+         */
+        fun selectInsight(divergence: PeakDivergence?, bestWindow: OutdoorWindow?): Insight? {
+            val split = divergence?.let { Insight.BiggestSplit(it) }
+            return when {
+                split != null && split.spread > NOTABLE_SPLIT + EPSILON -> split
+                bestWindow != null -> Insight.BestWindow(bestWindow)
+                else -> split
+            }
         }
 
         private fun findRain(comparison: ModelComparison, hours: Int): Rain? {

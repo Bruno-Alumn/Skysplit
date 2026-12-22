@@ -20,8 +20,11 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import org.breezyweather.R
 import org.breezyweather.background.compare.DivergenceMessage
+import org.breezyweather.background.compare.DivergenceNotifier
 import org.breezyweather.domain.compare.CompareMetric
 import org.breezyweather.domain.compare.Divergence
 import org.breezyweather.domain.compare.DivergenceAlertLog
@@ -31,7 +34,9 @@ import org.breezyweather.domain.compare.ForecastPoint
 import org.breezyweather.domain.compare.HOUR_IN_MILLIS
 import org.breezyweather.domain.compare.ModelComparison
 import org.junit.jupiter.api.Test
+import java.io.File
 import java.util.TimeZone
+import javax.xml.parsers.DocumentBuilderFactory
 
 class DivergenceDetectorTest {
 
@@ -461,12 +466,80 @@ class DivergenceDetectorTest {
         (if (value % 1 == 0.0) value.toInt().toString() else value.toString()) + unit
     }
 
-    private fun messageOf(divergence: Divergence, format: (Double) -> String) = DivergenceMessage.create(
+    /**
+     * What is in string resources, by name
+     */
+    private val strings: Map<String, String> by lazy {
+        val nodes = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(File(STRINGS_FILE))
+            .getElementsByTagName("string")
+        (0 until nodes.length).associate {
+            val node = nodes.item(it)
+            node.attributes.getNamedItem("name").nodeValue to node.textContent
+        }
+    }
+
+    private val resourceNames: Map<Int, String> by lazy {
+        R.string::class.java.fields
+            .filter { it.type == Int::class.javaPrimitiveType }
+            .associate { it.getInt(null) to it.name }
+    }
+
+    /**
+     * The ones of notifications, so that what is tested is what is displayed
+     */
+    private val labels by lazy {
+        DivergenceNotifier.getLabels { strings.getValue(resourceNames.getValue(it)) }
+    }
+
+    private fun messageOf(
+        divergence: Divergence,
+        format: (Double) -> String,
+        labels: DivergenceMessage.Labels = this.labels,
+    ) = DivergenceMessage.create(
         divergence = divergence,
         time = "Thu 15:00",
         nameOf = { names[it] ?: it },
-        format = format
+        format = format,
+        labels = labels
     )
+
+    @Test
+    fun `words of an alert come from string resources`() {
+        labels shouldBe DivergenceMessage.Labels(
+            rain = strings.getValue("divergence_statement_rain"),
+            gust = strings.getValue("divergence_statement_gust"),
+            temperature = strings.getValue("divergence_statement_temperature"),
+            listEnd = strings.getValue("divergence_model_list_end"),
+            modelCount = strings.getValue("divergence_model_count")
+        )
+        // Each of them is given two things to display
+        listOf(labels.rain, labels.gust, labels.temperature, labels.listEnd).forEach {
+            it shouldContain "%1\$s"
+            it shouldContain "%2\$s"
+        }
+        labels.modelCount shouldContain "%1\$d"
+        labels.modelCount shouldContain "%2\$d"
+        String.format(strings.getValue("divergence_gust_title"), "Paris") shouldBe "Wind gust split · Paris"
+    }
+
+    @Test
+    fun `words of an alert can be in another order in another language`() {
+        val french = labels.copy(
+            rain = "%2\$s au sec, %1\$s de pluie",
+            gust = "%2\$s au calme, %1\$s en rafales",
+            temperature = "%2\$s contre %1\$s",
+            listEnd = "%1\$s et %2\$s",
+            modelCount = "%1\$d modèles sur %2\$d"
+        )
+        val rain = detect(compare(rainy("ecmwf"), rainy("gfs"), rainy("icon", 15 to 12.0))).single()
+        messageOf(rain, measure(" mm"), french).summary shouldBe "Thu 15:00 · ECMWF et GFS au sec, ICON 12 mm de pluie"
+        messageOf(rainAt(15), measure(" mm"), french).summary shouldBe
+            "Thu 15:00 · 2 modèles sur 4 au sec, a 5 mm de pluie"
+        messageOf(gustAt(15), measure(" m/s"), french).summary shouldBe
+            "Thu 15:00 · 2 modèles sur 4 au calme, a 20 m/s en rafales"
+        messageOf(hotDay(15), measure("°"), french).summary shouldBe "Thu 15:00 · b 20° contre a 26°"
+    }
 
     @Test
     fun `a rain alert tells which model sees rain, and which ones stay dry`() {
@@ -502,7 +575,7 @@ class DivergenceDetectorTest {
         val gust = detect(
             compare(gusty("ecmwf", 14 to 18.0), gusty("icon", 15 to 62.0), gusty("gfs", 15 to 22.0))
         ).single()
-        val message = messageOf(gust) { measure(" km/h")(Math.round(it * 3.6).toDouble()) }
+        val message = messageOf(gust, format = { measure(" km/h")(Math.round(it * 3.6).toDouble()) })
 
         message.summary shouldBe "Thu 15:00 · ICON 62 km/h gusts vs GFS & ECMWF calm"
         message.bigText shouldBe """
@@ -544,5 +617,12 @@ class DivergenceDetectorTest {
         DivergenceMessage.tagOf(rainAt(24)) shouldNotBe DivergenceMessage.tagOf(rainAt(36))
         DivergenceMessage.tagOf(rainAt(24)) shouldNotBe DivergenceMessage.tagOf(gustAt(24))
         DivergenceMessage.tagOf(rainAt(24)) shouldNotBe DivergenceMessage.tagOf(hotDay(24))
+    }
+
+    companion object {
+        /**
+         * Tests are run from the directory of the module
+         */
+        private const val STRINGS_FILE = "src/main/res/values/strings_compare.xml"
     }
 }

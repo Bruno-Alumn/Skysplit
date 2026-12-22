@@ -42,8 +42,13 @@ class SkysplitConsensusWidgetProvider : AppWidgetProvider() {
         super.onReceive(context, intent)
         if (intent.action == ACTION_REFRESH) {
             launch {
-                updateViews(context, isRefreshing = true)
-                CompareRefreshWorker.start(context)
+                try {
+                    // Before the worker, which hides the progress indicator once it’s done
+                    updateViews(context, isRefreshing = true)
+                } finally {
+                    // Even if what we have could not be displayed: new forecasts may fix it
+                    CompareRefreshWorker.start(context)
+                }
             }
         }
     }
@@ -88,6 +93,9 @@ class SkysplitConsensusWidgetProvider : AppWidgetProvider() {
         }
     }
 
+    /**
+     * The widget was resized, or the device was folded or rotated: what is displayed depends on the size
+     */
     override fun onAppWidgetOptionsChanged(
         context: Context,
         appWidgetManager: AppWidgetManager,

@@ -1,6 +1,6 @@
 # Skysplit for Mac
 
-A menu-bar app that shows what six weather models agree on for your city, how far apart they are, and when they split over the next 48 hours. It needs no API key, no account and no location permission.
+A menu-bar app that shows what six weather models agree on for your city, how far apart they are, and when they split over the next 48 hours. It also has a live rain radar and keeps score of which model is right most often where you live. It needs no API key, no account and no location permission.
 
 ```bash
 cd mac-companion
@@ -14,7 +14,9 @@ Building needs macOS 13 or later and the Xcode Command Line Tools (`xcode-select
 
 The menu bar carries a weather symbol, the median temperature of all models and half the gap between the coldest and the warmest one: `18° ±0.8°`. When at least half of the models see rain in the next 12 hours, the rain count takes its place: `18° · 4/5 rain`.
 
-Click it for the details:
+Click it for the details. The popover has three tabs: **Models**, **Radar** and **Accuracy**.
+
+### Models
 
 - **Consensus now.** The median temperature, the range between models, an agreement level (High, Medium or Low) and how many models see rain.
 - **Biggest split** and **Best outdoor window.** The hour in the next 48 where models disagree the most on the selected metric, and the longest stretch of daylight that most of them see dry and calm.
@@ -22,16 +24,43 @@ Click it for the details:
 - **Chart.** One line per model over a min-max band, with the median dashed, for **Temp**, **Wind**, **Rain** or **Clouds**. Nights are shaded.
 - **Hourly table.** The same data in color-coded cells, in steps of 1 or 3 hours, with the consensus in the top row. Wind arrows point where the wind is going.
 
+### Radar
+
+A map of the rain of the last 2 hours around your city, from [RainViewer](https://www.rainviewer.com/) over [OpenStreetMap](https://www.openstreetmap.org/copyright), in the colors of the light or dark appearance.
+
+- **Play** runs through the images, at `1x` or `2x`. Drag the scrubber, or press `←` and `→`, to go image by image. The badge reads `Now 12:40` or `40 min ago`.
+- Drag the map to move it. Pinch, double-click, turn the mouse wheel or use **+** and **−** to zoom. The third button brings the map back to your city.
+- The pin is your city. The arrow next to it points where the wind is going, as the models that are shown agree, with its speed and where it comes from: `14 km/h NW`.
+- Images are only fetched while the tab is open.
+
+### Accuracy
+
+Each time forecasts refresh, the app notes what every model says for 6, 12 and 24 hours later. Once that hour is over, it compares the notes with what Open-Meteo reports for it, and keeps the result for 30 days.
+
+- **Overall**, **Temp**, **Rain** and **Wind** each have a leaderboard. Overall is a score out of 100, made of temperature for half, rain for 30 % and wind for 20 %. Temp and Wind show the average error, Rain how often the model was right about rain or no rain.
+- Under a model, a note says when it leans one way: `Runs warm by 0.8°`, `Wind 5.4 km/h too strong`, `Often misses rain`.
+- A model is ranked after 6 checks. Until then the tab reads `Learning accuracy · 2/6 checks` and says when the next forecasts are due. The first checks come about 7 hours after the first launch.
+- A model is only called the most accurate when it is at least 5 points ahead of the next one after 12 checks or more.
+- Checks only happen while the app is running. All of it stays on your Mac, one file per city.
+
+### Actions and shortcuts
+
 | Action | What it does |
 |:--|:--|
 | Click the menu-bar item | Opens or closes the popover |
-| Right-click the menu-bar item | Offers **Refresh** and **Quit Skysplit** |
+| Right-click the menu-bar item | Offers **Refresh**, **Launch at Login**, **Check for Updates…** and **Quit Skysplit** |
+| Press `1`, `2` or `3` | Switches to **Models**, **Radar** or **Accuracy** |
+| Press `⌘R` | Refreshes the forecasts |
+| Press `←` or `→` | Steps the pinned hour of the chart and the table, or the image of the radar |
+| Press `Space` on the radar | Plays or pauses |
 | Click the city name | Switches between saved cities, or opens **Search for a City…** to add and remove them |
 | Click a model chip | Hides or shows that model in the consensus, the chart and the table |
 | Move the pointer over the chart or the table | Shows every model's value and the consensus for that hour |
 | Click the chart or the table | Pins that hour. Click it again to let go |
 | Click **Biggest split** or **Best outdoor window** | Pins that hour and scrolls the table to it |
-| Click the units (`°C · km/h`) | Switches between °C and °F, and between km/h, mph, kt and m/s |
+| Click the units (`°C · km/h`) | Switches between °C and °F, and between km/h, mph, kt and m/s, and offers **Launch at Login** and **Check for Updates…** |
+
+Shortcuts work while the popover is open, except when you type in the city search.
 
 ## How the consensus works
 
@@ -49,8 +78,12 @@ The rules are those of the Android app's **Compare** screen, ported to Swift.
 - Forecasts refresh every 15 minutes and after the Mac wakes. **Refresh** asks again right away, but not more than once a minute per model.
 - Each model is fetched on its own. If one fails, its chip shows a warning and the others carry on. Without a connection, forecasts up to 6 hours old stay on screen.
 - Forecasts are kept in `~/Library/Caches/io.github.brunoalumn.skysplit.mac`. Cities and settings are in the `io.github.brunoalumn.skysplit.mac` defaults.
+- Map and radar tiles are kept in `~/Library/Caches/SkysplitBar/radar_tiles`, up to 20 MB. The least recently used ones go first. Map tiles are kept for a week, radar tiles for 20 minutes.
+- The accuracy history is in `~/Library/Application Support/SkysplitBar`, as one `accuracy_<latitude>_<longitude>.json` per city. Delete a file to start over for that city. Files of cities that were not opened for 30 days are removed.
 - ECMWF comes in 3-hour steps. Its line is drawn between them, and its rain is spread over the three hours.
-- To start the app at login, add it under **System Settings › General › Login Items**.
+- **Launch at Login** is in the right-click menu and in the units menu. macOS may ask you to allow it under **System Settings › General › Login Items**. Move the app to where you want to keep it first, for example `/Applications`, as macOS remembers its place.
+- The app asks GitHub for a newer version twice a day at most, and whenever you choose **Check for Updates…**. When there is one, a bar in the popover and the menus link to its `SkysplitBar-macos-v….zip`. Nothing is downloaded or installed on its own. A release without a Mac app is not offered.
+- The menu-bar item keeps its name (`skysplit_menubar`) and its place between launches, so menu-bar managers such as Tuckaway can hide and show it.
 - The default build is signed ad hoc. To sign with your own certificate: `CODESIGN_IDENTITY="Apple Development: …" ./build.sh`.
 - For a faster build of one architecture: `ARCHS=arm64 ./build.sh`.
 
@@ -60,8 +93,11 @@ The app collects nothing and has no analytics. Network requests are limited to:
 
 - `api.open-meteo.com` and `api.met.no` for forecasts, sending only the coordinates of the selected city rounded to about 10 m.
 - `geocoding-api.open-meteo.com` for city search, sending what you type and your language. On first launch it is asked once for the city in your time zone's name.
+- `api.open-meteo.com` again for the weather of the hours that just passed, to check earlier forecasts. At most every 20 minutes, and only when a forecast is due.
+- `api.rainviewer.com` and `tilecache.rainviewer.com` for the list of radar images and their tiles, and `tile.openstreetmap.org` for the map under them, only while the **Radar** tab is open. They receive the numbers of the tiles in view, which tell the area you look at, not the place of your city in it.
+- `api.github.com` for the latest release of Skysplit. Nothing about you or your Mac is sent.
 
-Weather data by [Open-Meteo.com](https://open-meteo.com/) and [MET Norway](https://api.met.no/), both under CC BY 4.0.
+Weather data by [Open-Meteo.com](https://open-meteo.com/) and [MET Norway](https://api.met.no/), both under CC BY 4.0. Radar by [RainViewer](https://www.rainviewer.com/). Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, under ODbL.
 
 ## Development
 
@@ -69,12 +105,12 @@ Weather data by [Open-Meteo.com](https://open-meteo.com/) and [MET Norway](https
 ./test.sh
 ```
 
-This compiles `Sources/Core` together with `Tests/RunTests.swift` and runs the result. The tests cover the consensus rules, forecast alignment, parsing of the three services, unit conversion, chart scales and the cache. They never touch the network.
+This compiles `Sources/Core` together with `Tests/RunTests.swift` and runs the result. The tests cover the consensus rules, forecast alignment, parsing of the services, unit conversion, chart scales and the caches. They also cover the tile math of the radar, the answer of RainViewer, the scoring, ranking and bias notes of the accuracy engine, the comparison of versions for updates and the keyboard shortcuts. They never touch the network.
 
 | Path | Contents |
 |:--|:--|
-| `Sources/Core` | Models, parsing, consensus, units and cache. Foundation only |
-| `Sources/App` | Menu-bar item, popover and views. AppKit and SwiftUI |
+| `Sources/Core` | Models, parsing, consensus, units and caches, plus the map math, the accuracy engine and the release check. Foundation and CryptoKit only |
+| `Sources/App` | Menu-bar item, popover and views, radar loading, login item and update checker. AppKit and SwiftUI |
 | `Tests/RunTests.swift` | Test runner without XCTest, so the Command Line Tools are enough |
 | `Tools/MakeIcon.swift` | Draws the app icon at build time |
 
@@ -84,4 +120,6 @@ To render the popover to a picture without opening it:
 build/SkysplitBar.app/Contents/MacOS/SkysplitBar --snapshot popover.png --city Lisbon --metric wind --dark
 ```
 
-Other options are `--step 1|3`, `--pin <hour>`, `--height <points>` and `--search <text>`. A snapshot fetches live forecasts and leaves your settings and cache alone.
+Other options are `--step 1|3`, `--pin <hour>`, `--height <points>`, `--search <text>` and `--tab models|radar|accuracy`. With `--accuracy-demo`, the **Accuracy** tab is filled with made-up checks, to see it without waiting for real ones. A snapshot fetches live forecasts and leaves your settings, caches and accuracy history alone.
+
+The version is `VERSION` in `build.sh`. The update check compares it with the version in the name of the `SkysplitBar-macos-v<version>.zip` of the latest GitHub release, so a release has to carry a zip with that name to be offered.

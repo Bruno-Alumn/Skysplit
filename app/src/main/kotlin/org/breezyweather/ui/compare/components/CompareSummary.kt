@@ -21,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -29,18 +30,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -50,6 +61,8 @@ import org.breezyweather.domain.compare.CompareInsights
 import org.breezyweather.domain.compare.CompareMetric
 import org.breezyweather.domain.compare.Confidence
 import org.breezyweather.domain.compare.Consensus
+import org.breezyweather.domain.compare.OutdoorPreset
+import org.breezyweather.domain.compare.OutdoorWindow
 import org.breezyweather.domain.compare.RainAgreement
 import org.breezyweather.ui.compare.CompareData
 import org.breezyweather.ui.compare.CompareFormatter
@@ -59,8 +72,21 @@ import org.breezyweather.ui.compare.nameId
 internal const val RAIN_OUTLOOK_HOURS = 12
 
 /**
+ * Best window for the given activity. It only takes a few comparisons per hour, so it can be computed again as soon as
+ * the user chooses another activity.
+ */
+internal fun CompareData.findBestWindow(preset: OutdoorPreset): OutdoorWindow? {
+    if (preset == OutdoorPreset.GENERAL) return bestWindow
+    val grid = comparison.grid
+    return CompareInsights.findBestOutdoorWindow(comparison, preset) { time ->
+        daylight[((time - grid.start) / 3_600_000L).toInt()]
+    }
+}
+
+/**
  * What matters the most, without having to read the chart
  *
+ * @param outdoorPreset activity the best window is for
  * @param onTimeClick shows the given time in the chart
  */
 @Composable
@@ -70,6 +96,8 @@ internal fun CompareSummary(
     formatter: CompareFormatter,
     onTimeClick: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    outdoorPreset: OutdoorPreset = OutdoorPreset.GENERAL,
+    onOutdoorPresetSelect: ((OutdoorPreset) -> Unit)? = null,
 ) {
     val now = data.comparison.consensus.first()
     val divergence = remember(data, metric) { CompareInsights.findPeakDivergence(data.comparison, metric) }
@@ -115,10 +143,15 @@ internal fun CompareSummary(
             color = MaterialTheme.colorScheme.outlineVariant,
             modifier = Modifier.padding(start = 56.dp)
         )
-        val window = data.bestWindow
+        val window = remember(data, outdoorPreset) { data.findBestWindow(outdoorPreset) }
         InsightRow(
             icon = R.drawable.ic_sunshine_duration,
-            title = stringResource(R.string.compare_best_window),
+            // Other activities are not translated yet
+            title = if (outdoorPreset == OutdoorPreset.GENERAL) {
+                stringResource(R.string.compare_best_window)
+            } else {
+                outdoorPreset.windowTitle
+            },
             description = if (window != null) {
                 stringResource(
                     R.string.compare_best_window_description,
@@ -128,15 +161,22 @@ internal fun CompareSummary(
                     stringResource(window.confidence.nameId)
                 )
             } else {
-                stringResource(
-                    if (data.displayedModels.size >= 2) {
-                        R.string.compare_best_window_none
-                    } else {
-                        R.string.compare_needs_two_models
-                    }
-                )
+                when {
+                    data.displayedModels.size < 2 -> stringResource(R.string.compare_needs_two_models)
+                    outdoorPreset == OutdoorPreset.GENERAL -> stringResource(R.string.compare_best_window_none)
+                    else -> outdoorPreset.noWindowText
+                }
             },
-            onClick = window?.let { { onTimeClick(it.start) } }
+            onClick = window?.let { { onTimeClick(it.start) } },
+            trailing = onOutdoorPresetSelect?.let { onSelect ->
+                {
+                    OutdoorPresetPicker(
+                        selected = outdoorPreset,
+                        formatter = formatter,
+                        onSelect = onSelect
+                    )
+                }
+            }
         )
     }
 }
@@ -252,12 +292,88 @@ private fun Pill(
     }
 }
 
+/**
+ * Chip which tells which activity the best window is for, and lets the user choose another one
+ */
+@Composable
+private fun OutdoorPresetPicker(
+    selected: OutdoorPreset,
+    formatter: CompareFormatter,
+    onSelect: (OutdoorPreset) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var isExpanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clip(CircleShape)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                .clickable(
+                    onClickLabel = PRESET_PICKER_LABEL,
+                    role = Role.DropdownList,
+                    onClick = { isExpanded = true }
+                )
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+        ) {
+            Text(
+                text = selected.shortName,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+            Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        DropdownMenu(expanded = isExpanded, onDismissRequest = { isExpanded = false }) {
+            OutdoorPreset.entries.forEach { preset ->
+                DropdownMenuItem(
+                    text = {
+                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                            Text(preset.shortName)
+                            Text(
+                                // Limits are in the unit of the rest of the screen
+                                text = preset.describe { formatter.measure(CompareMetric.WIND, it) },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    trailingIcon = if (preset == selected) {
+                        { Icon(Icons.Default.Check, contentDescription = null) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        isExpanded = false
+                        onSelect(preset)
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Not translated yet, like the names of activities
+ */
+private const val PRESET_PICKER_LABEL = "Choose an activity"
+
+/**
+ * @param trailing what is displayed at the end of the row, with its own action
+ */
 @Composable
 private fun InsightRow(
     @DrawableRes icon: Int,
     title: String,
     description: String,
     onClick: (() -> Unit)?,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -265,7 +381,9 @@ private fun InsightRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .padding(start = 20.dp, end = if (trailing != null) 12.dp else 20.dp)
+            // The chip brings its own space above and below
+            .padding(vertical = if (trailing != null) 8.dp else 12.dp)
     ) {
         Icon(
             painter = painterResource(icon),
@@ -286,5 +404,6 @@ private fun InsightRow(
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
+        trailing?.invoke()
     }
 }
