@@ -4,4 +4,11 @@
         <item quantity="one">%1$d update failed</item>
         <item quantity="other">%1$d updates failed</item>
     </plurals>
+
+    <!-- One or two numbers, such as 3–6 -->
+    <plurals name="compare_model_updates">
+        <item quantity="one">Updated every hour</item>
+        <item quantity="other">Updated every %s hours</item>
+    </plurals>
+
 </resources>

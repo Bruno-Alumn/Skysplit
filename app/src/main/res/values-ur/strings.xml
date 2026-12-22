@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">موسم</string>
     <string name="forecast">موسمی پیشگوئی</string>
     <string name="daily_forecast">یومیہ پیشگوئی</string>
     <string name="hourly_forecast">گھنٹہ وار پیشگوئی</string>
@@ -710,8 +709,8 @@
     <string name="about_contribution_WangDaYeeeeee">اصل منصوبہ ‫Geometric Weather کا مہیا کار</string>
     <string name="about_contribution_designer">شبیہ نمونہ ساز</string>
     <string name="about_open_link_message">‫%s کو کھولا جائے؟</string>
-    <string name="content_provider_permission_label">‫Breezy Weather کوائف پڑھیے</string>
-    <string name="content_provider_permission_description">‫Breezy Weather کی جانب سے موسمی معلومات حاصل کیجیے، بشمول آپ کے مقام کے نقاط، جیسے کہ آپ کا موجودہ محل وقوع اگر آپ نے شامل کیا ہو</string>
+    <string name="content_provider_permission_label">‫Skysplit کوائف پڑھیے</string>
+    <string name="content_provider_permission_description">‫Skysplit کی جانب سے موسمی معلومات حاصل کیجیے، بشمول آپ کے مقام کے نقاط، جیسے کہ آپ کا موجودہ محل وقوع اگر آپ نے شامل کیا ہو</string>
     <string name="common_weather_text_clear_sky">صاف آسمان</string>
     <string name="common_weather_text_mostly_clear">زیادہ تر صاف</string>
     <string name="common_weather_text_partly_cloudy">جزو اً ابر آلود</string>

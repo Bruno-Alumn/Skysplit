@@ -25,6 +25,11 @@ class MainLayoutManager(
     spanCount: Int,
 ) : GridLayoutManager(context, spanCount, RecyclerView.VERTICAL, false) {
 
+    /**
+     * Whether to stay at the same position, and to reuse cards at the same place, next time data changes
+     */
+    var keepPosition = false
+
     private var mDataSetChanged = false
     private val childHeightMap = mutableMapOf<Int, Int>()
 
@@ -40,6 +45,7 @@ class MainLayoutManager(
 
     override fun onItemsChanged(recyclerView: RecyclerView) {
         super.onItemsChanged(recyclerView)
+        if (keepPosition) return
         scrollToPosition(0)
         mDataSetChanged = true
     }

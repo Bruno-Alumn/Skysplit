@@ -20,7 +20,9 @@ import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import org.breezyweather.background.updater.data.ReleaseService
 import org.breezyweather.background.updater.model.Release
+import org.breezyweather.background.updater.model.ReleaseVersion
 import org.breezyweather.domain.settings.SettingsManager
+import retrofit2.HttpException
 import java.util.Date
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.days
@@ -44,47 +46,32 @@ class GetApplicationRelease @Inject constructor(
         val lastChecked = SettingsManager.getInstance(context).appUpdateCheckLastTimestamp
 
         // Limit checks to once every day at most
-        if (!arguments.forceCheck && now < lastChecked + 1.days.inWholeMilliseconds) {
+        // (a date in the future means that the clock was changed, so it can’t be trusted)
+        if (!arguments.forceCheck && now in lastChecked..<lastChecked + 1.days.inWholeMilliseconds) {
             return Result.NoNewUpdate
         }
 
-        val release = service.latest(arguments.org, arguments.repository)
+        val release = try {
+            service.latest(arguments.org, arguments.repository)
+        } catch (e: HttpException) {
+            // GitHub returns a 404 when nothing has been released yet
+            if (e.code() != 404) throw e
+            null
+        }
 
         SettingsManager.getInstance(context).appUpdateCheckLastTimestamp = now
 
+        if (release == null) return Result.NoNewUpdate
+
         // Check if latest version is different from current version
-        val isNewVersion = isNewVersion(
-            arguments.versionName,
-            release.version
+        val isNewVersion = ReleaseVersion.isNewer(
+            currentVersion = arguments.versionName,
+            latestVersion = release.version
         )
         return when {
             isNewVersion -> Result.NewUpdate(release)
             else -> Result.NoNewUpdate
         }
-    }
-
-    private fun isNewVersion(
-        versionName: String,
-        versionTag: String,
-    ): Boolean {
-        // Removes "v" prefixes
-        val newVersion = versionTag.replace("[^\\d.]".toRegex(), "")
-        val oldVersion = versionName.replace("[^\\d.]".toRegex(), "")
-
-        val newSemVer = newVersion.split(".").map { it.toInt() }
-        val oldSemVer = oldVersion.split(".").map { it.toInt() }
-
-        oldSemVer.mapIndexed { index, i ->
-            // Useful in case of pre-releases, where the newer stable version is older than the pre-release
-            if (newSemVer[index] < i) {
-                return false
-            }
-            if (newSemVer[index] > i) {
-                return true
-            }
-        }
-
-        return false
     }
 
     data class Arguments(

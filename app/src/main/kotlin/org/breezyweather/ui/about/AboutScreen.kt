@@ -52,8 +52,10 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.breezyweather.BreezyWeather
 import org.breezyweather.BuildConfig
@@ -76,6 +78,9 @@ import org.breezyweather.ui.common.widgets.insets.bottomInsetItem
 import org.breezyweather.ui.settings.preference.SmallSeparatorItem
 import org.breezyweather.ui.settings.preference.largeSeparatorItem
 import org.breezyweather.ui.theme.compose.themeRipple
+
+private const val LICENSE_LINK = "https://www.gnu.org/licenses/lgpl-3.0.html"
+private const val UPSTREAM_LINK = "https://github.com/breezy-weather/breezy-weather"
 
 internal class AboutAppLinkItem(
     @DrawableRes val iconId: Int,
@@ -149,6 +154,23 @@ internal fun AboutScreen(
             )
         }
     }
+
+    val licenseLinks = listOf(
+        AboutAppLinkItem(
+            iconId = R.drawable.ic_contract,
+            titleId = R.string.about_license_lgpl
+        ) {
+            linkToOpen.value = LICENSE_LINK
+            dialogLinkOpenState.value = true
+        },
+        AboutAppLinkItem(
+            iconId = R.drawable.ic_code,
+            titleId = R.string.about_upstream_project
+        ) {
+            linkToOpen.value = UPSTREAM_LINK
+            dialogLinkOpenState.value = true
+        }
+    )
 
     val isUpdateCheckerEnabled = remember {
         BreezyWeather.instance.isGitHubUpdateCheckerEnabled ||
@@ -232,11 +254,15 @@ internal fun AboutScreen(
                                                     is GetApplicationRelease.Result.NewUpdate -> {
                                                         SnackbarHelper.showSnackbar(
                                                             context.getString(
-                                                                R.string.notification_app_update_available
+                                                                R.string.about_update_available,
+                                                                result.release.version
                                                             ),
                                                             context.getString(R.string.action_download)
                                                         ) {
-                                                            uriHandler.openUri(result.release.releaseLink)
+                                                            uriHandler.openUri(
+                                                                result.release.getDownloadLink()
+                                                                    ?: result.release.releaseLink
+                                                            )
                                                         }
                                                     }
 
@@ -256,12 +282,12 @@ internal fun AboutScreen(
 
                                                     else -> {}
                                                 }
+                                            } catch (e: CancellationException) {
+                                                throw e
                                             } catch (e: Exception) {
-                                                e.message?.let { msg ->
-                                                    SnackbarHelper.showSnackbar(
-                                                        msg
-                                                    )
-                                                }
+                                                SnackbarHelper.showSnackbar(
+                                                    context.getString(R.string.about_update_check_failed)
+                                                )
                                                 e.printStackTrace()
                                             } finally {
                                                 isCheckingUpdates.value = false
@@ -311,6 +337,22 @@ internal fun AboutScreen(
                     if (index != aboutViewModel.getAboutAppLinks(activity).lastIndex) {
                         SmallSeparatorItem()
                     }
+                }
+            }
+
+            // Attribution required by the license of the upstream project
+            largeSeparatorItem()
+            item { SectionTitle(stringResource(R.string.about_license)) }
+            itemsIndexed(licenseLinks) { index, item ->
+                AboutAppLink(
+                    iconId = item.iconId,
+                    title = stringResource(item.titleId),
+                    isFirst = index == 0,
+                    isLast = index == licenseLinks.lastIndex,
+                    onClick = item.onClick
+                )
+                if (index != licenseLinks.lastIndex) {
+                    SmallSeparatorItem()
                 }
             }
 
@@ -396,6 +438,13 @@ private fun Header() {
             text = versionFormatted,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.labelMedium
+        )
+        Spacer(modifier = Modifier.height(dimensionResource(R.dimen.small_margin)))
+        Text(
+            text = stringResource(R.string.about_attribution, stringResource(R.string.brand_name)),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center
         )
     }
 }

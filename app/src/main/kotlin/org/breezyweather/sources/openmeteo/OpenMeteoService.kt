@@ -683,6 +683,13 @@ class OpenMeteoService @Inject constructor(
             } ?: config.edit().remove("forecast_instance").apply()
         }
         get() = config.getString("forecast_instance", null) ?: OPEN_METEO_FORECAST_BASE_URL
+
+    /**
+     * Instance chosen by the user, or the official one
+     */
+    val forecastBaseUrl: String
+        get() = forecastInstance!!
+
     private var airQualityInstance: String?
         set(value) {
             value?.let {

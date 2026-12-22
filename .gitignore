@@ -43,3 +43,8 @@ bin/
 /currentPosition.properties
 /captures
 /local.properties
+
+### Signing ###
+*.jks
+*.keystore
+keystore.properties

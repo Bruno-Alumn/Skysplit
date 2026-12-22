@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Skysplit mark: one sky, split in two horizons by a wind wave -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M28,51.5 A26,26 0 0,1 80,51.5 C71.5,43 63,43 54,51.5 C45,60 36.5,60 28,51.5 Z" />
+    <path
+        android:fillColor="#A5E3FF"
+        android:pathData="M28,57.5 C36.5,66 45,66 54,57.5 C63,49 71.5,49 80,57.5 A26,26 0 0,1 28,57.5 Z" />
+</vector>

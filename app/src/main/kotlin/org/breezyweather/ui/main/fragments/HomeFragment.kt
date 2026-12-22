@@ -16,7 +16,6 @@
 
 package org.breezyweather.ui.main.fragments
 
-import android.animation.Animator
 import android.annotation.SuppressLint
 import android.content.res.Configuration
 import android.graphics.Color
@@ -58,7 +57,6 @@ import org.breezyweather.ui.main.MainActivityViewModel
 import org.breezyweather.ui.main.adapters.main.MainAdapter
 import org.breezyweather.ui.main.adapters.main.ViewType
 import org.breezyweather.ui.main.layouts.MainLayoutManager
-import org.breezyweather.ui.main.utils.MainModuleUtils
 import org.breezyweather.ui.theme.ThemeManager
 import org.breezyweather.ui.theme.resource.ResourcesProviderFactory
 import org.breezyweather.ui.theme.resource.providers.ResourceProvider
@@ -73,7 +71,6 @@ class HomeFragment : MainModuleFragment() {
 
     private var adapter: MainAdapter? = null
     private var scrollListener: OnScrollListener? = null
-    private var recyclerViewAnimator: Animator? = null
     private var resourceProvider: ResourceProvider? = null
 
     private val previewOffset = EqualtableLiveData(0)
@@ -81,6 +78,7 @@ class HomeFragment : MainModuleFragment() {
     private var lastCurrentLocation: Location? = null
 
     interface Callback {
+        fun onCompareIconClicked()
         fun onEditIconClicked()
         fun onManageIconClicked()
         fun onOpenInOtherAppIconClicked()
@@ -196,11 +194,13 @@ class HomeFragment : MainModuleFragment() {
         binding.toolbar.inflateMenu(R.menu.activity_main)
         binding.toolbar.setOnMenuItemClickListener { menuItem ->
             when (menuItem.itemId) {
+                R.id.action_compare -> callback?.onCompareIconClicked()
                 R.id.action_edit -> callback?.onEditIconClicked()
                 R.id.action_open_in_other_app -> callback?.onOpenInOtherAppIconClicked()
             }
             true
         }
+        binding.toolbar.menu.findItem(R.id.action_compare).isVisible = false
         binding.toolbar.menu.findItem(R.id.action_edit).isVisible = false
         binding.toolbar.menu.findItem(R.id.action_open_in_other_app).isVisible = false
         // Needed to get the icon to show the correct color depending on dark mode
@@ -242,6 +242,8 @@ class HomeFragment : MainModuleFragment() {
             itemAnimationEnabled
         ).apply {
             itemTouchHelper.attachToRecyclerView(binding.recyclerView)
+            // Cards have their own animations. It’s only enabled when dragging them.
+            binding.recyclerView.itemAnimator = null
         }
 
         binding.recyclerView.adapter = adapter
@@ -276,10 +278,13 @@ class HomeFragment : MainModuleFragment() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.currentLocation.collect {
                     if (it?.location != null) {
+                        // Before that, a location may not have coordinates
+                        binding.toolbar.menu.findItem(R.id.action_compare).isVisible = it.location.weather != null
                         binding.toolbar.menu.findItem(R.id.action_edit).isVisible = true
                         binding.toolbar.menu.findItem(R.id.action_open_in_other_app).isVisible = true
                         binding.emptyText.visibility = if (it.location.weather != null) View.GONE else View.VISIBLE
                     } else {
+                        binding.toolbar.menu.findItem(R.id.action_compare).isVisible = false
                         binding.toolbar.menu.findItem(R.id.action_edit).isVisible = false
                         binding.toolbar.menu.findItem(R.id.action_open_in_other_app).isVisible = false
                         binding.emptyText.visibility = View.GONE
@@ -342,11 +347,6 @@ class HomeFragment : MainModuleFragment() {
 
     @SuppressLint("ClickableViewAccessibility", "NotifyDataSetChanged")
     private fun updateContentViews(location: Location?) {
-        recyclerViewAnimator?.let {
-            it.cancel()
-            recyclerViewAnimator = null
-        }
-
         updateDayNightColors()
 
         binding.switchLayout.reset()
@@ -359,12 +359,14 @@ class HomeFragment : MainModuleFragment() {
 
         binding.recyclerView.setOnTouchListener(null)
 
-        val listAnimationEnabled = SettingsManager
-            .getInstance(requireContext())
-            .isCardsFadeInEnabled
-        val itemAnimationEnabled = SettingsManager
-            .getInstance(requireContext())
-            .isElementsAnimationEnabled
+        // When weather of the current location is updated, cards are already there: only change their content
+        val isSameLocation = adapter!!.isDisplaying(location)
+        (binding.recyclerView.layoutManager as? MainLayoutManager)?.keepPosition = isSameLocation
+
+        val listAnimationEnabled = !isSameLocation &&
+            SettingsManager.getInstance(requireContext()).isCardsFadeInEnabled
+        val itemAnimationEnabled = !isSameLocation &&
+            SettingsManager.getInstance(requireContext()).isElementsAnimationEnabled
         adapter!!.update(
             (requireActivity() as MainActivity),
             binding.recyclerView,
@@ -377,17 +379,6 @@ class HomeFragment : MainModuleFragment() {
         adapter!!.notifyDataSetChanged()
 
         scrollListener!!.postReset(binding.recyclerView)
-
-        // TODO: What's the purpose of this?
-        if (!listAnimationEnabled) {
-            binding.recyclerView.alpha = 0f
-            recyclerViewAnimator = MainModuleUtils.getEnterAnimator(
-                binding.recyclerView,
-                0
-            ).apply {
-                startDelay = 150
-            }.also { it.start() }
-        }
     }
 
     private fun ensureResourceProvider() {

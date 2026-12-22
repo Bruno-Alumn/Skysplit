@@ -11,7 +11,6 @@
     <string name="temperature_wind_chill">Vindafkøling</string>
     <string name="alerts">Varsler</string>
     <string name="daily_today_short">I dag</string>
-    <string name="app_name">Vejr</string>
     <string name="daily_yesterday_short">I går</string>
     <string name="precipitation_thunderstorm">Tordenvejr</string>
     <string name="wind_direction_S_short">S</string>
@@ -469,7 +468,7 @@
     <string name="settings_location_access_switch_summaryOn">Tilladt. Du kan tilføje din aktuelle placering, som en placering.</string>
     <string name="settings_location_access_background_summaryOff">Aktivér venligst “Tillad altid”, for at få baggrundsgenopfriskninger, for din aktuelle placering.</string>
     <string name="location_search_no_results_advice">Sørg for, at din søgning er stavet korrekt og ikke for specifikt. Ellers kan du prøve en anden placeringssøgningskilde, hvilket kan give andre resultater.</string>
-    <string name="dialog_permissions_location_content">Breezy Weather har brug for at indsamle dine placeringsoplysninger, i forgrunden og baggrunden, for at levere din aktuelle placerings vejrdata. Til dette formål vil vi efterspørge nogle tilladelser. Dine placeringsoplysninger vil kun blive brugt til, at indhente vejrdata for din aktuelle placering. Hvis du ikke vil dele dine placeringsoplysninger, kan du afvise de krav og manuelt indstille din placering, på adminstrationssiden.</string>
+    <string name="dialog_permissions_location_content">Skysplit har brug for at indsamle dine placeringsoplysninger, i forgrunden og baggrunden, for at levere din aktuelle placerings vejrdata. Til dette formål vil vi efterspørge nogle tilladelser. Dine placeringsoplysninger vil kun blive brugt til, at indhente vejrdata for din aktuelle placering. Hvis du ikke vil dele dine placeringsoplysninger, kan du afvise de krav og manuelt indstille din placering, på adminstrationssiden.</string>
     <string name="location_message_already_exists">En placering med den samme primære vejrkilde eksisterer allerede.</string>
     <string name="location_delete_location_dialog_message_no_name">Du er ved at slette denne placering fra din liste over gemte placeringer.</string>
     <string name="location_search_source">Placeringssøgningskilde</string>
@@ -765,8 +764,8 @@
     <string name="settings_main_background_title">Vejrbaseret baggrund</string>
     <string name="settings_regional_preference">Regional præference</string>
     <string name="about_update_check_eol">Denne Android-version understøttes ikke længere</string>
-    <string name="content_provider_permission_label">Læs Breezy Weather data</string>
-    <string name="content_provider_permission_description">få vejrinformation fra Breezy Weather, herunder koordinaterne for dine placeringer, såsom din aktuelle placering, hvis du har tilføjet det</string>
+    <string name="content_provider_permission_label">Læs Skysplit data</string>
+    <string name="content_provider_permission_description">få vejrinformation fra Skysplit, herunder koordinaterne for dine placeringer, såsom din aktuelle placering, hvis du har tilføjet det</string>
     <string name="common_weather_text_mostly_cloudy">Hovedsageligt overskyet</string>
     <string name="common_weather_text_mist">Dis</string>
     <string name="common_weather_text_dry">Tør</string>

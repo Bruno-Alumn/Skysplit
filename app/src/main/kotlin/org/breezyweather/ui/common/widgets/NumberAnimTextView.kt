@@ -122,7 +122,8 @@ class NumberAnimTextView @JvmOverloads constructor(
 
     @SuppressLint("SetTextI18n")
     private fun start() {
-        if (!isAnimEnabled) {
+        animator?.cancel()
+        if (!isAnimEnabled || mNumStart == mNumEnd) {
             // 禁止动画
             text = prefixString + format(BigDecimal(mNumEnd)) + postfixString
             return

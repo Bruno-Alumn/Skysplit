@@ -21,11 +21,11 @@ import android.content.Context
 import android.view.View
 import android.view.ViewGroup.MarginLayoutParams
 import androidx.annotation.CallSuper
+import androidx.core.content.ContextCompat
 import breezyweather.domain.location.model.Location
 import com.google.android.material.card.MaterialCardView
 import org.breezyweather.R
 import org.breezyweather.common.activities.BreezyActivity
-import org.breezyweather.common.extensions.dpToPx
 import org.breezyweather.ui.theme.resource.providers.ResourceProvider
 
 @SuppressLint("ObjectAnimatorBinding")
@@ -46,16 +46,15 @@ abstract class AbstractMainCardViewHolder(
         mLocation = location
         if (itemView is MaterialCardView) {
             (itemView as MaterialCardView).apply {
-                elevation = context.dpToPx(2f)
+                // Shadows are not visible in dark theme, and look dated in light theme
+                cardElevation = 0f
+                strokeColor = ContextCompat.getColor(context, R.color.colorMainCardStroke)
+                strokeWidth = context.resources.getDimensionPixelSize(R.dimen.main_card_stroke_width)
             }
         }
         val params = itemView.layoutParams as MarginLayoutParams
-        params.setMargins(
-            context.resources.getDimensionPixelSize(R.dimen.small_margin),
-            context.resources.getDimensionPixelSize(R.dimen.small_margin),
-            context.resources.getDimensionPixelSize(R.dimen.small_margin),
-            context.resources.getDimensionPixelSize(R.dimen.small_margin)
-        )
+        val margin = context.resources.getDimensionPixelSize(R.dimen.main_card_margin)
+        params.setMargins(margin, margin, margin, margin)
         itemView.layoutParams = params
     }
 

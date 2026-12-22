@@ -49,7 +49,6 @@
     <string name="air_quality_pm10_voice">ПМ десет</string>
     <string name="air_quality_so2_voice">Сулфур диоксид</string>
     <string name="wind">Ветер</string>
-    <string name="app_name">Метео</string>
     <string name="wind_strength_7">Жесток ветар</string>
     <string name="wind_strength_9">Силна луња</string>
     <string name="uv_alert_level">Алармантен</string>
@@ -106,7 +105,7 @@
     <string name="location_current_not_found_yet">Тековната локација сè уште не е пронајдена…</string>
     <string name="action_show_errors">Допрете за да видите детали</string>
     <string name="dialog_permissions_notification_content">Допрете овде за да овозможите известувања за временските предупредувања или одлучете подоцна во „Поставки“.</string>
-    <string name="dialog_permissions_location_content">Breezy Weather треба да ги собере информациите за вашата локација во преден план или заднина за да ги обезбеди временските податоци за вашата моментална локација. За ова, ќе побараме некои дозволи. Информациите за вашата локација ќе се користат само за добивање податоци за времето на вашата моментална локација. Ако не сакате да ги споделувате информациите за вашата локација, можете да ги одбиете тие барања и рачно да ја поставите вашата локација на страницата за управување.</string>
+    <string name="dialog_permissions_location_content">Skysplit треба да ги собере информациите за вашата локација во преден план или заднина за да ги обезбеди временските податоци за вашата моментална локација. За ова, ќе побараме некои дозволи. Информациите за вашата локација ќе се користат само за добивање податоци за времето на вашата моментална локација. Ако не сакате да ги споделувате информациите за вашата локација, можете да ги одбиете тие барања и рачно да ја поставите вашата локација на страницата за управување.</string>
     <string name="dialog_permissions_location_background_content">За да ѝ дозволиме на апликацијата пристап до информациите за локацијата во заднина, за да можеме да ги согледаме промените на локацијата и да ви обезбедиме валидни временски податоци, поставете го пристапот до локацијата како „Дозволи цело време“.</string>
     <string name="message_parsing_error_title">Не успеа да се анализираат временските податоци</string>
     <string name="message_parsing_error_content">Проверете дали сте ја ажурирале на најновата верзија на апликацијата. Серверот можеби е привремено недостапен, во тој случај, обидете се повторно подоцна. Ако проблемот продолжи, ве молиме исфрлете го дневникот за падови од поставките за отстранување грешки и пријавете проблем на GitHub.</string>
@@ -759,8 +758,8 @@
     <string name="about_no_new_updates">Нема нови ажурирања</string>
     <string name="about_update_check_eol">Оваа верзија на Android повеќе не е поддржана</string>
     <string name="about_open_link_message">Да се отвори %s?</string>
-    <string name="content_provider_permission_label">Читање податоци од Breezy Weather</string>
-    <string name="content_provider_permission_description">добивање временски информации од Breezy Weather, вклучително и координатите на вашите локации, како тековната локација ако сте ја додале</string>
+    <string name="content_provider_permission_label">Читање податоци од Skysplit</string>
+    <string name="content_provider_permission_description">добивање временски информации од Skysplit, вклучително и координатите на вашите локации, како тековната локација ако сте ја додале</string>
     <string name="common_weather_text_mostly_cloudy">Претежно облачно</string>
     <string name="common_weather_text_sand_storm">Песочна бура</string>
     <string name="common_weather_text_mist">Измаглица</string>

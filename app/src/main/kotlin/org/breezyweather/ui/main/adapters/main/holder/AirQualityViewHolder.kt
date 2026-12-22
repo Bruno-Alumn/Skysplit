@@ -141,7 +141,7 @@ class AirQualityViewHolder(parent: ViewGroup) : AbstractMainCardViewHolder(
                 mAttachAnimatorSet = AnimatorSet().apply {
                     playTogether(progressColor, backgroundColor, aqiNumber)
                     interpolator = DecelerateInterpolator()
-                    duration = (1500 + mAqiIndex / 400f * 1500).toLong()
+                    duration = (400 + mAqiIndex / 400f * 300).toLong()
                     start()
                 }
             }

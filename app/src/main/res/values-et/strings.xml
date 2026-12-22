@@ -45,7 +45,6 @@
     <string name="wind_strength_1">Vaikne tuul</string>
     <string name="visibility">Nähtavus</string>
     <string name="temperature_wind_chill">Tuulekülm</string>
-    <string name="app_name">Ilm</string>
     <string name="daily_forecast">Päevaprognoos</string>
     <string name="hourly_forecast">Tunniprognoos</string>
     <string name="precipitation_nowcasting">Sademed minutist minutisse</string>
@@ -771,8 +770,8 @@
     <string name="settings_appearance_dark_mode_locations_day_night">Sõltuvalt päevast või ööst</string>
     <string name="settings_appearance_dark_mode_locations_dark">Alati tume, kui rakendus on tumedas režiimis</string>
     <string name="about_update_check_eol">Seda Androidi versiooni enam ei toetata</string>
-    <string name="content_provider_permission_label">Loe Breezy Weather andmeid</string>
-    <string name="content_provider_permission_description">Hangi ilmateave Breezy Weatherist, sh oma asukohtade koordinaadid, näiteks oma praeguse asukoha, kui oled selle lisanud</string>
+    <string name="content_provider_permission_label">Loe Skysplit andmeid</string>
+    <string name="content_provider_permission_description">Hangi ilmateave Skysplitist, sh oma asukohtade koordinaadid, näiteks oma praeguse asukoha, kui oled selle lisanud</string>
     <string name="common_weather_text_mostly_cloudy">Peamiselt pilvine</string>
     <string name="action_change">Muuda</string>
     <string name="widget_custom_subtitle_alert_box_title">Abiteave kohandatud subtiitrite kohta</string>

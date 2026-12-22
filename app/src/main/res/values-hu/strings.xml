@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- app. -->
-    <string name="app_name">Időjárás</string>
     <!-- keyword. -->
     <string name="location_current">Jelenlegi hely</string>
     <string name="daily_today_short">Ma</string>
@@ -767,8 +766,8 @@
     <string name="common_weather_text_mostly_cloudy">Többnyire felhős</string>
     <string name="visibility_scale">Látótávolság-skála</string>
     <string name="cloud_cover_scale">Felhőborítottsági skála</string>
-    <string name="content_provider_permission_label">Breezy Weather adatainak elolvasása</string>
-    <string name="content_provider_permission_description">Időjárási adatokat kaphat a Breezy Weather alkalmazásból, beleértve a megadott helyek koordinátáit, például a jelenlegi tartózkodási helyét, ha hozzáadta</string>
+    <string name="content_provider_permission_label">Skysplit adatainak elolvasása</string>
+    <string name="content_provider_permission_description">Időjárási adatokat kaphat a Skysplit alkalmazásból, beleértve a megadott helyek koordinátáit, például a jelenlegi tartózkodási helyét, ha hozzáadta</string>
     <string name="broadcast_source_breezy_weather_update_notifier">Frissítési értesítő a helyhez: %s</string>
     <string name="action_add_as_location">Hozzáadás helyként</string>
     <string name="settings_regional_preference">Régióbeállítás</string>

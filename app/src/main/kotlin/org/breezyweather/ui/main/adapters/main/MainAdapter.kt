@@ -19,6 +19,7 @@ package org.breezyweather.ui.main.adapters.main
 import android.animation.Animator
 import android.view.ViewGroup
 import androidx.compose.ui.platform.ComposeView
+import androidx.recyclerview.widget.DefaultItemAnimator
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import breezyweather.domain.location.model.Location
@@ -34,6 +35,7 @@ import org.breezyweather.ui.main.adapters.main.holder.AbstractMainViewHolder
 import org.breezyweather.ui.main.adapters.main.holder.AirQualityViewHolder
 import org.breezyweather.ui.main.adapters.main.holder.AlertViewHolder
 import org.breezyweather.ui.main.adapters.main.holder.ClockViewHolder
+import org.breezyweather.ui.main.adapters.main.holder.CompareViewHolder
 import org.breezyweather.ui.main.adapters.main.holder.DailyViewHolder
 import org.breezyweather.ui.main.adapters.main.holder.FooterViewHolder
 import org.breezyweather.ui.main.adapters.main.holder.HeaderViewHolder
@@ -77,7 +79,14 @@ class MainAdapter(
     private var selectedDailyTab: String? = null
     private var selectedHourlyTab: String? = null
 
+    /**
+     * As cards have stable ids, they may be bound again without being recycled before
+     */
+    private val mBoundHolders: MutableSet<AbstractMainViewHolder> = mutableSetOf()
+
     init {
+        // There is at most one card of each type
+        setHasStableIds(true)
         update(activity, host, weatherView, location, provider, listAnimationEnabled, itemAnimationEnabled)
     }
 
@@ -177,6 +186,13 @@ class MainAdapter(
         }
     }
 
+    /**
+     * Whether we have cards for this location, maybe with outdated weather
+     */
+    fun isDisplaying(location: Location): Boolean {
+        return mViewTypeList.isNotEmpty() && mLocation?.formattedId == location.formattedId
+    }
+
     fun setNullWeather() {
         mViewHasAnimatedList.clear()
         mViewTypeList.clear()
@@ -186,6 +202,7 @@ class MainAdapter(
         ViewType.HEADER -> HeaderViewHolder(parent)
         ViewType.ALERT -> AlertViewHolder(parent)
         ViewType.PRECIPITATION_NOWCAST -> PrecipitationNowcastViewHolder(parent)
+        ViewType.COMPARE -> CompareViewHolder(parent)
         ViewType.DAILY -> DailyViewHolder(parent)
         ViewType.HOURLY -> HourlyViewHolder(parent)
         ViewType.PRECIPITATION -> PrecipitationViewHolder(parent)
@@ -204,6 +221,10 @@ class MainAdapter(
     }
 
     override fun onBindViewHolder(holder: AbstractMainViewHolder, position: Int) {
+        if (!mBoundHolders.add(holder)) {
+            // Stops animations
+            holder.onRecycleView()
+        }
         mLocation?.let {
             if (holder is AbstractMainCardViewHolder) {
                 if (holder is DailyViewHolder || holder is HourlyViewHolder) {
@@ -249,10 +270,13 @@ class MainAdapter(
     }
 
     override fun onViewRecycled(holder: AbstractMainViewHolder) {
+        mBoundHolders.remove(holder)
         holder.onRecycleView()
     }
 
     override fun getItemCount() = mViewTypeList.size
+
+    override fun getItemId(position: Int) = mViewTypeList[position].toLong()
 
     override fun getItemViewType(position: Int) = mViewTypeList[position]
 
@@ -337,12 +361,26 @@ class MainAdapter(
             return onItemMove(viewHolder.layoutPosition, target.layoutPosition)
         }
 
+        override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
+            super.onSelectedChanged(viewHolder, actionState)
+            if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) {
+                mHost?.itemAnimator = DefaultItemAnimator()
+            }
+        }
+
+        override fun clearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
+            super.clearView(recyclerView, viewHolder)
+            // May be called during a layout
+            recyclerView.post { recyclerView.itemAnimator = null }
+        }
+
         override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {}
     })
 
     companion object {
         private fun getViewType(cardDisplay: CardDisplay): Int = when (cardDisplay) {
             CardDisplay.CARD_NOWCAST -> ViewType.PRECIPITATION_NOWCAST
+            CardDisplay.CARD_COMPARE -> ViewType.COMPARE
             CardDisplay.CARD_DAILY_FORECAST -> ViewType.DAILY
             CardDisplay.CARD_HOURLY_FORECAST -> ViewType.HOURLY
             CardDisplay.CARD_PRECIPITATION -> ViewType.PRECIPITATION
@@ -360,6 +398,7 @@ class MainAdapter(
 
         private fun getCardDisplay(viewType: Int): CardDisplay? = when (viewType) {
             ViewType.PRECIPITATION_NOWCAST -> CardDisplay.CARD_NOWCAST
+            ViewType.COMPARE -> CardDisplay.CARD_COMPARE
             ViewType.DAILY -> CardDisplay.CARD_DAILY_FORECAST
             ViewType.HOURLY -> CardDisplay.CARD_HOURLY_FORECAST
             ViewType.PRECIPITATION -> CardDisplay.CARD_PRECIPITATION

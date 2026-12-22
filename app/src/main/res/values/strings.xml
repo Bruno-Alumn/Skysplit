@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
     <!-- App -->
-    <string name="app_name">Weather</string>
-    <string name="breezy_weather" translatable="false">Breezy Weather</string>
+    <string name="app_name" translatable="false">Skysplit</string>
     <string name="forecast">Forecast</string>
     <string name="daily_forecast">Daily forecast</string>
     <string name="hourly_forecast">Hourly forecast</string>
@@ -921,6 +920,14 @@
     <string name="about_check_for_app_updates">Check for app updates</string>
     <string name="about_no_new_updates">No new updates available</string>
     <string name="about_update_check_eol">This Android version is no longer supported</string>
+    <!-- %s = version number, for example v1.1.0 -->
+    <string name="about_update_available">Update available: %s</string>
+    <string name="about_update_check_failed">Couldn’t check for updates. Try again later.</string>
+    <!-- %s = Skysplit. Do not translate “Breezy Weather” and “LGPL-3.0” -->
+    <string name="about_attribution">%s — forked from Breezy Weather, licensed under LGPL-3.0</string>
+    <string name="about_license">License</string>
+    <string name="about_license_lgpl">GNU LGPL-3.0</string>
+    <string name="about_upstream_project">Upstream project: Breezy Weather</string>
     <string name="about_contact">Contact</string>
     <string name="about_matrix">Matrix room</string>
     <string name="about_source_code">Source code</string>
@@ -932,8 +939,8 @@
     <!-- %s is a link -->
     <string name="about_open_link_message">Open %s?</string>
     <!-- Content provider -->
-    <string name="content_provider_permission_label">Read Breezy Weather data</string>
-    <string name="content_provider_permission_description">get weather information from Breezy Weather, including the coordinates of your locations, such as your current location if you added it</string>
+    <string name="content_provider_permission_label">Read Skysplit data</string>
+    <string name="content_provider_permission_description">get weather information from Skysplit, including the coordinates of your locations, such as your current location if you added it</string>
     <!-- Weather condition text -->
     <!-- Check https://unterm.un.org/unterm2/en/ -->
     <!-- We don’t use all of them currently, but they might come useful some day -->
@@ -1338,4 +1345,63 @@
     <string name="knmi_weather_text_hail_with_sun" translatable="false">Hail with some sun</string>
     <string name="knmi_weather_text_slippery_due_to_sleet" translatable="false">Slipperiness due to sleet</string>
     <string name="knmi_weather_text_fog" translatable="false">@string/common_weather_text_fog</string>
+
+    <!-- Compare -->
+    <string name="compare_title">Compare models</string>
+    <string name="compare_card_title">Model consensus</string>
+    <string name="compare_card_action">Compare models</string>
+    <string name="compare_models">Models</string>
+    <string name="compare_models_details">Details about models</string>
+    <string name="compare_consensus">Consensus</string>
+    <!-- %s is a day, such as Tomorrow or Friday -->
+    <string name="compare_table_title">Hourly · %s</string>
+    <string name="compare_spread">Spread</string>
+    <!-- Hours by column in the table -->
+    <string name="compare_step_hours">%d h</string>
+    <!-- Value, unit -->
+    <string name="compare_value_with_unit" translatable="false">%1$s %2$s</string>
+    <!-- Day of the week, time -->
+    <string name="compare_day_and_time" translatable="false">%1$s %2$s</string>
+    <string name="compare_chart_description">Forecast of each model hour by hour. The table below has the same data.</string>
+    <!-- Must be as short as possible -->
+    <string name="compare_metric_temperature">Temp</string>
+    <string name="compare_metric_wind">Wind</string>
+    <string name="compare_metric_rain">Rain</string>
+    <string name="compare_metric_clouds">Clouds</string>
+    <string name="compare_metric_humidity">Humidity</string>
+    <string name="compare_preset_all_round">All-round</string>
+    <string name="compare_preset_wind">Wind &amp; Gusts</string>
+    <string name="compare_preset_rain">Rain Watch</string>
+    <string name="compare_preset_sky">Temp &amp; Sky</string>
+    <string name="compare_agreement_high">High agreement</string>
+    <string name="compare_agreement_medium">Medium agreement</string>
+    <string name="compare_agreement_low">Low agreement</string>
+    <!-- Number of models forecasting rain, such as 4/5, then number of hours -->
+    <string name="compare_rain_agreement">%1$s see rain within %2$d h</string>
+    <string name="compare_rain_none">Dry for the next %d h</string>
+    <string name="compare_biggest_split">Biggest split</string>
+    <!-- Day and time, then name of the model with the highest value, its value, name of the model with the lowest value, its value -->
+    <string name="compare_biggest_split_description">%1$s — %2$s %3$s vs %4$s %5$s</string>
+    <string name="compare_biggest_split_none">Models agree for the next 48 hours</string>
+    <string name="compare_best_window">Best outdoor window</string>
+    <!-- Day, start time, end time, agreement between models -->
+    <string name="compare_best_window_description">%1$s %2$s–%3$s · %4$s</string>
+    <string name="compare_best_window_none">Nothing dry, calm and certain enough in the next 48 hours</string>
+    <string name="compare_needs_two_models">Select at least two models</string>
+    <string name="compare_keep_one_model">Keep at least one model selected</string>
+    <string name="compare_no_data">No data</string>
+    <string name="compare_loading">Updating…</string>
+    <string name="compare_retry">Try again</string>
+    <!-- Time -->
+    <string name="compare_updated_at">Updated at %s</string>
+    <string name="compare_error_network">Can’t reach the server. Check your connection.</string>
+    <string name="compare_error_timeout">The server took too long to answer</string>
+    <string name="compare_error_rate_limited">Too many requests. Try again later.</string>
+    <string name="compare_error_server">The server had a problem</string>
+    <string name="compare_error_not_available">Doesn’t cover this location</string>
+    <string name="compare_model_primary">Main source of this location</string>
+    <!-- One or two numbers, such as 2–11 -->
+    <string name="compare_model_resolution">%s km grid</string>
+    <string name="compare_model_met_norway">Based on ECMWF outside the Nordic countries</string>
+    <string name="compare_attribution">Open-Meteo.com (CC BY 4.0) • MET Norway (CC BY 4.0)</string>
 </resources>

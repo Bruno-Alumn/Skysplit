@@ -83,11 +83,13 @@
     <color name="colorTextSubtitle">#b2b2b2</color>
 
     <color name="colorMainCardBackground">#FDFCFF</color>
+    <!-- Cards only have a border in dark theme -->
+    <color name="colorMainCardStroke">@android:color/transparent</color>
     <color name="colorPrecipitationProbability">@color/md_theme_primary</color>
 
     <color name="colorNotificationSecondary">@color/secondary_text_default_material_light</color>
 
-    <color name="colorSplashScreen">#5F96D0</color>
+    <color name="colorSplashScreen">#155FE6</color>
 
     <!-- widget. -->
 

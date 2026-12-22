@@ -22,18 +22,23 @@ import android.animation.ObjectAnimator
 import android.view.View
 import org.breezyweather.common.extensions.dpToPx
 import org.breezyweather.common.extensions.getFloatingOvershotEnterAnimators
-import kotlin.math.max
+import kotlin.math.min
 
 object MainModuleUtils {
 
-    private const val BASE_ENTER_DURATION: Long = 500
+    private const val BASE_ENTER_DURATION: Long = 220
+
+    /**
+     * When scrolling fast, don’t make the user wait for content
+     */
+    private const val MAX_STAGGERED_VIEWS = 4
 
     fun getEnterAnimator(view: View, pendingCount: Int): Animator {
         val animators = view.getFloatingOvershotEnterAnimators(
-            0.4f + 0.2f * pendingCount,
-            view.context.dpToPx(120f),
-            1.025f,
-            1.025f
+            0.4f,
+            view.context.dpToPx(24f),
+            1f,
+            1f
         )
         return AnimatorSet().apply {
             playTogether(
@@ -42,8 +47,8 @@ object MainModuleUtils {
                 animators[1],
                 animators[2]
             )
-            duration = max(BASE_ENTER_DURATION - pendingCount * 50L, BASE_ENTER_DURATION / 2)
-            startDelay = pendingCount * 200L
+            duration = BASE_ENTER_DURATION
+            startDelay = min(pendingCount, MAX_STAGGERED_VIEWS) * 30L
         }
     }
 }

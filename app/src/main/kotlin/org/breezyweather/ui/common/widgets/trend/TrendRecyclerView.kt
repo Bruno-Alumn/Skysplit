@@ -29,6 +29,7 @@ import org.breezyweather.common.extensions.fontScaleToApply
 import org.breezyweather.common.extensions.getTypefaceFromTextAppearance
 import org.breezyweather.ui.common.widgets.trend.item.AbsTrendItemView
 import org.breezyweather.ui.main.widgets.NestedHorizontalRecyclerView
+import org.breezyweather.ui.theme.compose.TABULAR_NUMBERS
 
 /**
  * Trend recycler view.
@@ -71,6 +72,7 @@ class TrendRecyclerView @JvmOverloads constructor(
     init {
         setWillNotDraw(false)
         mPaint.typeface = getContext().getTypefaceFromTextAppearance(R.style.subtitle_text)
+        mPaint.fontFeatureSettings = TABULAR_NUMBERS
         mTextSize = getContext().dpToPx(TEXT_SIZE_DIP.toFloat())
             .times(getContext().fontScaleToApply).toInt()
         mTextMargin = getContext().dpToPx(TEXT_MARGIN_DIP.toFloat()).toInt()
