@@ -1,209 +1,191 @@
 <div align="center">
-<br />
-<img src="app/src/res_breezy/mipmap-xxxhdpi/ic_launcher_round.webp" alt="Logo" />
+
+<img src="docs/media/icon.png" width="128" height="128" alt="Skysplit app icon">
+
+# Skysplit
+
+**Compare weather models at a glance.**
+
+See ECMWF, GFS, ICON, Météo-France, MET Norway and GEM side by side on Android, with no API key required.
+
+<a href="https://github.com/Bruno-Alumn/Skysplit/releases/latest"><img src="https://img.shields.io/badge/Download_for_Android-155FE6?style=for-the-badge&logo=android&logoColor=white" alt="Download Skysplit for Android" height="36"></a>
+
+<a href="https://github.com/Bruno-Alumn/Skysplit/releases/latest"><img src="https://img.shields.io/github/v/release/Bruno-Alumn/Skysplit?style=flat-square&color=155FE6&label=release" alt="Latest release"></a>
+<img src="https://img.shields.io/badge/Android-7.0%2B-1f2937?style=flat-square&logo=android&logoColor=white" alt="Android 7.0 or later">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL--3.0-2774c8?style=flat-square" alt="LGPL-3.0 license"></a>
+
+[Features](#features) · [Install](#install) · [Using Skysplit](#using-skysplit) · [Troubleshooting](#troubleshooting) · [Privacy](#privacy) · [Contribute](#contribute)
+
 </div>
 
-<h1 align="center">Breezy Weather</h1>
+---
 
-<br />
+Skysplit puts multiple numerical weather models onto one chart and one
+synchronized hourly table so you can see where forecasts agree and where they
+diverge. Open the **Compare** screen from the top bar or the home screen
+**Model consensus** card to check temperature spread, wind gusts, rain
+agreement, live precipitation radar and which model has been most accurate for
+your city over the last 30 days.
 
-<div align="center">
-  <img alt="API 21+" src="https://img.shields.io/badge/Api%2021+-50f270?logo=android&logoColor=black&style=for-the-badge" />
-  <a href="https://kotlinlang.org/">
-    <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-a503fc?logo=kotlin&logoColor=white&style=for-the-badge" />
-  </a>
-  <a href="https://developer.android.com/compose">
-    <img alt="Jetpack Compose" src="https://img.shields.io/static/v1?style=for-the-badge&message=Jetpack+Compose&color=4285F4&logo=Jetpack+Compose&logoColor=FFFFFF&label=" />
-  </a>
-  <a href="https://m3.material.io/">
-    <img alt="Material 3 Expressive" src="https://custom-icon-badges.demolab.com/badge/m3%20expressive-lightblue?style=for-the-badge&logoColor=333&logo=material-you" />
-  </a>
-  <br />
-  <a href="https://github.com/breezy-weather/breezy-weather/blob/main/LICENSE">
-    <img src="https://img.shields.io/github/license/breezy-weather/breezy-weather?style=for-the-badge" alt="License LGPL-3.0" />
-  </a>
-  <img src="https://img.shields.io/github/languages/code-size/breezy-weather/breezy-weather?style=for-the-badge" alt="GitHub code size in bytes" />
-  <br /><br />
-  <a href="https://github.com/breezy-weather/breezy-weather/releases">
-      <img src="https://img.shields.io/github/v/release/breezy-weather/breezy-weather?color=purple&include_prereleases&logo=github&style=for-the-badge" alt="Download from GitHub" />
-  </a>
-  <a href="https://apt.izzysoft.de/fdroid/index/apk/org.breezyweather/">
-      <img src="https://img.shields.io/endpoint?url=https://apt.izzysoft.de/fdroid/api/v1/shield/org.breezyweather?color=purple&include_prereleases&logo=FDROID&style=for-the-badge" alt="Download from IzzyOnDroid repo" />
-  </a>
-  <a href="https://f-droid.org/packages/org.breezyweather/">
-      <img src="https://img.shields.io/f-droid/v/org.breezyweather?color=purple&include_prereleases&logo=FDROID&style=for-the-badge" alt="Download from F-Droid default repo" />
-  </a>
-</div>
+Forked from [Breezy Weather](https://github.com/breezy-weather/breezy-weather)
+6.2.3 (LGPL-3.0) and inspired by multi-model comparison workflows. Not
+affiliated with or endorsed by Breezy Weather.
 
+## Features
 
-<h4 align="center">Breezy Weather is a feature-rich free and open source Material 3 Expressive weather app with well-thought-out visualizations, supporting forecast, observations, nowcasting, air quality, pollen, alerts, from more than 50 weather sources.</h4>
+**Multi-model comparison**
 
-<div align="center">
+- Fetches ECMWF IFS, NOAA GFS, DWD ICON, Météo-France, MET Norway, GEM and your active primary weather source in parallel, with no API key needed.
+- Overlaid multi-line chart with a min-max consensus band, dashed median curve and touch-scrub tooltip across temperature, wind, rain, clouds and humidity.
+- Synchronized hourly and 3-hourly comparison table with thermal, wind-direction, gust and rain color coding, pinned model column and consensus summary row.
+- Quick presets (**All-round**, **Wind & Gusts**, **Rain Watch**, **Temp & Sky**) plus automatic **Biggest split** and **Best outdoor window** highlights for the next 48 hours.
 
-# ⬇️ Download
+**Accuracy, radar and alerts**
 
-<a href="https://github.com/breezy-weather/breezy-weather/releases">
-<img src="https://user-images.githubusercontent.com/69304392/148696068-0cfea65d-b18f-4685-82b5-329a330b1c0d.png"
-alt="Get it on GitHub" align="center" height="80" /></a>
+- **Accuracy** tab records 6, 12 and 24-hour model forecasts locally and scores them against observed weather over a rolling 30-day window to rank the most reliable model for each city.
+- **Radar** tab renders the last 2 hours of RainViewer precipitation frames over themed OpenStreetMap tiles with pan, zoom, playback controls and current consensus wind direction.
+- Optional **Divergence alerts** notify you only when models sharply disagree on upcoming rain or temperature swings in the next 36 hours, opening straight to that hour.
+- Home screen **Model consensus** card and always-black **Model consensus** home screen widget showing consensus temperature, spread, rain agreement and per-model pills.
 
-<a href="https://github.com/breezy-weather/breezy-weather/blob/main/INSTALL.md#obtainium">
-<img src="https://github.com/ImranR98/Obtainium/blob/main/assets/graphics/badge_obtainium.png"
-alt="Get it on Obtainium" align="center" height="54" />
-</a>
+**Cleaner interface and self-updates**
 
-<a href="https://github.com/breezy-weather/breezy-weather/blob/main/INSTALL.md#f-droid-client">
-<img src="https://f-droid.org/badge/get-it-on.png"
-alt="Get it on F-Droid" align="center" height="80" /></a>
-</div>
+- True-black OLED dark surfaces with hairline borders, tabular numerals (`tnum`), a lighter header and shorter transitions that preserve scroll position on refresh.
+- Retains Breezy Weather's 50+ weather sources, multi-location support, air quality, pollen, alerts and home screen widgets.
+- Built-in GitHub Releases update checker downloads the matching ABI APK (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` or universal) and hands off to Android's installer inside the app.
 
-<div align="center">
-    <p><a href="https://github.com/breezy-weather/breezy-weather/blob/main/INSTALL.md"><strong>All installation methods</strong></a></p>
-</div>
+## Install
 
-<div align="center">
-  <p><strong>SHA-256 hash of the signing certificate:</strong> 29d435f70aa9aec3c1faff7f7ffa6e15785088d87f06ecfcab9c3cc62dc269d8<br />
-  SHA-256 checksums are also provided per file on the <a href="https://github.com/breezy-weather/breezy-weather/releases">GitHub releases page</a>.</p>
-</div>
+1. Download `skysplit-arm64-v8a-v<version>.apk` (or `skysplit-universal-v<version>.apk` if you are unsure of your device ABI) from the
+   [latest release](https://github.com/Bruno-Alumn/Skysplit/releases/latest).
+2. Open the APK on your phone and allow your browser or file manager to install apps when Android asks.
+3. Open **Skysplit**, add a location (or allow location access), and tap the **Compare** icon in the top bar.
 
-<hr />
+Skysplit runs on Android 7.0 or later (`minSdk 24`), installs alongside Breezy
+Weather under package `io.github.brunoalumn.skysplit`, and checks GitHub
+Releases for updates automatically in the standard flavor.
 
-<div align="center">
-    <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/01-main-header-light.png" alt="" style="width: 300px" />
-    <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/02-main-header-dark.png" alt="" style="width: 300px" />
-    <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/03-main-blocks-1.png" alt="" style="width: 300px" />
-    <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/04-main-blocks-2.png" alt="" style="width: 300px" />
-    <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/05-settings.png" alt="" style="width: 300px" />
-    <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/06-sources.png" alt="" style="width: 300px" />
-    <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/07-details.png" alt="" style="width: 300px" />
-</div>
+> **A note about signing:** Official releases are signed with a consistent private release key (APK signature schemes v2 and v3), so updates install in place without clearing your saved locations, accuracy history or preferences. Signing certificate SHA-256: `6020a5b7c31133565ee08b5bf246d9c9b6aad217dbe576a6054170c482ba9c25`.
 
-# ✨ Features
+## Using Skysplit
 
-- 🌤️ Weather data
-  - Daily and hourly forecasts up to 16 days
-  - Precipitation in the next hour
-  - Severe weather and precipitation alerts
-  - Temperature / Feels like temperature / Normals
-  - Precipitation
-  - Wind
-  - Air quality
-  - Pollen & Mold
-  - Humidity
-  - UV index
-  - Visibility
-  - Pressure
-  - Sun
-  - Moon
-- 📊 Visualization
-  - Detailed 24-hour charts
-  - Material 3 Expressive blocks
-- 🏭 More than 50 weather sources supported (<a href="docs/SOURCES.md">full list</a>)
-- 🧩 Large selection of widgets
-- 🖼️ Live wallpaper
-- 📦 Custom icon packs
-  - [Geometric Weather icon packs](https://github.com/breezy-weather/breezy-weather-icon-packs/blob/main/README.md)
-  - Chronus Weather icon packs
-- 🌙 Automatic dark mode
-- 🔁 Opt-in data sharing with other apps (such as Gadgetbridge)
-- <details><summary>🚹 Accessibility</summary>
+1. **Add your city.** Launch **Skysplit** and allow location access or search for a city manually.
+2. **Open Compare.** Tap the **Compare** button in the top bar, or tap the **Model consensus** card on the main screen.
+3. **Toggle models and tabs.** Tap model chips to add or remove sources, switch between **Models**, **Radar** and **Accuracy**, or scrub the chart to inspect any hour.
 
-  - Localization
-    - Number formatting (different numeral systems, decimal separator, thousand separator)
-    - Unit formatting
-    - Alternate calendar
-  - Readability
-    - Good content descriptions for screen readers
-    - Navigation with screen readers: most things should work, features depending on drag & drop not yet supported
-    - Custom display settings: basic support
+| Action | What it does |
+|:--|:--|
+| Tap **Compare** in the top bar | Opens the multi-model chart, table, radar and accuracy tabs for the current city |
+| Tap a model chip | Shows or hides that weather model in both the chart and comparison table |
+| Drag across the chart | Scrubs every model's value and the consensus spread hour by hour |
+| Tap a **Biggest split** or **Best window** pill | Jumps the chart and table directly to that hour |
+| Tap **Settings › Main screen** | Reorder or hide the **Model consensus** card or any other weather block |
+| Tap **Settings › Notifications** | Toggle **Divergence alerts** (Standard or Strict) and background update checks |
+
+## Troubleshooting
+
+<details>
+<summary><strong>One model shows an error while the others load</strong></summary>
+
+Each model is fetched independently in parallel so a slow or rate-limited provider does not block the rest. Tap **Refresh** in the Compare bar to retry that source, or tap its chip to hide it temporarily.
 </details>
 
-- <details><summary>🆓 Free and Open Source</summary>
+<details>
+<summary><strong>The Accuracy tab says it is still collecting checks</strong></summary>
 
-  - No proprietary blobs/dependencies
-  - Releases generated by GitHub actions, guaranteeing it matches the source code
-  - Fully works with Open-Meteo (FOSS source)
-  - Separate flavor with only sources hosted on FOSS networks
+Skysplit scores real past forecasts rather than synthetic data. Once at least 6 forecast snapshots for your city reach their 6, 12 or 24-hour target time and are verified against observed hours, the ranked model scoreboard appears automatically.
 </details>
 
-- <details><summary>🛡️ Privacy-friendly</summary>
+<details>
+<summary><strong>The Radar tab is missing</strong></summary>
 
-  - No personal data collected by the app ([link to app privacy policy](https://github.com/breezy-weather/breezy-weather/blob/main/PRIVACY.md))
-  - Multiple sources are available, with links to their privacy policies for transparency
-  - Current location is optional and not added by default
-  - If using current location, an IP location service can be used instead of GPS to send less accurate coordinates to weather source
-  - No trackers/automatic crash reporters
+The `freenet` build flavor omits non-free network integrations, including the RainViewer/OpenStreetMap radar tab, MET Norway and GitHub update checks. Install the standard `basic` APK from GitHub Releases for the full feature set.
 </details>
 
+<details>
+<summary><strong>An in-app update download does not open the installer</strong></summary>
 
-# 🛟 Help
+Allow **Install unknown apps** for **Skysplit** in Android **Settings › Apps › Skysplit**, then tap **Update** again in **Settings › About**.
+</details>
 
-* [Frequently Asked Questions / Help](HELP.md)
-* [Main screen explanations](docs/HOMEPAGE.md)
-* [Weather sources comparison](docs/SOURCES.md)
+## Privacy
 
+Skysplit collects no personal data, accounts or analytics. Comparison
+snapshots and 30-day accuracy scores stay on your device (with coordinates
+rounded to about 10 km) and never leave it. See [PRIVACY.md](PRIVACY.md) for
+the full policy.
 
-# 🤝 Contribute
+Network requests are limited to:
 
-Pull requests are welcome. You can have a look at [issues opened to contributions](https://github.com/breezy-weather/breezy-weather/issues?q=is%3Aissue+is%3Aopen+label%3A%22Open+to+contributions%22). For other changes, please open an issue first to discuss what you would like to change.
+- Your chosen primary weather source(s) for forecasts, alerts and air quality.
+- `api.open-meteo.com` (or your custom Open-Meteo instance) and `api.met.no` (standard flavor) for the models you enable in **Compare**, sending only coordinates rounded to about 10 m.
+- `api.rainviewer.com` and OpenStreetMap tile servers, contacted only while the **Radar** tab is open (standard flavor).
+- `api.github.com` and `github.com` for checking and downloading Skysplit updates from this repository (standard flavor, configurable in **Settings › Notifications**).
 
-* [Contribution guide (includes a guide to create a new weather source)](CONTRIBUTING.md)
+### Permissions
 
-## Features currently being worked on by a contributor
+| Permission | Why it's needed |
+|:--|:--|
+| **Location** (`ACCESS_COARSE_LOCATION`, `ACCESS_FINE_LOCATION`, optional) | Finds weather for your current position. Deny it if you prefer manual cities. |
+| **Background location** (`ACCESS_BACKGROUND_LOCATION`, optional) | Updates widgets and alerts when you travel between cities. |
+| **Notifications** (`POST_NOTIFICATIONS`, optional) | Delivers weather alerts, optional **Divergence alerts**, ongoing weather notifications and update prompts. |
+| **Internet** (`INTERNET`, `ACCESS_NETWORK_STATE`) | Fetches weather models, radar tiles and GitHub Release updates. |
+| **Install packages** (`REQUEST_INSTALL_PACKAGES`, optional) | Launches Android's installer after downloading a newer Skysplit APK inside the app. |
 
-- [Announcement](https://github.com/breezy-weather/breezy-weather/discussions/2089) - Make Breezy weather data available through a ContentProvider. Landed in v6.1.0. Currently in an experimental phase; feedback appreciated
-- [#10](https://github.com/breezy-weather/breezy-weather/issues/10) - “Add location” page needs a new design, in the spirit of Google Maps where you can select location points on the map, or search manually - No mockup done yet
-- Radar: currently studying feasibility with the [self-hostable LibreWRX](https://librewxr.net/) and the future [Open-Meteo radar](https://github.com/open-meteo/open-meteo/issues/1437).
+## Contribute
 
-## Features lacking an active contributor
+- **Found something broken?** [Open an issue](https://github.com/Bruno-Alumn/Skysplit/issues/new) with your Android version, city/model and steps to reproduce.
+- **Want to help?** Fork the repository, run `./gradlew :app:testBasicDebugUnitTest spotlessCheck`, and open a pull request against `main`.
 
-- [#937](https://github.com/breezy-weather/breezy-weather/issues/937) - Widget overhaul (prerequisite for any new widget improvement) - Some mockups were done but no one is working on it anymore
+Much of Skysplit was built with AI coding agents, then compiled, tested and
+exercised on real hardware before merging.
 
-## Features that will not be implemented
+<details>
+<summary><strong>Build from source</strong></summary>
+<br>
 
-- Paid-only sources, too limited free-tier, or free-tier that requires privacy-invasive information (credit card info, phone number, etc)
-- Adding `standard` flavor or non-free sources to the F-Droid default repo: please use the `standard` flavor from a different store/source instead
-- Changes to the [background updates process](docs/UPDATES.md), including but not limited: options for refreshing less than every 30 minutes, every time you open the app, every time you tap on widget, every time you unlock your phone
-- “Circular sky” interface: you can set a fixed light/dark background globally from Main screen settings instead.
-- Publish to Google Play Store: please [check alternatives](INSTALL.md)
-- Allow different flavors to be installed in parallel
-- Implement features that are no longer available in latest Android versions
-- Backport features/fixes from latest Android versions to older Android versions
-- Donations: if you have extra money to spare, consider [donating to Open-Meteo](https://github.com/sponsors/open-meteo) to support infrastructure costs and future developments (we currently lack a libre and gratis worldwide alternative for the following features: [Reverse geocoding](https://github.com/open-meteo/geocoding-api/issues/6), [Alerts](https://github.com/open-meteo/open-meteo/issues/351), [Normals](https://github.com/open-meteo/open-meteo/issues/361))
+Requires JDK 21 and the Android SDK (`compileSdk 37.2`, `minSdk 24`, `targetSdk 37`).
 
+```sh
+git clone https://github.com/Bruno-Alumn/Skysplit.git
+cd Skysplit
+./gradlew :app:testBasicDebugUnitTest spotlessCheck :app:assembleBasicDebug
+```
 
-# 🌍 Translations
+For signed release APKs, add `skysplit.signing.storeFile`,
+`skysplit.signing.storePassword`, `skysplit.signing.keyAlias` and
+`skysplit.signing.keyPassword` to `local.properties` (gitignored), then run
+`./gradlew :app:assembleBasicRelease`.
 
-Translation is done externally [on Weblate](https://hosted.weblate.org/projects/breezy-weather/breezy-weather-android/#information). Please read carefully project instructions if you want to help.
+</details>
 
-[![Translation progress report](https://hosted.weblate.org/widget/breezy-weather/breezy-weather-android/multi-auto.svg)](https://hosted.weblate.org/projects/breezy-weather/breezy-weather-android/#information)
+<details>
+<summary><strong>Architecture</strong></summary>
+<br>
 
-English (and regional variants) and French translations are maintained by repo maintainers, but they are open to proofreading/improvements. You will need to make a pull request, as we didn’t find a way to make these languages in suggestion-only mode in Weblate (let us know if you find anything).
+- `app/src/main/kotlin/org/breezyweather/domain/compare/`: pure Kotlin time alignment, consensus median/spread calculation, peak divergence detection, best outdoor window finder, 30-day accuracy engine and model selection state.
+- `app/src/main/kotlin/org/breezyweather/sources/compare/`: parallel coroutine multi-model fetcher with per-source error isolation, 15-minute memory/disk cache, observation fetcher and local accuracy store.
+- `app/src/main/kotlin/org/breezyweather/domain/radar/` & `sources/radar/`: RainViewer frame discovery, slippy-tile math and cached tile fetching.
+- `app/src/main/kotlin/org/breezyweather/ui/compare/`: Jetpack Compose Compare screen (`Models`, `Radar`, `Accuracy`), custom Canvas multi-line chart with spread envelope, synchronized table and home **Model consensus** card.
+- `app/src/main/kotlin/org/breezyweather/background/updater/`: GitHub Releases version check, ABI APK matcher, in-app downloader and `FileProvider` installer handoff.
 
-For unit formatting, we use [Unicode data](https://www.unicode.org/cldr/charts/47/summary/root.html) as much as possible. If you believe there is an error, please [open a discussion](https://github.com/breezy-weather/breezy-weather/discussions/categories/general) with evidences that the changes you suggest is the recommendation for your language.
+</details>
 
+<details>
+<summary><strong>Project documentation</strong></summary>
+<br>
 
-# ✉️ Contact us
+| Document | Contents |
+|:--|:--|
+| [Changelog](CHANGELOG.md) | Release history for Skysplit and upstream Breezy Weather |
+| [Install guide](INSTALL.md) | ABI selection, flavors and signature verification |
+| [Privacy policy](PRIVACY.md) | Network endpoints, on-device storage and flavor differences |
 
-* If you’d like to report a bug or suggest a new feature, GitHub discussions or issues are best for organization.
-* We’ve also created a Matrix/Element space with a number of different channels for more general discussion: [`#breezy-weather-space:matrix.org`](https://matrix.to/#/#breezy-weather-space:matrix.org).
-  * If you are not comfortable writing a GitHub discussion/issue in English, you can ask on the channel if someone can help you in your language.
-    * We also have a dedicated help channel in French: [`#breezy-weather-francais:matrix.org`](https://matrix.to/#/#breezy-weather-francais:matrix.org)
-  * If you’d prefer a direct channel link instead of a space link, here’s the main Breezy Weather Matrix channel: [`#breezy-weather:matrix.org`](https://matrix.to/#/#breezy-weather:matrix.org)
+</details>
 
+---
 
-# 📜 License
+Forked from [Breezy Weather](https://github.com/breezy-weather/breezy-weather) (LGPL-3.0). Trademarks and branding belong to their respective owners; see [LICENSE_ADDITIONAL](LICENSE_ADDITIONAL).
 
-* [GNU Lesser General Public License v3.0](/LICENSE)
-* This License does not grant any rights in the trademarks, service marks, or logos of any Contributor.
-* Misrepresentation of the origin of that material is prohibited, and modified versions of such material must be marked in reasonable ways as different from the original version.
+**LGPL-3.0:** © 2026 Bruno-Alumn and Breezy Weather contributors. See [LICENSE](LICENSE).
 
-Before creating a fork, check if the intent action `nodomain.freeyourgadget.gadgetbridge.ACTION_GENERIC_WEATHER` can cover your need (for example, you want to re-use our weather data in your own customized widget). It can be enabled from Settings > Widgets & Live Wallpaper > Data sharing. You can also [help testing our `ContentProvider` exposing the full weather data of Breezy Weather](https://github.com/breezy-weather/breezy-weather/discussions/2089).
-
-Otherwise, remember to:
-
-- Respect the project’s LICENSE
-- Avoid confusion with the Breezy Weather app:
-  - Do NOT use the `breezy` flag when compiling releases you plan to distribute
-  - Change the app name in [`res_fork/values/strings.xml`](https://github.com/breezy-weather/breezy-weather/blob/main/app/src/res_fork/values/strings.xml)
-  - Change the app icons in the [`res_fork`](https://github.com/breezy-weather/breezy-weather/blob/main/app/src/res_fork) folders
-  - Avoid installation conflicts: change the `applicationId` in [`build.gradle.kts`](https://github.com/breezy-weather/breezy-weather/blob/main/app/build.gradle.kts#L25)
+<sub>More apps by Bruno-Alumn: [AutoHotspot](https://github.com/Bruno-Alumn/AutoHotspot) · [SolStream](https://github.com/Bruno-Alumn/SolStream) · [Tuckaway](https://github.com/Bruno-Alumn/Tuckaway) · [ThockBox](https://github.com/Bruno-Alumn/ThockBox) · [Rinsewrite](https://github.com/Bruno-Alumn/Rinsewrite) · [TailClip](https://github.com/Bruno-Alumn/TailClip)</sub>
