@@ -106,6 +106,13 @@ internal class CompareFormatter(
     }
 
     /**
+     * From the lowest to the highest model, such as 0.2–1.5 mm. A single value when they are displayed the same way.
+     */
+    fun range(metric: CompareMetric, low: Double, high: Double): String {
+        return withUnit(metric, joinRange(value(metric, low), value(metric, high)))
+    }
+
+    /**
      * Half of the spread, such as ±1.2°
      */
     fun uncertainty(metric: CompareMetric, envelope: Envelope): String {
@@ -200,6 +207,12 @@ internal class CompareFormatter(
         else -> decimalsOf(metric)
     }
 }
+
+/**
+ * @param low formatted value, without unit
+ * @param high formatted value, without unit
+ */
+internal fun joinRange(low: String, high: String): String = if (low == high) low else "$low–$high"
 
 /**
  * What the user chose in settings

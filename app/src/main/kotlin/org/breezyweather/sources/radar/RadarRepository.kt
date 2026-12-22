@@ -44,11 +44,21 @@ import kotlin.coroutines.resumeWithException
  * Images of the radar, and the map behind them
  *
  * @param client must have a cache: OpenStreetMap doesn’t allow downloading the same tiles again and again
+ * @param clock for the limit of requests: must never go backwards
+ * @param tileCache tiles that are kept on the device between two launches, null to only rely on the cache of
+ * [client]. By default, it’s next to that one.
  */
 class RadarRepository(
     private val client: OkHttpClient,
     private val userAgent: () -> String,
     clock: () -> Long,
+    private val tileCache: RadarTileDiskCache? = client.cache?.let {
+        RadarTileDiskCache(
+            directory = it.directory.resolveSibling(RadarTileDiskCache.DIRECTORY_NAME),
+            maxSize = RadarTileDiskCache.MAX_SIZE,
+            clock = System::currentTimeMillis
+        )
+    },
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -57,6 +67,11 @@ class RadarRepository(
      */
     private val radarLimiter = RateLimiter(maxRequests = 90, window = 60_000L, clock = clock)
     private val semaphore = Semaphore(MAX_CONCURRENT_REQUESTS)
+
+    /**
+     * Has its own limit, so that what is on the device doesn’t wait for what is being downloaded
+     */
+    private val diskSemaphore = Semaphore(MAX_CONCURRENT_REQUESTS)
 
     private val memoryCache = object : LruCache<String, Bitmap>(
         minOf(Runtime.getRuntime().maxMemory() / 4, MAX_MEMORY).toInt()
@@ -93,32 +108,62 @@ class RadarRepository(
     /**
      * Once loaded, it’s available with [getCachedTile]
      *
+     * @param onlyIfSaved to only take it if it’s still on the device, without asking any server
+     * @return whether it’s available
      * @throws IOException
      */
-    suspend fun loadTile(url: String) {
-        if (memoryCache[url] != null) return
+    suspend fun loadTile(url: String, onlyIfSaved: Boolean = false): Boolean {
+        if (memoryCache[url] != null) return true
         val bitmap = withContext(Dispatchers.IO) {
-            val builder = Request.Builder().url(url)
-            val bytes = semaphore.withPermit {
-                // What is on the disk doesn’t count for the limit
-                execute(builder.cacheControl(ONLY_IF_CACHED)).use { it.readTile() }
-            } ?: run {
-                if (!url.startsWith(MAP_HOST)) radarLimiter.acquire()
-                semaphore.withPermit {
-                    execute(builder.cacheControl(DEFAULT_CACHE_CONTROL)).use {
-                        it.readTile() ?: throw IOException("HTTP ${it.code}")
-                    }
+            readSavedTile(url) ?: if (onlyIfSaved) null else downloadTile(url)
+        } ?: return false
+        memoryCache.put(url, bitmap)
+        return true
+    }
+
+    private suspend fun readSavedTile(url: String): Bitmap? {
+        val cache = tileCache ?: return null
+        return diskSemaphore.withPermit {
+            cache.get(url)?.let { bytes ->
+                // Better to download it again than to never display it
+                decode(url, bytes) ?: null.also { cache.remove(url) }
+            }
+        }
+    }
+
+    private suspend fun downloadTile(url: String): Bitmap {
+        val isMap = url.startsWith(MAP_HOST)
+        val builder = Request.Builder().url(url)
+        val bytes = semaphore.withPermit {
+            // What the cache of the client has doesn’t count for the limit
+            execute(builder.cacheControl(ONLY_IF_CACHED)).use { it.readTile() }
+        } ?: run {
+            if (!isMap) radarLimiter.acquire()
+            semaphore.withPermit {
+                execute(builder.cacheControl(DEFAULT_CACHE_CONTROL)).use {
+                    it.readTile() ?: throw IOException("HTTP ${it.code}")
                 }
             }
-            val options = BitmapFactory.Options().apply {
-                if (!url.startsWith(MAP_HOST)) inSampleSize = radarSampleSize
-            }
-            val bitmap =
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: throw IOException("Invalid image")
-            // It doesn’t rain most of the time
-            if (bitmap.isTransparent()) Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888) else bitmap
         }
-        memoryCache.put(url, bitmap)
+        val bitmap = decode(url, bytes) ?: throw IOException("Invalid image")
+        tileCache?.put(
+            key = url,
+            bytes = bytes,
+            timeToLive = if (isMap) RadarTileDiskCache.MAP_TIME_TO_LIVE else RadarTileDiskCache.RADAR_TIME_TO_LIVE
+        )
+        return bitmap
+    }
+
+    /**
+     * @return null if it’s not an image
+     */
+    private fun decode(url: String, bytes: ByteArray): Bitmap? {
+        val options = BitmapFactory.Options().apply {
+            if (!url.startsWith(MAP_HOST)) inSampleSize = radarSampleSize
+        }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+        // It doesn’t rain most of the time
+        return if (bitmap.isTransparent()) Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888) else bitmap
     }
 
     private fun Response.readTile(): ByteArray? = if (isSuccessful) body.bytes() else null

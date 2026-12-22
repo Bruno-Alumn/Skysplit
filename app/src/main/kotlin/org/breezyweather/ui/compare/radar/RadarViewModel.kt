@@ -61,6 +61,17 @@ internal class RadarViewModel @Inject constructor(
     private var requestedTiles = emptyList<String>()
 
     /**
+     * Those that are only looked for on the device
+     */
+    private val savedTileJobs = HashMap<String, Job>()
+
+    /**
+     * Not on the device, so there is no need to look for them again
+     */
+    private val unsavedTiles = HashSet<String>()
+    private var optionalTiles = emptyList<String>()
+
+    /**
      * There is a new image every 10 minutes. The current ones are kept if it fails.
      */
     fun refresh() {
@@ -79,21 +90,28 @@ internal class RadarViewModel @Inject constructor(
 
     fun retry() {
         failedTiles.clear()
-        requestTiles(requestedTiles)
+        requestTiles(requestedTiles, optionalTiles)
         refresh()
     }
 
     /**
      * Loads these tiles, in this order. Others are no longer needed.
+     *
+     * @param optionalUrls tiles that are not worth asking servers for, but are taken if they are still on the device:
+     * it costs nothing, and they are there at once if they end up being needed
      */
-    fun requestTiles(urls: List<String>) {
+    fun requestTiles(urls: List<String>, optionalUrls: List<String> = emptyList()) {
         requestedTiles = urls
+        optionalTiles = optionalUrls
         val requested = urls.toSet()
-        tileJobs.entries.removeAll { (url, job) ->
-            (url !in requested).also { if (it) job.cancel() }
-        }
+        val optional = optionalUrls.toSet() - requested
+        tileJobs.cancelUnless { it in requested }
+        // Including those that are now needed for good, which must be downloaded if they are not on the device
+        savedTileJobs.cancelUnless { it in optional }
         failedTiles.retainAll(requested)
+        unsavedTiles.retainAll(optional)
         hasTileError = failedTiles.isNotEmpty()
+
         requested.forEach { url ->
             if (url in tileJobs || url in failedTiles || repository.getCachedTile(url) != null) return@forEach
             tileJobs[url] = viewModelScope.launch {
@@ -111,6 +129,27 @@ internal class RadarViewModel @Inject constructor(
                 tileJobs.remove(url)
             }
         }
+        optional.forEach { url ->
+            if (url in savedTileJobs || url in unsavedTiles || repository.getCachedTile(url) != null) return@forEach
+            savedTileJobs[url] = viewModelScope.launch {
+                val isLoaded = try {
+                    repository.loadTile(url, onlyIfSaved = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    ensureActive()
+                    false
+                }
+                if (isLoaded) tileVersion++ else unsavedTiles.add(url)
+                savedTileJobs.remove(url)
+            }
+        }
+    }
+
+    private fun HashMap<String, Job>.cancelUnless(isNeeded: (String) -> Boolean) {
+        entries.removeAll { (url, job) ->
+            (!isNeeded(url)).also { if (it) job.cancel() }
+        }
     }
 
     fun getTile(url: String): Bitmap? = repository.getCachedTile(url)
@@ -119,4 +158,13 @@ internal class RadarViewModel @Inject constructor(
      * Whether there is no need to wait, even if some tiles failed
      */
     fun areSettled(urls: List<String>): Boolean = urls.all { it in failedTiles || repository.getCachedTile(it) != null }
+
+    fun areLoaded(urls: List<String>): Boolean = urls.all { repository.getCachedTile(it) != null }
+
+    /**
+     * Sends them to the GPU now, rather than when they are displayed for the first time in the middle of the animation
+     */
+    fun prepareTiles(urls: List<String>) {
+        urls.forEach { repository.getCachedTile(it)?.prepareToDraw() }
+    }
 }

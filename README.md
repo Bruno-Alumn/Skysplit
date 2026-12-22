@@ -12,6 +12,7 @@ See ECMWF, GFS, ICON, Météo-France, MET Norway and GEM side by side on Android
 
 <a href="https://github.com/Bruno-Alumn/Skysplit/releases/latest"><img src="https://img.shields.io/github/v/release/Bruno-Alumn/Skysplit?style=flat-square&color=155FE6&label=release" alt="Latest release"></a>
 <img src="https://img.shields.io/badge/Android-7.0%2B-1f2937?style=flat-square&logo=android&logoColor=white" alt="Android 7.0 or later">
+<img src="https://img.shields.io/badge/macOS-13%2B-1f2937?style=flat-square&logo=apple&logoColor=white" alt="macOS 13 or later companion">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL--3.0-2774c8?style=flat-square" alt="LGPL-3.0 license"></a>
 
 [Features](#features) · [Install](#install) · [Using Skysplit](#using-skysplit) · [Troubleshooting](#troubleshooting) · [Privacy](#privacy) · [Contribute](#contribute)
@@ -36,16 +37,16 @@ affiliated with or endorsed by Breezy Weather.
 **Multi-model comparison**
 
 - Fetches ECMWF IFS, NOAA GFS, DWD ICON, Météo-France, MET Norway, GEM and your active primary weather source in parallel, with no API key needed.
-- Overlaid multi-line chart with a min-max consensus band, dashed median curve and touch-scrub tooltip across temperature, wind, rain, clouds and humidity.
-- Synchronized hourly and 3-hourly comparison table with thermal, wind-direction, gust and rain color coding, pinned model column and consensus summary row.
-- Quick presets (**All-round**, **Wind & Gusts**, **Rain Watch**, **Temp & Sky**) plus automatic **Biggest split** and **Best outdoor window** highlights for the next 48 hours.
+- Overlaid multi-line chart with a min-max consensus band, dashed median curve, rain-bar underlay, wind-gust curve, directional arrows and haptic hour-tick scrubbing.
+- Synchronized hourly and 3-hourly comparison table with thermal, wind-direction, gust and rain color coding, active-column highlight, pinned model column and consensus summary row.
+- Adaptive two-pane foldable and tablet layout (680 dp and wider), quick presets (**All-round**, **Wind & Gusts**, **Rain Watch**, **Temp & Sky**), plus automatic **Biggest split** and **Best outdoor window** highlights for the next 48 hours.
 
 **Accuracy, radar and alerts**
 
-- **Accuracy** tab records 6, 12 and 24-hour model forecasts locally and scores them against observed weather over a rolling 30-day window to rank the most reliable model for each city.
-- **Radar** tab renders the last 2 hours of RainViewer precipitation frames over themed OpenStreetMap tiles with pan, zoom, playback controls and current consensus wind direction.
-- Optional **Divergence alerts** notify you only when models sharply disagree on upcoming rain or temperature swings in the next 36 hours, opening straight to that hour.
-- Home screen **Model consensus** card and always-black **Model consensus** home screen widget showing consensus temperature, spread, rain agreement and per-model pills.
+- **Accuracy** tab records 6, 12 and 24-hour model forecasts locally and ranks models overall and per metric (**Temp**, **Rain**, **Wind**) over 30 days, with systematic bias and lead-time notes.
+- **Radar** tab renders the last 2 hours of RainViewer precipitation frames over disk-cached OpenStreetMap tiles with crossfade playback, focal pinch-zoom, fling inertia and a toggleable consensus wind-stream overlay.
+- Optional **Divergence alerts** notify you when models sharply disagree on upcoming rain, gusts or temperature in the next 36 hours, with per-model breakdowns and overnight quiet hours.
+- Home screen **Model consensus** card (24-hour sparkline and stacked model range bar) and always-black **Model consensus** home screen widget.
 
 **Cleaner interface and self-updates**
 
@@ -80,6 +81,17 @@ Releases for updates automatically in the standard flavor.
 | Tap a **Biggest split** or **Best window** pill | Jumps the chart and table directly to that hour |
 | Tap **Settings › Main screen** | Reorder or hide the **Model consensus** card or any other weather block |
 | Tap **Settings › Notifications** | Toggle **Divergence alerts** (Standard or Strict) and background update checks |
+
+### Mac menu bar companion
+
+A native SwiftUI and AppKit menu bar app in [`mac-companion/`](mac-companion/README.md)
+puts the live consensus temperature and model spread in your macOS menu bar
+(macOS 13 or later, Apple Silicon and Intel) with an interactive chart, hourly
+matrix and city search, using no API key.
+
+```sh
+cd mac-companion && ./build.sh && open build/SkysplitBar.app
+```
 
 ## Troubleshooting
 
@@ -178,6 +190,7 @@ For signed release APKs, add `skysplit.signing.storeFile`,
 |:--|:--|
 | [Changelog](CHANGELOG.md) | Release history for Skysplit and upstream Breezy Weather |
 | [Install guide](INSTALL.md) | ABI selection, flavors and signature verification |
+| [Mac companion](mac-companion/README.md) | Building and running the macOS menu bar app |
 | [Privacy policy](PRIVACY.md) | Network endpoints, on-device storage and flavor differences |
 
 </details>

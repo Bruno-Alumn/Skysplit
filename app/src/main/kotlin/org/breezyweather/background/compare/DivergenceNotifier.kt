@@ -55,40 +55,31 @@ internal class DivergenceNotifier(
 
     fun notify(data: CompareData, divergence: Divergence, formatter: CompareFormatter) {
         val names = data.models.associate { it.id to it.shortName }
-        val time = context.getString(
-            R.string.compare_day_and_time,
-            formatter.day(divergence.time, data.dayOffsetAt(divergence.time)),
-            formatter.time(divergence.time)
+        val place = data.location.getPlace(context)
+        val message = DivergenceMessage.create(
+            divergence = divergence,
+            time = context.getString(
+                R.string.compare_day_and_time,
+                formatter.day(divergence.time, data.dayOffsetAt(divergence.time)),
+                formatter.time(divergence.time)
+            ),
+            nameOf = { names[it] ?: it },
+            format = { formatter.measure(divergence.metric, it) }
         )
-        val highestName = names[divergence.highestModelId].orEmpty()
-        val highestValue = formatter.measure(divergence.metric, divergence.highestValue)
-        val (title, text) = when (divergence) {
-            is Divergence.Rain -> context.getString(R.string.divergence_rain_title, time) to
-                context.getString(
-                    R.string.divergence_rain_text,
-                    highestName,
-                    highestValue,
-                    "${divergence.dryModels}/${divergence.totalModels}"
-                )
-            is Divergence.Temperature -> context.getString(R.string.divergence_temperature_title, time) to
-                context.getString(
-                    R.string.divergence_temperature_text,
-                    highestName,
-                    highestValue,
-                    names[divergence.lowestModelId].orEmpty(),
-                    formatter.measure(divergence.metric, divergence.lowestValue)
-                )
+        // The day and the time are in the text, with what models say
+        val title = when (divergence) {
+            is Divergence.Rain -> context.getString(R.string.divergence_rain_title, place)
+            is Divergence.Temperature -> context.getString(R.string.divergence_temperature_title, place)
+            is Divergence.Gust -> String.format(GUST_TITLE, place)
         }
 
-        // Another event must not replace it if it was not read yet
-        val tag = "${divergence.metric.name}_${divergence.time}"
+        val tag = DivergenceMessage.tagOf(divergence)
         val notification = context.notificationBuilder(Notifications.CHANNEL_DIVERGENCE) {
             setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             setSmallIcon(R.drawable.ic_compare)
             setContentTitle(title)
-            setContentText(text)
-            setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            setSubText(data.location.getPlace(context))
+            setContentText(message.summary)
+            setStyle(NotificationCompat.BigTextStyle().bigText(message.bigText))
             setCategory(NotificationCompat.CATEGORY_EVENT)
             setAutoCancel(true)
             setContentIntent(getContentIntent(data, divergence, requestCode = tag.hashCode()))
@@ -116,5 +107,12 @@ internal class DivergenceNotifier(
                 requestCode,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
+    }
+
+    companion object {
+        /**
+         * Not in string resources yet. Same as titles of other divergences, with the name of the place.
+         */
+        private const val GUST_TITLE = "Wind gust split · %s"
     }
 }

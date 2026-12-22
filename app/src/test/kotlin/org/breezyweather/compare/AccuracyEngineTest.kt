@@ -21,10 +21,15 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.doubles.plusOrMinus
 import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import org.breezyweather.domain.compare.AccuracyBucket
 import org.breezyweather.domain.compare.AccuracyEngine
 import org.breezyweather.domain.compare.AccuracyHistory
+import org.breezyweather.domain.compare.AccuracyLeader
+import org.breezyweather.domain.compare.AccuracyMetric
+import org.breezyweather.domain.compare.AccuracyReport
+import org.breezyweather.domain.compare.AccuracyTendency
 import org.breezyweather.domain.compare.ForecastPoint
 import org.breezyweather.domain.compare.ForecastSnapshot
 import org.breezyweather.domain.compare.HOUR_IN_MILLIS
@@ -180,6 +185,8 @@ class AccuracyEngineTest {
         report.models.minBy { it.temperatureError!! }.modelId shouldBe "new"
         report.models.first { it.modelId == "new" }.sampleCount shouldBe 9
         report.bestModelId shouldBe "good"
+        // Nor is it for a single criterion
+        report.rankingOf(AccuracyMetric.TEMPERATURE).map { it.modelId } shouldBe listOf("good", "new", "bad")
     }
 
     @Test
@@ -361,5 +368,385 @@ class AccuracyEngineTest {
         val pruned = AccuracyEngine.prune(history, START)
         pruned.buckets.map { today - it.day } shouldBe listOf(0L, 29L)
         pruned.measurements.map { it.time } shouldBe listOf(START)
+    }
+
+    /**
+     * What a model says, depending on the number of hours ahead
+     */
+    private fun steady(
+        temperature: Double = 20.0,
+        windSpeed: Double = 2.0,
+        precipitation: Double = 0.0,
+    ): (Int) -> ForecastPoint = { fairPoint(temperature, precipitation, windSpeed) }
+
+    /**
+     * Models are captured at the beginning of the day, and verified once the 3 leads are over: 3 checks for each of them
+     *
+     * @param actual weather of the whole day
+     */
+    private fun AccuracyHistory.afterDay(
+        day: Int,
+        vararg models: Pair<String, (Int) -> ForecastPoint>,
+        actual: ForecastPoint = fairPoint(),
+    ): AccuracyHistory {
+        val time = START + day * 86_400_000L
+        val captured = AccuracyEngine.capture(
+            this,
+            models.map { (id, point) -> hourly(id, 72, start = time, point = point) },
+            time
+        )
+        val observations = List(26) {
+            HourlyObservation(time + it * HOUR_IN_MILLIS, actual.temperature, actual.windSpeed, actual.precipitation)
+        }
+        return AccuracyEngine.verify(captured, observations, time + 25 * HOUR_IN_MILLIS)
+    }
+
+    private fun reportAfter(days: Int, vararg models: Pair<String, (Int) -> ForecastPoint>): AccuracyReport {
+        var history = AccuracyHistory()
+        repeat(days) { history = history.afterDay(it, *models) }
+        return AccuracyEngine.getReport(history)
+    }
+
+    private fun AccuracyReport.model(modelId: String) = models.first { it.modelId == modelId }
+
+    @Test
+    fun `each criterion has its own ranking`() {
+        var history = AccuracyHistory()
+        repeat(4) { day ->
+            history = history.afterDay(
+                day,
+                // Always sees rain that doesn’t come
+                "thermo" to steady(temperature = 20.5, windSpeed = 5.0, precipitation = 1.0),
+                "rainy" to steady(temperature = 22.0, windSpeed = 4.0),
+                "windy" to steady(temperature = 23.0, windSpeed = 2.2, precipitation = if (day == 0) 1.0 else 0.0)
+            )
+        }
+        val report = AccuracyEngine.getReport(history)
+
+        report.rankingOf(AccuracyMetric.TEMPERATURE).map { it.modelId to it.rank } shouldBe
+            listOf("thermo" to 1, "rainy" to 2, "windy" to 3)
+        report.rankingOf(AccuracyMetric.RAIN).map { it.modelId to it.rank } shouldBe
+            listOf("rainy" to 1, "windy" to 2, "thermo" to 3)
+        report.rankingOf(AccuracyMetric.WIND).map { it.modelId to it.rank } shouldBe
+            listOf("windy" to 1, "rainy" to 2, "thermo" to 3)
+        // Half for temperature, 30% for rain, 20% for wind
+        report.rankingOf(AccuracyMetric.OVERALL).map { it.modelId to it.rank } shouldBe
+            listOf("rainy" to 1, "windy" to 2, "thermo" to 3)
+
+        report.bestModelIdOf(AccuracyMetric.TEMPERATURE) shouldBe "thermo"
+        report.bestModelIdOf(AccuracyMetric.RAIN) shouldBe "rainy"
+        report.bestModelIdOf(AccuracyMetric.WIND) shouldBe "windy"
+        report.bestModelId shouldBe "rainy"
+
+        // What is displayed for each of them
+        report.model("thermo").valueOf(AccuracyMetric.TEMPERATURE)!! shouldBe (0.5 plusOrMinus 1e-9)
+        report.model("rainy").valueOf(AccuracyMetric.RAIN) shouldBe 100.0
+        report.model("windy").valueOf(AccuracyMetric.RAIN) shouldBe 75.0
+        report.model("windy").valueOf(AccuracyMetric.WIND)!! shouldBe (0.2 plusOrMinus 1e-9)
+        report.models.forEach { it.countOf(AccuracyMetric.RAIN) shouldBe 12 }
+    }
+
+    @Test
+    fun `scores of criteria are those of average errors when all models are verified for the same hours`() {
+        val report = reportAfter(
+            2,
+            "a" to steady(temperature = 21.0, windSpeed = 2.5, precipitation = 1.0),
+            "b" to steady(temperature = 17.0, windSpeed = 9.0)
+        )
+        report.model("a").let {
+            it.scoreOf(AccuracyMetric.TEMPERATURE)!! shouldBe (80.0 plusOrMinus 1e-9)
+            it.scoreOf(AccuracyMetric.WIND)!! shouldBe (90.0 plusOrMinus 1e-9)
+            it.scoreOf(AccuracyMetric.RAIN)!! shouldBe (0.0 plusOrMinus 1e-9)
+            it.scoreOf(AccuracyMetric.OVERALL) shouldBe it.score
+        }
+        report.model("b").let {
+            it.scoreOf(AccuracyMetric.TEMPERATURE)!! shouldBe (40.0 plusOrMinus 1e-9)
+            // An error of 7 m/s is not worse than one of 5 m/s
+            it.scoreOf(AccuracyMetric.WIND)!! shouldBe (0.0 plusOrMinus 1e-9)
+            it.scoreOf(AccuracyMetric.RAIN)!! shouldBe (100.0 plusOrMinus 1e-9)
+        }
+    }
+
+    @Test
+    fun `a criterion is only ranked once it was verified enough`() {
+        // Rain is not known yet, and nothing says how much wind there was
+        fun verify(history: AccuracyHistory, day: Int): AccuracyHistory {
+            val time = START + day * 86_400_000L
+            val forecasts = listOf("a" to 21.0, "b" to 22.0).map { (id, temperature) ->
+                hourly(id, 72, start = time) { fairPoint(temperature = temperature) }
+            }
+            return AccuracyEngine.verify(
+                AccuracyEngine.capture(history, forecasts, time),
+                List(26) { HourlyObservation(time + it * HOUR_IN_MILLIS, temperature = 20.0) },
+                time + 61 * HOUR_IN_MILLIS
+            )
+        }
+        val report = AccuracyEngine.getReport(verify(verify(AccuracyHistory(), 0), 1))
+
+        report.isLearning shouldBe false
+        report.isLearning(AccuracyMetric.TEMPERATURE) shouldBe false
+        report.checkCountOf(AccuracyMetric.TEMPERATURE) shouldBe 6
+        report.isLearning(AccuracyMetric.RAIN) shouldBe true
+        report.checkCountOf(AccuracyMetric.RAIN) shouldBe 0
+        report.bestModelIdOf(AccuracyMetric.RAIN).shouldBeNull()
+        report.rankingOf(AccuracyMetric.WIND).map { Triple(it.modelId, it.rank, it.score) } shouldBe
+            listOf(Triple("a", null, null), Triple("b", null, null))
+        report.leaderOf(AccuracyMetric.RAIN).shouldBeNull()
+    }
+
+    @Test
+    fun `a model that is always too warm or too cold has a bias`() {
+        val models = arrayOf(
+            "warm" to steady(temperature = 21.2),
+            "cool" to steady(temperature = 19.1),
+            "slight" to steady(temperature = 20.4),
+            "half" to steady(temperature = 20.5)
+        )
+        val report = reportAfter(3, *models)
+
+        report.model("warm").let {
+            it.temperatureBias!! shouldBe (1.2 plusOrMinus 1e-9)
+            val tendency = it.tendenciesOf(AccuracyMetric.TEMPERATURE).single()
+            tendency.isOver shouldBe true
+            tendency.value shouldBe (1.2 plusOrMinus 1e-9)
+            // Nothing else to say about it
+            it.tendenciesOf(AccuracyMetric.OVERALL) shouldBe listOf(tendency)
+            it.tendenciesOf(AccuracyMetric.RAIN).shouldBeEmpty()
+        }
+        report.model("cool").let {
+            it.temperatureBias!! shouldBe (-0.9 plusOrMinus 1e-9)
+            val tendency = it.tendenciesOf(AccuracyMetric.TEMPERATURE).single()
+            tendency.isOver shouldBe false
+            tendency.value shouldBe (-0.9 plusOrMinus 1e-9)
+        }
+        // Less than half a degree is not worth telling, half a degree is
+        report.model("slight").let {
+            it.temperatureBias!! shouldBe (0.4 plusOrMinus 1e-9)
+            it.tendencies.shouldBeEmpty()
+        }
+        report.model("half").tendencies shouldBe listOf(AccuracyTendency(AccuracyMetric.TEMPERATURE, true, 0.5))
+
+        // 6 checks are enough to be ranked, not to tell that it’s more than bad luck
+        reportAfter(2, *models).models.forEach {
+            it.sampleCount shouldBe 6
+            it.rank.shouldNotBeNull()
+            it.tendencies.shouldBeEmpty()
+        }
+    }
+
+    @Test
+    fun `a model that is as often too warm as too cold has no bias, whatever its error is`() {
+        var history = AccuracyHistory()
+        repeat(4) { day ->
+            history = history.afterDay(
+                day,
+                "erratic" to steady(temperature = if (day % 2 == 0) 23.0 else 17.0),
+                "warm" to steady(temperature = 21.0)
+            )
+        }
+        val report = AccuracyEngine.getReport(history)
+
+        report.model("erratic").let {
+            it.temperatureError!! shouldBe (3.0 plusOrMinus 1e-9)
+            it.temperatureBias!! shouldBe (0.0 plusOrMinus 1e-9)
+            it.tendencies.shouldBeEmpty()
+        }
+        // The one with a bias is still the most accurate
+        report.bestModelIdOf(AccuracyMetric.TEMPERATURE) shouldBe "warm"
+        report.model("warm").tendencies.single().isOver shouldBe true
+    }
+
+    @Test
+    fun `wind and rain have their own bias`() {
+        var history = AccuracyHistory()
+        repeat(4) { day ->
+            history = history.afterDay(
+                day,
+                "wolf" to steady(precipitation = 1.0, windSpeed = 3.5),
+                "blind" to steady(precipitation = 0.0, windSpeed = 1.0),
+                "fair" to steady(precipitation = if (day < 2) 0.0 else 2.0, windSpeed = 2.5),
+                // Wrong both ways
+                "coin" to steady(precipitation = if (day % 2 == 0) 0.0 else 2.0),
+                // It rains during the last two days
+                actual = fairPoint(precipitation = if (day < 2) 0.0 else 2.0)
+            )
+        }
+        val report = AccuracyEngine.getReport(history)
+
+        // Rain that didn’t come is all it got wrong
+        report.model("wolf").let {
+            it.rainHitRate shouldBe 50.0
+            it.tendenciesOf(AccuracyMetric.RAIN) shouldBe listOf(AccuracyTendency(AccuracyMetric.RAIN, true, 100.0))
+            it.windBias!! shouldBe (1.5 plusOrMinus 1e-9)
+            it.tendenciesOf(AccuracyMetric.WIND).single().let { wind ->
+                wind.isOver shouldBe true
+                wind.value shouldBe (1.5 plusOrMinus 1e-9)
+            }
+            it.tendenciesOf(AccuracyMetric.OVERALL).map { tendency -> tendency.metric } shouldBe
+                listOf(AccuracyMetric.RAIN, AccuracyMetric.WIND)
+        }
+        // Rain it didn’t see
+        report.model("blind").let {
+            it.rainHitRate shouldBe 50.0
+            it.tendenciesOf(AccuracyMetric.RAIN) shouldBe listOf(AccuracyTendency(AccuracyMetric.RAIN, false, 0.0))
+            it.tendenciesOf(AccuracyMetric.WIND).single().isOver shouldBe false
+        }
+        report.model("fair").let {
+            it.rainHitRate shouldBe 100.0
+            // Half a meter per second is nothing
+            it.windBias!! shouldBe (0.5 plusOrMinus 1e-9)
+            it.tendencies.shouldBeEmpty()
+        }
+        report.model("coin").let {
+            it.rainHitRate shouldBe 50.0
+            it.tendencies.shouldBeEmpty()
+        }
+    }
+
+    @Test
+    fun `accuracy is known for each lead`() {
+        val report = reportAfter(
+            4,
+            // The further it looks, the more it’s wrong
+            "drifting" to { hour: Int -> fairPoint(temperature = 20.0 + hour / 12.0) },
+            "steady" to steady(temperature = 21.0)
+        )
+
+        report.model("drifting").let {
+            it.leads.map { lead -> lead.leadHours to lead.sampleCount } shouldBe listOf(6 to 4, 12 to 4, 24 to 4)
+            it.leads.map { lead -> lead.temperatureError } shouldBe listOf(0.5, 1.0, 2.0)
+            it.leadOf(6)!!.valueOf(AccuracyMetric.TEMPERATURE) shouldBe 0.5
+            it.leadOf(24)!!.countOf(AccuracyMetric.RAIN) shouldBe 4
+            it.leadOf(24)!!.rainHitRate shouldBe 100.0
+            it.leadOf(6)!!.score!! shouldBe (95.0 plusOrMinus 1e-9)
+            it.leadOf(24)!!.score!! shouldBe (80.0 plusOrMinus 1e-9)
+            it.leadOf(48).shouldBeNull()
+            // All leads together
+            it.temperatureError!! shouldBe (3.5 / 3 plusOrMinus 1e-9)
+        }
+        report.model("steady").leads.forEach { it.score!! shouldBe (90.0 plusOrMinus 1e-9) }
+        // Better for the next hours, worse for tomorrow
+        report.bestModelId shouldBe "steady"
+    }
+
+    @Test
+    fun `what was verified before leads were kept apart still counts`() {
+        var history = AccuracyHistory(buckets = listOf(bucket("a", 10, 3.0), bucket("b", 10, 1.0)))
+        AccuracyEngine.getReport(history).let { report ->
+            report.model("a").leads.shouldBeEmpty()
+            report.model("a").temperatureBias.shouldBeNull()
+            report.model("a").tendencies.shouldBeEmpty()
+            report.rankingOf(AccuracyMetric.TEMPERATURE).map { it.modelId to it.rank } shouldBe
+                listOf("b" to 1, "a" to 2)
+            report.isLearning(AccuracyMetric.RAIN) shouldBe true
+        }
+
+        repeat(3) { history = history.afterDay(it, "a" to steady(temperature = 21.0), "b" to steady(18.0)) }
+        val report = AccuracyEngine.getReport(history)
+        report.model("a").let {
+            it.sampleCount shouldBe 19
+            it.temperatureError!! shouldBe (39.0 / 19 plusOrMinus 1e-9)
+            // Only known for the last ones
+            it.temperatureBias!! shouldBe (1.0 plusOrMinus 1e-9)
+            it.tendencies.single().isOver shouldBe true
+            it.leads.sumOf { lead -> lead.sampleCount } shouldBe 9
+        }
+        report.model("b").tendencies.single().value shouldBe (-2.0 plusOrMinus 1e-9)
+        history.buckets.map { it.leadHours }.distinct() shouldBe listOf(0, 6, 12, 24)
+    }
+
+    @Test
+    fun `a model leads when it’s clearly ahead, with enough checks`() {
+        fun leaderOf(vararg buckets: AccuracyBucket) = AccuracyEngine
+            .getReport(AccuracyHistory(buckets = buckets.toList()))
+            .leaderOf(AccuracyMetric.OVERALL)
+
+        leaderOf(bucket("a", 12, 0.5), bucket("b", 12, 1.0)).shouldNotBeNull().let {
+            it.modelId shouldBe "a"
+            it.runnerUpId shouldBe "b"
+            it.margin shouldBe (10.0 plusOrMinus 1e-9)
+        }
+        // 5 points are enough, which is a quarter of a degree
+        leaderOf(bucket("a", 12, 0.5), bucket("b", 12, 0.75), bucket("c", 12, 4.0))?.runnerUpId shouldBe "b"
+        leaderOf(bucket("a", 12, 0.5), bucket("b", 12, 0.7)).shouldBeNull()
+        // It could still be luck
+        leaderOf(bucket("a", 11, 0.5), bucket("b", 30, 1.0)).shouldBeNull()
+        // Nobody to be ahead of
+        leaderOf(bucket("a", 12, 0.5), bucket("b", 5, 1.0)).shouldBeNull()
+        leaderOf(bucket("a", 12, 0.5)).shouldBeNull()
+        leaderOf().shouldBeNull()
+    }
+
+    @Test
+    fun `each criterion has its own leader`() {
+        val report = reportAfter(
+            4,
+            "thermo" to steady(temperature = 20.5, windSpeed = 4.0),
+            "windy" to steady(temperature = 21.5, windSpeed = 2.5)
+        )
+        report.leaderOf(AccuracyMetric.TEMPERATURE).shouldNotBeNull().let {
+            it.copy(margin = 0.0) shouldBe AccuracyLeader("thermo", "windy", 0.0)
+            it.margin shouldBe (20.0 plusOrMinus 1e-9)
+        }
+        report.leaderOf(AccuracyMetric.WIND)?.modelId shouldBe "windy"
+        // Both of them were always right
+        report.leaderOf(AccuracyMetric.RAIN).shouldBeNull()
+        // 10 points for temperature, and 6 the other way for wind
+        report.leaderOf(AccuracyMetric.OVERALL).shouldBeNull()
+        report.bestModelId shouldBe "thermo"
+    }
+
+    @Test
+    fun `bars are relative to the best model`() {
+        val report = AccuracyEngine.getReport(
+            AccuracyHistory(buckets = listOf(bucket("a", 6, 1.0), bucket("b", 6, 3.0), bucket("c", 5, 0.0)))
+        )
+        report.rankingOf(AccuracyMetric.OVERALL).map { it.modelId to it.relativeScore } shouldBe
+            listOf("a" to 1.0, "b" to 0.5, "c" to null)
+        report.rankingOf(AccuracyMetric.TEMPERATURE).map { it.modelId to it.relativeScore } shouldBe
+            listOf("a" to 1.0, "b" to 0.5, "c" to null)
+        // Nothing to compare to
+        AccuracyEngine.getReport(AccuracyHistory(buckets = listOf(bucket("a", 6, 9.0))))
+            .rankingOf(AccuracyMetric.OVERALL).single().relativeScore shouldBe 1.0
+    }
+
+    @Test
+    fun `ranks of criteria don’t depend on models that are not available`() {
+        val report = reportAfter(
+            2,
+            "old" to steady(temperature = 20.0),
+            "a" to steady(temperature = 21.0),
+            "b" to steady(temperature = 22.0)
+        ).filter(listOf("a", "b"))
+        report.rankingOf(AccuracyMetric.TEMPERATURE).map { it.modelId to it.rank } shouldBe listOf("a" to 1, "b" to 2)
+        report.bestModelIdOf(AccuracyMetric.TEMPERATURE) shouldBe "a"
+        report.rankingOf(AccuracyMetric.TEMPERATURE).first().relativeScore shouldBe 1.0
+    }
+
+    @Test
+    fun `tells when the first ranking is expected`() {
+        val once = AccuracyEngine.capture(AccuracyHistory(), listOf(forecast("a"), forecast("b")), START)
+        // 3 forecasts are waiting, and 6 are needed
+        AccuracyEngine.getReport(once).rankingTime.shouldBeNull()
+
+        val twice = AccuracyEngine.capture(
+            once,
+            listOf(forecast("a", fetchedAt = hour(1)), forecast("b", fetchedAt = hour(1))),
+            hour(1)
+        )
+        // Once the hour starting at 25:00 is over
+        AccuracyEngine.getReport(twice).rankingTime shouldBe hour(26)
+
+        val started = AccuracyEngine.verify(twice, List(9) { observation(it) }, hour(9))
+        AccuracyEngine.getReport(started).let {
+            it.checkCount shouldBe 2
+            it.rankingTime shouldBe hour(26)
+        }
+
+        val ranked = AccuracyEngine.verify(started, List(27) { observation(it) }, hour(26))
+        AccuracyEngine.getReport(ranked).let {
+            it.isLearning shouldBe false
+            it.rankingTime.shouldBeNull()
+        }
     }
 }

@@ -34,20 +34,24 @@ enum class DivergenceSensitivity(
      */
     val rainAmount: Double,
     /**
-     * Share of models that must see no rain at all
+     * Share of models for which nothing happens: no rain at all, or no gust worth mentioning
      */
-    val dryShare: Double,
+    val quietShare: Double,
     /**
      * In °C, between the coldest and the hottest model
      */
     val temperatureSpread: Double,
+    /**
+     * In m/s, for the model with the strongest gusts
+     */
+    val gustSpeed: Double,
 ) {
-    STANDARD("standard", rainAmount = 3.0, dryShare = 0.4, temperatureSpread = 5.0),
+    STANDARD("standard", rainAmount = 3.0, quietShare = 0.4, temperatureSpread = 5.0, gustSpeed = 55 / 3.6),
 
     /**
      * Only the most striking ones
      */
-    STRICT("strict", rainAmount = 6.0, dryShare = 0.5, temperatureSpread = 7.0),
+    STRICT("strict", rainAmount = 6.0, quietShare = 0.5, temperatureSpread = 7.0, gustSpeed = 75 / 3.6),
     ;
 
     companion object {
@@ -69,6 +73,24 @@ sealed interface Divergence {
     val highestValue: Double
     val metric: CompareMetric
 
+    /**
+     * What each model says, from the highest to the lowest. Empty if it’s not known.
+     */
+    val predictions: List<Prediction>
+
+    /**
+     * Models that are the furthest from [highestModelId], in the same order as [predictions]
+     */
+    val opposingModelIds: List<String>
+
+    data class Prediction(
+        val modelId: String,
+        /**
+         * Same unit and same period as [highestValue]
+         */
+        val value: Double,
+    )
+
     data class Rain(
         override val time: Long,
         /**
@@ -80,8 +102,11 @@ sealed interface Divergence {
         val dryModels: Int,
         val totalModels: Int,
         override val period: LongRange,
+        override val predictions: List<Prediction> = emptyList(),
     ) : Divergence {
         override val metric = CompareMetric.PRECIPITATION
+        override val opposingModelIds: List<String>
+            get() = predictions.filter { DivergenceDetector.isDry(it.value) }.map { it.modelId }
     }
 
     data class Temperature(
@@ -91,10 +116,37 @@ sealed interface Divergence {
         val lowestModelId: String,
         val lowestValue: Double,
         override val period: LongRange,
+        override val predictions: List<Prediction> = emptyList(),
     ) : Divergence {
         override val metric = CompareMetric.TEMPERATURE
+        override val opposingModelIds: List<String>
+            get() = listOf(lowestModelId)
         val spread: Double
             get() = highestValue - lowestValue
+    }
+
+    /**
+     * A model sees a gale that enough others don’t see at all
+     */
+    data class Gust(
+        override val time: Long,
+        override val highestModelId: String,
+        /**
+         * In m/s
+         */
+        override val highestValue: Double,
+        val calmModels: Int,
+        val totalModels: Int,
+        override val period: LongRange,
+        /**
+         * Gusts of [highestModelId] at [time], and the strongest ones of other models around that time: see
+         * [DivergenceDetector.GUST_TOLERANCE_HOURS]
+         */
+        override val predictions: List<Prediction> = emptyList(),
+    ) : Divergence {
+        override val metric = CompareMetric.WIND
+        override val opposingModelIds: List<String>
+            get() = predictions.filter { DivergenceDetector.isCalm(it.value) }.map { it.modelId }
     }
 }
 
@@ -108,14 +160,29 @@ object DivergenceDetector {
     const val DRY_THRESHOLD = 0.2
 
     /**
+     * A squall line doesn’t reach a place at the same hour for all models: a model only disagrees about a gale if it
+     * sees nothing up to that number of hours before and after
+     */
+    const val GUST_TOLERANCE_HOURS = 2
+
+    /**
+     * In m/s, which is 25 km/h. With gusts that are not stronger, the model sees no wind worth mentioning.
+     */
+    const val CALM_GUSTS = 25 / 3.6
+
+    /**
      * Nobody cares about the temperature during the night
      */
     private val WAKING_HOURS = 7..22
     private const val EPSILON = 1e-6
 
+    fun isDry(amount: Double): Boolean = amount < DRY_THRESHOLD - EPSILON
+
+    fun isCalm(gusts: Double): Boolean = gusts <= CALM_GUSTS + EPSILON
+
     /**
      * Models may disagree many times in 36 hours, with one [Divergence] each time: the hour when it’s the strongest.
-     * Rain comes first, as it’s what changes plans, and then the strongest ones.
+     * Rain comes first, as it’s what changes plans, then gusts, and the strongest ones first for each of them.
      *
      * @param comparison only the next [HOURS] hours are used
      */
@@ -124,7 +191,9 @@ object DivergenceDetector {
         timeZone: TimeZone,
         sensitivity: DivergenceSensitivity,
     ): List<Divergence> {
-        return findRainSplits(comparison, sensitivity) + findTemperatureSplits(comparison, timeZone, sensitivity)
+        return findRainSplits(comparison, sensitivity) +
+            findGustSplits(comparison, sensitivity) +
+            findTemperatureSplits(comparison, timeZone, sensitivity)
     }
 
     /**
@@ -155,16 +224,16 @@ object DivergenceDetector {
         return (0..lastStart).mapNotNull { start ->
             val window = start until start + RAIN_WINDOW_HOURS
             val totals = comparison.samples.mapNotNull { (modelId, hours) ->
-                val amounts = window.map { hours[it]?.precipitation }
+                val amounts = window.mapNotNull { hours[it]?.precipitation }
                 // We can’t tell that a model is dry if an hour is missing
-                if (amounts.any { it == null }) null else modelId to amounts.filterNotNull().sum()
+                if (amounts.size < RAIN_WINDOW_HOURS) null else Divergence.Prediction(modelId, amounts.sum())
             }
             if (totals.size < 2) return@mapNotNull null
-            val (wettestId, wettest) = totals.maxBy { it.second }
-            val dryModels = totals.count { it.second < DRY_THRESHOLD - EPSILON }
+            val (wettestId, wettest) = totals.maxBy { it.value }
+            val dryModels = totals.count { isDry(it.value) }
             if (
                 wettest < sensitivity.rainAmount - EPSILON ||
-                dryModels < totals.size * sensitivity.dryShare - EPSILON
+                dryModels < totals.size * sensitivity.quietShare - EPSILON
             ) {
                 return@mapNotNull null
             }
@@ -177,9 +246,51 @@ object DivergenceDetector {
                 highestValue = wettest,
                 dryModels = dryModels,
                 totalModels = totals.size,
-                period = comparison.grid.timeAt(window.first)..comparison.grid.timeAt(window.last)
+                period = comparison.grid.timeAt(window.first)..comparison.grid.timeAt(window.last),
+                predictions = totals.sortedByDescending { it.value }
             )
         }.groupByEvent({ it.highestValue }) { rain, period -> rain.copy(period = period) }
+    }
+
+    /**
+     * A model sees a gale, while enough others see nothing at all around that time. Models that only disagree about how
+     * strong the wind will be, or about the hour, are not worth an alert. Unlike temperatures, it matters day and night.
+     */
+    private fun findGustSplits(comparison: ModelComparison, sensitivity: DivergenceSensitivity): List<Divergence.Gust> {
+        return (0 until minOf(HOURS, comparison.grid.size)).mapNotNull { index ->
+            val lastIndex = minOf(comparison.grid.size - 1, index + GUST_TOLERANCE_HOURS)
+            val window = maxOf(0, index - GUST_TOLERANCE_HOURS)..lastIndex
+            val peaks = comparison.samples.mapNotNull { (modelId, hours) ->
+                val gusts = window.mapNotNull { hours[it]?.windGusts }
+                // We can’t tell that a model is calm if an hour is missing, and some sources have no gusts at all
+                if (gusts.size < window.count()) null else Divergence.Prediction(modelId, gusts.max())
+            }
+            if (peaks.size < 2) return@mapNotNull null
+            val (strongestId, strongest) = peaks
+                .mapNotNull { peak ->
+                    comparison.samples.getValue(peak.modelId)[index]?.windGusts?.let { peak.copy(value = it) }
+                }
+                .maxBy { it.value }
+            val calmModels = peaks.count { isCalm(it.value) }
+            if (
+                strongest < sensitivity.gustSpeed - EPSILON ||
+                calmModels < peaks.size * sensitivity.quietShare - EPSILON
+            ) {
+                return@mapNotNull null
+            }
+            val time = comparison.grid.timeAt(index)
+            Divergence.Gust(
+                time = time,
+                highestModelId = strongestId,
+                highestValue = strongest,
+                calmModels = calmModels,
+                totalModels = peaks.size,
+                period = time..time,
+                predictions = peaks
+                    .map { if (it.modelId == strongestId) it.copy(value = strongest) else it }
+                    .sortedByDescending { it.value }
+            )
+        }.groupByEvent({ it.highestValue }) { gust, period -> gust.copy(period = period) }
     }
 
     private fun findTemperatureSplits(
@@ -195,18 +306,19 @@ object DivergenceDetector {
             if (minuteOfDay !in WAKING_HOURS.first * 60..WAKING_HOURS.last * 60) return@mapNotNull null
 
             val temperatures = comparison.samples.mapNotNull { (modelId, hours) ->
-                hours[index]?.temperature?.let { modelId to it }
+                hours[index]?.temperature?.let { Divergence.Prediction(modelId, it) }
             }
             if (temperatures.size < 2) return@mapNotNull null
-            val (highestId, highest) = temperatures.maxBy { it.second }
-            val (lowestId, lowest) = temperatures.minBy { it.second }
+            val (highestId, highest) = temperatures.maxBy { it.value }
+            val (lowestId, lowest) = temperatures.minBy { it.value }
             Divergence.Temperature(
                 time = time,
                 highestModelId = highestId,
                 highestValue = highest,
                 lowestModelId = lowestId,
                 lowestValue = lowest,
-                period = time..time
+                period = time..time,
+                predictions = temperatures.sortedByDescending { it.value }
             ).takeIf { it.spread >= sensitivity.temperatureSpread - EPSILON }
         }.groupByEvent({ it.spread }) { temperature, period -> temperature.copy(period = period) }
     }
@@ -229,6 +341,30 @@ data class DivergenceAlertLog(
         @SerialName("e") val eventEnd: Long,
         @SerialName("s") val sentAt: Long,
     )
+
+    /**
+     * The one to tell the user about now, if any. There is at most one at a time, never during the night, and never
+     * shortly after another one: a stormy day must not end up as a pile of notifications. What is held back is not
+     * lost, as it’s found again the next time weather is updated.
+     *
+     * @param divergences the most important ones first
+     * @param timeZone the one of the device: what matters is whether the user is sleeping
+     */
+    fun getNextAlert(
+        latitude: Double,
+        longitude: Double,
+        divergences: List<Divergence>,
+        now: Long,
+        timeZone: TimeZone,
+    ): Divergence? {
+        if (isQuietTime(now, timeZone) || isThrottled(now)) return null
+        return divergences.firstOrNull { !isAlreadySent(latitude, longitude, it, now) }
+    }
+
+    /**
+     * Whether an alert was sent so recently that another one would be too much, whatever it is about
+     */
+    fun isThrottled(now: Long): Boolean = alerts.any { now - it.sentAt in 0 until MIN_INTERVAL }
 
     /**
      * It’s the same event if it’s around the same hour, whatever models disagree about, or if they were already known to
@@ -273,6 +409,22 @@ data class DivergenceAlertLog(
     companion object {
         const val SILENCE_DURATION = 12 * HOUR_IN_MILLIS
         const val EVENT_WINDOW = 6 * HOUR_IN_MILLIS
+
+        /**
+         * Between two alerts, even about unrelated events
+         */
+        const val MIN_INTERVAL = 3 * HOUR_IN_MILLIS
+
+        /**
+         * No alert from 22:00 to 6:59, local time. Models will still disagree in the morning.
+         */
+        const val QUIET_START_HOUR = 22
+        const val QUIET_END_HOUR = 7
+
+        fun isQuietTime(time: Long, timeZone: TimeZone): Boolean {
+            val hour = Calendar.getInstance(timeZone).apply { timeInMillis = time }[Calendar.HOUR_OF_DAY]
+            return hour >= QUIET_START_HOUR || hour < QUIET_END_HOUR
+        }
 
         /**
          * The user is still in the same city

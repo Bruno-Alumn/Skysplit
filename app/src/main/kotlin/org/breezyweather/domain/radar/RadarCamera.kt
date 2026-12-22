@@ -20,8 +20,10 @@ import kotlin.math.PI
 import kotlin.math.asinh
 import kotlin.math.atan
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.pow
+import kotlin.math.sin
 import kotlin.math.sinh
 import kotlin.math.tan
 
@@ -121,10 +123,48 @@ data class RadarCamera(
     }
 
     /**
+     * What is displayed at this position on the screen, in pixels relative to the center of the map. It’s the
+     * opposite of [offsetOf].
+     */
+    fun pointAt(offsetX: Double, offsetY: Double, tileSize: Double): WorldPoint {
+        val worldSize = worldSize(tileSize)
+        return WorldPoint(
+            x = (center.x + offsetX / worldSize).mod(1.0),
+            y = (center.y + offsetY / worldSize).coerceIn(0.0, 1.0)
+        )
+    }
+
+    /**
+     * Whether [point] is in the middle of the map, give or take [tolerance] pixels
+     */
+    fun isCenteredOn(point: WorldPoint, tileSize: Double, tolerance: Double = 1.0): Boolean {
+        val (x, y) = offsetOf(point, tileSize)
+        return hypot(x, y) <= tolerance
+    }
+
+    /**
      * What is at ([focusX], [focusY]), relative to the center of the map, stays there
      */
     fun zoomBy(factor: Double, focusX: Double, focusY: Double, tileSize: Double): RadarCamera {
+        // Fingers that are at the same place don’t tell anything
+        if (factor.isNaN() || factor.isInfinite() || factor <= 0) return this
         return zoomTo(zoom + ln(factor) / ln(2.0), focusX, focusY, tileSize)
+    }
+
+    /**
+     * One step of a gesture made with one or several fingers: they moved by ([panX], [panY]) pixels while getting
+     * [zoomFactor] times as far from each other, and are now around ([centroidX], [centroidY]), relative to the
+     * center of the map. What was under the fingers is still under them, rather than the map growing from its center.
+     */
+    fun transformBy(
+        panX: Double,
+        panY: Double,
+        zoomFactor: Double,
+        centroidX: Double,
+        centroidY: Double,
+        tileSize: Double,
+    ): RadarCamera {
+        return panBy(panX, panY, tileSize).zoomBy(zoomFactor, centroidX, centroidY, tileSize)
     }
 
     fun zoomTo(zoom: Double, focusX: Double = 0.0, focusY: Double = 0.0, tileSize: Double): RadarCamera {
@@ -182,5 +222,84 @@ data class RadarCamera(
         const val MAX_ZOOM = 11.0
         const val DEFAULT_ZOOM = 7.0
         private const val EPSILON = 1e-9
+    }
+}
+
+/**
+ * Smooth way from a camera to another place. When it’s more than a screen away, the map zooms out to show the way
+ * then zooms in again, rather than rushing through places that can’t even be loaded in time.
+ *
+ * @param viewportSize longest side of the map, in pixels
+ */
+class RadarFlight(
+    private val start: RadarCamera,
+    target: WorldPoint,
+    targetZoom: Double,
+    viewportSize: Double,
+    tileSize: Double,
+) {
+    private val endZoom = targetZoom.coerceIn(RadarCamera.MIN_ZOOM, RadarCamera.MAX_ZOOM)
+
+    // The shortest way may be through the 180th meridian
+    private val dx = (target.x - start.center.x + 0.5).mod(1.0) - 0.5
+    private val dy = target.y - start.center.y
+
+    /**
+     * Number of levels the map zooms out by in the middle of the way
+     */
+    val dip: Double
+
+    /**
+     * Share of the way that is done at each step, so that the map moves at the same speed on the screen whatever the
+     * zoom is
+     */
+    private val travelled = DoubleArray(STEPS + 1)
+
+    init {
+        val lowestZoom = minOf(start.zoom, endZoom)
+        val screens = if (viewportSize > 0) hypot(dx, dy) * tileSize * 2.0.pow(lowestZoom) / viewportSize else 0.0
+        dip = if (screens > 1) {
+            (ln(screens) / ln(2.0)).coerceAtMost(minOf(MAX_DIP, lowestZoom - RadarCamera.MIN_ZOOM)).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+
+        // The more it’s zoomed out, the more of the world a pixel covers
+        var previous = 2.0.pow(-zoomAt(0.0))
+        for (step in 1..STEPS) {
+            val current = 2.0.pow(-zoomAt(step.toDouble() / STEPS))
+            travelled[step] = travelled[step - 1] + (previous + current) / 2
+            previous = current
+        }
+        val total = travelled[STEPS]
+        for (step in 1..STEPS) travelled[step] /= total
+    }
+
+    private fun zoomAt(progress: Double): Double {
+        // Starts and ends gently
+        val bump = sin(PI * progress).pow(2)
+        return start.zoom + (endZoom - start.zoom) * progress - dip * bump
+    }
+
+    /**
+     * @param progress from 0 for where it starts, to 1 for the target
+     */
+    fun cameraAt(progress: Double): RadarCamera {
+        val limited = progress.coerceIn(0.0, 1.0)
+        val position = limited * STEPS
+        val step = floor(position).toInt().coerceAtMost(STEPS - 1)
+        val share = travelled[step] + (travelled[step + 1] - travelled[step]) * (position - step)
+        return RadarCamera(
+            center = WorldPoint(
+                x = (start.center.x + dx * share).mod(1.0),
+                y = (start.center.y + dy * share).coerceIn(0.0, 1.0)
+            ),
+            zoom = zoomAt(limited)
+        )
+    }
+
+    companion object {
+        private const val STEPS = 48
+        private const val MAX_DIP = 4.0
     }
 }

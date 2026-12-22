@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import Foundation
+
+/// Vertical axis of the chart: round bounds, and a few round values in between.
+struct ChartScale: Equatable, Sendable {
+    let lower: Double
+    let upper: Double
+    let step: Double
+
+    var ticks: [Double] {
+        Array(stride(from: lower, through: upper + step / 1000, by: step))
+    }
+
+    /// Enough to tell two ticks apart.
+    var decimals: Int { step < 1 ? 1 : 0 }
+
+    /// - Parameter values: in the displayed unit.
+    init(values: [Double], metric: Metric) {
+        if metric == .clouds {
+            (lower, upper, step) = (0, 100, 25)
+            return
+        }
+
+        var low = values.min() ?? 0
+        var high = values.max() ?? 0
+        // A flat line in the middle of the chart says "models agree" better than a zoom on tenths of a degree.
+        let minSpan: Double = metric == .rain ? 1 : 4
+        if metric == .temperature {
+            if high - low < minSpan {
+                let middle = (low + high) / 2
+                low = middle - minSpan / 2
+                high = middle + minSpan / 2
+            }
+        } else {
+            // Wind and rain start at zero, so that heights can be compared.
+            low = 0
+            high = max(high, minSpan)
+        }
+
+        let step = Self.roundStep((high - low) / 4)
+        self.step = step
+        lower = (low / step).rounded(.down) * step
+        upper = (high / step).rounded(.up) * step
+    }
+
+    /// 1, 2 or 5 times a power of ten.
+    static func roundStep(_ raw: Double) -> Double {
+        guard raw > 0, raw.isFinite else { return 1 }
+        let magnitude = pow(10, log10(raw).rounded(.down))
+        let normalized = raw / magnitude
+        let rounded: Double = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10
+        return rounded * magnitude
+    }
+}
