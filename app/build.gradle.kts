@@ -26,8 +26,8 @@ configure<ApplicationExtension> {
         // Distinct from the upstream "org.breezyweather" so that both apps can be installed side by side.
         // The namespace is kept as is to make it easy to merge changes from upstream.
         applicationId = "io.github.brunoalumn.skysplit"
-        versionCode = 10400
-        versionName = "1.4.0"
+        versionCode = 10500
+        versionName = "1.5.0"
 
         buildConfigField("String", "COMMIT_COUNT", "\"${getCommitCount()}\"")
         buildConfigField("String", "COMMIT_SHA", "\"${getGitSha()}\"")

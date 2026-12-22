@@ -71,12 +71,20 @@ class SyncKey internal constructor(bytes: ByteArray) {
 /**
  * Frames that only devices with the same passphrase can read or write
  *
+ * Without a passphrase, all devices use [DEFAULT_PASSPHRASE], so that there is nothing to type. It is in the source
+ * code, so it keeps nothing secret by itself: the tailnet, which only has devices of the user, does.
+ *
  * A frame is a line: `SKS1:` followed by the Base64, without line breaks, of a random IV of 12 bytes, the ciphertext
  * and the authentication tag of 16 bytes of AES-256-GCM. SkysplitBar for macOS has exactly the same.
  */
 object SyncCrypto {
     const val PREFIX = "SKS1:"
     const val SALT = "skysplit-tailscale-sync-v1"
+
+    /**
+     * What a blank passphrase stands for. SkysplitBar for macOS has the same: it can’t be changed.
+     */
+    const val DEFAULT_PASSPHRASE = "skysplit-tailnet-default-v1"
     const val ITERATIONS = 100_000
     const val KEY_BYTES = 32
     const val IV_BYTES = 12
@@ -101,16 +109,19 @@ object SyncCrypto {
 
     /**
      * Takes a while, on purpose: the result must be kept as long as the passphrase is the same
+     *
+     * @param passphrase blank for [DEFAULT_PASSPHRASE]
      */
     fun deriveKey(passphrase: String): SyncKey {
+        val secret = passphrase.ifBlank { DEFAULT_PASSPHRASE }
         val salt = SALT.toByteArray(Charsets.UTF_8)
         val bytes = try {
             SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-                .generateSecret(PBEKeySpec(passphrase.toCharArray(), salt, ITERATIONS, KEY_BYTES * 8))
+                .generateSecret(PBEKeySpec(secret.toCharArray(), salt, ITERATIONS, KEY_BYTES * 8))
                 .encoded
         } catch (_: GeneralSecurityException) {
-            // Before Android 8, or with an empty passphrase
-            pbkdf2(passphrase.toByteArray(Charsets.UTF_8), salt, ITERATIONS)
+            // Before Android 8
+            pbkdf2(secret.toByteArray(Charsets.UTF_8), salt, ITERATIONS)
         }
         return SyncKey(bytes)
     }
@@ -227,7 +238,10 @@ class SyncReplayGuard(
     }
 
     companion object {
-        const val WINDOW_MILLIS = 120_000L
+        /**
+         * 15 minutes: clocks that are set by hand are rarely exact
+         */
+        const val WINDOW_MILLIS = 900_000L
         private const val MAX_IDS = 4096
     }
 }

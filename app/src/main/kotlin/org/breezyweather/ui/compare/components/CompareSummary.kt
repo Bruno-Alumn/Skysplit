@@ -33,7 +33,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -330,7 +329,7 @@ private fun OutdoorPresetPicker(
                 modifier = Modifier.size(20.dp)
             )
         }
-        DropdownMenu(expanded = isExpanded, onDismissRequest = { isExpanded = false }) {
+        CompareMenu(isExpanded = isExpanded, onDismiss = { isExpanded = false }) {
             OutdoorPreset.entries.forEach { preset ->
                 DropdownMenuItem(
                     text = {

@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import Foundation
+
+/// What came out of looking for a secret where versions before 1.5 kept it: the login keychain.
+enum LegacySecret: Equatable, Sendable {
+    case found(String)
+    case missing
+    /// The user said no. They are not asked again.
+    case denied
+    /// The keychain is locked, or doesn't answer for now: worth another try the next time the app opens.
+    case unavailable
+}
+
+/// The passphrase and the API keys, in a JSON file that only the user can read (0600).
+///
+/// The keychain ties what it keeps to the signature of the app. A build that is signed ad hoc has a new one each
+/// time, and macOS then asks for the password of the user again. A file has no such ties.
+final class FileSecretStore: SyncSecretStore, @unchecked Sendable {
+    static let fileName = "sync-secrets.json"
+
+    /// `~/Library/Application Support/SkysplitBar/sync-secrets.json`
+    static var defaultFile: URL {
+        let directory = AccuracyStore.defaultDirectory
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/SkysplitBar")
+        return directory.appendingPathComponent(fileName)
+    }
+
+    private struct Contents: Codable, Equatable {
+        var passphrase: String?
+        var apiKeys: [String: String]?
+        /// The keychain was looked at once. Without this, a key that the user removes would come back from there.
+        var importedFromKeychain: Bool?
+    }
+
+    private let file: URL
+    private let legacy: (@Sendable (String) -> LegacySecret)?
+    private let lock = NSLock()
+    /// Nil until the first read.
+    private var loaded: Contents?
+
+    /// - Parameter legacy: looks for a secret in the keychain, given its account. Only called on the first read, when
+    ///   the file has no AEMET key and nothing was taken from the keychain yet. It may take as long as the user does.
+    init(file: URL, legacy: (@Sendable (String) -> LegacySecret)? = nil) {
+        self.file = file
+        self.legacy = legacy
+    }
+
+    // MARK: SyncSecretStore
+
+    func secret(for account: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        let contents = load()
+        switch account {
+        case SyncSecretAccount.passphrase: return contents.passphrase
+        case SyncSecretAccount.apiKeys: return contents.apiKeys.flatMap(Self.encode)
+        default: return nil
+        }
+    }
+
+    @discardableResult
+    func setSecret(_ value: String?, for account: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        var contents = load()
+        let value = (value?.isEmpty ?? true) ? nil : value
+        switch account {
+        case SyncSecretAccount.passphrase:
+            contents.passphrase = value
+        case SyncSecretAccount.apiKeys:
+            let keys = value.flatMap(Self.decode)
+            // Something that is not a list of keys must not erase those there are.
+            guard value == nil || keys != nil else { return false }
+            contents.apiKeys = keys
+        default:
+            return false
+        }
+        // Even if it can't be saved, it is good until the app quits.
+        loaded = contents
+        return write(contents)
+    }
+
+    // MARK: File
+
+    private func load() -> Contents {
+        if let loaded { return loaded }
+        var contents = Contents()
+        if let data = try? Data(contentsOf: file) {
+            // A file that was restored or copied may have lost its permissions.
+            chmod(file.path, 0o600)
+            contents = (try? JSONDecoder().decode(Contents.self, from: data)) ?? Contents()
+        }
+        if let legacy, contents.importedFromKeychain != true, contents.apiKeys?[SyncAPIKeys.aemet] == nil {
+            takeLegacySecrets(into: &contents, from: legacy)
+            write(contents)
+        }
+        loaded = contents
+        return contents
+    }
+
+    /// What the file has already is more recent, and stays.
+    private func takeLegacySecrets(into contents: inout Contents, from legacy: (String) -> LegacySecret) {
+        let keys = legacy(SyncSecretAccount.apiKeys)
+        if case let .found(text) = keys, let found = Self.decode(text) {
+            let merged = found.merging(contents.apiKeys ?? [:]) { _, kept in kept }
+            contents.apiKeys = merged.isEmpty ? nil : merged
+        }
+        let passphrase = legacy(SyncSecretAccount.passphrase)
+        if case let .found(text) = passphrase, contents.passphrase == nil, !text.isEmpty {
+            contents.passphrase = text
+        }
+        if keys != .unavailable, passphrase != .unavailable { contents.importedFromKeychain = true }
+    }
+
+    /// The file is never readable by others, not even while it is written, and never half written.
+    @discardableResult
+    private func write(_ contents: Contents) -> Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(contents) else { return false }
+        let directory = file.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let draft = directory.appendingPathComponent(".\(Self.fileName).\(UUID().uuidString)")
+        let descriptor = open(draft.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard descriptor >= 0 else { return false }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+            try handle.close()
+        } catch {
+            unlink(draft.path)
+            return false
+        }
+        guard rename(draft.path, file.path) == 0 else {
+            unlink(draft.path)
+            return false
+        }
+        return true
+    }
+
+    // MARK: Keys
+
+    private static func decode(_ text: String) -> [String: String]? {
+        try? JSONDecoder().decode([String: String].self, from: Data(text.utf8))
+    }
+
+    private static func encode(_ keys: [String: String]) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(keys)).map { String(decoding: $0, as: UTF8.self) }
+    }
+}
+
+/// Whether private API keys may go to a device, or be taken from it.
+enum SyncKeyPolicy {
+    /// Without a passphrase, the key that encrypts is the same in every copy of Skysplit. What keeps a sync private
+    /// is then Tailscale, so API keys stay off the local network, where anyone nearby could ask for them.
+    ///
+    /// - Parameters:
+    ///   - host: the address of the other device. Nil for one that is only known by its Bonjour name.
+    ///   - isTailscaleUp: without Tailscale, an address that looks like one of a tailnet can be anybody's.
+    static func allowsKeys(isOn: Bool, hasPassphrase: Bool, host: String?, isTailscaleUp: Bool) -> Bool {
+        guard isOn else { return false }
+        if hasPassphrase { return true }
+        guard isTailscaleUp, let host else { return false }
+        return isTailnet(host)
+    }
+
+    /// 100.64.0.0/10, and the IPv6 addresses Tailscale gives: fd7a:115c:a1e0::/48.
+    static func isTailnet(_ host: String) -> Bool {
+        TailscaleNetwork.isTailscaleAddress(host) || host.lowercased().hasPrefix("fd7a:115c:a1e0:")
+    }
+}

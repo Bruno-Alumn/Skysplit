@@ -68,6 +68,23 @@ class SyncCryptoTest {
     }
 
     @Test
+    fun `blank passphrase is the default of the tailnet`() {
+        SyncCrypto.DEFAULT_PASSPHRASE shouldBe "skysplit-tailnet-default-v1"
+        // Computed with hashlib.pbkdf2_hmac of Python
+        SyncCrypto.deriveKey("").spec.encoded.toHex() shouldBe DEFAULT_KEY_HEX
+        SyncCrypto.deriveKey("  \n").spec.encoded.toHex() shouldBe DEFAULT_KEY_HEX
+        SyncCrypto.deriveKey(SyncCrypto.DEFAULT_PASSPHRASE).spec.encoded.toHex() shouldBe DEFAULT_KEY_HEX
+    }
+
+    @Test
+    fun `passphrase can be of any length, and is not the default`() {
+        val short = SyncCrypto.deriveKey("a")
+        SyncCrypto.open(short, SyncCrypto.seal(short, PLAINTEXT)) shouldBe PLAINTEXT
+        reasonOf { SyncCrypto.open(SyncCrypto.deriveKey(""), SyncCrypto.seal(short, PLAINTEXT)) } shouldBe
+            Reason.AUTHENTICATION
+    }
+
+    @Test
     fun `parameters are the ones of the specification`() {
         SyncCrypto.PREFIX shouldBe "SKS1:"
         SyncCrypto.SALT shouldBe "skysplit-tailscale-sync-v1"
@@ -75,7 +92,7 @@ class SyncCryptoTest {
         SyncCrypto.KEY_BYTES shouldBe 32
         SyncCrypto.IV_BYTES shouldBe 12
         SyncCrypto.TAG_BYTES shouldBe 16
-        SyncReplayGuard.WINDOW_MILLIS shouldBe 120_000L
+        SyncReplayGuard.WINDOW_MILLIS shouldBe 900_000L
     }
 
     @Test
@@ -242,14 +259,14 @@ class SyncCryptoTest {
     }
 
     @Test
-    fun `clock window is 120 seconds, both ways`() {
+    fun `clock window is 15 minutes, both ways`() {
         val now = 1734880000000L
         val guard = SyncReplayGuard(clock = { now })
         guard.check("a", now)
-        guard.check("b", now - 120_000L)
-        guard.check("c", now + 120_000L)
-        reasonOf { guard.check("d", now - 120_001L) } shouldBe Reason.CLOCK
-        reasonOf { guard.check("e", now + 120_001L) } shouldBe Reason.CLOCK
+        guard.check("b", now - 900_000L)
+        guard.check("c", now + 900_000L)
+        reasonOf { guard.check("d", now - 900_001L) } shouldBe Reason.CLOCK
+        reasonOf { guard.check("e", now + 900_001L) } shouldBe Reason.CLOCK
         reasonOf { guard.check("f", 0L) } shouldBe Reason.CLOCK
     }
 
@@ -264,21 +281,21 @@ class SyncCryptoTest {
         guard.check("b", now)
 
         // Still refused as long as it would be accepted otherwise
-        now += 120_000L
-        reasonOf { guard.check("a", now - 120_000L) } shouldBe Reason.REPLAY
+        now += 900_000L
+        reasonOf { guard.check("a", now - 900_000L) } shouldBe Reason.REPLAY
         // Then it is too old anyway
         now += 1L
-        reasonOf { guard.check("a", now - 120_001L) } shouldBe Reason.CLOCK
+        reasonOf { guard.check("a", now - 900_001L) } shouldBe Reason.CLOCK
     }
 
     @Test
     fun `frame from the future is not accepted twice`() {
         var now = 1734880000000L
         val guard = SyncReplayGuard(clock = { now })
-        val sentAt = now + 120_000L
+        val sentAt = now + 900_000L
         guard.check("a", sentAt)
-        // Accepted by the clock for 240 seconds: it must be remembered that long
-        now += 239_999L
+        // Accepted by the clock for 30 minutes: it must be remembered that long
+        now += 1_799_999L
         reasonOf { guard.check("a", sentAt) } shouldBe Reason.REPLAY
         now += 2L
         reasonOf { guard.check("a", sentAt) } shouldBe Reason.CLOCK
@@ -289,9 +306,9 @@ class SyncCryptoTest {
         var now = 1734880000000L
         val guard = SyncReplayGuard(clock = { now })
         repeat(4_096) { guard.check("id$it", now) }
-        // More than what devices of a user send in two minutes
+        // More than what devices of a user send in 15 minutes
         reasonOf { guard.check("one more", now) } shouldBe Reason.REPLAY
-        now += 120_001L
+        now += 900_001L
         guard.check("one more", now)
         // The same id, in a frame that was sent again by its device much later
         guard.check("id0", now)
@@ -320,6 +337,7 @@ class SyncCryptoTest {
     companion object {
         private const val PASSPHRASE = "skysplit-test-passphrase"
         private const val KEY_HEX = "64babfa056fee4211990af15386d38a753e33f47f516daecf06f37aa39bd5ff0"
+        private const val DEFAULT_KEY_HEX = "b5a1240344cb7e7bc6576dadd15250b6af93059ff1e625badd347ed685b2da2d"
         private val IV = ByteArray(12) { it.toByte() }
         private const val PLAINTEXT = "{\"v\":1,\"id\":\"000102030405060708090a0b0c0d0e0f\",\"ts\":1734880000000," +
             "\"from\":\"test-device\",\"type\":\"PING\"}"

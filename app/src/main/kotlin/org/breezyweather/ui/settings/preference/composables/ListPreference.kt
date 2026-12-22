@@ -51,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.painterResource
@@ -84,7 +85,11 @@ fun ListPreferenceView(
     card: Boolean = false,
     isFirst: Boolean = false,
     isLast: Boolean = false,
-    colors: ListItemColors = ListItemDefaults.colors(),
+    colors: ListItemColors = if (card) {
+        ListItemDefaults.colors(containerColor = Color.Transparent)
+    } else {
+        ListItemDefaults.colors()
+    },
     withState: Boolean = true,
     onValueChanged: (String) -> Unit,
 ) {
@@ -134,7 +139,7 @@ fun ListPreferenceViewWithCard(
     enabled: Boolean = true,
     isFirst: Boolean = false,
     isLast: Boolean = false,
-    colors: ListItemColors = ListItemDefaults.colors(),
+    colors: ListItemColors = ListItemDefaults.colors(containerColor = Color.Transparent),
     withState: Boolean = true,
     dismissButton: @Composable (() -> Unit)? = null,
     onValueChanged: (String) -> Unit,

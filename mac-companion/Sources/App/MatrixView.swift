@@ -56,7 +56,7 @@ struct MatrixData: Equatable {
     let labels: TimeLabels
     let scheme: ColorScheme
 
-    static let labelWidth: CGFloat = 72
+    static let labelWidth: CGFloat = 77
     static let cellWidth: CGFloat = 30
     static let headerHeight: CGFloat = 30
     static let rowHeight: CGFloat = 28
@@ -133,7 +133,7 @@ struct MatrixView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(data.formatter.unitLabel(for: data.metric))
                 .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .frame(height: MatrixData.headerHeight, alignment: .bottomLeading)
                 .padding(.bottom, 0)
             HStack(spacing: 5) {

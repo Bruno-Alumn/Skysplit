@@ -106,13 +106,14 @@ struct Preferences {
         nonmutating set { defaults.set(newValue, forKey: Key.syncEnabled) }
     }
 
-    /// Whether private API keys travel too.
+    /// Whether private API keys travel too. On until the user turns it off.
     var syncsAPIKeys: Bool {
-        get { defaults.bool(forKey: Key.syncAPIKeys) }
+        get { defaults.object(forKey: Key.syncAPIKeys) as? Bool ?? true }
         nonmutating set { defaults.set(newValue, forKey: Key.syncAPIKeys) }
     }
 
-    /// What was last sent or merged. The passphrase and the API keys are not in it: they are in the keychain.
+    /// What was last sent or merged. The passphrase and the API keys are not in it: they are in a file
+    /// of their own that only the user can read.
     var syncRecord: SyncRecord {
         get {
             defaults.data(forKey: Key.syncRecord).flatMap { try? JSONDecoder().decode(SyncRecord.self, from: $0) }

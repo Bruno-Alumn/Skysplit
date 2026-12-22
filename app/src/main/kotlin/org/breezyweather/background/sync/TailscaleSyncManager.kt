@@ -16,10 +16,12 @@
 
 package org.breezyweather.background.sync
 
+import android.Manifest
 import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -55,6 +57,7 @@ import org.breezyweather.sources.sync.TailscaleSyncServer
 import org.breezyweather.sources.sync.TailscaleSyncStore
 import org.breezyweather.ui.compare.radar.RadarPreferences
 import java.io.IOException
+import java.net.InetAddress
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -96,15 +99,18 @@ data class TailscaleSyncPing(
 )
 
 /**
+ * @param passphrase empty when devices use the one that is built in
  * @param localAddress address of this device on the tailnet, or null if Tailscale is not connected
+ * @param canUseLocalNetwork false if the user has to let the app find devices on the local network first
  * @param isListening whether other devices can sync with this one right now
  */
 data class TailscaleSyncState(
     val isEnabled: Boolean = false,
     val passphrase: String = "",
-    val includeApiKeys: Boolean = false,
+    val includeApiKeys: Boolean = true,
     val peers: List<SyncPeer> = emptyList(),
     val localAddress: String? = null,
+    val canUseLocalNetwork: Boolean = true,
     val isListening: Boolean = false,
     val isSyncing: Boolean = false,
     val pings: Map<String, TailscaleSyncPing> = emptyMap(),
@@ -113,8 +119,8 @@ data class TailscaleSyncState(
 )
 
 /**
- * Keeps devices of the user in sync, through Tailscale: cities, models, units, preferences and, if asked, keys of
- * sources
+ * Keeps devices of the user in sync, through Tailscale: cities, models, units, preferences and, unless turned off,
+ * keys of sources
  *
  * Devices talk to each other directly, and only when the app is used: other devices can sync with this one while the
  * app is open, and this one syncs with the other ones when the app is opened or left, when settings are opened, when
@@ -160,6 +166,12 @@ class TailscaleSyncManager @Inject constructor(
     @Volatile
     private var lastSyncAt = 0L
 
+    /**
+     * Finding the country of a new city can take a few seconds
+     */
+    @Volatile
+    private var isApplying = false
+
     @Volatile
     private var lastApplyAt = 0L
 
@@ -168,7 +180,7 @@ class TailscaleSyncManager @Inject constructor(
      */
     private val watchedPreferences = ArrayList<SharedPreferences>()
     private val preferencesListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key in WATCHED_KEYS && System.currentTimeMillis() - lastApplyAt > APPLY_QUIET_MILLIS) {
+        if (key in WATCHED_KEYS && !isApplying && System.currentTimeMillis() - lastApplyAt > APPLY_QUIET_MILLIS) {
             requestQuietSync()
         }
     }
@@ -235,15 +247,13 @@ class TailscaleSyncManager @Inject constructor(
     }
 
     /**
-     * @return false if it is too short to be of any use
+     * @param passphrase blank to use the one that is built in
      */
-    fun setPassphrase(passphrase: String): Boolean {
-        val trimmed = passphrase.trim()
-        if (trimmed.length < MIN_PASSPHRASE_LENGTH) return false
-        store.passphrase = trimmed
+    fun setPassphrase(passphrase: String) {
+        store.passphrase = passphrase.trim()
         publish()
         updateServer()
-        return true
+        requestQuietSync(delayMillis = 0L)
     }
 
     /**
@@ -293,9 +303,31 @@ class TailscaleSyncManager @Inject constructor(
     }
 
     /**
+     * Must be called when the user may have allowed, or no longer allows, access to the local network
+     */
+    fun refreshLocalNetworkAccess() {
+        val canUseLocalNetwork = canUseLocalNetwork()
+        if (canUseLocalNetwork == _state.value.canUseLocalNetwork) return
+        _state.update { it.copy(canUseLocalNetwork = canUseLocalNetwork) }
+        updateServer()
+        if (canUseLocalNetwork) requestQuietSync(delayMillis = 0L)
+    }
+
+    /**
+     * From Android 17, the system blocks devices of the local network until the user allows the app to use it
+     */
+    private fun canUseLocalNetwork(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN ||
+            context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
      * Looks for devices on the local network as long as the screen that shows them is open
+     *
+     * Does nothing without access to the local network: the system would open a dialog on top of the screen.
      */
     fun startDiscovery() {
+        if (!canUseLocalNetwork()) return
         nsd.startDiscovery { devices ->
             _state.update { it.copy(nearbyDevices = devices) }
         }
@@ -318,11 +350,12 @@ class TailscaleSyncManager @Inject constructor(
         quietSyncJob?.cancel()
         quietSyncJob = scope.launch {
             delay(delayMillis)
-            syncAll(isQuiet = true)
+            // On its own: another request replaces one that waits, but must not stop a sync halfway
+            scope.launch { syncAll(isQuiet = true) }
         }
     }
 
-    private fun isReady() = store.isEnabled && store.passphrase.isNotEmpty() && store.peers.isNotEmpty()
+    private fun isReady() = store.isEnabled && store.peers.isNotEmpty()
 
     /**
      * Syncs with all devices, one after the other: what the first one has is given to the next ones
@@ -374,7 +407,8 @@ class TailscaleSyncManager @Inject constructor(
             val key = getKey() ?: return@withContext SyncPeerResult.Failure(SyncPeerError.REJECTED)
             val local = dataMutex.withLock { mapper.get().export() }
             // Not while holding the lock: the other device may be syncing with this one at the same time
-            when (val answer = client.syncWithPeer(host, key, local)) {
+            val allowApiKeysOffTailnet = store.passphrase.isNotBlank()
+            when (val answer = client.syncWithPeer(host, key, local, allowApiKeysOffTailnet)) {
                 is SyncPeerResult.Failure -> answer
                 is SyncPeerResult.Success -> SyncPeerResult.Success(
                     value = merge(answer.value),
@@ -415,9 +449,13 @@ class TailscaleSyncManager @Inject constructor(
     /**
      * Called by the server, on one of its threads, when another device syncs with this one
      */
-    private fun onExchange(remote: SyncBundle, from: String): SyncBundle = runBlocking {
+    private fun onExchange(remote: SyncBundle, from: String, remoteAddress: InetAddress): SyncBundle = runBlocking {
+        // With the built-in default passphrase, API keys are only exchanged over Tailscale, not shared Wi-Fi
+        val allowKeys = store.includeApiKeys &&
+            (store.passphrase.isNotBlank() || TailscaleAddressDetector.isTailscaleAddress(remoteAddress))
+        val incoming = if (allowKeys) remote else remote.copy(apiKeys = null)
         val result = dataMutex.withLock {
-            val merged = SyncBundle.merge(mapper.get().export(), remote, store.includeApiKeys)
+            val merged = SyncBundle.merge(mapper.get().export(), incoming, allowKeys)
             apply(merged)
             merged
         }
@@ -431,7 +469,7 @@ class TailscaleSyncManager @Inject constructor(
             )
             _state.update { it.copy(report = report) }
         }
-        result.bundle
+        if (allowKeys) result.bundle else result.bundle.copy(apiKeys = null)
     }
 
     private suspend fun merge(remote: SyncBundle): SyncChanges = dataMutex.withLock {
@@ -443,18 +481,19 @@ class TailscaleSyncManager @Inject constructor(
 
     private suspend fun apply(result: SyncMergeResult) {
         if (result.adopted.isEmpty()) return
-        lastApplyAt = System.currentTimeMillis()
+        isApplying = true
         try {
             mapper.get().apply(result)
         } finally {
             lastApplyAt = System.currentTimeMillis()
+            isApplying = false
         }
     }
 
     @Synchronized
     private fun getKey(): SyncKey? {
+        if (!store.isEnabled) return null
         val passphrase = store.passphrase
-        if (!store.isEnabled || passphrase.isEmpty()) return null
         cachedKey?.takeIf { it.first == passphrase }?.let { return it.second }
         return SyncCrypto.deriveKey(passphrase).also { cachedKey = passphrase to it }
     }
@@ -479,6 +518,7 @@ class TailscaleSyncManager @Inject constructor(
         _state.update {
             it.copy(
                 isEnabled = store.isEnabled,
+                canUseLocalNetwork = canUseLocalNetwork(),
                 passphrase = store.passphrase,
                 includeApiKeys = store.includeApiKeys,
                 peers = store.peers
@@ -492,10 +532,10 @@ class TailscaleSyncManager @Inject constructor(
      */
     private fun updateServer() {
         scope.launch(Dispatchers.IO) {
-            if (store.isEnabled && store.passphrase.isNotEmpty() && startedActivities > 0) {
+            if (store.isEnabled && startedActivities > 0) {
                 try {
                     val port = server.start()
-                    nsd.register(port, getDeviceName())
+                    if (canUseLocalNetwork()) nsd.register(port, getDeviceName())
                 } catch (_: IOException) {
                     // The port is used by something else: this device can still sync with other ones
                 }
@@ -535,11 +575,6 @@ class TailscaleSyncManager @Inject constructor(
     }
 
     companion object {
-        /**
-         * A passphrase that is generated has 23 characters. One that is typed must at least not be found at once.
-         */
-        const val MIN_PASSPHRASE_LENGTH = 8
-
         private const val MAX_DEVICE_NAME_LENGTH = 64
 
         private const val QUIET_SYNC_DELAY_MILLIS = 3_000L

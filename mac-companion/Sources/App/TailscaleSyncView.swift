@@ -4,6 +4,7 @@ import SwiftUI
 
 /// The window of Tailscale Sync: the switch, the passphrase, the API keys and the devices to sync with.
 struct TailscaleSyncView: View {
+    @Environment(\.colorScheme) private var colorScheme
     static let size = CGSize(width: 500, height: 640)
 
     @ObservedObject var service: TailscaleSyncService
@@ -43,7 +44,7 @@ struct TailscaleSyncView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Tailscale Sync").font(.system(size: 15, weight: .semibold))
-                Text("Cities, models and units, encrypted between your devices.")
+                Text("Cities, models, units and API keys, on all your devices.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
@@ -70,7 +71,7 @@ struct TailscaleSyncView: View {
                 } else {
                     Label("Tailscale is not connected", systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Theme.warning(colorScheme))
                 }
                 Spacer(minLength: 8)
                 listenerStatus
@@ -78,7 +79,7 @@ struct TailscaleSyncView: View {
             if let failure = service.failure {
                 Text(failure)
                     .font(.system(size: 11))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Theme.warning(colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -91,7 +92,6 @@ struct TailscaleSyncView: View {
         let (text, color): (String, Color) = {
             switch service.listener {
             case .off: return ("Off", .secondary)
-            case .needsPassphrase: return ("Needs a passphrase", .orange)
             case .starting: return ("Starting…", .secondary)
             case .listening: return ("Listening", .green)
             case .failed: return ("Can't listen", .orange)
@@ -107,7 +107,6 @@ struct TailscaleSyncView: View {
     private var listenerHelp: String {
         switch service.listener {
         case .off: return "Turn Tailscale Sync on to let your phones sync with this Mac"
-        case .needsPassphrase: return "Type or generate a passphrase"
         case .starting: return "Opening port \(SyncCrypto.port)"
         case .listening: return "Phones can sync with this Mac whenever it is awake"
         case let .failed(reason): return reason
@@ -118,19 +117,20 @@ struct TailscaleSyncView: View {
 
     private var passphraseCard: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text("Passphrase").font(.system(size: 12.5, weight: .semibold))
             HStack(spacing: 6) {
-                secretField("Shared passphrase", text: $passphraseDraft, isVisible: isPassphraseVisible) {
+                Text("Passphrase").font(.system(size: 12.5, weight: .semibold))
+                Text("Optional").font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 6) {
+                secretField("None needed", text: $passphraseDraft, isVisible: isPassphraseVisible) {
                     service.setPassphrase(passphraseDraft)
                 }
-                revealButton($isPassphraseVisible)
+                revealButton($isPassphraseVisible).disabled(passphraseDraft.isEmpty)
                 if hasUnsavedPassphrase {
                     Button("Save") { service.setPassphrase(passphraseDraft) }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(isPassphraseTooShort)
-                } else {
+                } else if !service.passphrase.isEmpty {
                     Button(hasCopied ? "Copied" : "Copy", action: copyPassphrase)
-                        .disabled(service.passphrase.isEmpty)
                         .help("Copies the passphrase, to paste it in Skysplit on another device")
                 }
                 Button("Generate") {
@@ -143,9 +143,9 @@ struct TailscaleSyncView: View {
                 .help("Makes a passphrase that can't be guessed")
             }
             .disabled(!service.isReady)
-            Text(passphraseNote.text)
+            Text(passphraseNote)
                 .font(.system(size: 11))
-                .foregroundStyle(passphraseNote.isWarning ? Color.orange : Color.secondary)
+                .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(12)
@@ -164,21 +164,15 @@ struct TailscaleSyncView: View {
         passphraseDraft.trimmingCharacters(in: .whitespacesAndNewlines) != service.passphrase
     }
 
-    /// Nothing at all is fine: it removes the passphrase.
-    private var isPassphraseTooShort: Bool {
-        let count = passphraseDraft.trimmingCharacters(in: .whitespacesAndNewlines).count
-        return count > 0 && count < SyncCrypto.minPassphraseLength
-    }
-
-    private var passphraseNote: (text: String, isWarning: Bool) {
-        if !service.isReady { return ("Reading the keychain…", false) }
-        if isPassphraseTooShort {
-            return ("A passphrase has at least \(SyncCrypto.minPassphraseLength) characters.", true)
+    private var passphraseNote: String {
+        if !service.isReady { return "Reading what was saved…" }
+        if hasUnsavedPassphrase, passphraseDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Save to go without a passphrase. Remove it on your other devices too."
         }
-        if !service.passphrase.isEmpty, service.passphrase.count < 12 {
-            return ("A short passphrase can be guessed by who records what is sent. Generate one instead.", true)
-        }
-        return ("Use the same passphrase in Skysplit on every device. It is kept in the keychain of this Mac.", false)
+        return service.passphrase.isEmpty && !hasUnsavedPassphrase
+            ? "Leave it blank here and on your phones: your tailnet is private already. Set one to sync API keys over "
+                + "the local network too."
+            : "Use the same passphrase in Skysplit on every device."
     }
 
     private func copyPassphrase() {
@@ -196,7 +190,7 @@ struct TailscaleSyncView: View {
     private var keysCard: some View {
         VStack(alignment: .leading, spacing: 7) {
             Toggle(isOn: Binding(get: { service.syncsAPIKeys }, set: { service.setSyncsAPIKeys($0) })) {
-                Text("Sync private API keys (e.g. AEMET)").font(.system(size: 12.5, weight: .semibold))
+                Text("Sync weather API keys").font(.system(size: 12.5, weight: .semibold))
             }
             .toggleStyle(.checkbox)
             HStack(spacing: 6) {
@@ -204,7 +198,7 @@ struct TailscaleSyncView: View {
                 secretField("Paste your key here", text: $keyDraft, isVisible: isKeyVisible) {
                     service.setAEMETKey(keyDraft)
                 }
-                revealButton($isKeyVisible)
+                revealButton($isKeyVisible).disabled(keyDraft.isEmpty)
                 Button("Save") { service.setAEMETKey(keyDraft) }
                     .disabled(SyncAPIKeys.cleaned(keyDraft) == service.aemetKey)
             }
@@ -220,8 +214,8 @@ struct TailscaleSyncView: View {
 
     private var keysNote: String {
         service.syncsAPIKeys
-            ? "Paste it here once: it goes, encrypted, to every device that syncs API keys too. It is kept in the keychain."
-            : "The key stays in the keychain of this Mac. Check the box to send it, encrypted, to your other devices."
+            ? "Paste it here once, and all your devices get it."
+            : "The key stays on this Mac. Check the box to send it to your other devices."
     }
 
     // MARK: - Devices
@@ -279,7 +273,7 @@ struct TailscaleSyncView: View {
             if let incoming = service.lastIncoming {
                 Text("Last sync started by another device: \(incoming.name), \(TimeLabels(timeZone: .current).time(incoming.date))")
                     .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
@@ -290,7 +284,7 @@ struct TailscaleSyncView: View {
 
     /// Whether other devices can be asked anything.
     private var canAsk: Bool {
-        service.isEnabled && service.isReady && !service.passphrase.isEmpty
+        service.isEnabled && service.isReady
     }
 
     private var emptyNote: String {
@@ -322,7 +316,7 @@ struct TailscaleSyncView: View {
             }
         }
         .textFieldStyle(.roundedBorder)
-        .font(.system(size: 12, design: .monospaced))
+        .font(.system(size: 12, design: isVisible && !text.wrappedValue.isEmpty ? .monospaced : .default))
         .autocorrectionDisabled()
         .onSubmit(onSubmit)
     }
@@ -365,23 +359,26 @@ private struct PeerRow: View {
                     .monospacedDigit()
                     .lineLimit(1)
             }
-            .layoutPriority(1)
-            Spacer(minLength: 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Text(status.text)
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(status.color)
                 .multilineTextAlignment(.trailing)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 128, alignment: .trailing)
+                .frame(maxWidth: 104, alignment: .trailing)
+                // A long name is what gives way, not what happened nor the buttons.
+                .layoutPriority(1)
             Button("Test") {
                 Task { await service.pingPeer(peer) }
             }
+            .fixedSize()
             .disabled(!canAsk || isBusy)
             .help("Checks that Skysplit answers there, and how fast")
             Button("Sync now") {
                 Task { await service.sync(with: peer) }
             }
+            .fixedSize()
             .disabled(!canAsk || isBusy)
             if peer.manualEntry != nil {
                 Button {
@@ -436,7 +433,7 @@ private struct PeerRow: View {
         case let .reachable(milliseconds)?:
             return ("Answers in \(milliseconds) ms", Theme.color(for: .high, scheme: colorScheme))
         case let .failed(reason)?:
-            return (reason, .orange)
+            return (reason, Theme.warning(colorScheme))
         case .synced?, nil:
             guard let date = service.lastSynced[peer.id] else { return ("Never synced", .secondary) }
             return ("Synced " + Self.ago(date, now: now), .secondary)

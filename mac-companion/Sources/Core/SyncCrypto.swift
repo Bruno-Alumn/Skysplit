@@ -5,7 +5,6 @@ import Foundation
 
 /// Why a frame was not accepted, or could not be made.
 enum SyncCryptoError: Error, Equatable {
-    case emptyPassphrase
     case keyDerivationFailed
     /// Not `SKS1:` followed by base64 of at least a nonce and a tag.
     case malformedFrame
@@ -13,7 +12,7 @@ enum SyncCryptoError: Error, Equatable {
     case authenticationFailed
     case malformedEnvelope
     case unsupportedVersion
-    /// The clocks of the two devices are more than two minutes apart, or the frame is an old one.
+    /// The clocks of the two devices are more than 15 minutes apart, or the frame is an old one.
     case clockSkew
     /// A frame with this id was already received.
     case replayed
@@ -28,8 +27,10 @@ enum SyncCrypto {
     static let bonjourType = "_skysplit-sync._tcp"
     static let framePrefix = "SKS1:"
 
-    /// Skysplit for Android takes nothing shorter.
-    static let minPassphraseLength = 8
+    /// What the key is made from when no passphrase is set, so that devices of a tailnet sync without typing
+    /// anything. It is the same in every copy of Skysplit, on Android too: it hides nothing by itself, and what
+    /// keeps such a sync private is Tailscale.
+    static let defaultPassphrase = "skysplit-tailnet-default-v1"
 
     static let salt = "skysplit-tailscale-sync-v1"
     static let iterations = 100_000
@@ -38,9 +39,11 @@ enum SyncCrypto {
     static let tagLength = 16
 
     /// PBKDF2 with HMAC-SHA256. Takes about 50 ms: derive once per passphrase, not once per frame.
+    ///
+    /// - Parameter passphrase: blank stands for `defaultPassphrase`.
     static func deriveKey(passphrase: String) throws -> SymmetricKey {
-        let password = Array(passphrase.utf8)
-        guard !password.isEmpty else { throw SyncCryptoError.emptyPassphrase }
+        let isBlank = passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let password = Array((isBlank ? defaultPassphrase : passphrase).utf8)
         let salt = Array(Self.salt.utf8)
         var derived = [UInt8](repeating: 0, count: keyLength)
         let status = password.withUnsafeBufferPointer { passwordBytes in
@@ -156,7 +159,8 @@ struct SyncEnvelope: Codable, Equatable, Sendable {
 
 /// Refuses frames that are too old, too far in the future, or that were already received.
 struct SyncReplayGuard: Sendable {
-    static let maxClockSkew: Int64 = 120_000
+    /// 15 minutes, as on Android.
+    static let maxClockSkew: Int64 = 900_000
     /// A flood of valid frames can't make it grow without end.
     private static let maxRemembered = 4096
 

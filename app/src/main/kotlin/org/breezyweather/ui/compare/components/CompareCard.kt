@@ -87,6 +87,7 @@ import org.breezyweather.ui.compare.getCompareNow
 import org.breezyweather.ui.compare.messageId
 import org.breezyweather.ui.compare.rainColor
 import org.breezyweather.ui.theme.compose.TABULAR_NUMBERS
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -236,7 +237,7 @@ private fun CardConsensus(data: CompareData, formatter: CompareFormatter, isWide
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(bottom = 8.dp)
             ) {
-                ConsensusSparkline(data, formatter, modifier = Modifier.weight(1.4f).padding(start = 20.dp))
+                ConsensusSparkline(data, formatter, modifier = Modifier.weight(1.1f).padding(start = 20.dp))
                 CurrentModels(data, formatter, modifier = Modifier.weight(1f))
             }
         } else {
@@ -372,8 +373,24 @@ private fun ConsensusSparkline(
                 val highPoint = Offset(x(sparkline.highIndex), y(highest))
                 val lowPoint = sparkline.lowIndex?.let { index -> lowest?.let { Offset(x(index), y(it)) } }
                 val highLabelBottom = y(sparkline.extremeAt(sparkline.highIndex, isHighest = true) ?: highest)
+                val lowLabelLeft = if (lowPoint != null && lowLabel != null) {
+                    (lowPoint.x - lowLabel.size.width / 2).coerceIn(0f, size.width - lowLabel.size.width)
+                } else {
+                    0f
+                }
                 val lowLabelTop = sparkline.lowIndex?.let { index ->
-                    y(sparkline.extremeAt(index, isHighest = false) ?: sparkline.low)
+                    if (lowLabel == null) return@let null
+                    val below = y(sparkline.extremeAt(index, isHighest = false) ?: sparkline.low) + 2.dp.toPx()
+                    val above = y(sparkline.extremeAt(index, isHighest = true) ?: sparkline.high) - 3.dp.toPx() -
+                        lowLabel.size.height
+                    val rainTop = sparkline.rain.indices
+                        .filter { x(it + 1) > lowLabelLeft && x(it) < lowLabelLeft + lowLabel.size.width }
+                        .maxOfOrNull { sparkline.rain[it]?.highest ?: 0f }
+                        ?.let { baseline - it * rainHeight }
+                        ?: baseline
+                    val isNextToHighest = abs(highPoint.x - x(index)) < lowLabel.size.width + highLabel.size.width
+                    // Not on top of rain, where it would be hard to read
+                    if (below + lowLabel.size.height > rainTop && above >= 0f && !isNextToHighest) above else below
                 }
 
                 onDrawBehind {
@@ -418,8 +435,8 @@ private fun ConsensusSparkline(
                         drawText(
                             textLayoutResult = lowLabel,
                             topLeft = Offset(
-                                (lowPoint.x - lowLabel.size.width / 2).coerceIn(0f, size.width - lowLabel.size.width),
-                                lowLabelTop + 2.dp.toPx()
+                                lowLabelLeft,
+                                lowLabelTop
                             )
                         )
                     }

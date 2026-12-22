@@ -40,7 +40,7 @@ import java.util.concurrent.TimeUnit
  * Anything can connect, so nothing is answered to what was not sealed with the passphrase: the connection is closed,
  * without telling why.
  *
- * @param key null if there is no passphrase, in which case nothing is answered
+ * @param key null if sync is turned off, in which case nothing is answered
  * @param deviceName name of this device, which is shown on the other one
  * @param onExchange gets what the other device has and its name, and returns what both devices have once merged
  * @param port 0 for any port that is free
@@ -49,7 +49,7 @@ import java.util.concurrent.TimeUnit
 class TailscaleSyncServer(
     private val key: () -> SyncKey?,
     private val deviceName: () -> String,
-    private val onExchange: (remote: SyncBundle, from: String) -> SyncBundle,
+    private val onExchange: (remote: SyncBundle, from: String, remoteAddress: InetAddress) -> SyncBundle,
     private val clock: () -> Long = System::currentTimeMillis,
     private val port: Int = TailscaleSyncWire.PORT,
     private val bindAddress: InetAddress? = null,
@@ -140,7 +140,7 @@ class TailscaleSyncServer(
             repeat(MAX_FRAMES_PER_CONNECTION) {
                 val frame = TailscaleSyncWire.readFrame(input) ?: return
                 val key = key() ?: return
-                val answer = answer(SyncEnvelope.open(key, frame)) ?: return
+                val answer = answer(SyncEnvelope.open(key, frame), socket.inetAddress) ?: return
                 TailscaleSyncWire.writeFrame(output, answer.seal(key))
             }
         } catch (_: IOException) {
@@ -158,13 +158,13 @@ class TailscaleSyncServer(
     /**
      * @return null if there is nothing to answer to this
      */
-    private fun answer(request: SyncEnvelope): SyncEnvelope? {
+    private fun answer(request: SyncEnvelope, remoteAddress: InetAddress): SyncEnvelope? {
         replayGuard.check(request.id, request.ts)
         return when (request.type) {
             SyncEnvelope.PING -> request.answer(SyncEnvelope.PONG, deviceName(), clock())
             SyncEnvelope.SYNC_EXCHANGE -> {
                 val remote = request.bundle ?: return null
-                val merged = onExchange(remote, request.from)
+                val merged = onExchange(remote, request.from, remoteAddress)
                 request.answer(SyncEnvelope.SYNC_ACK, deviceName(), clock(), merged)
             }
             else -> null

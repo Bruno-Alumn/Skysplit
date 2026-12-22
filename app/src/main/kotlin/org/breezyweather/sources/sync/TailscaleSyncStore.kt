@@ -67,17 +67,17 @@ class TailscaleSyncStore(
         set(value) = preferences.edit().putBoolean(KEY_ENABLED, value).apply()
 
     /**
-     * Empty until the user typed or generated one
+     * Empty unless the user typed or generated one: see [org.breezyweather.domain.sync.SyncCrypto.DEFAULT_PASSPHRASE]
      */
     var passphrase: String
         get() = preferences.getString(KEY_PASSPHRASE, null).orEmpty()
         set(value) = preferences.edit().putString(KEY_PASSPHRASE, value).apply()
 
     /**
-     * Keys only leave this device, or are taken from another one, if the user asked for it
+     * Whether keys are sent to other devices, and taken from them: they are, unless the user turned it off
      */
     var includeApiKeys: Boolean
-        get() = preferences.getBoolean(KEY_INCLUDE_API_KEYS, false)
+        get() = preferences.getBoolean(KEY_INCLUDE_API_KEYS, true)
         set(value) = preferences.edit().putBoolean(KEY_INCLUDE_API_KEYS, value).apply()
 
     var peers: List<SyncPeer>

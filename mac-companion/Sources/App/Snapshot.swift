@@ -14,7 +14,7 @@ struct SnapshotOptions {
     /// Fills the Accuracy tab with made-up checks, as it takes days to get real ones.
     var hasAccuracyDemo = false
     /// Draws the window of Tailscale Sync with made-up devices, instead of the popover.
-    var hasSyncDemo = false
+    var syncDemo: TailscaleSyncService.Demo?
     /// Shows the city search with this text typed in, instead of the forecast.
     var searchQuery: String?
     /// Taller than the popover, to show what would need scrolling.
@@ -35,11 +35,19 @@ struct SnapshotOptions {
         pinnedHour = value(of: "--pin").flatMap { Int($0) }
         tab = value(of: "--tab").flatMap(PopoverTab.init(rawValue:))
         hasAccuracyDemo = arguments.contains("--accuracy-demo")
-        hasSyncDemo = arguments.contains("--sync-demo")
+        if arguments.contains("--sync-demo") {
+            syncDemo = value(of: "--sync-demo").flatMap(TailscaleSyncService.Demo.init(rawValue:)) ?? .blank
+        }
         searchQuery = value(of: "--search")
         height = value(of: "--height").flatMap { Double($0) }.map { CGFloat($0) }
         isDark = arguments.contains("--dark")
     }
+}
+
+/// Controls are drawn as they are in the window that is in use, rather than grayed out.
+private final class SnapshotWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var isMainWindow: Bool { true }
 }
 
 @MainActor
@@ -56,19 +64,21 @@ enum Snapshot {
         if let stepHours = options.stepHours { store.stepHours = stepHours }
         if let tab = options.tab { store.tab = tab }
 
-        if options.hasSyncDemo {
+        if let syncDemo = options.syncDemo {
             Task {
-                // Neither the network nor the keychain are touched.
+                // Neither the network nor what is saved are touched.
                 let sync = TailscaleSyncService(
                     store: store, preferences: preferences, secrets: MemorySecretStore(), isLive: false
                 )
-                sync.loadDemo()
+                sync.loadDemo(syncDemo)
                 let view = NSHostingView(
-                    rootView: TailscaleSyncView(service: sync).background(Color(nsColor: .windowBackgroundColor))
+                    rootView: TailscaleSyncView(service: sync)
+                        .background(Color(nsColor: .windowBackgroundColor))
+                        .environment(\.controlActiveState, .key)
                 )
                 let frame = NSRect(origin: .zero, size: TailscaleSyncView.size)
                 view.frame = frame
-                let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+                let window = SnapshotWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
                 window.appearance = NSAppearance(named: options.isDark ? .darkAqua : .aqua)
                 window.backgroundColor = .windowBackgroundColor
                 window.contentView = view
@@ -208,11 +218,12 @@ enum Snapshot {
                     height: size.height
                 )
                 .background(background)
+                .environment(\.controlActiveState, .key)
             )
         }
         hosting.frame = frame
 
-        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let window = SnapshotWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: options.isDark ? .darkAqua : .aqua)
         window.backgroundColor = .windowBackgroundColor
         window.contentView = hosting

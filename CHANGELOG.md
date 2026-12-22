@@ -4,6 +4,19 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 1.5.0
+
+**Relaxed Tailscale Sync (Android and macOS)**
+- Removed the mandatory passphrase barrier: leaving the passphrase blank now uses a shared built-in default key across Android and macOS so your tailnet devices sync immediately out of the box (custom passphrases of any length remain supported for shared Wi-Fi)
+- Enabled weather source API key sync by default (toggleable), while restricting default-key API key transfers to Tailscale addresses so keys never leak over shared Wi-Fi
+- Widened clock-skew tolerance to ±15 minutes, enabled port `47835` immediately when sync is turned on, and added 1-tap **Add** chips for discovered nearby peers on Android
+- Migrated macOS `SkysplitBar.app` secret storage from macOS Keychain to a `0600` file (`~/Library/Application Support/SkysplitBar/sync-secrets.json`) so ad-hoc updates stop repeating Keychain prompts
+
+**Android and macOS UI polish**
+- Android: fixed Android 17 local-network permission popup when opening Tailscale sync, prevented slow syncs from cancelling mid-flight, fixed multi-peer mDNS discovery on Android 13 and older, fixed home-card rain-bar label overlap and unfolded `M-France` clipping, cleaned up Compare chart scrub text and edge padding, improved OLED contrast on the Outdoor preset menu, added edge fade on model chips, fixed Settings card inner shading, and formatted fresh sync timestamps as "Synced just now"
+- macOS: fixed contrast, label spacing, wrapping, scrubber mark alignment, and long peer-name truncation across the Models, Radar, Accuracy and Sync views in both light and dark modes
+
+
 # Skysplit 1.4.0
 
 **Encrypted Tailscale Config Sync (Android and macOS)**

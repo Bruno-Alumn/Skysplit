@@ -53,7 +53,7 @@ affiliated with or endorsed by Breezy Weather.
 - True-black OLED dark surfaces with hairline borders, tabular numerals (`tnum`), a lighter header and shorter transitions that preserve scroll position on refresh.
 - Retains Breezy Weather's 50+ weather sources, multi-location support, air quality, pollen, alerts and home screen widgets.
 - Built-in GitHub Releases update checker downloads the matching ABI APK (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` or universal) and hands off to Android's installer inside the app.
-- Optional **Tailscale sync** merges your cities, model selection, units, presets and (opt-in) private source API keys directly across your Android phones and Mac over AES-256-GCM encrypted TCP on port `47835`, with no cloud server.
+- Optional **Tailscale sync** merges your cities, model selection, units, presets and private source API keys directly across your Android phones and Mac over AES-256-GCM encrypted TCP on port `47835`, with zero passphrase setup needed on your tailnet (or an optional shared passphrase for local Wi-Fi) and no cloud server.
 
 ## Install
 

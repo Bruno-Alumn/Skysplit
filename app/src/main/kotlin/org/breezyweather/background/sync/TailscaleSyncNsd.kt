@@ -20,6 +20,9 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import org.breezyweather.sources.sync.TailscaleSyncWire
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.net.SocketException
 
 /**
  * Tells devices of the local network that this one can be synced with, and finds the ones that say the same
@@ -44,6 +47,13 @@ internal class TailscaleSyncNsd(context: Context) {
     private var registeredName: String? = null
 
     private val devices = LinkedHashMap<String, TailscaleSyncNearbyDevice>()
+
+    /**
+     * Services that were found, but whose address is not known yet: before Android 14, asking for a second address
+     * before the first one is known fails
+     */
+    private val unresolved = ArrayDeque<NsdServiceInfo>()
+    private var isResolving = false
 
     @Synchronized
     fun register(port: Int, name: String) {
@@ -96,11 +106,13 @@ internal class TailscaleSyncNsd(context: Context) {
         val listener = object : NsdManager.DiscoveryListener {
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (serviceInfo.serviceName == registeredName) return
-                resolve(manager, serviceInfo, onChange)
+                synchronized(devices) { unresolved.add(serviceInfo) }
+                resolveNext(manager, onChange)
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 val found = synchronized(devices) {
+                    unresolved.removeAll { it.serviceName == serviceInfo.serviceName }
                     devices.remove(serviceInfo.serviceName)
                     devices.values.toList()
                 }
@@ -124,7 +136,10 @@ internal class TailscaleSyncNsd(context: Context) {
     fun stopDiscovery() {
         val listener = discoveryListener ?: return
         discoveryListener = null
-        synchronized(devices) { devices.clear() }
+        synchronized(devices) {
+            devices.clear()
+            unresolved.clear()
+        }
         try {
             manager?.stopServiceDiscovery(listener)
         } catch (_: RuntimeException) {
@@ -133,32 +148,52 @@ internal class TailscaleSyncNsd(context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    private fun resolve(
-        manager: NsdManager,
-        serviceInfo: NsdServiceInfo,
-        onChange: (List<TailscaleSyncNearbyDevice>) -> Unit,
-    ) {
+    private fun resolveNext(manager: NsdManager, onChange: (List<TailscaleSyncNearbyDevice>) -> Unit) {
+        val serviceInfo = synchronized(devices) {
+            if (isResolving) return
+            unresolved.removeFirstOrNull()?.also { isResolving = true } ?: return
+        }
+        fun onDone() {
+            synchronized(devices) { isResolving = false }
+            resolveNext(manager, onChange)
+        }
         try {
             manager.resolveService(
                 serviceInfo,
                 object : NsdManager.ResolveListener {
                     override fun onServiceResolved(resolved: NsdServiceInfo) {
-                        val host = resolved.host?.hostAddress ?: return
-                        // This device, under the name it was given
-                        if (resolved.serviceName == registeredName) return
-                        val peer = if (resolved.port == TailscaleSyncWire.PORT) host else host + ":" + resolved.port
-                        val found = synchronized(devices) {
-                            devices[resolved.serviceName] = TailscaleSyncNearbyDevice(resolved.serviceName, peer)
-                            devices.values.toList()
+                        val address = resolved.host
+                        val host = address?.hostAddress
+                        if (host != null && resolved.serviceName != registeredName && !isThisDevice(address)) {
+                            val found = synchronized(devices) {
+                                devices[resolved.serviceName] = TailscaleSyncNearbyDevice(
+                                    name = resolved.serviceName,
+                                    host = TailscaleSyncWire.formatPeer(host, resolved.port)
+                                )
+                                devices.values.toList()
+                            }
+                            if (synchronized(this@TailscaleSyncNsd) { discoveryListener != null }) onChange(found)
                         }
-                        onChange(found)
+                        onDone()
                     }
 
-                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = onDone()
                 }
             )
         } catch (_: RuntimeException) {
             // Found again later
+            synchronized(devices) { isResolving = false }
+        }
+    }
+
+    /**
+     * It is found like any other one, sometimes before the name it was given is known
+     */
+    private fun isThisDevice(address: InetAddress): Boolean {
+        return try {
+            NetworkInterface.getByInetAddress(address) != null
+        } catch (_: SocketException) {
+            false
         }
     }
 }

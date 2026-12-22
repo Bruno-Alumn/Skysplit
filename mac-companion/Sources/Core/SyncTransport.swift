@@ -7,7 +7,7 @@ enum SyncTransportError: Error, Equatable {
     /// The other device can't be reached, or refuses the connection: Skysplit is not listening there.
     case unreachable(String)
     /// The connection was closed without an answer. That's what a device does with a frame it doesn't accept:
-    /// another passphrase, or a clock that is more than two minutes off.
+    /// another passphrase, or a clock that is more than 15 minutes off.
     case noReply
     case frameTooLarge
 }

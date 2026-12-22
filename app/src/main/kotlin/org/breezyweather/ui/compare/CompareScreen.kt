@@ -52,7 +52,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -119,6 +118,7 @@ import org.breezyweather.ui.common.widgets.cardBorder
 import org.breezyweather.ui.compare.components.AccuracyPane
 import org.breezyweather.ui.compare.components.CompareChart
 import org.breezyweather.ui.compare.components.CompareMatrix
+import org.breezyweather.ui.compare.components.CompareMenu
 import org.breezyweather.ui.compare.components.CompareSummary
 import org.breezyweather.ui.compare.components.MetricSwitcher
 import org.breezyweather.ui.compare.components.ModelChips
@@ -415,7 +415,7 @@ private fun CompareMenu(snackbarHostState: SnackbarHostState) {
                 contentDescription = stringResource(R.string.action_more)
             )
         }
-        DropdownMenu(expanded = isExpanded, onDismissRequest = { isExpanded = false }) {
+        CompareMenu(isExpanded = isExpanded, onDismiss = { isExpanded = false }) {
             DropdownMenuItem(
                 text = {
                     Column {
@@ -486,7 +486,7 @@ private fun LocationSelector(
                 Icon(Icons.Default.ArrowDropDown, contentDescription = null)
             }
         }
-        DropdownMenu(expanded = isExpanded, onDismissRequest = { isExpanded = false }) {
+        CompareMenu(isExpanded = isExpanded, onDismiss = { isExpanded = false }) {
             locations.forEach {
                 DropdownMenuItem(
                     text = { Text(it.getPlace(context)) },

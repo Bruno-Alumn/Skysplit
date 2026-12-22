@@ -511,8 +511,7 @@ internal fun CompareChart(
                                 drawText(
                                     textLayoutResult = label,
                                     topLeft = Offset(
-                                        (area.x(index) - label.size.width / 2)
-                                            .coerceIn(0f, size.width - label.size.width),
+                                        area.hourLabelLeft(index, label),
                                         area.labelsTop
                                     )
                                 )
@@ -580,6 +579,9 @@ internal fun CompareChart(
                     .graphicsLayer { alpha = scrub.alpha.value }
                     .drawWithCache {
                         val area = ChartArea(size, points, paddingStart.toPx(), paddingBottom.toPx(), density = this)
+                        val hours = area.hourLabels(points.times) {
+                            textMeasurer.measure(formatter.hour(it), pillStyle)
+                        }
                         val arrow = arrowPath(12.dp.toPx())
                         val arrowOutline = Stroke(3.dp.toPx(), join = StrokeJoin.Round)
                         onDrawBehind {
@@ -620,6 +622,18 @@ internal fun CompareChart(
                             val pillSize = Size(label.size.width + 14.dp.toPx(), label.size.height + 4.dp.toPx())
                             val pillLeft = (x - pillSize.width / 2).coerceIn(0f, max(0f, size.width - pillSize.width))
                             val pillTop = area.labelsTop - 2.dp.toPx()
+                            // Hides hours that would only be partly covered
+                            hours.forEach { (hourIndex, hour) ->
+                                val left = area.hourLabelLeft(hourIndex, hour)
+                                val right = left + hour.size.width
+                                if (right > pillLeft - 2.dp.toPx() && left < pillLeft + pillSize.width + 2.dp.toPx()) {
+                                    drawRect(
+                                        color = surfaceColor,
+                                        topLeft = Offset(left - 1.dp.toPx(), pillTop),
+                                        size = Size(hour.size.width + 2.dp.toPx(), pillSize.height)
+                                    )
+                                }
+                            }
                             drawRoundRect(
                                 color = pillColor,
                                 topLeft = Offset(pillLeft, pillTop),
@@ -1010,6 +1024,7 @@ private class ChartArea(
      */
     val windStripCenter = bottom + with(density) { WindStripHeight.toPx() / 2 + 2.dp.toPx() }
     val labelsTop = size.height - with(density) { HourLabelsHeight.toPx() - 6.dp.toPx() }
+    private val labelsRight = size.width - with(density) { 8.dp.toPx() }
     private val labelSpacing = with(density) { 14.dp.toPx() }
     private val min = points.ticks.first()
     private val max = points.ticks.last()
@@ -1033,6 +1048,13 @@ private class ChartArea(
         val widest = times.maxOf { measure(it).size.width }
         val interval = ChartMath.labelInterval(step, widest.toFloat(), labelSpacing)
         return times.indices.step(interval).map { it to measure(times[it]) }
+    }
+
+    /**
+     * Centered on its hour, unless it would touch the border of the card
+     */
+    fun hourLabelLeft(index: Int, label: TextLayoutResult): Float {
+        return (x(index) - label.size.width / 2).coerceIn(0f, max(0f, labelsRight - label.size.width))
     }
 }
 

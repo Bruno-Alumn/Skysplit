@@ -7,30 +7,30 @@
     <!-- Address of the device on Tailscale, such as 100.96.171.48 -->
     <string name="tailscale_sync_this_device">This device · %s</string>
     <string name="tailscale_sync_not_connected">Tailscale not connected</string>
-    <string name="tailscale_sync_explanation">Your devices talk to each other directly through Tailscale. Other devices can only sync with this one while Skysplit is open.</string>
+    <string name="tailscale_sync_explanation">Your devices talk to each other directly, through Tailscale or your local network. Other devices can only sync with this one while Skysplit is open.</string>
 
     <!-- Passphrase -->
-    <string name="tailscale_sync_passphrase">Sync passphrase</string>
-    <string name="tailscale_sync_passphrase_not_set">Not set. Generate a code, then enter it on your other devices.</string>
+    <string name="tailscale_sync_passphrase">Optional passphrase (blank = Tailnet default)</string>
+    <string name="tailscale_sync_passphrase_not_set">Using the Tailnet default: nothing to type. Set your own if you share this network with others.</string>
+    <!-- Shown while typing, when there is already a passphrase -->
+    <string name="tailscale_sync_passphrase_blank">Leave blank to go back to the Tailnet default</string>
     <string name="tailscale_sync_passphrase_summary">Must be the same on all your devices. Tap to type or paste it.</string>
     <string name="tailscale_sync_passphrase_show">Show passphrase</string>
     <string name="tailscale_sync_passphrase_hide">Hide passphrase</string>
     <string name="tailscale_sync_passphrase_generate">Generate code</string>
     <string name="tailscale_sync_passphrase_copy">Copy</string>
     <string name="tailscale_sync_passphrase_copied">Passphrase copied</string>
-    <!-- Number of characters -->
-    <string name="tailscale_sync_passphrase_too_short">At least %d characters</string>
     <string name="tailscale_sync_passphrase_replace_title">Generate a new code?</string>
-    <string name="tailscale_sync_passphrase_replace_message">Devices that still have the current passphrase stop syncing until you enter the new one on them.</string>
+    <string name="tailscale_sync_passphrase_replace_message">Your other devices stop syncing until you enter the new code on them.</string>
 
     <!-- Keys of sources -->
-    <string name="tailscale_sync_api_keys">Sync private API keys (e.g. AEMET)</string>
-    <string name="tailscale_sync_api_keys_note">Encrypted end-to-end between your Tailscale devices; never uploaded to any server.</string>
+    <string name="tailscale_sync_api_keys">Sync weather API keys (e.g. AEMET)</string>
+    <string name="tailscale_sync_api_keys_note">Sent directly between your devices, encrypted; never uploaded to any server.</string>
 
     <!-- Other devices -->
     <string name="tailscale_sync_peers">Peers</string>
     <string name="tailscale_sync_peer_add">Add a device</string>
-    <string name="tailscale_sync_peer_add_summary">Tailscale hostname or IP, such as brunos-s24-ultra or hotpes-macbook-pro</string>
+    <string name="tailscale_sync_peer_add_summary">Tailscale hostname or IP, such as hotpes-macbook-pro or 100.x.y.z</string>
     <string name="tailscale_sync_peer_add_hint" translatable="false">hotpes-macbook-pro</string>
     <string name="tailscale_sync_peer_exists">Already one of your devices</string>
     <string name="tailscale_sync_peer_test">Test</string>
@@ -39,6 +39,7 @@
     <string name="tailscale_sync_peer_never_synced">Never synced</string>
     <!-- When, such as “5 minutes ago” -->
     <string name="tailscale_sync_peer_synced">Synced %s</string>
+    <string name="tailscale_sync_peer_synced_now">Synced just now</string>
     <string name="tailscale_sync_peer_testing">Testing…</string>
     <!-- Time it took to answer, in milliseconds -->
     <string name="tailscale_sync_peer_latency">Reachable · %d ms</string>
@@ -46,16 +47,19 @@
     <string name="tailscale_sync_error_unreachable">Unreachable. Is Skysplit open on it, with sync enabled?</string>
     <string name="tailscale_sync_error_timeout">No answer in time</string>
     <string name="tailscale_sync_error_rejected">Refused. Check that the passphrase is the same on both devices.</string>
-    <string name="tailscale_sync_error_clock">Clocks of the two devices differ by more than 2 minutes</string>
+    <string name="tailscale_sync_error_clock">Clocks of the two devices differ by more than 15 minutes</string>
     <string name="tailscale_sync_error_bad_answer">Unexpected answer. Update Skysplit on both devices.</string>
     <string name="tailscale_sync_nearby">Found on this network</string>
-    <!-- Name of the device, then its address -->
-    <string name="tailscale_sync_nearby_add">Add %1$s (%2$s)</string>
+    <string name="tailscale_sync_nearby_add">Add</string>
+    <!-- Asks the system to let the app use the local network -->
+    <string name="tailscale_sync_nearby_allow">Find devices on this network</string>
+    <string name="tailscale_sync_nearby_allow_summary">Android asks for access to nearby devices first</string>
+    <!-- Name of the device: read aloud instead of “Add” -->
+    <string name="tailscale_sync_nearby_add_description">Add %s</string>
 
     <!-- Sync -->
     <string name="tailscale_sync_now">Sync all peers now</string>
     <string name="tailscale_sync_in_progress">Syncing…</string>
-    <string name="tailscale_sync_needs_passphrase">Set a passphrase to start syncing</string>
     <string name="tailscale_sync_needs_peer">Add a device to sync with</string>
     <plurals name="tailscale_sync_report_peers">
         <item quantity="one">Synced %d peer</item>

@@ -83,7 +83,7 @@ fun MultiListPreferenceViewWithCard(
     enabled: Boolean = true,
     isFirst: Boolean = false,
     isLast: Boolean = false,
-    colors: ListItemColors = ListItemDefaults.colors(),
+    colors: ListItemColors = ListItemDefaults.colors(containerColor = Color.Transparent),
     onValueChanged: (List<String>) -> Unit,
 ) {
     Material3ExpressiveCardListItem(
