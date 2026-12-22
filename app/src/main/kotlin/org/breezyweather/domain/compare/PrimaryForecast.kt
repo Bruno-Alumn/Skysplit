@@ -26,6 +26,12 @@ import org.breezyweather.unit.temperature.TemperatureUnit
 private const val OPEN_METEO_SOURCE_ID = "openmeteo"
 private const val OPEN_METEO_MODELS_PARAMETER = "weatherModels"
 private const val MET_NORWAY_SOURCE_ID = "metno"
+private const val BRIGHT_SKY_SOURCE_ID = "brightsky"
+
+/**
+ * Sources that give precipitation of the preceding hour. It’s saved as is, whereas we want it for the hour that starts.
+ */
+private val sourcesWithPrecedingPrecipitation = setOf(OPEN_METEO_SOURCE_ID, BRIGHT_SKY_SOURCE_ID)
 
 /**
  * Open-Meteo renamed some of its models, so the ones used by the main source may differ from those we compare
@@ -58,8 +64,10 @@ val Location.hasDistinctPrimarySource: Boolean
 
 /**
  * Forecast of the main source, as already saved for the location
+ *
+ * @param sourceId id of the main source
  */
-fun Weather.toPrimaryForecast(): ModelForecast? {
+fun Weather.toPrimaryForecast(sourceId: String): ModelForecast? {
     val points = hourlyForecast.map { hourly ->
         ForecastPoint(
             time = hourly.date.time,
@@ -79,10 +87,21 @@ fun Weather.toPrimaryForecast(): ModelForecast? {
     return ModelForecast(
         modelId = CompareModel.PRIMARY_ID,
         fetchedAt = base.forecastUpdateTime?.time ?: base.refreshTime?.time ?: 0L,
-        // Some sources only have a forecast every 3 or 6 hours
         points = points.mapIndexed { index, point ->
-            val hours = points.getOrNull(index + 1)?.let { (it.time - point.time) / HOUR_IN_MILLIS } ?: 1
-            point.copy(precipitationHours = hours.toInt().coerceIn(1, 6))
+            val next = points.getOrNull(index + 1)
+            if (sourceId in sourcesWithPrecedingPrecipitation) {
+                val total = next?.takeIf { it.time - point.time == HOUR_IN_MILLIS }
+                point.copy(
+                    precipitation = total?.precipitation,
+                    precipitationProbability = total?.precipitationProbability
+                )
+            } else {
+                // Some sources only have a forecast every 3 or 6 hours. The last one has the same step as the previous one.
+                val step = next?.let { it.time - point.time }
+                    ?: points.getOrNull(index - 1)?.let { point.time - it.time }
+                    ?: HOUR_IN_MILLIS
+                point.copy(precipitationHours = (step / HOUR_IN_MILLIS).toInt().coerceIn(1, 6))
+            }
         }
     )
 }

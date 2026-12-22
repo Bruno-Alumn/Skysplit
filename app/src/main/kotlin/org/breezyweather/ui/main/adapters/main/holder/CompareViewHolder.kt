@@ -26,6 +26,7 @@ import org.breezyweather.common.activities.BreezyActivity
 import org.breezyweather.common.di.CompareEntryPoint
 import org.breezyweather.common.utils.helpers.IntentHelper
 import org.breezyweather.ui.compare.components.ModelConsensusCard
+import org.breezyweather.ui.compare.rememberCompareFormatter
 import org.breezyweather.ui.theme.ThemeManager
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
 import org.breezyweather.ui.theme.resource.providers.ResourceProvider
@@ -48,9 +49,12 @@ class CompareViewHolder(parent: ViewGroup) : AbstractMainCardViewHolder(
         }
         val entryPoint = EntryPointAccessors.fromApplication(activity, CompareEntryPoint::class.java)
         itemView.findViewById<ComposeView>(R.id.container_main_compare_content).setContent {
+            // Must stay here: what is below may be skipped when only units changed
+            val formatter = rememberCompareFormatter(location)
             BreezyWeatherTheme(!ThemeManager.isLightTheme(activity, location)) {
                 ModelConsensusCard(
                     location = location,
+                    formatter = formatter,
                     primaryName = entryPoint.sourceManager().getSource(location.forecastSource)?.name,
                     repository = entryPoint.compareRepository(),
                     selection = entryPoint.compareSelection()

@@ -41,7 +41,6 @@ import kotlinx.coroutines.launch
 import org.breezyweather.domain.compare.CompareMetric
 import org.breezyweather.domain.compare.CompareModel
 import org.breezyweather.domain.compare.CompareSelection
-import org.breezyweather.domain.compare.HOUR_IN_MILLIS
 import org.breezyweather.domain.compare.ModelForecast
 import org.breezyweather.domain.compare.toPrimaryForecast
 import org.breezyweather.sources.SourceManager
@@ -78,10 +77,7 @@ class CompareViewModel @Inject constructor(
 
     private val target = MutableStateFlow<Target?>(null)
 
-    /**
-     * Data only depends on the current hour, so don’t compute it again more often
-     */
-    private val currentHour = MutableStateFlow(System.currentTimeMillis() / HOUR_IN_MILLIS)
+    private val now = MutableStateFlow(getCompareNow())
 
     private val mutableOptions = MutableStateFlow(restoreOptions())
     internal val options: StateFlow<CompareOptions> = mutableOptions.asStateFlow()
@@ -95,8 +91,8 @@ class CompareViewModel @Inject constructor(
             combine(
                 compareRepository.getStatuses(target.location.compareCoordinates),
                 compareSelection.modelIds,
-                currentHour
-            ) { statuses, selectedIds, hour ->
+                now
+            ) { statuses, selectedIds, now ->
                 CompareData.create(
                     location = target.location,
                     models = target.models,
@@ -104,7 +100,7 @@ class CompareViewModel @Inject constructor(
                     statuses = target.primaryForecast?.let {
                         statuses + (CompareModel.PRIMARY_ID to ModelStatus(forecast = it))
                     } ?: statuses,
-                    now = hour * HOUR_IN_MILLIS
+                    now = now
                 )
             }
         }
@@ -145,7 +141,7 @@ class CompareViewModel @Inject constructor(
                 withAlerts = false,
                 withNormals = false
             )
-            val primaryForecast = weather?.toPrimaryForecast()
+            val primaryForecast = weather?.toPrimaryForecast(location.forecastSource)
             target.value = Target(
                 location = location.copy(weather = weather),
                 models = location.getCompareModels(
@@ -160,7 +156,7 @@ class CompareViewModel @Inject constructor(
      * @param force also fetch models that are up-to-date
      */
     fun refresh(force: Boolean) {
-        currentHour.value = System.currentTimeMillis() / HOUR_IN_MILLIS
+        now.value = getCompareNow()
         val target = target.value ?: return
         viewModelScope.launch {
             if (force) _isRefreshing.value = true

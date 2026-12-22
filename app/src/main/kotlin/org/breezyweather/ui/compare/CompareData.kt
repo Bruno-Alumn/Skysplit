@@ -32,6 +32,14 @@ import org.breezyweather.sources.compare.ModelStatus
 import org.shredzone.commons.suncalc.SunPosition
 import java.util.Date
 
+/**
+ * Data only depends on the current hour and day, so don’t compute it again more often. Some time zones have an offset of
+ * 15 minutes.
+ */
+private const val NOW_PRECISION = 900_000L
+
+internal fun getCompareNow(): Long = System.currentTimeMillis() / NOW_PRECISION * NOW_PRECISION
+
 internal val Location.compareCoordinates: CompareCoordinates
     get() = CompareCoordinates(latitude, longitude)
 
@@ -80,6 +88,12 @@ internal class CompareData(
     private val selectedStatuses = models.filter { it.id in selectedIds }.mapNotNull { statuses[it.id] }
 
     val isLoading: Boolean = selectedStatuses.any { it.isLoading }
+
+    /**
+     * Whether there are selected models that nobody requested yet. The selection is common to all locations, so there may
+     * also be no model to request for this one.
+     */
+    val isWaitingForRequest: Boolean = models.any { it.id in selectedIds && !it.isPrimary && statuses[it.id] == null }
 
     /**
      * Oldest forecast being displayed. The main source has its own schedule.

@@ -27,6 +27,7 @@ import android.view.ViewGroup
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.ColorUtils
+import androidx.core.view.marginTop
 import androidx.core.view.updatePadding
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
@@ -351,7 +352,9 @@ class HomeFragment : MainModuleFragment() {
 
         binding.switchLayout.reset()
 
+        val layoutManager = binding.recyclerView.layoutManager as? MainLayoutManager
         if (location?.weather == null) {
+            layoutManager?.resetOnNextChange()
             adapter!!.setNullWeather()
             adapter!!.notifyDataSetChanged()
             return
@@ -361,7 +364,15 @@ class HomeFragment : MainModuleFragment() {
 
         // When weather of the current location is updated, cards are already there: only change their content
         val isSameLocation = adapter!!.isDisplaying(location)
-        (binding.recyclerView.layoutManager as? MainLayoutManager)?.keepPosition = isSameLocation
+        if (!isSameLocation) layoutManager?.resetOnNextChange()
+        val anchor = layoutManager
+            // When we are at the top, let the user see new alerts
+            ?.takeIf { isSameLocation && it.findFirstVisibleItemPosition() > 0 }
+            ?.let { it.findViewByPosition(it.findFirstVisibleItemPosition()) }
+            ?.let {
+                val top = layoutManager.getDecoratedTop(it) - it.marginTop - layoutManager.paddingTop
+                binding.recyclerView.getChildItemId(it) to top
+            }
 
         val listAnimationEnabled = !isSameLocation &&
             SettingsManager.getInstance(requireContext()).isCardsFadeInEnabled
@@ -377,6 +388,12 @@ class HomeFragment : MainModuleFragment() {
             itemAnimationEnabled
         )
         adapter!!.notifyDataSetChanged()
+        anchor?.let { (itemId, top) ->
+            // Cards above may have been added or removed, such as alerts
+            (0 until adapter!!.itemCount).firstOrNull { adapter!!.getItemId(it) == itemId }?.let { position ->
+                layoutManager.scrollToPositionWithOffset(position, top)
+            }
+        }
 
         scrollListener!!.postReset(binding.recyclerView)
     }

@@ -22,7 +22,7 @@ import retrofit2.http.Headers
 import retrofit2.http.Path
 
 /**
- * Open-Meteo API
+ * GitHub API
  */
 interface GithubApi {
     @Headers(

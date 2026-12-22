@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -59,7 +61,10 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +77,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -105,6 +111,8 @@ import org.breezyweather.ui.compare.components.PresetChips
 import org.breezyweather.ui.compare.components.StepSwitcher
 import org.breezyweather.ui.theme.ThemeManager
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * On tablets, lines that are too long are hard to read
@@ -222,15 +230,23 @@ internal fun CompareContent(
             onRefresh = actions.onRefresh,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = paddings.calculateTopPadding())
+                // Navigation bar and display cutout can be on the sides
+                .padding(
+                    start = paddings.calculateStartPadding(LocalLayoutDirection.current),
+                    top = paddings.calculateTopPadding(),
+                    end = paddings.calculateEndPadding(LocalLayoutDirection.current)
+                )
         ) {
             if (data != null) {
-                CompareList(
-                    data = data,
-                    options = options,
-                    actions = actions,
-                    contentPadding = PaddingValues(top = 4.dp, bottom = paddings.calculateBottomPadding() + 16.dp)
-                )
+                // Another location starts from the current hour, with its own scroll positions
+                key(data.location.formattedId) {
+                    CompareList(
+                        data = data,
+                        options = options,
+                        actions = actions,
+                        contentPadding = PaddingValues(top = 4.dp, bottom = paddings.calculateBottomPadding() + 16.dp)
+                    )
+                }
             } else {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -306,11 +322,12 @@ private fun LocationSelector(
 private class DaySynchronizer(
     private val scope: CoroutineScope,
     val matrixState: LazyListState,
+    firstVisibleHour: MutableIntState,
 ) {
     /**
      * First hour visible in the table. Used to stay at the same place when changing the step.
      */
-    var firstVisibleHour by mutableIntStateOf(0)
+    var firstVisibleHour by firstVisibleHour
 
     /**
      * When we scroll to a day, the table goes through others
@@ -345,13 +362,15 @@ private fun CompareList(
     val listState = rememberLazyListState()
     val matrixState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val synchronizer = remember { DaySynchronizer(scope, matrixState) }
+    // Saved like the selected day, otherwise they would no longer match after a rotation
+    val firstVisibleHour = rememberSaveable { mutableIntStateOf(0) }
+    val synchronizer = remember { DaySynchronizer(scope, matrixState, firstVisibleHour) }
     var isShowingDetails by rememberSaveable { mutableStateOf(false) }
 
-    // Hours are relative to the start of the grid, so they are no longer valid when it changes
     val gridStart = data.comparison.grid.start
-    var selectedDay by rememberSaveable(data.location.formattedId) { mutableIntStateOf(0) }
-    var cursor by remember(data.location.formattedId, gridStart) { mutableStateOf<Int?>(null) }
+    var selectedDay by rememberSaveable { mutableIntStateOf(0) }
+    // Hours are relative to the start of the grid, which changes every hour, so keep the time instead
+    var cursorTime by remember { mutableStateOf<Long?>(null) }
     val day = data.days.getOrNull(selectedDay) ?: data.days.first()
 
     val currentData by rememberUpdatedState(data)
@@ -365,7 +384,7 @@ private fun CompareList(
                 val visibleDay = currentData.dayOffsetAt(hour)
                 if (visibleDay != selectedDay) {
                     selectedDay = visibleDay
-                    cursor = null
+                    cursorTime = null
                 }
             }
     }
@@ -373,8 +392,27 @@ private fun CompareList(
         synchronizer.scrollTo(currentData, options.stepHours, synchronizer.firstVisibleHour, animate = false)
     }
 
+    // The table may display tomorrow while the chart displays the next 24 hours
+    val tableDay by remember(data, options.stepHours) {
+        derivedStateOf {
+            val hour = data.getColumns(options.stepHours).getOrNull(matrixState.firstVisibleItemIndex)?.firstIndex ?: 0
+            val visibleDay = data.dayOffsetAt(hour)
+            // On large screens, the last day may be too short to be the first one visible
+            data.days[
+                if (matrixState.canScrollForward) {
+                    visibleDay
+                } else {
+                    max(
+                        visibleDay,
+                        min(selectedDay, data.days.lastIndex)
+                    )
+                }
+            ]
+        }
+    }
+
     val showHour = { hour: Int ->
-        cursor = hour
+        cursorTime = currentData.comparison.grid.timeAt(hour)
         // The first chart also displays the beginning of tomorrow
         selectedDay = if (hour in getChartRange(currentData, 0)) 0 else currentData.dayOffsetAt(hour)
     }
@@ -436,7 +474,7 @@ private fun CompareList(
                         formatter = formatter,
                         onSelect = {
                             selectedDay = it
-                            cursor = null
+                            cursorTime = null
                             synchronizer.scrollTo(data, options.stepHours, data.days[it].firstIndex, animate = false)
                         }
                     )
@@ -445,8 +483,8 @@ private fun CompareList(
                         metric = options.metric,
                         range = remember(data.days, day.offset) { getChartRange(data, day.offset) },
                         formatter = formatter,
-                        cursor = { cursor },
-                        onCursorChange = { cursor = it },
+                        cursor = { cursorTime?.let { ((it - gridStart) / HOUR_IN_MILLIS).toInt() } },
+                        onCursorChange = { hour -> cursorTime = hour?.let { data.comparison.grid.timeAt(it) } },
                         modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
                     )
                 }
@@ -460,7 +498,11 @@ private fun CompareList(
                         Text(
                             text = stringResource(
                                 R.string.compare_table_title,
-                                formatter.day(data.comparison.grid.timeAt(day.firstIndex), day.offset, full = true)
+                                formatter.day(
+                                    data.comparison.grid.timeAt(tableDay.firstIndex),
+                                    tableDay.offset,
+                                    full = true
+                                )
                             ),
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier

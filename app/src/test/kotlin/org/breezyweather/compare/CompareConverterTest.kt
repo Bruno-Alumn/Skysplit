@@ -38,6 +38,7 @@ import org.breezyweather.sources.compare.json.CompareMetNorwayResult
 import org.breezyweather.sources.compare.json.CompareOpenMeteoResult
 import org.breezyweather.sources.compare.toForecastPoints
 import org.breezyweather.unit.precipitation.Precipitation.Companion.inches
+import org.breezyweather.unit.precipitation.Precipitation.Companion.millimeters
 import org.breezyweather.unit.speed.Speed.Companion.kilometersPerHour
 import org.breezyweather.unit.temperature.Temperature.Companion.fahrenheit
 import org.junit.jupiter.api.Test
@@ -113,6 +114,22 @@ class CompareConverterTest {
     }
 
     @Test
+    fun `precipitation of the main source falls at the same time as in models`() {
+        val weather = Weather(
+            hourlyForecast = listOf(9.0, 2.0, 0.0).mapIndexed { i, total ->
+                Hourly(
+                    date = Date(START + i * HOUR_IN_MILLIS),
+                    precipitation = Precipitation(total = total.millimeters)
+                )
+            }
+        )
+        weather.toPrimaryForecast("openmeteo").shouldNotBeNull().points.map { it.precipitation } shouldContainExactly
+            listOf(2.0, 0.0, null)
+        weather.toPrimaryForecast("openweather").shouldNotBeNull().points.map { it.precipitation } shouldContainExactly
+            listOf(9.0, 2.0, 0.0)
+    }
+
+    @Test
     fun `main source is converted to common units`() {
         val forecast = Weather(
             base = Base(forecastUpdateTime = Date(START)),
@@ -124,7 +141,7 @@ class CompareConverterTest {
                     wind = Wind(degree = -1.0, speed = 36.0.kilometersPerHour)
                 )
             }
-        ).toPrimaryForecast().shouldNotBeNull()
+        ).toPrimaryForecast("openweather").shouldNotBeNull()
 
         forecast.fetchedAt shouldBe START
         forecast.points[0].let {
@@ -134,7 +151,9 @@ class CompareConverterTest {
             it.windDirection.shouldBeNull()
             it.precipitationHours shouldBe 3
         }
-        Weather().toPrimaryForecast().shouldBeNull()
+        // Not everything in a single hour
+        forecast.points[1].precipitationHours shouldBe 3
+        Weather().toPrimaryForecast("openweather").shouldBeNull()
     }
 
     @Test

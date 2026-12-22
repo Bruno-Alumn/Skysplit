@@ -34,9 +34,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,8 +53,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import breezyweather.domain.location.model.Location
+import kotlinx.coroutines.launch
 import org.breezyweather.R
 import org.breezyweather.domain.compare.CompareInsights
 import org.breezyweather.domain.compare.CompareMetric
@@ -66,8 +70,8 @@ import org.breezyweather.ui.compare.CompareFormatter
 import org.breezyweather.ui.compare.color
 import org.breezyweather.ui.compare.compareCoordinates
 import org.breezyweather.ui.compare.getCompareModels
+import org.breezyweather.ui.compare.getCompareNow
 import org.breezyweather.ui.compare.messageId
-import org.breezyweather.ui.compare.rememberCompareFormatter
 import kotlin.math.max
 
 private val ContentMinHeight = 148.dp
@@ -78,6 +82,7 @@ private val ContentMinHeight = 148.dp
 @Composable
 internal fun ModelConsensusCard(
     location: Location,
+    formatter: CompareFormatter,
     primaryName: String?,
     repository: CompareRepository,
     selection: CompareSelection,
@@ -88,25 +93,35 @@ internal fun ModelConsensusCard(
     val statuses by remember(coordinates) { repository.getStatuses(coordinates) }.collectAsStateWithLifecycle()
     val selectedIds by selection.modelIds.collectAsStateWithLifecycle()
 
-    // Weather is updated with the rest of the app: it’s a good time to check if models need to be updated as well
-    LaunchedEffect(coordinates, selectedIds, location.weather?.base?.refreshTime) {
-        repository.refresh(coordinates, models.filter { !it.isPrimary && it.id in selectedIds }.map { it.id })
+    val scope = rememberCoroutineScope()
+    var now by remember { mutableLongStateOf(getCompareNow()) }
+
+    // Weather is updated with the rest of the app: it’s a good time to check if models need to be updated as well.
+    // When coming back to the app, weather may still be valid, but models may not, and the hour may have changed.
+    LifecycleResumeEffect(coordinates, selectedIds, location.weather?.base?.refreshTime) {
+        now = getCompareNow()
+        val job = scope.launch {
+            repository.refresh(coordinates, models.filter { !it.isPrimary && it.id in selectedIds }.map { it.id })
+        }
+        onPauseOrDispose { job.cancel() }
     }
 
     val primaryStatus = remember(location) {
-        location.weather?.toPrimaryForecast()?.let { mapOf(CompareModel.PRIMARY_ID to ModelStatus(forecast = it)) }
+        location.weather?.toPrimaryForecast(location.forecastSource)?.let {
+            mapOf(CompareModel.PRIMARY_ID to ModelStatus(forecast = it))
+        }
     }
-    val data = remember(location, models, statuses, selectedIds) {
+    val data = remember(location, models, statuses, selectedIds, now) {
         CompareData.create(
             location = location,
             models = models,
             selectedIds = selectedIds,
             statuses = statuses + primaryStatus.orEmpty(),
-            now = System.currentTimeMillis(),
+            now = now,
             daysAfterToday = 1
         )
     }
-    ModelConsensusCardContent(data, rememberCompareFormatter(location), modifier)
+    ModelConsensusCardContent(data, formatter, modifier)
 }
 
 @Composable
@@ -137,8 +152,7 @@ internal fun ModelConsensusCardContent(
         Box(modifier = Modifier.heightIn(min = ContentMinHeight)) {
             when {
                 !data.isEmpty -> CardConsensus(data, formatter)
-                // Nothing has been requested yet, or we are waiting for the first answer
-                data.isLoading || data.statuses.none { it.value.error != null } -> CardPlaceholder()
+                data.isLoading || data.isWaitingForRequest -> CardPlaceholder()
                 else -> CardError(data)
             }
         }

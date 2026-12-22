@@ -30,6 +30,11 @@ data class TimeGrid(
      */
     val start: Long,
     val size: Int,
+    /**
+     * Tells which day is today. In time zones that are not aligned with UTC hours, the first hour may have started
+     * yesterday.
+     */
+    val now: Long = start,
 ) {
     val indices: IntRange
         get() = 0 until size
@@ -44,7 +49,7 @@ data class TimeGrid(
         val calendar = Calendar.getInstance(timeZone)
         val days = mutableListOf<DayRange>()
         var dayStart = 0
-        var currentDay = calendar.dayAt(timeAt(0))
+        var currentDay = calendar.dayAt(now)
         for (index in 1..size) {
             val day = if (index < size) calendar.dayAt(timeAt(index)) else null
             if (day != currentDay) {
@@ -63,13 +68,19 @@ data class TimeGrid(
     fun toBlocks(stepHours: Int, timeZone: TimeZone): List<IntRange> {
         require(stepHours > 0) { "stepHours must be positive, but was $stepHours" }
         val calendar = Calendar.getInstance(timeZone)
+
+        // When the clock changes, an hour may be skipped (including midnight) or repeated
+        fun blockAt(index: Int) = calendar.dayAt(timeAt(index)) to calendar[Calendar.HOUR_OF_DAY] / stepHours
+
         val blocks = mutableListOf<IntRange>()
         var blockStart = 0
+        var currentBlock = if (size > 0) blockAt(0) else null
         for (index in 1 until size) {
-            calendar.timeInMillis = timeAt(index)
-            if (calendar[Calendar.HOUR_OF_DAY] % stepHours == 0) {
+            val block = blockAt(index)
+            if (stepHours == 1 || block != currentBlock) {
                 blocks.add(blockStart until index)
                 blockStart = index
+                currentBlock = block
             }
         }
         if (size > 0) blocks.add(blockStart until size)
@@ -97,7 +108,7 @@ data class TimeGrid(
         fun create(now: Long, timeZone: TimeZone, daysAfterToday: Int): TimeGrid {
             val start = Math.floorDiv(now, HOUR_IN_MILLIS) * HOUR_IN_MILLIS
             val end = Calendar.getInstance(timeZone).apply {
-                timeInMillis = start
+                timeInMillis = now
                 set(Calendar.HOUR_OF_DAY, 0)
                 set(Calendar.MINUTE, 0)
                 set(Calendar.SECOND, 0)
@@ -105,7 +116,11 @@ data class TimeGrid(
                 add(Calendar.DAY_OF_YEAR, daysAfterToday + 1)
             }.timeInMillis
             // Rounded up for time zones that are not aligned with UTC hours
-            return TimeGrid(start = start, size = ((end - start + HOUR_IN_MILLIS - 1) / HOUR_IN_MILLIS).toInt())
+            return TimeGrid(
+                start = start,
+                size = ((end - start + HOUR_IN_MILLIS - 1) / HOUR_IN_MILLIS).toInt(),
+                now = now
+            )
         }
     }
 }
