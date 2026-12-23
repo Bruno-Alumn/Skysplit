@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Skysplit splash icon: sky-blue circular badge with half-cloud, half-sun mark -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#155FE6"
+        android:pathData="M54,20 A34,34 0 1,0 54,88 A34,34 0 1,0 54,20 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M51.7,40.8 A11.5,11.5 0 0,0 38.8,49.6 A8.9,8.9 0 0,0 30.9,58.5 A8.9,8.9 0 0,0 39.8,67.4 H51.7 Z" />
+    <path
+        android:fillColor="#FFC72E"
+        android:pathData="M54.3,40.6 A13.4,13.4 0 0,1 54.3,67.4 Z" />
+    <path
+        android:pathData="M60.0,36.4 L60.7,34.4 M69.3,43.1 L71.0,41.9 M72.9,54 L75.0,54 M69.3,64.9 L71.0,66.1 M60.0,71.6 L60.7,73.6"
+        android:strokeWidth="4.2"
+        android:strokeColor="#FFC72E"
+        android:strokeLineCap="round" />
+</vector>

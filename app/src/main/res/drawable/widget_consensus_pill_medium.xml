@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Tinted with @color/widget_consensus_medium, which is the color of the text -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="#29F2B33D" />
-    <corners android:radius="12dp" />
-</shape>
