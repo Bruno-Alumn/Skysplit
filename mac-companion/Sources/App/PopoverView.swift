@@ -38,6 +38,8 @@ struct PopoverView: View {
                                 HeroCard(store: store, summary: summary)
                                 ModelChips(store: store)
                                 ChartSection(store: store, comparison: comparison)
+                                DailyOutlookSection(store: store)
+                                RainTimelineSection(store: store)
                                 MatrixSection(store: store, comparison: comparison)
                             } else {
                                 StatusCard(store: store)

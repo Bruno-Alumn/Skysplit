@@ -18,6 +18,20 @@ struct TimeGrid: Equatable, Sendable {
         return TimeGrid(start: Date(timeIntervalSince1970: hour * secondsPerHour), size: max(0, hours))
     }
 
+    /// Starts at the hour that is in progress, and ends with the local day that is `daysAfterToday` days after today.
+    static func starting(at now: Date, daysAfterToday: Int, timeZone: TimeZone) -> TimeGrid {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let start = starting(at: now, hours: 0).start
+        let today = calendar.startOfDay(for: now)
+        guard let end = calendar.date(byAdding: .day, value: daysAfterToday + 1, to: today) else {
+            return starting(at: now, hours: 0)
+        }
+        // Rounded up for time zones that are not aligned with UTC hours.
+        let hours = (calendar.startOfDay(for: end).timeIntervalSince(start) / secondsPerHour).rounded(.up)
+        return TimeGrid(start: start, size: max(0, Int(hours)))
+    }
+
     /// Groups hours by `stepHours` based on local time, so that 3-hour blocks always start at 0:00, 3:00, 6:00…
     /// The first block is shorter when it has already started.
     func blocks(stepHours: Int, timeZone: TimeZone) -> [Range<Int>] {

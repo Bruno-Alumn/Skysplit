@@ -40,6 +40,8 @@ affiliated with or endorsed by Breezy Weather.
 - Overlaid multi-line chart with a min-max consensus band, dashed median curve, rain-bar underlay, wind-gust curve, directional arrows and haptic hour-tick scrubbing.
 - Synchronized hourly and 3-hourly comparison table with thermal, wind-direction, gust and rain color coding, active-column highlight, pinned model column and consensus summary row.
 - Adaptive two-pane foldable and tablet layout (680 dp and wider), quick presets (**All-round**, **Wind & Gusts**, **Rain Watch**, **Temp & Sky**), activity-tailored **Best outdoor window** presets (**General**, **Cycling**, **Hiking**, **Water / Wind**), 1-tap PNG comparison sharing, plus automatic **Biggest split** highlights for the next 48 hours.
+- **Days ahead** outlook for today and the next 5 days: consensus low and high, model spread, how many models see rain and how much they agree, one tap away from the chart.
+- **Rain timeline** for the next 24 hours: one strip per model shows who sees rain, when and how much.
 
 **Accuracy, radar and alerts**
 
@@ -80,6 +82,7 @@ Releases for updates automatically in the standard flavor.
 | Tap a model chip | Shows or hides that weather model in both the chart and comparison table |
 | Drag across the chart | Scrubs every model's value and the consensus spread hour by hour |
 | Tap a **Biggest split** or **Best window** pill | Jumps the chart and table directly to that hour |
+| Tap a day in **Days ahead** or an hour in **Rain timeline** | Shows that day or hour in the chart and table |
 | Tap **Settings › Main screen** | Reorder or hide the **Model consensus** card or any other weather block |
 | Tap **Settings › Notifications** | Toggle **Divergence alerts** (Standard or Strict) and background update checks |
 | Tap **Settings › Tailscale sync** | Sync cities, models, units, presets and optional API keys across your Android phones and Mac over Tailscale |

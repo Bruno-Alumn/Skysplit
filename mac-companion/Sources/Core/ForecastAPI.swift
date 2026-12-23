@@ -6,8 +6,8 @@ enum ForecastAPI {
     /// MET Norway rejects requests that don't say who they come from.
     static let userAgent = "SkysplitBar/1.0 (+https://github.com/Bruno-Alumn/Skysplit)"
 
-    /// Enough to fill the next 48 hours from any hour of the first day.
-    static let forecastDays = 4
+    /// Days are UTC ones: one more than what `DailyOutlook` shows, for cities where tomorrow has already begun.
+    static let forecastDays = DailyOutlook.daysAfterToday + 2
 
     private static let openMeteoHourly = [
         "temperature_2m", "precipitation", "precipitation_probability", "cloud_cover",

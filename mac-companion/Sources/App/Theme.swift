@@ -45,6 +45,11 @@ enum Theme {
         }
     }
 
+    /// Rain at its strongest. Lighter rain is more transparent.
+    static func rain(_ scheme: ColorScheme) -> Color {
+        Color(hex: scheme == .dark ? 0x4DA3FF : 0x1C64D1)
+    }
+
     /// For words. The orange of the system is too light to be read on a light background.
     static func warning(_ scheme: ColorScheme) -> Color {
         color(for: .medium, scheme: scheme)

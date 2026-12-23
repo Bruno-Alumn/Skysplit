@@ -70,6 +70,8 @@ final class WeatherStore: ObservableObject {
     // Set just before `comparison`, which is what tells views to update.
     private(set) var summary: ConsensusSummary?
     private(set) var outdoorWindow: OutdoorWindow?
+    private(set) var days: [DailyOutlook] = []
+    private(set) var rainTimeline: RainTimeline?
     /// Whether the sun is up, for each hour of the comparison.
     private(set) var daylight: [Bool] = []
 
@@ -373,6 +375,8 @@ final class WeatherStore: ObservableObject {
         guard let city, !enabled.isEmpty else {
             summary = nil
             outdoorWindow = nil
+            days = []
+            rainTimeline = nil
             daylight = []
             comparison = nil
             return
@@ -389,6 +393,14 @@ final class WeatherStore: ObservableObject {
             isDaylight: Solar.isDaylight(at: now, latitude: city.latitude, longitude: city.longitude)
         )
         outdoorWindow = ConsensusEngine.bestOutdoorWindow(in: comparison, isDaylight: isDaylight)
+        // Goes further than the chart, whose first hours are the same.
+        let daysGrid = TimeGrid.starting(
+            at: now,
+            daysAfterToday: DailyOutlook.daysAfterToday,
+            timeZone: city.timeZone
+        )
+        days = DailyOutlook.days(in: Comparison(forecasts: enabled, grid: daysGrid), timeZone: city.timeZone)
+        rainTimeline = RainTimeline(comparison: comparison)
         daylight = grid.indices.map { isDaylight(grid.time(at: $0)) }
         self.comparison = comparison
     }
