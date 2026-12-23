@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -58,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -159,14 +162,12 @@ internal fun AccuracyPane(
     val place = data.location.getPlace(LocalContext.current)
     var metric by rememberSaveable { mutableStateOf(AccuracyMetric.OVERALL) }
     val scores: LazyListScope.() -> Unit = {
-        if (report != null) {
-            item(key = "scores") {
-                CompareCard {
-                    if (report.isLearning) {
-                        LearningContent(data, report, place, formatter)
-                    } else {
-                        RankingContent(data, report, metric, onSelectMetric = { metric = it }, place, formatter)
-                    }
+        item(key = "scores") {
+            CompareCard {
+                when {
+                    report == null -> AccuracyLoadingContent()
+                    report.isLearning -> LearningContent(data, report, place, formatter)
+                    else -> RankingContent(data, report, metric, onSelectMetric = { metric = it }, place, formatter)
                 }
             }
         }
@@ -198,11 +199,35 @@ internal fun AccuracyPane(
             explanation()
         }
     } else {
+        // Above the hinge in tabletop mode, there are no bottom tabs to clear
+        val firstPadding = if (panes.kind == PaneLayout.Kind.TABLETOP) {
+            PaddingValues(top = contentPadding.calculateTopPadding(), bottom = 16.dp)
+        } else {
+            contentPadding
+        }
         TwoPanes(
             layout = panes,
-            first = { PaneList(contentPadding = contentPadding, content = scores) },
+            first = { PaneList(contentPadding = firstPadding, content = scores) },
             second = { PaneList(contentPadding = contentPadding, content = explanation) }
         )
+    }
+}
+
+@Composable
+private fun AccuracyLoadingContent() {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.padding(20.dp)
+    ) {
+        listOf(0.65f, 1f, 0.85f).forEachIndexed { index, width ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(width)
+                    .height(if (index == 0) 24.dp else 18.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            )
+        }
     }
 }
 
@@ -294,6 +319,7 @@ private fun CheckProgress(done: Int, modifier: Modifier = Modifier) {
  * Such as “24 forecasts to verify, from 16:00”
  */
 @Composable
+@ReadOnlyComposable
 private fun getPendingText(report: AccuracyReport, formatter: CompareFormatter): String? {
     if (report.pendingCount == 0) return null
     val count = pluralStringResource(R.plurals.accuracy_pending, report.pendingCount, report.pendingCount)
@@ -507,41 +533,85 @@ private fun CriterionWinners(
         if (accuracy == null || model == null) null else Triple(metric, model, accuracy)
     }
     if (winners.isEmpty()) return
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        winners.forEach { (metric, model, accuracy) ->
-            val label = stringResource(R.string.accuracy_best_for, metric.label)
-            Column(
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(role = Role.Button) { onSelectMetric(metric) }
-                    .padding(vertical = 8.dp)
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    ModelDot(color = model.color)
-                    Text(
-                        text = model.shortName,
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stackVertically = maxWidth < 280.dp * fontScale.coerceAtMost(1.5f)
+        if (stackVertically) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                winners.forEach { (metric, model, accuracy) ->
+                    val label = stringResource(R.string.accuracy_best_for, metric.label)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button) { onSelectMetric(metric) }
+                            .padding(vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ModelDot(color = model.color)
+                        Text(
+                            text = model.shortName,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = accuracy.valueOf(metric)?.let { formatter.accuracyValue(metric, it) } ?: "–",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                Text(
-                    text = accuracy.valueOf(metric)?.let { formatter.accuracyValue(metric, it) } ?: "–",
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                winners.forEach { (metric, model, accuracy) ->
+                    val label = stringResource(R.string.accuracy_best_for, metric.label)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(role = Role.Button) { onSelectMetric(metric) }
+                            .padding(vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ModelDot(color = model.color)
+                            Text(
+                                text = model.shortName,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = accuracy.valueOf(metric)?.let { formatter.accuracyValue(metric, it) } ?: "–",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }
@@ -616,26 +686,45 @@ private fun ModelScore(
         }
         if (ranking.rank != null) {
             ScoreBar(fraction = ranking.relativeScore ?: 0.0, color = model.color)
-            Row(modifier = Modifier.fillMaxWidth()) {
+            val stats = buildList<Pair<String, String?>> {
                 if (metric == AccuracyMetric.OVERALL) {
                     AccuracyMetric.criteria.forEach { criterion ->
-                        Statistic(
-                            label = criterion.label,
-                            value = accuracy.valueOf(criterion)?.let { formatter.accuracyValue(criterion, it) }
+                        add(
+                            criterion.label to accuracy.valueOf(criterion)?.let {
+                                formatter.accuracyValue(criterion, it)
+                            }
                         )
                     }
                 } else {
                     comparedLeads.forEach { leadHours ->
-                        Statistic(
-                            label = stringResource(R.string.accuracy_lead, leadHours),
-                            value = getLeadValue(accuracy, leadHours, metric, formatter)
+                        add(
+                            stringResource(R.string.accuracy_lead, leadHours) to
+                                getLeadValue(accuracy, leadHours, metric, formatter)
                         )
                     }
                 }
-                Statistic(
-                    label = stringResource(R.string.accuracy_samples),
-                    value = ranking.sampleCount.toString()
-                )
+                add(stringResource(R.string.accuracy_samples) to ranking.sampleCount.toString())
+            }
+            val fontScale = LocalDensity.current.fontScale
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val twoColumns = stats.size > 2 && (fontScale >= 1.3f || maxWidth < 300.dp)
+                if (twoColumns) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        stats.chunked(2).forEach { pair ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                pair.forEach { (label, value) -> Statistic(label = label, value = value) }
+                                if (pair.size == 1) Box(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        stats.forEach { (label, value) -> Statistic(label = label, value = value) }
+                    }
+                }
             }
             ModelInsights(accuracy, metric, formatter)
         }
@@ -740,7 +829,8 @@ private fun RowScope.Statistic(label: String, value: String?) {
         Text(
             text = value ?: "–",
             style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Text(
             text = label,

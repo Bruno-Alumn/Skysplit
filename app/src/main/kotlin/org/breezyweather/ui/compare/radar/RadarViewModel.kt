@@ -19,6 +19,7 @@ package org.breezyweather.ui.compare.radar
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import androidx.core.content.edit
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -66,7 +67,7 @@ internal class RadarPreferences(
             defaultValue
         }
 
-        override fun putBoolean(key: String, value: Boolean) = preferences.edit().putBoolean(key, value).apply()
+        override fun putBoolean(key: String, value: Boolean) = preferences.edit { putBoolean(key, value) }
 
         override fun getInt(key: String, defaultValue: Int): Int = try {
             preferences.getInt(key, defaultValue)
@@ -74,7 +75,7 @@ internal class RadarPreferences(
             defaultValue
         }
 
-        override fun putInt(key: String, value: Int) = preferences.edit().putInt(key, value).apply()
+        override fun putInt(key: String, value: Int) = preferences.edit { putInt(key, value) }
     }
 
     /**

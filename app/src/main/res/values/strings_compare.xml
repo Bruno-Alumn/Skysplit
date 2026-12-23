@@ -19,6 +19,15 @@
     <string name="compare_rain_timeline_model">rain from %s</string>
     <!-- For screen readers, after the name of a model -->
     <string name="compare_rain_timeline_model_dry">no rain</string>
+    <!-- For screen readers, on the activity picker for the best outdoor window -->
+    <string name="compare_choose_activity">Choose an activity</string>
+
+    <!-- Share card -->
+    <string name="compare_share_failed">Couldn’t create the image</string>
+    <!-- Number of hours shown on the share card chart -->
+    <string name="compare_share_next_hours">Next %d h</string>
+    <string name="compare_share_high">High</string>
+    <string name="compare_share_low">Low</string>
 
     <!-- Accuracy of models -->
     <!-- All criteria together, next to Temp, Rain and Wind. Must be as short as possible -->

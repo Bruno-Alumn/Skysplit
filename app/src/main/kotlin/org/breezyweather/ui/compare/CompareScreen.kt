@@ -105,8 +105,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import breezyweather.domain.location.model.Location
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -140,7 +138,9 @@ import org.breezyweather.ui.compare.components.RefreshLine
 import org.breezyweather.ui.compare.components.SideTabs
 import org.breezyweather.ui.compare.components.StepSwitcher
 import org.breezyweather.ui.compare.components.TwoPanes
+import org.breezyweather.ui.compare.components.optionalLayerBackdrop
 import org.breezyweather.ui.compare.components.rememberHinge
+import org.breezyweather.ui.compare.components.rememberOptionalLayerBackdrop
 import org.breezyweather.ui.compare.radar.RadarPane
 import org.breezyweather.ui.theme.ThemeManager
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
@@ -175,7 +175,9 @@ internal fun CompareScreen(
     val resources = LocalResources.current
     var isSharing by remember { mutableStateOf(false) }
 
-    LifecycleResumeEffect(viewModel) {
+    val currentOnBackPressed by rememberUpdatedState(onBackPressed)
+
+    LifecycleResumeEffect(Unit) {
         viewModel.refresh(force = false)
         onPauseOrDispose { }
     }
@@ -208,7 +210,7 @@ internal fun CompareScreen(
                 snackbarHostState = snackbarHostState,
                 actions = remember(viewModel, shareContext) {
                     CompareActions(
-                        onBackPressed = onBackPressed,
+                        onBackPressed = { currentOnBackPressed() },
                         onTabSelect = viewModel::selectTab,
                         onFocusHandled = viewModel::onFocusHandled,
                         onLocationSelect = { viewModel.selectLocation(it.formattedId) },
@@ -230,8 +232,7 @@ internal fun CompareScreen(
                                     CompareShare.Result.SHARED -> null
                                     CompareShare.Result.NO_DATA -> resources.getString(R.string.compare_no_data)
                                     CompareShare.Result.NO_APP -> resources.getString(R.string.action_share_no_app)
-                                    // Not translated yet
-                                    CompareShare.Result.FAILED -> "Couldn’t create the image"
+                                    CompareShare.Result.FAILED -> resources.getString(R.string.compare_share_failed)
                                 }
                                 if (message != null) {
                                     snackbarHostState.currentSnackbarData?.dismiss()
@@ -286,7 +287,7 @@ internal fun CompareContent(
     val hasSideTabs = CompareLayout.hasSideTabs(windowHeight.value)
     // What tabs float above
     val paper = MaterialTheme.colorScheme.surface
-    val backdrop = rememberLayerBackdrop {
+    val backdrop = rememberOptionalLayerBackdrop {
         drawRect(paper)
         drawContent()
     }
@@ -339,7 +340,7 @@ internal fun CompareContent(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(backdrop)
+                .optionalLayerBackdrop(backdrop)
                 // Navigation bar and display cutout can be on the sides
                 .padding(
                     start = paddings.calculateStartPadding(LocalLayoutDirection.current),
@@ -440,8 +441,15 @@ private fun CompareMenu(snackbarHostState: SnackbarHostState, onRefresh: (() -> 
         }
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        enableAlerts()
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted || NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            enableAlerts()
+        } else {
+            scope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(resources.getString(R.string.divergence_no_notifications))
+            }
+        }
     }
     Box {
         GlyphButton(Glyphs.More, stringResource(R.string.action_more), onClick = { isExpanded = true })
@@ -497,6 +505,7 @@ private fun LocationSelector(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .clickable(
                     enabled = locations.size > 1,
@@ -702,7 +711,7 @@ private fun CompareList(
     val tableDay by remember(data, options.stepHours) {
         derivedStateOf {
             val hour = data.getColumns(options.stepHours).getOrNull(matrixState.firstVisibleItemIndex)?.firstIndex ?: 0
-            val visibleDay = data.dayOffsetAt(hour)
+            val visibleDay = data.dayOffsetAt(hour).coerceIn(0, data.days.lastIndex)
             // On large screens, the last day may be too short to be the first one visible
             data.days[
                 if (matrixState.canScrollForward) {
@@ -749,9 +758,10 @@ private fun CompareList(
     }
 
     val showDay = { offset: Int ->
-        selectedDay = offset
+        val safeOffset = offset.coerceIn(0, currentData.days.lastIndex)
+        selectedDay = safeOffset
         cursorTime = null
-        synchronizer.scrollTo(currentData, currentStep, currentData.days[offset].firstIndex, animate = false)
+        synchronizer.scrollTo(currentData, currentStep, currentData.days[safeOffset].firstIndex, animate = false)
     }
     val showHourInChart = { hour: Int ->
         showHour(hour)

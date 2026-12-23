@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import kotlinx.coroutines.CancellationException
 import org.breezyweather.ui.compare.Hinge
 import org.breezyweather.ui.compare.PaneLayout
 
@@ -56,8 +57,15 @@ import org.breezyweather.ui.compare.PaneLayout
 internal fun rememberHinge(content: Rect): Hinge? {
     val activity = LocalActivity.current ?: return null
     val fold by produceState<FoldingFeature?>(null, activity) {
-        WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity).collect { info ->
-            value = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
+        try {
+            WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity).collect { info ->
+                value = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Broken OEM window extension must never crash the screen
+            value = null
         }
     }
     val bounds = fold?.bounds ?: return null
@@ -88,15 +96,17 @@ internal fun TwoPanes(
     second: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val firstSize = layout.firstSize.coerceAtLeast(0f).dp
+    val gap = layout.gap.coerceAtLeast(0f).dp
     if (layout.kind == PaneLayout.Kind.TABLETOP) {
         Column(modifier = modifier.fillMaxSize()) {
-            Box(modifier = Modifier.fillMaxWidth().height(layout.firstSize.dp)) { first() }
-            Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(top = layout.gap.dp)) { second() }
+            Box(modifier = Modifier.fillMaxWidth().height(firstSize)) { first() }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(top = gap)) { second() }
         }
     } else {
         Row(modifier = modifier.fillMaxSize()) {
-            Box(modifier = Modifier.fillMaxHeight().width(layout.firstSize.dp)) { first() }
-            Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(start = layout.gap.dp)) { second() }
+            Box(modifier = Modifier.fillMaxHeight().width(firstSize)) { first() }
+            Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(start = gap)) { second() }
         }
     }
 }

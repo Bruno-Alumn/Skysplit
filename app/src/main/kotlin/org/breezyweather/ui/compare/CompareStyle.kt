@@ -111,10 +111,18 @@ internal object CompareLayout {
      */
     fun panesOf(width: Float, height: Float, hinge: Hinge?): PaneLayout = when {
         hinge != null && hinge.isVertical && hinge.start >= MIN_PANE_WIDTH && width - hinge.end >= MIN_PANE_WIDTH ->
-            PaneLayout(PaneLayout.Kind.SIDE_BY_SIDE, firstSize = hinge.start, gap = hinge.end - hinge.start)
+            PaneLayout(
+                PaneLayout.Kind.SIDE_BY_SIDE,
+                firstSize = hinge.start.coerceAtLeast(0f),
+                gap = (hinge.end - hinge.start).coerceAtLeast(0f)
+            )
         hinge != null && !hinge.isVertical && hinge.isHalfOpened &&
             hinge.start >= MIN_TOP_PANE_HEIGHT && height - hinge.end >= MIN_BOTTOM_PANE_HEIGHT ->
-            PaneLayout(PaneLayout.Kind.TABLETOP, firstSize = hinge.start, gap = hinge.end - hinge.start)
+            PaneLayout(
+                PaneLayout.Kind.TABLETOP,
+                firstSize = hinge.start.coerceAtLeast(0f),
+                gap = (hinge.end - hinge.start).coerceAtLeast(0f)
+            )
         width >= TWO_PANE_MIN_WIDTH -> PaneLayout(PaneLayout.Kind.SIDE_BY_SIDE, firstSize = width / 2)
         else -> PaneLayout(PaneLayout.Kind.SINGLE)
     }

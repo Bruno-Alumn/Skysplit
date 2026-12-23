@@ -31,6 +31,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import org.breezyweather.domain.radar.RadarCamera
 import org.breezyweather.domain.radar.WindParticles
 import org.breezyweather.domain.radar.WindStream
@@ -58,18 +61,21 @@ internal fun RadarWindOverlay(
     // Only read when drawing: nothing is composed or laid out again for each image
     var time by remember { mutableDoubleStateOf(0.0) }
     var isAnimated by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
         // Animations are disabled in the settings of the device
         if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) {
             isAnimated = false
             return@LaunchedEffect
         }
-        var previous = withFrameNanos { it }
-        while (true) {
-            withFrameNanos { now ->
-                // No jump after the app was in the background
-                time += ((now - previous) / NANOS_IN_SECOND).coerceAtMost(MAX_STEP)
-                previous = now
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var previous = withFrameNanos { it }
+            while (true) {
+                withFrameNanos { now ->
+                    // No jump after the app was in the background
+                    time += ((now - previous) / NANOS_IN_SECOND).coerceAtMost(MAX_STEP)
+                    previous = now
+                }
             }
         }
     }

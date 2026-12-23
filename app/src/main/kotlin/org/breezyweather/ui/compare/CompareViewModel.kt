@@ -18,6 +18,7 @@ package org.breezyweather.ui.compare
 
 import android.app.Application
 import android.content.Context
+import androidx.core.content.edit
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -99,7 +100,7 @@ class CompareViewModel @Inject constructor(
         .let { preferences ->
             OutdoorPresetStore(
                 read = { preferences.getString(OutdoorPresetStore.KEY_OUTDOOR_PRESET, null) },
-                write = { preferences.edit().putString(OutdoorPresetStore.KEY_OUTDOOR_PRESET, it).apply() }
+                write = { preferences.edit { putString(OutdoorPresetStore.KEY_OUTDOOR_PRESET, it) } }
             )
         }
 

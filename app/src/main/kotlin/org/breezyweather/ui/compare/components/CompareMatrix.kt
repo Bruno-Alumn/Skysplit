@@ -55,9 +55,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -66,6 +66,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import org.breezyweather.R
 import org.breezyweather.domain.compare.CompareMetric
@@ -79,6 +80,7 @@ import org.breezyweather.ui.compare.CompareOptions
 import org.breezyweather.ui.compare.cellColor
 import org.breezyweather.ui.compare.color
 import org.breezyweather.ui.compare.isDarkTheme
+import org.breezyweather.ui.compare.isNonZeroDigit
 import kotlin.math.max
 import kotlin.math.min
 
@@ -86,14 +88,15 @@ import kotlin.math.min
  * Names of models and hours are in different columns, so sizes must be the same. They follow the font size of the system.
  */
 private class MatrixSizes(fontScale: Float) {
-    val header = 40.dp * fontScale
+    val header = 42.dp * fontScale
     val row = 50.dp * fontScale
     val consensus = 50.dp * fontScale
 
     // Names can be truncated: keep some space for values
     val modelWidth = 96.dp * fontScale.coerceAtMost(1.4f)
-    val hourWidth = 46.dp * fontScale
-    val threeHourWidth = 54.dp * fontScale
+    // At least 48dp for touch targets, 12-hour labels (“12 AM”), and wind arrow + speed
+    val hourWidth = 52.dp * fontScale
+    val threeHourWidth = 58.dp * fontScale
 }
 
 private const val NO_DATA = "–"
@@ -230,7 +233,7 @@ private fun MatrixColumn(
     isSelected: Boolean,
     onClick: () -> Unit,
 ) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val isDark = isDarkTheme
     val separatorColor = MaterialTheme.colorScheme.outlineVariant
     // Neutral, as colors of cells are values. Only read when drawing.
@@ -247,7 +250,13 @@ private fun MatrixColumn(
             .clickable(onClick = onClick)
             .drawWithContent {
                 if (hasSeparator) {
-                    drawLine(separatorColor, Offset.Zero, Offset(0f, size.height), strokeWidth = 1.dp.toPx())
+                    val separatorX = if (layoutDirection == LayoutDirection.Rtl) size.width else 0f
+                    drawLine(
+                        separatorColor,
+                        Offset(separatorX, 0f),
+                        Offset(separatorX, size.height),
+                        strokeWidth = 1.dp.toPx()
+                    )
                 }
                 drawContent()
                 val fraction = highlight.value
@@ -271,7 +280,7 @@ private fun MatrixColumn(
                         append(value?.let { formatter.measure(options.metric, it) } ?: NO_DATA)
                     }
                     column.consensus[options.metric]?.let {
-                        append(", ").append(context.getString(R.string.compare_consensus)).append(' ')
+                        append(", ").append(resources.getString(R.string.compare_consensus)).append(' ')
                         append(formatter.measure(options.metric, it.median))
                     }
                 }
@@ -384,7 +393,7 @@ private fun getSecondaryValue(sample: HourlySample, options: CompareOptions, for
         else -> options.secondaryMetric?.let { metric ->
             // A table full of zeros would be hard to read
             sample[metric]?.let { formatter.value(metric, it) }?.takeIf { text ->
-                metric != CompareMetric.PRECIPITATION || text.any { it.isDigit() && it.digitToInt() != 0 }
+                metric != CompareMetric.PRECIPITATION || text.any { it.isNonZeroDigit() }
             }
         }
     }
@@ -439,7 +448,8 @@ private fun CellContent(
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (isBold) FontWeight.Bold else FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         // Keeps the same place when it’s missing, so that values stay aligned
@@ -447,7 +457,8 @@ private fun CellContent(
             text = secondary.orEmpty(),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
