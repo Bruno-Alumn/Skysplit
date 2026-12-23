@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 //
 // Draws the Skysplit icon at every size macOS asks for: make-icon <folder.iconset>
-// The mark is the one of the Android app (ic_launcher_foreground.xml): one sky, split in two horizons by a wind wave.
+// The mark is the one of the Android app (ic_launcher_foreground.xml): one sky, split in two
+// forecasts, half cloud and half sun.
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -21,24 +22,38 @@ func color(_ hex: UInt32, alpha: CGFloat = 1) -> CGColor {
     )!
 }
 
-/// Upper half of the mark, in the 108-point viewport of the Android vector (y pointing down).
-func upperSky() -> CGPath {
+/// Left half of the mark, in the 108-point viewport of the Android vector (y pointing down).
+func cloudHalf() -> CGPath {
+    let edge: CGFloat = 51.24
+    let base: CGFloat = 70.56
+    let clip = CGRect(x: 0, y: 0, width: edge, height: base)
     let path = CGMutablePath()
-    path.move(to: CGPoint(x: 28, y: 51.5))
-    path.addArc(center: CGPoint(x: 54, y: 51.5), radius: 26, startAngle: .pi, endAngle: 2 * .pi, clockwise: false)
-    path.addCurve(to: CGPoint(x: 54, y: 51.5), control1: CGPoint(x: 71.5, y: 43), control2: CGPoint(x: 63, y: 43))
-    path.addCurve(to: CGPoint(x: 28, y: 51.5), control1: CGPoint(x: 45, y: 60), control2: CGPoint(x: 36.5, y: 60))
+    path.addEllipse(in: circle(x: 49.22, y: 51.7, radius: 14.26))
+    path.addEllipse(in: circle(x: 36.52, y: 59.52, radius: 11.04))
+    path.addRect(CGRect(x: 36.52, y: 51.7, width: edge - 36.52, height: base - 51.7))
+    return path.intersection(CGPath(rect: clip, transform: nil))
+}
+
+func circle(x: CGFloat, y: CGFloat, radius: CGFloat) -> CGRect {
+    CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius)
+}
+
+let sunCenter = CGPoint(x: 54.37, y: 54)
+
+func sunHalf() -> CGPath {
+    let path = CGMutablePath()
+    path.addArc(center: sunCenter, radius: 16.56, startAngle: -.pi / 2, endAngle: .pi / 2, clockwise: false)
     path.closeSubpath()
     return path
 }
 
-func lowerSky() -> CGPath {
+func sunRays() -> CGPath {
     let path = CGMutablePath()
-    path.move(to: CGPoint(x: 28, y: 57.5))
-    path.addCurve(to: CGPoint(x: 54, y: 57.5), control1: CGPoint(x: 36.5, y: 66), control2: CGPoint(x: 45, y: 66))
-    path.addCurve(to: CGPoint(x: 80, y: 57.5), control1: CGPoint(x: 63, y: 49), control2: CGPoint(x: 71.5, y: 49))
-    path.addArc(center: CGPoint(x: 54, y: 57.5), radius: 26, startAngle: 0, endAngle: .pi, clockwise: false)
-    path.closeSubpath()
+    for degrees in [-72, -36, 0, 36, 72] {
+        let angle = CGFloat(degrees) * .pi / 180
+        path.move(to: CGPoint(x: sunCenter.x + 23 * cos(angle), y: sunCenter.y + 23 * sin(angle)))
+        path.addLine(to: CGPoint(x: sunCenter.x + 25.58 * cos(angle), y: sunCenter.y + 25.58 * sin(angle)))
+    }
     return path
 }
 
@@ -77,26 +92,31 @@ func drawIcon(pixels: Int) -> CGImage {
     context.clip()
     let sky = CGGradient(
         colorsSpace: colorSpace,
-        colors: [color(0x155FE6), color(0x1C74EA), color(0x38BDF8)] as CFArray,
+        colors: [color(0x0B3FC4), color(0x155FE6), color(0x2F8CF5)] as CFArray,
         locations: [0, 0.5, 1]
     )!
     context.drawLinearGradient(sky, start: CGPoint(x: 0, y: 100), end: CGPoint(x: 0, y: 924), options: [])
     context.restoreGState()
 
-    // The mark is 52 by 58 in its viewport, centered on (54, 54.5).
-    let markScale: CGFloat = 8.4
+    // The mark is 57 by 56 in its viewport, centered on (54, 54).
+    let markScale: CGFloat = 10.5
     context.saveGState()
     context.setShadow(offset: CGSize(width: 0, height: -8 * scale), blur: 18 * scale, color: color(0x0A2A66, alpha: 0.22))
     context.beginTransparencyLayer(auxiliaryInfo: nil)
     context.translateBy(x: 512, y: 512)
     context.scaleBy(x: markScale, y: markScale)
-    context.translateBy(x: -54, y: -54.5)
-    context.addPath(upperSky())
+    context.translateBy(x: -54, y: -54)
+    context.addPath(cloudHalf())
     context.setFillColor(color(0xFFFFFF))
     context.fillPath()
-    context.addPath(lowerSky())
-    context.setFillColor(color(0xA5E3FF))
+    context.addPath(sunHalf())
+    context.setFillColor(color(0xFFC72E))
     context.fillPath()
+    context.addPath(sunRays())
+    context.setStrokeColor(color(0xFFC72E))
+    context.setLineWidth(5.15)
+    context.setLineCap(.round)
+    context.strokePath()
     context.endTransparencyLayer()
     context.restoreGState()
 
