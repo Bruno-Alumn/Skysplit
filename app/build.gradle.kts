@@ -26,8 +26,8 @@ configure<ApplicationExtension> {
         // Distinct from the upstream "org.breezyweather" so that both apps can be installed side by side.
         // The namespace is kept as is to make it easy to merge changes from upstream.
         applicationId = "io.github.brunoalumn.skysplit"
-        versionCode = 10600
-        versionName = "1.6.0"
+        versionCode = 10700
+        versionName = "1.7.0"
 
         buildConfigField("String", "COMMIT_COUNT", "\"${getCommitCount()}\"")
         buildConfigField("String", "COMMIT_SHA", "\"${getGitSha()}\"")
@@ -494,6 +494,10 @@ dependencies {
 
     implementation(platform(libs.compose.bom))
     implementation(libs.activity.compose)
+    // Liquid glass
+    implementation(libs.backdrop)
+    // Hinge of foldables
+    implementation(libs.window)
     implementation(libs.compose.material.ripple)
     implementation(libs.compose.animation)
     implementation(libs.compose.ui.tooling)

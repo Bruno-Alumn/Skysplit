@@ -16,7 +16,6 @@
 
 package org.breezyweather.ui.compare.components
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,8 +30,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -47,13 +44,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -80,6 +73,7 @@ import org.breezyweather.sources.compare.ModelStatus
 import org.breezyweather.ui.compare.ChartMath
 import org.breezyweather.ui.compare.CompareData
 import org.breezyweather.ui.compare.CompareFormatter
+import org.breezyweather.ui.compare.CompareTheme
 import org.breezyweather.ui.compare.color
 import org.breezyweather.ui.compare.compareCoordinates
 import org.breezyweather.ui.compare.getCompareModels
@@ -91,7 +85,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-private val ContentMinHeight = 250.dp
+private val ContentMinHeight = 220.dp
 
 /**
  * When the trend is beside models, rather than above them
@@ -103,7 +97,6 @@ private val WideContentMinHeight = 168.dp
  */
 private val WideCardMinWidth = 600.dp
 private val SparklineHeight = 92.dp
-private val RangeBarHeight = 30.dp
 
 /**
  * Hours displayed by the trend, after the current one
@@ -160,7 +153,7 @@ internal fun ModelConsensusCard(
             daysAfterToday = 1
         )
     }
-    ModelConsensusCardContent(data, formatter, modifier)
+    CompareTheme(hasOwnSurfaces = false) { ModelConsensusCardContent(data, formatter, modifier) }
 }
 
 @Composable
@@ -175,11 +168,6 @@ internal fun ModelConsensusCardContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(horizontal = 20.dp)
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_compare),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface
-            )
             Text(
                 text = stringResource(R.string.compare_card_title),
                 style = MaterialTheme.typography.titleMedium,
@@ -200,7 +188,7 @@ internal fun ModelConsensusCardContent(
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 20.dp, end = 12.dp)
+            modifier = Modifier.padding(horizontal = 20.dp)
         ) {
             Text(
                 text = stringResource(R.string.compare_card_action),
@@ -209,9 +197,10 @@ internal fun ModelConsensusCardContent(
                 modifier = Modifier.weight(1f)
             )
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                imageVector = Glyphs.Forward,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
             )
         }
     }
@@ -258,7 +247,6 @@ private class Sparkline(
      */
     val envelopes: List<Envelope?>,
     val medians: List<Double?>,
-    val nights: List<Boolean>,
     val rain: List<ChartPoints.RainBar?>,
     /**
      * Bounds of the vertical axis
@@ -302,7 +290,6 @@ private class Sparkline(
                 series = series,
                 envelopes = consensus.map { hour -> hour[CompareMetric.TEMPERATURE]?.takeIf { it.count >= 2 } },
                 medians = medians,
-                nights = hours.map { !data.daylight[it] },
                 rain = ChartPoints.getRain(consensus.map { it[CompareMetric.PRECIPITATION] }),
                 low = low,
                 high = low + range
@@ -360,7 +347,7 @@ private fun ConsensusSparkline(
                 val consensusRain = barsPath(sparkline.rain.map { it?.consensus }, x, baseline, rainHeight, this)
                 val highestRain = barsPath(sparkline.rain.map { it?.highest }, x, baseline, rainHeight, this)
                 val lineStroke = Stroke(1.25.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                val medianStroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val medianStroke = Stroke(4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
 
                 val hours = sparkline.times.map { textMeasurer.measure(formatter.hour(it), hourStyle) }
                 val interval = ChartMath.labelInterval(step, hours.maxOf { it.size.width }.toFloat(), 22.dp.toPx())
@@ -394,16 +381,8 @@ private fun ConsensusSparkline(
                 }
 
                 onDrawBehind {
-                    ChartMath.segments(sparkline.nights.map { isNight -> isNight.takeIf { it } }).forEach {
-                        val left = x(it.first)
-                        drawRect(
-                            color = medianColor.copy(alpha = 0.04f),
-                            topLeft = Offset(left, 0f),
-                            size = Size(x(min(it.last + 1, sparkline.times.lastIndex)) - left, baseline)
-                        )
-                    }
-                    drawPath(highestRain, rain.copy(alpha = 0.16f))
-                    drawPath(consensusRain, rain.copy(alpha = 0.42f))
+                    drawPath(highestRain, rain.copy(alpha = 0.22f))
+                    drawPath(consensusRain, rain.copy(alpha = 0.85f))
                     drawLine(hairlineColor, Offset(0f, baseline), Offset(size.width, baseline), 1.dp.toPx())
                     for (index in hours.indices step interval) {
                         val label = hours[index]
@@ -416,11 +395,12 @@ private fun ConsensusSparkline(
                         )
                     }
 
-                    drawPath(band, medianColor.copy(alpha = 0.10f))
-                    lines.forEachIndexed { index, path ->
-                        drawPath(path, seriesColors[index].copy(alpha = 0.85f), style = lineStroke)
-                    }
+                    drawPath(band, medianColor.copy(alpha = 0.07f))
+                    // Behind models, as it often goes through one of them
                     drawPath(median, medianColor, style = medianStroke)
+                    lines.forEachIndexed { index, path ->
+                        drawPath(path, seriesColors[index], style = lineStroke)
+                    }
 
                     drawCircle(medianColor, radius = 3.dp.toPx(), center = highPoint)
                     drawText(
@@ -446,8 +426,7 @@ private fun ConsensusSparkline(
 }
 
 /**
- * Current temperature of each model. They are all on the same axis, between the lowest and the highest one, to see
- * which ones agree and which ones stand out.
+ * Current temperature of each model, which is also the legend of the trend
  */
 @Composable
 private fun CurrentModels(
@@ -455,19 +434,8 @@ private fun CurrentModels(
     formatter: CompareFormatter,
     modifier: Modifier = Modifier,
 ) {
-    val envelope = data.comparison.consensus.first()[CompareMetric.TEMPERATURE] ?: return
     val temperatures = data.displayedModels.map { data.comparison.samples[it.id]?.first()?.temperature }
     Column(modifier = modifier) {
-        // Nothing to compare with a single model
-        if (envelope.count >= 2) {
-            RangeBar(
-                envelope = envelope,
-                values = temperatures,
-                colors = data.displayedModels.map { it.color },
-                formatter = formatter,
-                modifier = Modifier.padding(horizontal = 20.dp)
-            )
-        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -509,90 +477,6 @@ private fun CurrentModels(
             }
         }
     }
-}
-
-/**
- * One dot by model, from the lowest value to the highest one, with a pointer on their median. Models that forecast the
- * same value are stacked, so that how many of them agree is visible.
- *
- * @param values of models, in the same order as [colors]
- */
-@Composable
-private fun RangeBar(
-    envelope: Envelope,
-    values: List<Double?>,
-    colors: List<Color>,
-    formatter: CompareFormatter,
-    modifier: Modifier = Modifier,
-) {
-    val trackColor = MaterialTheme.colorScheme.outlineVariant
-    val spreadColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
-    val medianColor = MaterialTheme.colorScheme.onSurface
-    Row(
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        RangeBarLabel(formatter.value(CompareMetric.TEMPERATURE, envelope.min))
-        Canvas(
-            modifier = Modifier
-                .weight(1f)
-                .height(RangeBarHeight)
-        ) {
-            val radius = 3.5.dp.toPx()
-            val pointerHeight = 5.dp.toPx()
-            val pointerTop = size.height - pointerHeight
-            // Dots are on the track and above, the pointer is below
-            val trackY = pointerTop - 2.dp.toPx() - radius
-            val position = { value: Double ->
-                val fraction = ChartMath.rangeFraction(value, envelope.min, envelope.max, MIN_TEMPERATURE_RANGE)
-                radius + fraction * (size.width - 2 * radius)
-            }
-
-            drawLine(trackColor, Offset(0f, trackY), Offset(size.width, trackY), strokeWidth = 1.dp.toPx())
-            drawLine(
-                color = spreadColor,
-                start = Offset(position(envelope.min), trackY),
-                end = Offset(position(envelope.max), trackY),
-                strokeWidth = 2 * radius + 4.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-
-            val medianX = position(envelope.median)
-            drawPath(
-                path = Path().apply {
-                    moveTo(medianX, pointerTop)
-                    lineTo(medianX + pointerHeight * 0.8f, size.height)
-                    lineTo(medianX - pointerHeight * 0.8f, size.height)
-                    close()
-                },
-                color = medianColor
-            )
-
-            val available = values.indices.filter { values[it] != null }
-            val positions = available.map { position(values[it]!!) }
-            val levels = ChartMath.stackLevels(positions, minGap = 2 * radius + 1.dp.toPx(), maxLevel = 2)
-            available.forEachIndexed { index, valueIndex ->
-                drawCircle(
-                    color = colors[valueIndex],
-                    radius = radius,
-                    center = Offset(positions[index], trackY - levels[index] * (2 * radius + 1.dp.toPx()))
-                )
-            }
-        }
-        RangeBarLabel(formatter.value(CompareMetric.TEMPERATURE, envelope.max))
-    }
-}
-
-@Composable
-private fun RangeBarLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        modifier = Modifier.padding(bottom = 1.dp)
-    )
 }
 
 @Composable

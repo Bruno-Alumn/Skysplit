@@ -21,47 +21,36 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -74,22 +63,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -111,7 +94,10 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val PaddingTop = 12.dp
+/**
+ * Room for the selected hour, which would be hidden by the finger below the chart
+ */
+private val PaddingTop = 26.dp
 private val PaddingEnd = 20.dp
 private val HourLabelsHeight = 24.dp
 
@@ -120,17 +106,11 @@ private val HourLabelsHeight = 24.dp
  */
 private val WindStripHeight = 18.dp
 private val RainBarsMaxHeight = 44.dp
-private val CalloutWidth = 168.dp
-private val CalloutGap = 10.dp
 
 /**
  * Fast enough to stay under the finger, without jumping from an hour to another
  */
 private val ScrubSpring = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 2500f)
-private val SideSpring = spring<Float>(
-    dampingRatio = Spring.DampingRatioNoBouncy,
-    stiffness = Spring.StiffnessMediumLow
-)
 
 /**
  * Points of the chart, in the unit chosen by the user
@@ -275,8 +255,8 @@ internal class ChartPoints(
 }
 
 /**
- * Where the cursor and its callout are drawn. They follow the selected hour instead of jumping to it, and they are only
- * read when drawing and placing, so that nothing is composed again while they move.
+ * Where the cursor is drawn. It follows the selected hour instead of jumping to it, and it’s only read when drawing, so
+ * that nothing is composed again while it moves.
  */
 @Stable
 private class ScrubState {
@@ -284,11 +264,6 @@ private class ScrubState {
      * In hours from the beginning of the chart
      */
     val position = Animatable(0f)
-
-    /**
-     * 0 when the callout is after the cursor, 1 when it’s before
-     */
-    val side = Animatable(0f)
     val alpha = Animatable(0f)
 
     /**
@@ -297,36 +272,19 @@ private class ScrubState {
     var index by mutableStateOf<Int?>(null)
         private set
 
-    /**
-     * Width of the chart, in pixels
-     */
-    var width by mutableIntStateOf(0)
-    private var currentSide: ChartMath.Side? = null
-
-    /**
-     * @param getSide side of the callout, given the one it’s currently on
-     */
-    suspend fun moveTo(index: Int, getSide: (current: ChartMath.Side?) -> ChartMath.Side) {
+    suspend fun moveTo(index: Int) {
         val isAppearing = this.index == null || alpha.value == 0f
-        val newSide = getSide(currentSide.takeUnless { isAppearing })
-        val sideTarget = if (newSide == ChartMath.Side.START) 1f else 0f
-        currentSide = newSide
         this.index = index
-        if (isAppearing) {
-            position.snapTo(index.toFloat())
-            side.snapTo(sideTarget)
-        }
+        if (isAppearing) position.snapTo(index.toFloat())
         coroutineScope {
             launch { alpha.animateTo(1f, tween(durationMillis = 90)) }
             launch { position.animateTo(index.toFloat(), ScrubSpring) }
-            launch { side.animateTo(sideTarget, SideSpring) }
         }
     }
 
     suspend fun hide() {
         alpha.animateTo(0f, tween(durationMillis = 140))
         index = null
-        currentSide = null
     }
 }
 
@@ -334,8 +292,9 @@ private class ScrubState {
  * One line by model, with the range between them and their median
  *
  * @param range hours of the grid to display
- * @param cursor index of the selected hour in the grid. It’s only read when drawing the cursor and its callout, so that
- * the rest of the chart is not drawn again when it moves.
+ * @param cursor index of the selected hour in the grid. It’s only read when drawing the cursor, so that the
+ * rest of the chart is not drawn again when it moves.
+ * @param modifier must define the height
  * @param showRain displays what models agree on about rain below temperatures
  */
 @Composable
@@ -347,7 +306,6 @@ internal fun CompareChart(
     cursor: () -> Int?,
     onCursorChange: (Int?) -> Unit,
     modifier: Modifier = Modifier,
-    height: Dp = 232.dp,
     showRain: Boolean = true,
 ) {
     val points = remember(data, metric, range, formatter, showRain) {
@@ -380,28 +338,9 @@ internal fun CompareChart(
 
     // Another day has other hours: there is nothing to follow
     val scrub = remember(range) { ScrubState() }
-    LaunchedEffect(scrub, paddingStart, density) {
-        snapshotFlow { currentCursor()?.minus(range.first)?.takeIf { it in 0 until range.count() } to scrub.width }
-            .collectLatest { (index, width) ->
-                when {
-                    index == null -> scrub.hide()
-                    // Waits for the chart to be measured
-                    width > 0 -> with(density) {
-                        val start = paddingStart.toPx()
-                        val anchor = start + index * hourStep(width.toFloat(), start, range.count())
-                        scrub.moveTo(index) { currentSide ->
-                            ChartMath.calloutSide(
-                                anchor = anchor,
-                                width = calloutWidth(width),
-                                gap = CalloutGap.toPx(),
-                                start = 0f,
-                                end = width.toFloat(),
-                                current = currentSide
-                            )
-                        }
-                    }
-                }
-            }
+    LaunchedEffect(scrub) {
+        snapshotFlow { currentCursor()?.minus(range.first)?.takeIf { it in 0 until range.count() } }
+            .collectLatest { index -> if (index != null) scrub.moveTo(index) else scrub.hide() }
     }
 
     // Time always goes from left to right
@@ -409,9 +348,7 @@ internal fun CompareChart(
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .height(height)
                 .semantics { contentDescription = chartDescription }
-                .onSizeChanged { scrub.width = it.width }
                 .pointerInput(range, paddingStart) {
                     val start = paddingStart.toPx()
                     val step = hourStep(size.width.toFloat(), start, range.count())
@@ -445,8 +382,6 @@ internal fun CompareChart(
             val gridColor = MaterialTheme.colorScheme.outlineVariant
             val medianColor = MaterialTheme.colorScheme.onSurface
             val secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant
-            val bandColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
-            val nightColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
             val rain = rainColor
             Spacer(
                 modifier = Modifier
@@ -469,10 +404,24 @@ internal fun CompareChart(
                         val rainLegend = if (points.hasRain) textMeasurer.measure(rainName, axisStyle) else null
                         val arrow = arrowPath(9.dp.toPx())
                         val arrowInterval = ChartMath.labelInterval(area.step, 9.dp.toPx(), 7.dp.toPx())
-                        val lineStroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        val lineStroke = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                         val medianStroke = Stroke(
-                            width = 2.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))
+                            width = 4.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                        // As if light came from between models
+                        val bandBrush = Brush.verticalGradient(
+                            0f to medianColor.copy(alpha = 0.13f),
+                            1f to medianColor.copy(alpha = 0.02f),
+                            startY = area.top,
+                            endY = area.bottom
+                        )
+                        val nightBrush = Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            1f to medianColor.copy(alpha = 0.07f),
+                            startY = area.top,
+                            endY = area.bottom
                         )
                         // Dots, to tell it apart from the median
                         val gustsStroke = Stroke(
@@ -484,17 +433,27 @@ internal fun CompareChart(
                             ChartMath.segments(points.nights.map { isNight -> isNight.takeIf { it } }).forEach {
                                 val left = area.x(it.first)
                                 drawRect(
-                                    color = nightColor,
+                                    brush = nightBrush,
                                     topLeft = Offset(left, area.top),
                                     size = Size(area.x(minOf(it.last + 1, points.times.size - 1)) - left, area.height)
                                 )
                             }
                             // What the wettest model forecasts is lighter than what models agree on
-                            drawPath(highestRain, rain.copy(alpha = 0.16f))
-                            drawPath(consensusRain, rain.copy(alpha = 0.42f))
+                            drawPath(highestRain, rain.copy(alpha = 0.22f))
+                            drawPath(consensusRain, rain.copy(alpha = 0.85f))
+                            // Hours are dots on the ground, larger where they have a label
+                            val labelled = hours.mapTo(mutableSetOf()) { it.first }
+                            points.times.indices.forEach { index ->
+                                drawCircle(
+                                    color = if (index in labelled) secondaryColor else gridColor,
+                                    radius = if (index in labelled) 1.5.dp.toPx() else 1.dp.toPx(),
+                                    center = Offset(area.x(index), area.bottom + 5.dp.toPx())
+                                )
+                            }
                             points.ticks.forEachIndexed { index, tick ->
                                 val y = area.y(tick)
-                                drawLine(gridColor, Offset(area.left, y), Offset(area.right, y), 1.dp.toPx())
+                                // The lowest one is next to dots
+                                if (index == 0) return@forEachIndexed
                                 val label = tickLabels[index]
                                 drawText(
                                     textLayoutResult = label,
@@ -505,7 +464,7 @@ internal fun CompareChart(
                                 )
                             }
                             unit?.let {
-                                drawText(it, topLeft = Offset(area.right - it.size.width, area.top + 2.dp.toPx()))
+                                drawText(it, topLeft = Offset(area.right - it.size.width, 2.dp.toPx()))
                             }
                             hours.forEach { (index, label) ->
                                 drawText(
@@ -525,47 +484,44 @@ internal fun CompareChart(
                                     color = secondaryColor.copy(alpha = 0.7f)
                                 )
                             }
-                            drawPath(band, bandColor)
+                            drawPath(band, bandBrush)
+                            // Behind models, as it often goes through one of them
+                            drawPath(median, medianColor, style = medianStroke)
                             lines.forEachIndexed { index, path ->
                                 drawPath(path, seriesColors[index], style = lineStroke)
                             }
-                            drawPath(median, medianColor, style = medianStroke)
                             gustsLegend?.let {
                                 // Lines of all models would hide those of wind: only their median is displayed
                                 drawPath(gusts, secondaryColor, style = gustsStroke)
-                                val legendY = area.top + 2.dp.toPx() + it.size.height / 2
+                                val legendY = 2.dp.toPx() + it.size.height / 2
                                 drawLine(
                                     color = secondaryColor,
-                                    start = Offset(area.left + 8.dp.toPx(), legendY),
-                                    end = Offset(area.left + 22.dp.toPx(), legendY),
+                                    start = Offset(area.left, legendY),
+                                    end = Offset(area.left + 14.dp.toPx(), legendY),
                                     strokeWidth = gustsStroke.width,
                                     cap = StrokeCap.Round,
                                     pathEffect = gustsStroke.pathEffect
                                 )
-                                drawText(it, topLeft = Offset(area.left + 27.dp.toPx(), area.top + 2.dp.toPx()))
+                                drawText(it, topLeft = Offset(area.left + 19.dp.toPx(), 2.dp.toPx()))
                             }
                             rainLegend?.let {
-                                val swatch = 8.dp.toPx()
-                                val legendTop = area.top + 2.dp.toPx()
+                                val legendTop = 2.dp.toPx()
+                                val bar = Size(3.dp.toPx(), 9.dp.toPx())
                                 drawRoundRect(
-                                    color = rain.copy(alpha = 0.58f),
-                                    topLeft = Offset(
-                                        area.left + 8.dp.toPx(),
-                                        legendTop + (it.size.height - swatch) / 2
-                                    ),
-                                    size = Size(swatch, swatch),
-                                    cornerRadius = CornerRadius(2.dp.toPx())
+                                    color = rain.copy(alpha = 0.85f),
+                                    topLeft = Offset(area.left, legendTop + (it.size.height - bar.height) / 2),
+                                    size = bar,
+                                    cornerRadius = CornerRadius(bar.width / 2)
                                 )
-                                drawText(it, topLeft = Offset(area.left + 21.dp.toPx(), legendTop))
+                                drawText(it, topLeft = Offset(area.left + 8.dp.toPx(), legendTop))
                             }
                         }
                     }
             )
 
-            val surfaceColor = MaterialTheme.colorScheme.surfaceContainer
-            val pillColor = MaterialTheme.colorScheme.inverseSurface
+            val surfaceColor = MaterialTheme.colorScheme.surface
             val pillStyle = MaterialTheme.typography.labelSmall.copy(
-                color = MaterialTheme.colorScheme.inverseOnSurface,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.SemiBold,
                 fontFeatureSettings = TABULAR_NUMBERS
             )
@@ -579,18 +535,25 @@ internal fun CompareChart(
                     .graphicsLayer { alpha = scrub.alpha.value }
                     .drawWithCache {
                         val area = ChartArea(size, points, paddingStart.toPx(), paddingBottom.toPx(), density = this)
-                        val hours = area.hourLabels(points.times) {
-                            textMeasurer.measure(formatter.hour(it), pillStyle)
-                        }
                         val arrow = arrowPath(12.dp.toPx())
                         val arrowOutline = Stroke(3.dp.toPx(), join = StrokeJoin.Round)
                         onDrawBehind {
                             val index = scrub.index?.takeIf { it in points.times.indices } ?: return@onDrawBehind
                             val position = scrub.position.value
                             val x = area.x(position)
+                            val label = pillLabels[index]
+                                ?: textMeasurer.measure(formatter.hour(points.times[index]), pillStyle)
+                                    .also { pillLabels[index] = it }
+                            val pillSize = Size(label.size.width + 14.dp.toPx(), label.size.height + 4.dp.toPx())
+                            // What comes after the selected hour fades out
+                            drawRect(
+                                color = surfaceColor.copy(alpha = 0.62f),
+                                topLeft = Offset(x, area.top - 4.dp.toPx()),
+                                size = Size((size.width - x).coerceAtLeast(0f), area.height + 4.dp.toPx())
+                            )
                             drawLine(
-                                color = medianColor.copy(alpha = 0.7f),
-                                start = Offset(x, area.top),
+                                color = medianColor,
+                                start = Offset(x, pillSize.height),
                                 end = Offset(x, area.bottom),
                                 strokeWidth = 1.dp.toPx()
                             )
@@ -616,43 +579,12 @@ internal fun CompareChart(
                                 drawArrow(arrow, center, direction, medianColor)
                             }
 
-                            val label = pillLabels[index]
-                                ?: textMeasurer.measure(formatter.hour(points.times[index]), pillStyle)
-                                    .also { pillLabels[index] = it }
-                            val pillSize = Size(label.size.width + 14.dp.toPx(), label.size.height + 4.dp.toPx())
                             val pillLeft = (x - pillSize.width / 2).coerceIn(0f, max(0f, size.width - pillSize.width))
-                            val pillTop = area.labelsTop - 2.dp.toPx()
-                            // Hides hours that would only be partly covered
-                            hours.forEach { (hourIndex, hour) ->
-                                val left = area.hourLabelLeft(hourIndex, hour)
-                                val right = left + hour.size.width
-                                if (right > pillLeft - 2.dp.toPx() && left < pillLeft + pillSize.width + 2.dp.toPx()) {
-                                    drawRect(
-                                        color = surfaceColor,
-                                        topLeft = Offset(left - 1.dp.toPx(), pillTop),
-                                        size = Size(hour.size.width + 2.dp.toPx(), pillSize.height)
-                                    )
-                                }
-                            }
-                            drawRoundRect(
-                                color = pillColor,
-                                topLeft = Offset(pillLeft, pillTop),
-                                size = pillSize,
-                                cornerRadius = CornerRadius(pillSize.height / 2)
-                            )
-                            drawText(label, topLeft = Offset(pillLeft + 7.dp.toPx(), pillTop + 2.dp.toPx()))
+                            // Hides legends
+                            drawRect(surfaceColor, Offset(pillLeft, 0f), pillSize)
+                            drawText(label, topLeft = Offset(pillLeft + 7.dp.toPx(), 2.dp.toPx()))
                         }
                     }
-            )
-
-            ChartCallout(
-                data = data,
-                metric = metric,
-                range = range,
-                formatter = formatter,
-                points = points,
-                scrub = scrub,
-                paddingStart = paddingStart
             )
         }
     }
@@ -665,17 +597,6 @@ internal fun CompareChart(
  */
 private fun Density.hourStep(width: Float, start: Float, count: Int): Float {
     return (width - start - PaddingEnd.toPx()) / (count - 1).coerceAtLeast(1)
-}
-
-/**
- * Names can be truncated: larger fonts only need a bit more room for values
- */
-private fun Density.calloutWidth(chartWidth: Int): Float {
-    return ChartMath.calloutWidth(
-        preferred = CalloutWidth.toPx() * fontScale.coerceIn(1f, 1.3f),
-        available = chartWidth.toFloat(),
-        gap = CalloutGap.toPx()
-    )
 }
 
 /**
@@ -700,206 +621,6 @@ private fun DrawScope.drawArrow(path: Path, center: Offset, direction: Double, c
         rotate(ChartMath.windArrowRotation(direction), pivot = Offset.Zero)
     }) {
         if (outline != null) drawPath(path, color, style = outline) else drawPath(path, color)
-    }
-}
-
-/**
- * Values of all models for the selected hour, highest first. It’s beside the cursor, on the side where there is room.
- */
-@Composable
-private fun ChartCallout(
-    data: CompareData,
-    metric: CompareMetric,
-    range: IntRange,
-    formatter: CompareFormatter,
-    points: ChartPoints,
-    scrub: ScrubState,
-    paddingStart: Dp,
-) {
-    val hour = scrub.index?.takeIf { it in points.times.indices } ?: return
-    Layout(
-        content = { CalloutContent(data, metric, range.first + hour, formatter, points) },
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = scrub.alpha.value }
-    ) { measurables, constraints ->
-        val width = calloutWidth(constraints.maxWidth).roundToInt()
-        val callout = measurables.first().measure(
-            Constraints(minWidth = width, maxWidth = width, maxHeight = constraints.maxHeight)
-        )
-        layout(constraints.maxWidth, constraints.maxHeight) {
-            // Only placed again while it moves
-            val start = paddingStart.toPx()
-            val step = hourStep(constraints.maxWidth.toFloat(), start, points.times.size)
-            val anchor = start + scrub.position.value * step
-            val end = constraints.maxWidth.toFloat()
-            val gap = CalloutGap.toPx()
-            val atEnd = ChartMath.calloutOffset(anchor, width.toFloat(), gap, 0f, end, ChartMath.Side.END)
-            val atStart = ChartMath.calloutOffset(anchor, width.toFloat(), gap, 0f, end, ChartMath.Side.START)
-            // Goes from one side to the other instead of jumping
-            callout.place(
-                x = (atEnd + (atStart - atEnd) * scrub.side.value).roundToInt(),
-                y = PaddingTop.roundToPx()
-            )
-        }
-    }
-}
-
-/**
- * @param index of the hour in the grid
- */
-@Composable
-private fun CalloutContent(
-    data: CompareData,
-    metric: CompareMetric,
-    index: Int,
-    formatter: CompareFormatter,
-    points: ChartPoints,
-) {
-    val time = data.comparison.grid.timeAt(index)
-    val values = data.displayedModels
-        .mapNotNull { model -> data.comparison.samples[model.id]?.get(index)?.let { model to it } }
-        .mapNotNull { (model, sample) -> sample[metric]?.let { Triple(model, it, sample.windDirection) } }
-        .sortedByDescending { it.second }
-    val consensus = data.comparison.consensus[index]
-    val envelope = consensus[metric]
-    val arrow = painterResource(R.drawable.ic_arrow_upward_alt)
-    val shape = RoundedCornerShape(14.dp)
-
-    Column(
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-        modifier = Modifier
-            .clip(shape)
-            // Black with a hairline in dark theme, like cards
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), shape)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
-    ) {
-        Text(
-            text = stringResource(
-                R.string.compare_day_and_time,
-                formatter.weekday(time),
-                formatter.time(time)
-            ),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1
-        )
-        values.forEach { (model, value, windDirection) ->
-            CalloutRow(
-                label = model.shortName,
-                value = formatter.value(metric, value),
-                marker = { ModelDot(color = model.color) },
-                icon = if (metric == CompareMetric.WIND && windDirection != null) {
-                    {
-                        Icon(
-                            painter = arrow,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier
-                                .size(13.dp)
-                                .graphicsLayer { rotationZ = ChartMath.windArrowRotation(windDirection) }
-                        )
-                    }
-                } else {
-                    null
-                }
-            )
-        }
-        if (values.isEmpty()) {
-            CalloutRow(label = stringResource(R.string.compare_no_data), value = "")
-        }
-
-        val hasSpread = envelope != null && envelope.count >= 2
-        if (points.hasGusts || points.hasRain || hasSpread) {
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant,
-                modifier = Modifier.padding(vertical = 1.dp)
-            )
-        }
-        // Always there when the chart displays them, so that the callout keeps its height when it moves
-        if (points.hasGusts) {
-            val color = MaterialTheme.colorScheme.onSurfaceVariant
-            CalloutRow(
-                label = stringResource(R.string.wind_gusts_short),
-                value = consensus.windGusts?.let { formatter.measure(CompareMetric.WIND, it.median) } ?: NO_VALUE,
-                marker = {
-                    Canvas(modifier = Modifier.size(8.dp)) {
-                        listOf(0.15f, 0.5f, 0.85f).forEach {
-                            drawCircle(color, radius = 0.9.dp.toPx(), center = Offset(size.width * it, center.y))
-                        }
-                    }
-                }
-            )
-        }
-        if (points.hasRain) {
-            val color = rainColor
-            CalloutRow(
-                label = stringResource(R.string.compare_metric_rain),
-                value = consensus[CompareMetric.PRECIPITATION]
-                    ?.let { formatter.range(CompareMetric.PRECIPITATION, it.min, it.max) }
-                    ?: NO_VALUE,
-                marker = {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(color.copy(alpha = 0.58f))
-                    )
-                }
-            )
-        }
-        if (envelope != null && hasSpread) {
-            CalloutRow(
-                label = stringResource(R.string.compare_spread),
-                value = formatter.spread(metric, envelope.min, envelope.max),
-                style = MaterialTheme.typography.labelMedium
-            )
-        }
-    }
-}
-
-private const val NO_VALUE = "–"
-
-/**
- * @param marker what the value is about. Its place is kept when there is none, so that labels are aligned.
- * @param icon displayed before the value
- */
-@Composable
-private fun CalloutRow(
-    label: String,
-    value: String,
-    style: TextStyle = MaterialTheme.typography.bodySmall,
-    marker: (@Composable () -> Unit)? = null,
-    icon: (@Composable () -> Unit)? = null,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(end = 6.dp).size(8.dp)) {
-            marker?.invoke()
-        }
-        Text(
-            text = label,
-            style = style,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier.padding(start = 8.dp)
-        ) {
-            icon?.invoke()
-            Text(
-                text = value,
-                style = style.copy(fontFeatureSettings = TABULAR_NUMBERS),
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
-            )
-        }
     }
 }
 
@@ -972,7 +693,7 @@ internal fun bandPath(envelopes: List<Envelope?>, x: (Int) -> Float, y: (Double)
 }
 
 /**
- * Bars from the bottom, for what happens during the hour which starts at each point
+ * Thin capsules from the bottom, for what happens during the hour which starts at each point
  *
  * @param fractions heights from 0 to 1
  * @param x position of each hour
@@ -987,17 +708,19 @@ internal fun barsPath(
 ): Path = Path().apply {
     if (fractions.size < 2) return@apply
     val step = x(1) - x(0)
-    val spacing = with(density) { (step * 0.12f).coerceAtMost(1.5.dp.toPx()) }
-    val radius = with(density) { CornerRadius(min(1.5.dp.toPx(), step / 4)) }
+    val width = with(density) { (step * 0.42f).coerceIn(2.dp.toPx(), 5.dp.toPx()) }
+    val radius = CornerRadius(width / 2)
     // The last point is where the chart ends
     for (index in 0 until fractions.size - 1) {
-        val height = (fractions[index] ?: continue) * maxHeight
-        if (height <= 0f) continue
+        val fraction = fractions[index] ?: continue
+        if (fraction <= 0f) continue
+        // At least a drop
+        val height = max(fraction * maxHeight, width)
+        val left = (x(index) + x(index + 1) - width) / 2
         addRoundRect(
             RoundRect(
-                rect = Rect(x(index) + spacing, bottom - height, x(index + 1) - spacing, bottom),
-                topLeft = radius,
-                topRight = radius
+                rect = Rect(left, bottom - height, left + width, bottom),
+                cornerRadius = radius
             )
         )
     }

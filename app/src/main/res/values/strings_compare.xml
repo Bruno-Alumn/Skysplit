@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
     <!-- What models say about the next days -->
+    <!-- Title of the current hour. Must be as short as possible -->
+    <string name="compare_now">Now</string>
     <string name="compare_days_ahead">Days ahead</string>
-    <string name="compare_days_ahead_description">Wider pale bars mean models disagree more. Drops count the models that see rain.</string>
+    <string name="compare_days_ahead_description">Thin lines show how far models disagree</string>
     <string name="compare_rain_timeline">Rain timeline</string>
     <!-- Number of hours -->
     <string name="compare_rain_timeline_dry">No model sees rain in the next %d h</string>

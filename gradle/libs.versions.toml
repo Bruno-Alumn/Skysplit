@@ -53,6 +53,8 @@ vico-views = "3.2.3"
 work-runtime = "2.12.0"
 
 [libraries]
+backdrop = { group = "io.github.kyant0", name = "backdrop", version = "2.0.2" }
+window = { group = "androidx.window", name = "window", version = "1.5.0" }
 aboutLibraries = { group = "com.mikepenz", name = "aboutlibraries-compose-m3", version.ref = "aboutlib" }
 aboutLibraries-gradle = { group = "com.mikepenz.aboutlibraries.plugin", name = "aboutlibraries-plugin", version.ref = "aboutlib" }
 activity = { group = "androidx.activity", name = "activity", version.ref = "activity" }

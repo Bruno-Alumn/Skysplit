@@ -1375,7 +1375,6 @@
     <string name="compare_consensus">Consensus</string>
     <!-- %s is a day, such as Tomorrow or Friday -->
     <string name="compare_table_title">Hourly · %s</string>
-    <string name="compare_spread">Spread</string>
     <!-- Hours by column in the table -->
     <string name="compare_step_hours">%d h</string>
     <!-- Value, unit -->
@@ -1389,10 +1388,6 @@
     <string name="compare_metric_rain">Rain</string>
     <string name="compare_metric_clouds">Clouds</string>
     <string name="compare_metric_humidity">Humidity</string>
-    <string name="compare_preset_all_round">All-round</string>
-    <string name="compare_preset_wind">Wind &amp; Gusts</string>
-    <string name="compare_preset_rain">Rain Watch</string>
-    <string name="compare_preset_sky">Temp &amp; Sky</string>
     <string name="compare_agreement_high">High agreement</string>
     <string name="compare_agreement_medium">Medium agreement</string>
     <string name="compare_agreement_low">Low agreement</string>

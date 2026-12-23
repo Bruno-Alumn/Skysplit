@@ -29,8 +29,10 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import org.breezyweather.domain.compare.Envelope
 import org.breezyweather.ui.compare.ChartMath
-import org.breezyweather.ui.compare.ChartMath.Side
 import org.breezyweather.ui.compare.CompareLayout
+import org.breezyweather.ui.compare.Hinge
+import org.breezyweather.ui.compare.PaneLayout
+import org.breezyweather.ui.compare.PaneLayout.Kind
 import org.breezyweather.ui.compare.components.ChartPoints
 import org.breezyweather.ui.compare.joinRange
 import org.junit.jupiter.api.Test
@@ -38,22 +40,56 @@ import org.junit.jupiter.api.Test
 class CompareUiMathTest {
 
     @Test
-    fun `panes are side by side on unfolded foldables and tablets only`() {
-        // Cover screens and phones, including the largest ones
-        listOf(320f, 360f, 412f, 480f, 679.9f).forEach { CompareLayout.isTwoPane(it) shouldBe false }
-        // Unfolded foldables, whatever the display size is, then tablets
-        listOf(680f, 720f, 827f, 902f, 1280f).forEach { CompareLayout.isTwoPane(it) shouldBe true }
+    fun `panes are side by side on wide windows only`() {
+        listOf(320f, 360f, 412f, 480f, 639.9f).forEach {
+            CompareLayout.panesOf(it, height = 800f, hinge = null).kind shouldBe Kind.SINGLE
+        }
+        listOf(640f, 673f, 720f, 902f, 1280f).forEach {
+            CompareLayout.panesOf(it, height = 800f, hinge = null) shouldBe
+                PaneLayout(Kind.SIDE_BY_SIDE, firstSize = it / 2)
+        }
+    }
 
-        // Each pane is at least as wide as the content of a small phone
-        (CompareLayout.TWO_PANE_MIN_WIDTH - 3 * 12) / 2 shouldBeGreaterThanOrEqual 320f
-        CompareLayout.maxContentWidth(isTwoPane = false) shouldBe CompareLayout.MAX_CONTENT_WIDTH
-        CompareLayout.maxContentWidth(isTwoPane = true) shouldBeGreaterThan CompareLayout.MAX_CONTENT_WIDTH
+    @Test
+    fun `panes never cross a vertical hinge`() {
+        // Narrower than what is needed without a hinge, whether it’s flat or not
+        listOf(true, false).forEach { isHalfOpened ->
+            CompareLayout.panesOf(600f, 800f, Hinge(true, 300f, 300f, isHalfOpened)) shouldBe
+                PaneLayout(Kind.SIDE_BY_SIDE, firstSize = 300f)
+        }
+        // Two screens, with nothing in between
+        CompareLayout.panesOf(1114f, 700f, Hinge(true, 540f, 574f, true)) shouldBe
+            PaneLayout(Kind.SIDE_BY_SIDE, firstSize = 540f, gap = 34f)
+        // Tabs on the side: the pane at the start is narrower, but still ends at the hinge
+        CompareLayout.panesOf(764f, 400f, Hinge(true, 344f, 344f, false)).firstSize shouldBe 344f
+        // The window is mostly, or entirely, on one side of the hinge
+        CompareLayout.panesOf(500f, 800f, Hinge(true, 400f, 400f, true)).kind shouldBe Kind.SINGLE
+        CompareLayout.panesOf(400f, 800f, Hinge(true, -20f, -20f, true)).kind shouldBe Kind.SINGLE
+    }
 
-        // More details on large screens, but phones in landscape are too short for a taller chart
-        val phoneChart = CompareLayout.chartHeight(isTwoPane = false, availableHeight = 700f)
-        CompareLayout.chartHeight(isTwoPane = true, availableHeight = 600f) shouldBeGreaterThan phoneChart
-        CompareLayout.chartHeight(isTwoPane = true, availableHeight = 250f) shouldBe phoneChart
-        CompareLayout.chartHeight(isTwoPane = false, availableHeight = 250f) shouldBe phoneChart
+    @Test
+    fun `the chart is above the hinge when the device is on a table`() {
+        CompareLayout.panesOf(412f, 780f, Hinge(false, 380f, 380f, true)) shouldBe
+            PaneLayout(Kind.TABLETOP, firstSize = 380f)
+        CompareLayout.panesOf(841f, 560f, Hinge(false, 270f, 290f, true)) shouldBe
+            PaneLayout(Kind.TABLETOP, firstSize = 270f, gap = 20f)
+        // Flat: there is no reason to split a tall screen
+        CompareLayout.panesOf(412f, 780f, Hinge(false, 380f, 380f, false)).kind shouldBe Kind.SINGLE
+        // Not enough room for the chart, or for what is below
+        CompareLayout.panesOf(412f, 780f, Hinge(false, 100f, 100f, true)).kind shouldBe Kind.SINGLE
+        CompareLayout.panesOf(412f, 480f, Hinge(false, 400f, 400f, true)).kind shouldBe Kind.SINGLE
+    }
+
+    @Test
+    fun `chart fits the window with its values`() {
+        // Small and large phones
+        CompareLayout.chartHeight(Kind.SINGLE, availableHeight = 500f) shouldBeLessThan 180f
+        CompareLayout.chartHeight(Kind.SINGLE, availableHeight = 760f) shouldBeGreaterThan 240f
+        // Still usable in landscape, and not too high on tablets
+        CompareLayout.chartHeight(Kind.SIDE_BY_SIDE, availableHeight = 300f) shouldBe 150f
+        CompareLayout.chartHeight(Kind.SIDE_BY_SIDE, availableHeight = 1200f) shouldBe 340f
+        CompareLayout.hasSideTabs(windowHeight = 411f) shouldBe true
+        CompareLayout.hasSideTabs(windowHeight = 640f) shouldBe false
     }
 
     @Test
@@ -151,65 +187,6 @@ class CompareUiMathTest {
     }
 
     @Test
-    fun `callout always fits on one side of the cursor`() {
-        // Large screens: the size it prefers
-        ChartMath.calloutWidth(preferred = 168f, available = 600f, gap = 10f) shouldBe 168f
-        // Small phones: narrower, rather than hiding the cursor in the middle of the chart
-        ChartMath.calloutWidth(preferred = 168f, available = 296f, gap = 10f) shouldBe 138f
-        ChartMath.calloutWidth(preferred = 168f, available = 10f, gap = 10f) shouldBe 0f
-
-        for (available in listOf(296f, 336f, 600f)) {
-            val width = ChartMath.calloutWidth(preferred = 168f, available = available, gap = 10f)
-            var side: Side? = null
-            var anchor = 0f
-            while (anchor <= available) {
-                side = ChartMath.calloutSide(anchor, width, gap = 10f, start = 0f, end = available, current = side)
-                val offset = ChartMath.calloutOffset(anchor, width, gap = 10f, start = 0f, end = available, side = side)
-                // Never truncated, and never over the cursor
-                offset shouldBeGreaterThanOrEqual 0f
-                offset + width shouldBeLessThanOrEqual available + 0.02f
-                if (side == Side.END) {
-                    offset shouldBeGreaterThanOrEqual anchor + 10f - 0.02f
-                } else {
-                    offset + width shouldBeLessThanOrEqual anchor - 10f + 0.02f
-                }
-                anchor += 4f
-            }
-        }
-    }
-
-    @Test
-    fun `callout only changes side when there is no room left`() {
-        fun side(anchor: Float, current: Side?) = ChartMath.calloutSide(
-            anchor = anchor,
-            width = 100f,
-            gap = 10f,
-            start = 0f,
-            end = 400f,
-            current = current
-        )
-
-        // Appears on the side with the most room
-        side(50f, current = null) shouldBe Side.END
-        side(350f, current = null) shouldBe Side.START
-        side(200f, current = null) shouldBe Side.END
-        // Stays there when going through the middle of the chart, in both directions
-        side(250f, current = Side.END) shouldBe Side.END
-        side(290f, current = Side.END) shouldBe Side.END
-        side(150f, current = Side.START) shouldBe Side.START
-        side(110f, current = Side.START) shouldBe Side.START
-        // Until it reaches an edge
-        side(291f, current = Side.END) shouldBe Side.START
-        side(109f, current = Side.START) shouldBe Side.END
-
-        // Too wide for both sides: not truncated anyway
-        ChartMath.calloutSide(200f, width = 300f, gap = 10f, start = 0f, end = 400f, current = null) shouldBe Side.END
-        ChartMath.calloutOffset(200f, width = 300f, gap = 10f, start = 0f, end = 400f, side = Side.END) shouldBe 100f
-        ChartMath.calloutOffset(200f, width = 300f, gap = 10f, start = 0f, end = 400f, side = Side.START) shouldBe 0f
-        ChartMath.calloutOffset(200f, width = 500f, gap = 10f, start = 0f, end = 400f, side = Side.END) shouldBe 0f
-    }
-
-    @Test
     fun `table follows the hour selected in the chart`() {
         fun delta(itemStart: Float, margin: Float = 0f) = ChartMath.revealDelta(
             itemStart = itemStart,
@@ -236,37 +213,6 @@ class CompareUiMathTest {
         // Larger than the list: its start is what matters
         ChartMath.revealDelta(itemStart = 20f, itemSize = 500f, viewportStart = 0f, viewportEnd = 300f) shouldBe 20f
         ChartMath.revealDelta(itemStart = -20f, itemSize = 500f, viewportStart = 0f, viewportEnd = 300f) shouldBe -20f
-    }
-
-    @Test
-    fun `range bar does not make small differences look like large ones`() {
-        // 1 °C between models, in a range of 4 °C
-        ChartMath.rangeFraction(20.0, low = 20.0, high = 21.0, minRange = 4.0) shouldBe (0.375f plusOrMinus 1e-6f)
-        ChartMath.rangeFraction(21.0, low = 20.0, high = 21.0, minRange = 4.0) shouldBe (0.625f plusOrMinus 1e-6f)
-        ChartMath.rangeFraction(20.5, low = 20.0, high = 21.0, minRange = 4.0) shouldBe (0.5f plusOrMinus 1e-6f)
-        // Larger differences take the whole bar
-        ChartMath.rangeFraction(12.0, low = 12.0, high = 22.0, minRange = 4.0) shouldBe 0f
-        ChartMath.rangeFraction(22.0, low = 12.0, high = 22.0, minRange = 4.0) shouldBe 1f
-        ChartMath.rangeFraction(14.5, low = 12.0, high = 22.0, minRange = 4.0) shouldBe (0.25f plusOrMinus 1e-6f)
-        // Never out of the bar
-        ChartMath.rangeFraction(40.0, low = 12.0, high = 22.0, minRange = 4.0) shouldBe 1f
-        ChartMath.rangeFraction(-40.0, low = 12.0, high = 22.0, minRange = 4.0) shouldBe 0f
-        ChartMath.rangeFraction(5.0, low = 5.0, high = 5.0, minRange = 0.0) shouldBe 0.5f
-    }
-
-    @Test
-    fun `models that agree are stacked instead of hiding each other`() {
-        // Far enough from each other
-        ChartMath.stackLevels(listOf(0f, 10f, 20f), minGap = 8f, maxLevel = 2) shouldContainExactly listOf(0, 0, 0)
-        // Same forecast for three models, and another one
-        ChartMath.stackLevels(listOf(50f, 10f, 50f, 50f), minGap = 8f, maxLevel = 2) shouldContainExactly
-            listOf(0, 0, 1, 2)
-        // A level is used again as soon as there is room
-        ChartMath.stackLevels(listOf(0f, 5f, 10f, 15f), minGap = 8f, maxLevel = 2) shouldContainExactly
-            listOf(0, 1, 0, 1)
-        // Too many of them
-        ChartMath.stackLevels(List(5) { 30f }, minGap = 8f, maxLevel = 2) shouldContainExactly listOf(0, 1, 2, 2, 2)
-        ChartMath.stackLevels(emptyList(), minGap = 8f, maxLevel = 2) shouldContainExactly emptyList()
     }
 
     @Test

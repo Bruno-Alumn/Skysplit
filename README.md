@@ -37,9 +37,9 @@ affiliated with or endorsed by Breezy Weather.
 **Multi-model comparison**
 
 - Fetches ECMWF IFS, NOAA GFS, DWD ICON, Météo-France, MET Norway, GEM and your active primary weather source in parallel, with no API key needed.
-- Overlaid multi-line chart with a min-max consensus band, dashed median curve, rain-bar underlay, wind-gust curve, directional arrows and haptic hour-tick scrubbing.
-- Synchronized hourly and 3-hourly comparison table with thermal, wind-direction, gust and rain color coding, active-column highlight, pinned model column and consensus summary row.
-- Adaptive two-pane foldable and tablet layout (680 dp and wider), quick presets (**All-round**, **Wind & Gusts**, **Rain Watch**, **Temp & Sky**), activity-tailored **Best outdoor window** presets (**General**, **Cycling**, **Hiking**, **Water / Wind**), 1-tap PNG comparison sharing, plus automatic **Biggest split** highlights for the next 48 hours.
+- Minimal custom chart: every model as a thin line over one bold consensus line, the band between them, rain capsules, wind gusts and directions, and haptic hour-by-hour scrubbing.
+- Synchronized hourly and 3-hourly comparison table with thermal, wind and rain color marks, wind directions, gusts, active-column highlight, pinned model column and consensus summary row.
+- Made for foldables: two independent halves that never cross the hinge when unfolded, chart above and controls below when half opened on a table, and values that are never under your finger. Also activity-tailored **Best outdoor window** presets (**General**, **Cycling**, **Hiking**, **Water / Wind**), 1-tap PNG comparison sharing, plus automatic **Biggest split** highlights for the next 48 hours.
 - **Days ahead** outlook for today and the next 5 days: consensus low and high, model spread, how many models see rain and how much they agree, one tap away from the chart.
 - **Rain timeline** for the next 24 hours: one strip per model shows who sees rain, when and how much.
 
@@ -74,12 +74,12 @@ Releases for updates automatically in the standard flavor.
 
 1. **Add your city.** Launch **Skysplit** and allow location access or search for a city manually.
 2. **Open Compare.** Tap the **Compare** button in the top bar, or tap the **Model consensus** card on the main screen.
-3. **Toggle models and tabs.** Tap model chips to add or remove sources, switch between **Models**, **Radar** and **Accuracy**, or scrub the chart to inspect any hour.
+3. **Toggle models and tabs.** Tap the values above the chart to add or remove sources, switch between **Models**, **Radar** and **Accuracy** at the bottom, or slide along the chart to inspect any hour.
 
 | Action | What it does |
 |:--|:--|
 | Tap **Compare** in the top bar | Opens the multi-model chart, table, radar and accuracy tabs for the current city |
-| Tap a model chip | Shows or hides that weather model in both the chart and comparison table |
+| Tap the values above the chart | Lets you show or hide weather models in both the chart and comparison table |
 | Drag across the chart | Scrubs every model's value and the consensus spread hour by hour |
 | Tap a **Biggest split** or **Best window** pill | Jumps the chart and table directly to that hour |
 | Tap a day in **Days ahead** or an hour in **Rain timeline** | Shows that day or hour in the chart and table |
@@ -104,7 +104,7 @@ cd mac-companion && ./build.sh && open build/SkysplitBar.app
 <details>
 <summary><strong>One model shows an error while the others load</strong></summary>
 
-Each model is fetched independently in parallel so a slow or rate-limited provider does not block the rest. Tap **Refresh** in the Compare bar to retry that source, or tap its chip to hide it temporarily.
+Each model is fetched independently in parallel so a slow or rate-limited provider does not block the rest. Pull down (or use **Refresh** in the Compare menu) to retry that source, or tap the values above the chart to hide it temporarily.
 </details>
 
 <details>
@@ -205,6 +205,8 @@ For signed release APKs, add `skysplit.signing.storeFile`,
 ---
 
 Forked from [Breezy Weather](https://github.com/breezy-weather/breezy-weather) (LGPL-3.0). Trademarks and branding belong to their respective owners; see [LICENSE_ADDITIONAL](LICENSE_ADDITIONAL).
+
+The Compare screen uses the [Geist](https://github.com/vercel/geist-font) typeface (OFL-1.1) and the [AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass) library (Apache-2.0).
 
 **LGPL-3.0:** © 2026 Bruno-Alumn and Breezy Weather contributors. See [LICENSE](LICENSE).
 

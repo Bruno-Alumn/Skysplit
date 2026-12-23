@@ -27,7 +27,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,7 +60,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -75,13 +73,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
@@ -112,6 +110,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import breezyweather.domain.weather.model.Wind
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -128,7 +128,11 @@ import org.breezyweather.domain.weather.model.getDirection
 import org.breezyweather.sources.radar.RadarRepository
 import org.breezyweather.ui.compare.CompareData
 import org.breezyweather.ui.compare.CompareFormatter
-import org.breezyweather.ui.compare.MaxContentWidth
+import org.breezyweather.ui.compare.PaneLayout
+import org.breezyweather.ui.compare.components.GlassStyle
+import org.breezyweather.ui.compare.components.TwoPanes
+import org.breezyweather.ui.compare.components.glass
+import org.breezyweather.ui.compare.components.rememberGlass
 import org.breezyweather.ui.compare.isDarkTheme
 import org.breezyweather.ui.compare.rememberCompareFormatter
 import kotlin.math.roundToInt
@@ -176,7 +180,6 @@ private val MinPaneHeight = 340.dp
 private val MinPaneWidthForSideControls = 560.dp
 private val SideControlsWidth = 260.dp
 private val MaxControlsWidth = 520.dp
-private val MapShape = RoundedCornerShape(24.dp)
 private val PanelShape = RoundedCornerShape(26.dp)
 private val ThumbSize = 20.dp
 
@@ -212,24 +215,12 @@ private const val BANDS_PER_LABEL = 2
 private const val DBZ_UNIT = "dBZ"
 
 /**
- * Translucent surface of what is above the map
- */
-@Immutable
-private class GlassStyle(
-    val fill: Color,
-    val edge: Color,
-)
-
-private fun Modifier.glass(style: GlassStyle, shape: Shape): Modifier {
-    return clip(shape).background(style.fill).border(0.75.dp, style.edge, shape)
-}
-
-/**
  * Where it rains, and where it’s going
  */
 @Composable
 internal fun RadarPane(
     data: CompareData,
+    panes: PaneLayout,
     contentPadding: PaddingValues,
     viewModel: RadarViewModel = viewModel(),
 ) {
@@ -394,24 +385,14 @@ internal fun RadarPane(
         }
     }
     val isDark = isDarkTheme
-    val surface = MaterialTheme.colorScheme.surface
-    val glass = remember(isDark, surface) {
-        if (isDark) {
-            // Darker than the map, so that it doesn’t light up the screen
-            GlassStyle(fill = Color(0xFF07090C).copy(alpha = 0.68f), edge = Color.White.copy(alpha = 0.14f))
-        } else {
-            GlassStyle(fill = surface.copy(alpha = 0.86f), edge = Color.Black.copy(alpha = 0.08f))
-        }
-    }
-    BoxWithConstraints(
-        modifier = Modifier
-            .widthIn(max = MaxContentWidth)
-            .fillMaxSize()
-            .padding(horizontal = 12.dp)
-            .padding(contentPadding)
-    ) {
-        val isShort = maxHeight < MinPaneHeight
-        val hasSideControls = isShort && maxWidth >= MinPaneWidthForSideControls
+    val mapBackdrop = rememberLayerBackdrop()
+    val glass = rememberGlass(mapBackdrop)
+    val flatGlass = rememberGlass(backdrop = null)
+    val isTabletop = panes.kind == PaneLayout.Kind.TABLETOP
+    val bottomPadding = contentPadding.calculateBottomPadding()
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isShort = (if (isTabletop) panes.firstSize.dp else maxHeight - bottomPadding) < MinPaneHeight
+        val hasSideControls = !isTabletop && isShort && maxWidth >= MinPaneWidthForSideControls
         val controls = @Composable { modifier: Modifier ->
             PlaybackPanel(
                 timeline = timeline,
@@ -421,8 +402,8 @@ internal fun RadarPane(
                 isPlaying = isPlaying,
                 speed = speed,
                 formatter = formatter,
-                glass = glass,
-                hasLegend = !isShort || hasSideControls,
+                glass = if (hasSideControls || isTabletop) flatGlass else glass,
+                hasLegend = !isShort || hasSideControls || isTabletop,
                 onPlayingChange = {
                     isPlaying = it
                     isAnimationNeeded = true
@@ -437,48 +418,47 @@ internal fun RadarPane(
             )
         }
         val map = @Composable { modifier: Modifier ->
-            Box(
-                modifier = modifier
-                    .clip(MapShape)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MapShape)
-            ) {
-                RadarMap(
-                    viewModel = viewModel,
-                    camera = { camera },
-                    onGestureStart = { cameraJob?.cancel() },
-                    onCameraChange = {
-                        cameraJob?.cancel()
-                        camera = it
-                    },
-                    onFling = { fling(it) },
-                    onZoomIn = { zoomBy(1.0, it) },
-                    viewport = viewport,
-                    onSizeChange = { size = it },
-                    frame = frameIndex?.let { timeline.frames[it] },
-                    crossfadeDuration = if (isPlaying) {
-                        (FRAME_DURATION * CROSSFADE_SHARE / speed).roundToInt()
-                    } else {
-                        SCRUB_CROSSFADE_DURATION
-                    },
-                    location = location,
-                    windDirection = windDirection,
-                    isDark = isDark,
-                    accentColor = MaterialTheme.colorScheme.primary,
-                    description = stringResource(
-                        R.string.radar_map_description,
-                        data.location.getPlace(LocalContext.current)
-                    ),
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (isWindVisible && windStream != null) {
-                    RadarWindOverlay(
+            // From edge to edge, and below tabs
+            Box(modifier = modifier.clipToBounds()) {
+                Box(modifier = Modifier.fillMaxSize().layerBackdrop(mapBackdrop)) {
+                    RadarMap(
+                        viewModel = viewModel,
                         camera = { camera },
+                        onGestureStart = { cameraJob?.cancel() },
+                        onCameraChange = {
+                            cameraJob?.cancel()
+                            camera = it
+                        },
+                        onFling = { fling(it) },
+                        onZoomIn = { zoomBy(1.0, it) },
                         viewport = viewport,
+                        onSizeChange = { size = it },
+                        frame = frameIndex?.let { timeline.frames[it] },
+                        crossfadeDuration = if (isPlaying) {
+                            (FRAME_DURATION * CROSSFADE_SHARE / speed).roundToInt()
+                        } else {
+                            SCRUB_CROSSFADE_DURATION
+                        },
                         location = location,
-                        stream = windStream,
+                        windDirection = windDirection,
                         isDark = isDark,
-                        modifier = Modifier.matchParentSize()
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        description = stringResource(
+                            R.string.radar_map_description,
+                            data.location.getPlace(LocalContext.current)
+                        ),
+                        modifier = Modifier.fillMaxSize()
                     )
+                    if (isWindVisible && windStream != null) {
+                        RadarWindOverlay(
+                            camera = { camera },
+                            viewport = viewport,
+                            location = location,
+                            stream = windStream,
+                            isDark = isDark,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
                 }
 
                 Column(
@@ -517,7 +497,8 @@ internal fun RadarPane(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(8.dp)
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = if (isTabletop || hasSideControls) 12.dp else bottomPadding - 8.dp)
                 ) {
                     if (timeline != null && (viewModel.hasTileError || (viewModel.hasTimelineError && !isLive))) {
                         RadarError(
@@ -529,7 +510,7 @@ internal fun RadarPane(
                         )
                     }
                     Attribution(glass)
-                    if (!hasSideControls) {
+                    if (!hasSideControls && !isTabletop) {
                         controls(
                             Modifier
                                 .align(Alignment.CenterHorizontally)
@@ -552,13 +533,27 @@ internal fun RadarPane(
                 }
             }
         }
-        if (hasSideControls) {
+        if (isTabletop) {
+            // The map stands up, and fingers stay below the hinge
+            TwoPanes(
+                layout = panes,
+                first = { map(Modifier.fillMaxSize()) },
+                second = {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, bottom = bottomPadding)
+                    ) {
+                        controls(Modifier.widthIn(max = MaxControlsWidth).fillMaxWidth())
+                    }
+                }
+            )
+        } else if (hasSideControls) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 map(Modifier.weight(1f).fillMaxHeight())
-                controls(Modifier.width(SideControlsWidth))
+                controls(Modifier.padding(end = 12.dp).width(SideControlsWidth))
             }
         } else {
             map(Modifier.fillMaxSize())
@@ -1043,7 +1038,7 @@ private fun Legend(modifier: Modifier = Modifier) {
         ) {
             val isRtl = layoutDirection == LayoutDirection.Rtl
             val bandWidth = size.width / RainBands.size
-            val padding = 7.dp.toPx()
+            val maxPadding = 7.dp.toPx()
 
             // Light rain is next to the word that says it, wherever it is
             fun mirror(left: Float, width: Float) = if (isRtl) size.width - left - width else left
@@ -1066,8 +1061,10 @@ private fun Legend(modifier: Modifier = Modifier) {
                 val text = if (isLast) DBZ_UNIT else (FIRST_BAND_DBZ + band * DBZ_PER_BAND).toString()
                 val layout = textMeasurer.measure(text, labelStyle)
                 val width = layout.size.width.toFloat()
-                // On a small screen, colors are enough
-                if (width + padding > BANDS_PER_LABEL * bandWidth) continue
+                // Must not reach the next band, on which it may be unreadable. On a small screen, colors are enough.
+                val available = if (isLast) BANDS_PER_LABEL * bandWidth else bandWidth
+                if (width > available) continue
+                val padding = minOf(maxPadding, (available - width) / 2)
                 drawText(
                     textLayoutResult = layout,
                     color = if (RainBands[band].first.luminance() > 0.3f) Color.Black else Color.White,
