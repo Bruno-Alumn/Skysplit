@@ -84,8 +84,8 @@ fun ResponsiveContentBox(
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = maxWidth),
+                .widthIn(max = maxWidth)
+                .fillMaxSize(),
             content = content
         )
     }
