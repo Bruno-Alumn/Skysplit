@@ -6,32 +6,33 @@ struct HeroCard: View {
     @ObservedObject var store: WeatherStore
     let summary: ConsensusSummary
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text("Consensus now")
                         .textCase(.uppercase)
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                         .tracking(0.8)
-                        .opacity(0.8)
+                        .foregroundStyle(.secondary)
                     Text(summary.temperature.map { store.formatter.temperature($0.median) } ?? "--°")
-                        .font(.system(size: 56, weight: .semibold, design: .rounded))
+                        .font(.system(size: 48, weight: .semibold, design: .rounded))
                         .monospacedDigit()
+                        .foregroundStyle(.primary)
                         .contentTransition(.numericText())
+                        .padding(.vertical, -4)
                     if let temperature = summary.temperature, temperature.count >= 2 {
                         Text(range(of: temperature))
                             .font(.system(size: 11, weight: .medium))
                             .monospacedDigit()
-                            .opacity(0.85)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 Spacer(minLength: 0)
-                VStack(alignment: .trailing, spacing: 7) {
-                    Image(systemName: summary.symbolName)
-                        .symbolRenderingMode(.multicolor)
-                        .font(.system(size: 30))
-                        .frame(height: 34)
+                VStack(alignment: .trailing, spacing: 6) {
+                    weatherIcon
                     AgreementPill(summary: summary, formatter: store.formatter)
                     rainBadge
                 }
@@ -41,14 +42,47 @@ struct HeroCard: View {
                 windowPill
             }
         }
-        .foregroundStyle(.white)
-        .padding(Theme.margin)
-        .background(Theme.brandGradient)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .shadow(color: Theme.brandStart.opacity(0.25), radius: 8, y: 3)
+        .padding(12)
+        .card(cornerRadius: 12)
     }
 
-    /// "5 models · 16.9° to 19.1°"
+    @ViewBuilder
+    private var weatherIcon: some View {
+        let symbol = summary.symbolName
+        Image(systemName: symbol)
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(iconPrimaryColor(for: symbol), iconSecondaryColor(for: symbol))
+            .font(.system(size: 26, weight: .medium))
+            .frame(height: 30)
+    }
+
+    private func iconPrimaryColor(for symbol: String) -> Color {
+        switch symbol {
+        case "sun.max.fill":
+            return Color(hex: scheme == .dark ? 0xF5BE41 : 0xE5980B)
+        case "moon.stars.fill":
+            return scheme == .dark ? Color(hex: 0xD8E2F0) : Color(hex: 0x4A5B75)
+        case "wind":
+            return Color(hex: scheme == .dark ? 0x62C9A8 : 0x1A8C6A)
+        default:
+            return scheme == .dark ? Color(hex: 0xDCE1E8) : Color(hex: 0x6D7684)
+        }
+    }
+
+    private func iconSecondaryColor(for symbol: String) -> Color {
+        if symbol.contains("rain") || symbol.contains("drizzle") {
+            return Theme.rain(scheme)
+        }
+        if symbol.contains("sun") {
+            return Color(hex: scheme == .dark ? 0xF5BE41 : 0xE5980B)
+        }
+        if symbol.contains("snow") {
+            return Color(hex: scheme == .dark ? 0x9BD2FF : 0x3D8FE0)
+        }
+        return scheme == .dark ? Color(hex: 0x9CA6B5) : Color(hex: 0x526074)
+    }
+
+    /// "6 models · 9.8° to 12.4°"
     private func range(of temperature: Envelope) -> String {
         let formatter = store.formatter
         return "\(temperature.count) models · \(formatter.temperature(temperature.min, decimals: 1))"
@@ -60,16 +94,26 @@ struct HeroCard: View {
     @ViewBuilder
     private var rainBadge: some View {
         if let outlook = summary.rainOutlook {
+            let expected = summary.isRainExpected
+            let tint = expected ? Theme.rain(scheme) : Color.secondary
             HStack(spacing: 4) {
-                Image(systemName: summary.isRainExpected ? "drop.fill" : "drop")
+                Image(systemName: expected ? "drop.fill" : "drop")
                     .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(tint)
                 Text(rainText(outlook))
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
+                    .foregroundStyle(expected ? tint : .secondary)
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Color.white.opacity(0.2)))
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule().fill(
+                    expected
+                        ? Theme.rain(scheme).opacity(scheme == .dark ? 0.16 : 0.10)
+                        : Theme.innerWash(scheme)
+                )
+            )
             .help("Models seeing at least 0.1 mm in the next \(ConsensusSummary.rainOutlookHours) hours")
         }
     }
@@ -90,6 +134,7 @@ struct HeroCard: View {
         let formatter = store.formatter
         let split = store.biggestSplit
         return InsightPill(
+            store: store,
             scrubber: store.scrubber,
             title: "Biggest split",
             symbol: "arrow.up.and.down",
@@ -108,6 +153,7 @@ struct HeroCard: View {
     private var windowPill: some View {
         let window = store.outdoorWindow
         return InsightPill(
+            store: store,
             scrubber: store.scrubber,
             title: "Best outdoor window",
             symbol: "figure.walk",
@@ -134,22 +180,34 @@ private struct AgreementPill: View {
     let summary: ConsensusSummary
     let formatter: UnitFormatter
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
+        let dotColor = summary.confidence.map { Theme.color(for: $0, scheme: scheme) }
         HStack(spacing: 5) {
-            if let confidence = summary.confidence {
+            if let dotColor {
                 Circle()
-                    .fill(Theme.color(for: confidence, scheme: .light))
+                    .fill(dotColor)
                     .frame(width: 7, height: 7)
             }
             Text(text)
                 .font(.system(size: 11.5, weight: .semibold))
                 .monospacedDigit()
+                .foregroundStyle(.primary)
         }
-        // Always dark on white, whatever the theme: it sits on the blue of the card.
-        .foregroundStyle(Color(hex: 0x0B2A66))
         .padding(.horizontal, 9)
-        .padding(.vertical, 4.5)
-        .background(Capsule().fill(Color.white.opacity(0.94)))
+        .padding(.vertical, 4)
+        .background(
+            Capsule().fill(
+                (dotColor ?? Color.secondary).opacity(scheme == .dark ? 0.18 : 0.11)
+            )
+        )
+        .overlay(
+            Capsule().strokeBorder(
+                (dotColor ?? Color.secondary).opacity(scheme == .dark ? 0.35 : 0.22),
+                lineWidth: 0.5
+            )
+        )
         .help("± is half the gap between the coldest and the warmest model")
     }
 
@@ -161,8 +219,9 @@ private struct AgreementPill: View {
     }
 }
 
-/// A finding about the next 48 hours. Clicking it selects its hour in the chart and the matrix.
+/// A finding about the next 48 hours. Clicking it selects its hour in the 48 h chart and the matrix.
 private struct InsightPill: View {
+    @ObservedObject var store: WeatherStore
     @ObservedObject var scrubber: Scrubber
     let title: String
     let symbol: String
@@ -171,38 +230,48 @@ private struct InsightPill: View {
     /// Nil when there is nothing to jump to.
     let hour: Int?
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var isHovered = false
 
     var body: some View {
         Button {
-            if let hour { scrubber.togglePin(hour) }
+            if let hour { store.toggleInsightHour(hour) }
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Image(systemName: symbol).font(.system(size: 9, weight: .bold))
-                    Text(title).textCase(.uppercase).font(.system(size: 9.5, weight: .bold)).tracking(0.5)
+                    Image(systemName: symbol).font(.system(size: 8.5, weight: .bold))
+                    Text(title).textCase(.uppercase).font(.system(size: 9, weight: .bold)).tracking(0.5)
                 }
-                .opacity(0.8)
+                .foregroundStyle(.secondary)
                 Text(value)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .monospacedDigit()
+                    .foregroundStyle(.primary)
                 Text(detail)
                     .font(.system(size: 10.5))
                     .monospacedDigit()
-                    .opacity(0.85)
+                    .foregroundStyle(.secondary)
             }
             .lineLimit(1)
-            .minimumScaleFactor(0.75)
+            .minimumScaleFactor(0.78)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isSelected ? Color.white.opacity(0.3) : Color.black.opacity(isHovered ? 0.26 : 0.16))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? Theme.accent(scheme).opacity(scheme == .dark ? 0.18 : 0.10)
+                            : Theme.innerWash(scheme, isHovered: isHovered)
+                    )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.white.opacity(isSelected ? 0.9 : 0), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? Theme.accent(scheme) : Theme.border(scheme, contrast: contrast),
+                        lineWidth: isSelected ? 1 : 0.5
+                    )
             )
             .contentShape(Rectangle())
         }
@@ -215,6 +284,6 @@ private struct InsightPill: View {
     }
 
     private var isSelected: Bool {
-        hour != nil && scrubber.pinned == hour
+        hour != nil && store.selectedDayIndex == nil && scrubber.pinned == hour
     }
 }

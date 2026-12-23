@@ -19,7 +19,7 @@ for ARCH in $ARCHS; do
     swiftc -O -swift-version 5 -module-name SkysplitBar \
         -target "$ARCH-apple-macos$MIN_MACOS" \
         -framework AppKit -framework SwiftUI -framework ServiceManagement \
-        -framework CoreLocation -framework Network -framework CryptoKit -framework Security -framework SystemConfiguration \
+        -framework CoreLocation -framework MapKit -framework Network -framework CryptoKit -framework Security -framework SystemConfiguration \
         Sources/Core/*.swift Sources/App/*.swift -o "$WORK/SkysplitBar-$ARCH"
     SLICES="$SLICES $WORK/SkysplitBar-$ARCH"
 done

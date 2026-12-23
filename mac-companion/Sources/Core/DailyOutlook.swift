@@ -32,6 +32,19 @@ struct DailyOutlook: Equatable, Sendable {
         }
     }
 
+    /// Hours of the extended grid to show in the chart and hourly table when inspecting this day.
+    /// A late-evening "Today" with fewer than 6 hours left expands to the next 24 hours so the chart stays readable;
+    /// full days include the next midnight hour when available so the curve reaches the end of the day cleanly.
+    static func chartRange(for day: DailyOutlook, in gridSize: Int) -> Range<Int> {
+        guard gridSize > 0 else { return 0..<0 }
+        let lower = min(max(day.hours.lowerBound, 0), gridSize)
+        if lower == 0, day.hours.count < 6 {
+            return 0..<min(24, gridSize)
+        }
+        let upper = min(max(day.hours.upperBound + 1, lower), gridSize)
+        return lower..<upper
+    }
+
     private static func day(_ hours: Range<Int>, in comparison: Comparison) -> DailyOutlook? {
         var highs: [Double] = []
         var lows: [Double] = []

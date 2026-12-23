@@ -2,6 +2,7 @@
 import SwiftUI
 
 /// One row per day: how much models agree, how many see rain, and how cold and warm it gets.
+/// Clicking any day focuses the chart and hourly table on that day; clicking it again returns to the next 48 h.
 struct DailyOutlookSection: View {
     @ObservedObject var store: WeatherStore
 
@@ -11,24 +12,25 @@ struct DailyOutlookSection: View {
             VStack(spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("Days ahead").font(.system(size: 13, weight: .semibold))
-                    Text("Low to high, faint where models differ")
-                        .font(.system(size: 11))
+                    Text("Click any day to inspect · faint = spread")
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                 }
                 .lineLimit(1)
 
-                VStack(spacing: 0) {
+                VStack(spacing: 1) {
                     let scale = Self.scale(of: days)
-                    ForEach(days, id: \.hours.lowerBound) { day in
+                    ForEach(Array(days.enumerated()), id: \.element.hours.lowerBound) { index, day in
                         DayRow(
-                            scrubber: store.scrubber,
                             day: day,
                             scale: scale,
-                            isInChart: day.hours.lowerBound < (store.comparison?.grid.size ?? 0),
+                            isSelected: store.selectedDayIndex == index,
                             formatter: store.formatter,
                             labels: store.timeLabels
-                        )
+                        ) {
+                            store.toggleDaySelection(at: index)
+                        }
                     }
                 }
                 .padding(4)
@@ -45,25 +47,22 @@ struct DailyOutlookSection: View {
     }
 }
 
-/// Clicking a day selects its first hour in the chart and the matrix.
+/// Clicking any day focuses the chart and hourly table on that day.
 private struct DayRow: View {
-    @ObservedObject var scrubber: Scrubber
     let day: DailyOutlook
     let scale: ClosedRange<Double>?
-    /// The chart stops before the last days, which can't be selected.
-    let isInChart: Bool
+    let isSelected: Bool
     let formatter: UnitFormatter
     let labels: TimeLabels
+    let onTap: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @State private var isHovered = false
 
     var body: some View {
-        Button {
-            if isInChart { scrubber.togglePin(day.hours.lowerBound) }
-        } label: {
+        Button(action: onTap) {
             HStack(spacing: 8) {
-                name.frame(width: 76, alignment: .leading)
+                name.frame(width: 72, alignment: .leading)
                 dot
                 rain.frame(width: 38, alignment: .leading)
                 Text(day.low.map { formatter.temperature($0.median) } ?? "–")
@@ -73,31 +72,38 @@ private struct DayRow: View {
                 Text(day.high.map { formatter.temperature($0.median) } ?? "–")
                     .fontWeight(.semibold)
                     .frame(width: 32, alignment: .leading)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "chevron.right")
+                    .font(.system(size: isSelected ? 11 : 9, weight: .semibold))
+                    .foregroundStyle(isSelected ? Theme.accent(scheme) : .secondary.opacity(isHovered ? 0.75 : 0.35))
+                    .frame(width: 12)
             }
             .font(.system(size: 12))
             .monospacedDigit()
             .lineLimit(1)
             .padding(.leading, 8)
-            .padding(.trailing, 4)
+            .padding(.trailing, 6)
             .frame(height: 30)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(isHovered ? 0.06 : 0))
+                    .fill(
+                        isSelected
+                            ? Theme.accent(scheme).opacity(scheme == .dark ? 0.18 : 0.10)
+                            : Color.primary.opacity(isHovered ? 0.055 : 0)
+                    )
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.accentColor.opacity(isSelected ? 1 : 0), lineWidth: 1)
+                    .strokeBorder(Theme.accent(scheme).opacity(isSelected ? 0.9 : 0), lineWidth: 1)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 && isInChart }
-        .help(([dayName] + details).joined(separator: "\n"))
+        .onHover { isHovered = $0 }
+        .help(([dayName] + details + [isSelected ? "Click to return to 48 h view" : "Click to inspect this day in the chart"]).joined(separator: "\n"))
         .accessibilityLabel(([dayName] + details).joined(separator: ", "))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private var isSelected: Bool { scrubber.pinned == day.hours.lowerBound }
     private var isToday: Bool { day.hours.lowerBound == 0 }
 
     /// The forecast stops before the end of the day, whose high and low may be yet to come.
@@ -105,10 +111,11 @@ private struct DayRow: View {
 
     private var name: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(isToday ? "Today" : labels.weekday(day.start)).fontWeight(.medium)
+            Text(isToday ? "Today" : labels.weekday(day.start))
+                .fontWeight(isSelected ? .semibold : .medium)
             if isCut {
                 Text("to \(labels.time(day.end))")
-                    .font(.system(size: 10))
+                    .font(.system(size: 9.5))
                     .foregroundStyle(.secondary)
                     .minimumScaleFactor(0.8)
             }
@@ -146,8 +153,9 @@ private struct DayRow: View {
         GeometryReader { proxy in
             if let low = day.low, let high = day.high, let scale {
                 let width = proxy.size.width
-                segment(low.min, high.max, scale, width).fill(Theme.brandMiddle.opacity(scheme == .dark ? 0.38 : 0.24))
-                segment(low.median, high.median, scale, width).fill(scheme == .dark ? Theme.brandEnd : Theme.brandMiddle)
+                let accent = Theme.accent(scheme)
+                segment(low.min, high.max, scale, width).fill(accent.opacity(scheme == .dark ? 0.28 : 0.20))
+                segment(low.median, high.median, scale, width).fill(accent)
             }
         }
         .frame(height: 6)

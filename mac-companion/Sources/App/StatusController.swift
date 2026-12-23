@@ -111,12 +111,21 @@ final class StatusController: NSObject, NSPopoverDelegate {
         store.tick()
         // A menu-bar app is never active by itself, and the search field needs the keyboard.
         loginItem.refresh()
-        NSApp.activate(ignoringOtherApps: true)
+        popover.contentSize = fittedPopoverSize(for: button)
+        AppActivation.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         store.isPopoverOpen = true
         store.popoverWillOpen()
         startKeyMonitor()
+    }
+
+    /// Clamps popover height to the display's visible frame so small screens never clip off-screen.
+    private func fittedPopoverSize(for button: NSStatusBarButton) -> CGSize {
+        let screenHeight = button.window?.screen?.visibleFrame.height ?? NSScreen.main?.visibleFrame.height
+        guard let screenHeight else { return Theme.popoverSize }
+        let maxHeight = max(Theme.minPopoverHeight, floor(screenHeight - 44))
+        return CGSize(width: Theme.popoverSize.width, height: min(Theme.popoverSize.height, maxHeight))
     }
 
     func popoverDidClose(_ notification: Notification) {
@@ -296,7 +305,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
         alert.informativeText = text
         buttons.forEach { alert.addButton(withTitle: $0) }
         // A menu-bar app is never active by itself, and the alert would open behind everything else.
-        NSApp.activate(ignoringOtherApps: true)
+        AppActivation.activate()
         return alert.runModal() == .alertFirstButtonReturn
     }
 

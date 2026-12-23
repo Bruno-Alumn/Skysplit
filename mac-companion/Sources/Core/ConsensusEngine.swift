@@ -88,6 +88,20 @@ struct Comparison: Equatable, Sendable {
         return hours[index]
     }
 
+    /// Sub-window of this comparison, keeping only the hours in `range` clamped to the grid.
+    func slice(_ range: Range<Int>) -> Comparison {
+        let lower = min(max(range.lowerBound, 0), grid.size)
+        let upper = min(max(range.upperBound, lower), grid.size)
+        let clamped = lower..<upper
+        let slicedGrid = TimeGrid(start: grid.time(at: lower), size: clamped.count)
+        var slicedSamples: [String: [HourlySample?]] = [:]
+        for id in modelIDs {
+            guard let hours = samples[id] else { continue }
+            slicedSamples[id] = clamped.map { hours.indices.contains($0) ? hours[$0] : nil }
+        }
+        return Comparison(grid: slicedGrid, modelIDs: modelIDs, samples: slicedSamples)
+    }
+
     /// One column of the matrix, covering one or several hours.
     struct Column: Equatable, Sendable {
         let time: Date

@@ -9,14 +9,10 @@ struct AccuracySection: View {
 
     var body: some View {
         ScrollView(.vertical) {
-            VStack(spacing: 12) {
-                Picker("Ranked by", selection: $metric) {
-                    ForEach(AccuracyMetric.allCases, id: \.self) { metric in
-                        Text(AccuracyLabels.title(of: metric)).tag(metric)
-                    }
+            VStack(spacing: 10) {
+                SegmentedBar(items: AccuracyMetric.allCases, selection: $metric) {
+                    AccuracyLabels.title(of: $0)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
 
                 let report = store.accuracy ?? AccuracyReport()
                 let ranking = report.ranking(of: metric)
@@ -38,7 +34,9 @@ struct AccuracySection: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(Theme.margin)
+            .padding(.horizontal, Theme.margin)
+            .padding(.top, 10)
+            .padding(.bottom, Theme.margin)
         }
     }
 
@@ -56,19 +54,21 @@ private struct LearningCard: View {
     let metric: AccuracyMetric
     let labels: TimeLabels
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         let checks = min(report.checkCount(of: metric), AccuracyEngine.minSamples)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "hourglass")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.brandMiddle)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Theme.accent(scheme))
                 Text(AccuracyLabels.learning(report, metric: metric))
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .monospacedDigit()
             }
             ProgressView(value: Double(checks), total: Double(AccuracyEngine.minSamples))
-                .tint(Theme.brandMiddle)
+                .tint(Theme.accent(scheme))
                 .accessibilityHidden(true)
             Text(detail)
                 .font(.system(size: 11))
@@ -77,8 +77,8 @@ private struct LearningCard: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Theme.margin)
-        .card()
+        .padding(12)
+        .card(cornerRadius: 12)
         .accessibilityElement(children: .combine)
     }
 
@@ -106,43 +106,52 @@ private struct LeaderCard: View {
     let cityName: String
     let formatter: UnitFormatter
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         if let best = ranking.first(where: { $0.rank == 1 }) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(cityName.isEmpty ? title : "\(title) in \(cityName)")
-                    .textCase(.uppercase)
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.8)
-                    .opacity(0.8)
-                    .lineLimit(1)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(WeatherModel.named(best.modelID)?.name ?? best.modelID)
-                        .font(.system(size: 22, weight: .semibold, design: .rounded))
+            let model = WeatherModel.named(best.modelID)
+            let accent = model?.color(scheme) ?? Theme.accent(scheme)
+            HStack(spacing: 12) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(accent)
+                    .frame(width: 3.5)
+                    .padding(.vertical, 2)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(cityName.isEmpty ? title : "\(title) in \(cityName)")
+                        .textCase(.uppercase)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .tracking(0.8)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    Spacer(minLength: 4)
-                    VStack(alignment: .trailing, spacing: 0) {
-                        Text(AccuracyLabels.value(of: best.accuracy, metric: metric, formatter: formatter) ?? "–")
-                            .font(.system(size: 22, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                        Text(AccuracyLabels.unit(of: metric))
-                            .font(.system(size: 9.5, weight: .medium))
-                            .opacity(0.8)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(model?.name ?? best.modelID)
+                            .font(.system(size: 20, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Spacer(minLength: 4)
+                        VStack(alignment: .trailing, spacing: 0) {
+                            Text(AccuracyLabels.value(of: best.accuracy, metric: metric, formatter: formatter) ?? "–")
+                                .font(.system(size: 22, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
+                            Text(AccuracyLabels.unit(of: metric))
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .fixedSize()
                     }
-                    .fixedSize()
+                    Text(standing(of: best))
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(standing(of: best))
-                    .font(.system(size: 11, weight: .medium))
-                    .monospacedDigit()
-                    .opacity(0.9)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            .foregroundStyle(.white)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Theme.margin)
-            .background(Theme.brandGradient)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .shadow(color: Theme.brandStart.opacity(0.25), radius: 8, y: 3)
+            .padding(12)
+            .card(cornerRadius: 12)
             .accessibilityElement(children: .combine)
         }
     }

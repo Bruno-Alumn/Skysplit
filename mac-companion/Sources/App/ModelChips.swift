@@ -43,6 +43,8 @@ private struct ModelChip: View {
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var isHovered = false
 
     var body: some View {
@@ -51,7 +53,7 @@ private struct ModelChip: View {
                 Circle()
                     .strokeBorder(model.color(scheme), lineWidth: 1.5)
                     .background(Circle().fill(model.color(scheme).opacity(isOn ? 1 : 0)))
-                    .frame(width: 9, height: 9)
+                    .frame(width: 8, height: 8)
                 Text(model.shortName)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(isOn ? .primary : .secondary)
@@ -64,12 +66,18 @@ private struct ModelChip: View {
             .frame(height: 26)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(isHovered ? 0.1 : isOn ? 0.055 : 0.02))
+                    .fill(chipFill)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(isOn ? 0.1 : 0.06), lineWidth: 0.5)
+                    .strokeBorder(
+                        isOn
+                            ? Theme.border(scheme, contrast: contrast)
+                            : Color.primary.opacity(contrast == .increased ? 0.16 : 0.05),
+                        lineWidth: contrast == .increased ? 1 : 0.5
+                    )
             )
+            .opacity(isOn ? 1 : 0.72)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -77,6 +85,15 @@ private struct ModelChip: View {
         .help(tooltip)
         .accessibilityLabel(model.name)
         .accessibilityValue(isOn ? (value ?? "No data") : "Hidden")
+    }
+
+    private var chipFill: Color {
+        if isHovered {
+            return scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.065)
+        }
+        return isOn
+            ? Theme.cardFill(scheme, reduceTransparency: reduceTransparency)
+            : Color.primary.opacity(scheme == .dark ? 0.03 : 0.02)
     }
 
     @ViewBuilder
@@ -87,7 +104,7 @@ private struct ModelChip: View {
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 10))
-                .foregroundStyle(.orange)
+                .foregroundStyle(Theme.warning(scheme))
         case let .loaded(_, isStale):
             if isOn {
                 HStack(spacing: 3) {

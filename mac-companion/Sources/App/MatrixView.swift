@@ -10,20 +10,16 @@ struct MatrixSection: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .center, spacing: 6) {
                 Text("Hourly").font(.system(size: 13, weight: .semibold))
-                Text("\(store.metric.name), \(store.formatter.unitLabel(for: store.metric))")
+                Text(subtitle)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                Spacer()
-                Picker("Step", selection: $store.stepHours) {
-                    Text("1 h").tag(1)
-                    Text("3 h").tag(3)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .help("Group hours by three. Rain is added up, other values are those at the start.")
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                SegmentedBar(items: [1, 3], selection: $store.stepHours, compact: true) { "\($0) h" }
+                    .fixedSize()
+                    .help("Group hours by three. Rain is added up, other values are those at the start.")
             }
 
             MatrixView(
@@ -32,7 +28,7 @@ struct MatrixSection: View {
                     models: store.comparedModels,
                     metric: store.metric,
                     formatter: store.formatter,
-                    daylight: store.daylight,
+                    daylight: store.activeDaylight,
                     labels: store.timeLabels,
                     scheme: scheme
                 ),
@@ -45,6 +41,13 @@ struct MatrixSection: View {
             .clipShape(RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
         }
     }
+
+    private var subtitle: String {
+        let base = "\(store.metric.name), \(store.formatter.unitLabel(for: store.metric))"
+        guard let day = store.selectedDay else { return base }
+        let label = day.hours.lowerBound == 0 ? "next 24 h" : store.timeLabels.weekday(day.start)
+        return "\(base) · \(label)"
+    }
 }
 
 struct MatrixData: Equatable {
@@ -56,19 +59,21 @@ struct MatrixData: Equatable {
     let labels: TimeLabels
     let scheme: ColorScheme
 
-    static let labelWidth: CGFloat = 77
-    static let cellWidth: CGFloat = 30
+    static let labelWidth: CGFloat = 76
+    static let cellWidth: CGFloat = 32
     static let headerHeight: CGFloat = 30
-    static let rowHeight: CGFloat = 28
     /// Sets the consensus apart from the models.
     static let consensusGap: CGFloat = 5
 
+    /// Wind cells stack a direction arrow above the value and need a little extra height to breathe.
+    var rowHeight: CGFloat { metric == .wind ? 32 : 28 }
+
     var width: CGFloat { CGFloat(columns.count) * Self.cellWidth }
-    var height: CGFloat { Self.headerHeight + Self.consensusGap + CGFloat(models.count + 1) * Self.rowHeight }
+    var height: CGFloat { Self.headerHeight + Self.consensusGap + CGFloat(models.count + 1) * rowHeight }
 
     /// Top of a row: 0 is the consensus, models follow.
-    static func rowY(_ row: Int) -> CGFloat {
-        headerHeight + CGFloat(row) * rowHeight + (row > 0 ? consensusGap : 0)
+    func rowY(_ row: Int) -> CGFloat {
+        Self.headerHeight + CGFloat(row) * rowHeight + (row > 0 ? Self.consensusGap : 0)
     }
 
     func columnIndex(at x: CGFloat) -> Int? {
@@ -87,9 +92,15 @@ struct MatrixView: View {
     let data: MatrixData
     let scrubber: Scrubber
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             labels
+            Rectangle()
+                .fill(Theme.border(scheme, contrast: contrast))
+                .frame(width: 0.5, height: data.height)
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     ZStack(alignment: .topLeading) {
@@ -142,7 +153,7 @@ struct MatrixView: View {
                     .frame(width: 8, height: 8)
                 Text("Consensus").font(.system(size: 10.5, weight: .semibold))
             }
-            .frame(height: MatrixData.rowHeight)
+            .frame(height: data.rowHeight)
             .padding(.bottom, MatrixData.consensusGap)
             ForEach(data.models) { model in
                 HStack(spacing: 5) {
@@ -153,7 +164,7 @@ struct MatrixView: View {
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
-                .frame(height: MatrixData.rowHeight)
+                .frame(height: data.rowHeight)
                 .help(model.name)
             }
         }
@@ -170,20 +181,21 @@ private struct MatrixHighlight: View {
 
     var body: some View {
         let index = scrubber.hour.flatMap(data.columnIndex(containing:))
+        let accent = Theme.accent(data.scheme)
         ZStack(alignment: .topLeading) {
             Color.clear
             if let index {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                    .strokeBorder(accent, lineWidth: 1.5)
                     .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.accentColor.opacity(0.1))
+                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(accent.opacity(0.10))
                     )
                     .frame(width: MatrixData.cellWidth, height: data.height)
                     .offset(x: CGFloat(index) * MatrixData.cellWidth)
             }
         }
         .allowsHitTesting(false)
-        .onChange(of: index) { index in
+        .onValueChange(of: index) { index in
             // The matrix follows the chart and the insights, not its own pointer.
             guard let index, !scrubber.isHoveringMatrix else { return }
             withAnimation(.easeOut(duration: 0.15)) {
@@ -207,7 +219,7 @@ struct MatrixCanvas: View, Equatable {
                     &context,
                     value: column.consensus[data.metric]?.median,
                     direction: column.consensus.windDirection,
-                    origin: CGPoint(x: x, y: MatrixData.rowY(0)),
+                    origin: CGPoint(x: x, y: data.rowY(0)),
                     isConsensus: true
                 )
                 for (row, model) in data.models.enumerated() {
@@ -216,7 +228,7 @@ struct MatrixCanvas: View, Equatable {
                         &context,
                         value: sample?[data.metric],
                         direction: sample?.windDirection,
-                        origin: CGPoint(x: x, y: MatrixData.rowY(row + 1)),
+                        origin: CGPoint(x: x, y: data.rowY(row + 1)),
                         isConsensus: false
                     )
                 }
@@ -227,6 +239,9 @@ struct MatrixCanvas: View, Equatable {
 
     private func drawHeader(_ context: inout GraphicsContext, column: Comparison.Column, index: Int, x: CGFloat) {
         let startsDay = index == 0 || !data.labels.isSameDay(data.columns[index - 1].time, column.time)
+        // Avoid colliding two weekday labels when column 0 is a single late-evening hour right before midnight.
+        let nextStartsDay = index + 1 < data.columns.count
+            && !data.labels.isSameDay(column.time, data.columns[index + 1].time)
         if startsDay {
             if index > 0 {
                 var line = Path()
@@ -234,17 +249,19 @@ struct MatrixCanvas: View, Equatable {
                 line.addLine(to: CGPoint(x: x, y: data.height))
                 context.stroke(line, with: .color(.primary.opacity(0.18)), lineWidth: 0.5)
             }
-            let day = Text(data.labels.weekday(column.time))
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundColor(.primary)
-            context.draw(day, at: CGPoint(x: x + 4, y: 8), anchor: .leading)
+            if !(index == 0 && nextStartsDay) {
+                let day = Text(data.labels.weekday(column.time))
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .styled(.primary)
+                context.draw(day, at: CGPoint(x: x + 4, y: 8), anchor: .leading)
+            }
         }
 
         let isDay = data.daylight.indices.contains(column.hours.lowerBound) ? data.daylight[column.hours.lowerBound] : true
         let hour = Text(data.labels.hour(column.time))
             .font(.system(size: 10, weight: isDay ? .medium : .regular))
             .monospacedDigit()
-            .foregroundColor(isDay ? .primary.opacity(0.8) : .secondary.opacity(0.75))
+            .styled(isDay ? .primary.opacity(0.85) : .secondary.opacity(0.75))
         context.draw(hour, at: CGPoint(x: x + MatrixData.cellWidth / 2, y: 21), anchor: .center)
     }
 
@@ -258,16 +275,21 @@ struct MatrixCanvas: View, Equatable {
         origin: CGPoint,
         isConsensus: Bool
     ) {
-        let rect = CGRect(x: origin.x + 1, y: origin.y + 1, width: MatrixData.cellWidth - 2, height: MatrixData.rowHeight - 2)
+        let rect = CGRect(
+            x: origin.x + 1.5,
+            y: origin.y + 1.5,
+            width: MatrixData.cellWidth - 3,
+            height: data.rowHeight - 3
+        )
         guard let value else {
-            let missing = Text("·").font(.system(size: 11)).foregroundColor(.secondary.opacity(0.6))
+            let missing = Text("·").font(.system(size: 11)).styled(.secondary.opacity(0.6))
             context.draw(missing, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
             return
         }
 
         context.fill(
             Path(roundedRect: rect, cornerRadius: 5, style: .continuous),
-            with: .color(Theme.cellColor(metric: data.metric, value: value))
+            with: .color(Theme.cellColor(metric: data.metric, value: value, scheme: data.scheme))
         )
 
         let showsArrow = data.metric == .wind && direction != nil
@@ -276,13 +298,13 @@ struct MatrixCanvas: View, Equatable {
         let text = Text(data.formatter.compact(value, metric: data.metric))
             .font(.system(size: showsArrow ? 9.5 : 10.5, weight: isConsensus ? .semibold : .regular))
             .monospacedDigit()
-            .foregroundColor(isFaint ? .secondary.opacity(0.55) : .primary)
-        context.draw(text, at: CGPoint(x: rect.midX, y: showsArrow ? rect.maxY - 7.5 : rect.midY), anchor: .center)
+            .styled(isFaint ? .secondary.opacity(0.55) : .primary)
+        context.draw(text, at: CGPoint(x: rect.midX, y: showsArrow ? rect.maxY - 8 : rect.midY), anchor: .center)
 
         if showsArrow, let direction {
             context.fill(
                 Self.arrow(from: direction, center: CGPoint(x: rect.midX, y: rect.minY + 7.5)),
-                with: .color(.primary.opacity(isConsensus ? 0.95 : 0.7))
+                with: .color(.primary.opacity(isConsensus ? 0.95 : 0.72))
             )
         }
     }
@@ -290,10 +312,10 @@ struct MatrixCanvas: View, Equatable {
     /// Points where the wind is going, like on a weather map: a wind from the north points down.
     static func arrow(from direction: Double, center: CGPoint) -> Path {
         var path = Path()
-        path.move(to: CGPoint(x: 0, y: -4.5))
-        path.addLine(to: CGPoint(x: 3.4, y: 3.8))
-        path.addLine(to: CGPoint(x: 0, y: 1.9))
-        path.addLine(to: CGPoint(x: -3.4, y: 3.8))
+        path.move(to: CGPoint(x: 0, y: -4.2))
+        path.addLine(to: CGPoint(x: 3.2, y: 3.6))
+        path.addLine(to: CGPoint(x: 0, y: 1.8))
+        path.addLine(to: CGPoint(x: -3.2, y: 3.6))
         path.closeSubpath()
         let transform = CGAffineTransform(rotationAngle: (direction + 180) * .pi / 180)
             .concatenating(CGAffineTransform(translationX: center.x, y: center.y))

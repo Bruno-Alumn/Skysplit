@@ -6,9 +6,13 @@ struct PopoverView: View {
     @ObservedObject var store: WeatherStore
     @ObservedObject var updates: UpdateChecker
     @ObservedObject var loginItem: LoginItem
-    var height = Theme.popoverSize.height
+    /// Explicit height for snapshots; nil lets the popover control the height dynamically.
+    var height: CGFloat? = nil
     /// Opens the window of Tailscale Sync.
     var openSync: () -> Void = {}
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         VStack(spacing: 0) {
@@ -16,38 +20,33 @@ struct PopoverView: View {
                 CitySearchView(store: store, isPresented: $store.isSearching)
             } else {
                 HeaderBar(store: store, updates: updates, loginItem: loginItem, openSync: openSync)
-                Divider().opacity(0.6)
-                Picker("View", selection: $store.tab) {
-                    ForEach(PopoverTab.allCases, id: \.self) { tab in
-                        Text(tab.title).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .padding(.horizontal, Theme.margin)
-                .padding(.top, 10)
-                .padding(.bottom, 2)
-                .help("Press 1, 2 or 3 to switch")
+                Rectangle()
+                    .fill(Theme.border(scheme, contrast: contrast))
+                    .frame(height: 0.5)
+                UnderlineTabBar(items: PopoverTab.allCases, selection: $store.tab, title: \.title)
+                    .help("Press 1, 2 or 3 to switch")
                 NoticeBar(store: store, updates: updates, loginItem: loginItem)
 
                 switch store.tab {
                 case .models:
                     ScrollView(.vertical) {
-                        VStack(spacing: 12) {
-                            if let comparison = store.comparison, let summary = store.summary {
+                        VStack(spacing: 10) {
+                            if let active = store.activeComparison, let summary = store.summary {
                                 HeroCard(store: store, summary: summary)
                                 ModelChips(store: store)
-                                ChartSection(store: store, comparison: comparison)
+                                ChartSection(store: store, comparison: active)
                                 DailyOutlookSection(store: store)
                                 RainTimelineSection(store: store)
-                                MatrixSection(store: store, comparison: comparison)
+                                MatrixSection(store: store, comparison: active)
                             } else {
                                 StatusCard(store: store)
                                 ModelChips(store: store)
                             }
                             FooterView(store: store)
                         }
-                        .padding(Theme.margin)
+                        .padding(.horizontal, Theme.margin)
+                        .padding(.top, 10)
+                        .padding(.bottom, Theme.margin)
                     }
                 case .radar:
                     RadarSection(store: store, radar: store.radar)
@@ -56,7 +55,9 @@ struct PopoverView: View {
                 }
             }
         }
-        .frame(width: Theme.popoverSize.width, height: height)
+        .frame(width: Theme.popoverSize.width)
+        .frame(height: height)
+        .frame(maxHeight: height == nil ? .infinity : nil)
     }
 }
 
@@ -68,21 +69,23 @@ private struct NoticeBar: View {
     @ObservedObject var updates: UpdateChecker
     @ObservedObject var loginItem: LoginItem
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         VStack(spacing: 6) {
             switch updates.status {
             case let .available(release):
-                notice("arrow.down.circle.fill", "Skysplit \(release.version) is available", tint: Theme.brandMiddle) {
+                notice("arrow.down.circle.fill", "Skysplit \(release.version) is available", tint: Theme.accent(scheme)) {
                     Button("Update") { Task { await updates.install(release) } }
                         .controlSize(.small)
                         .help("Installs the new version and opens Skysplit again")
                 }
             case let .installing(release):
-                notice("arrow.down.circle.fill", "Updating to Skysplit \(release.version)…", tint: Theme.brandMiddle) {
+                notice("arrow.down.circle.fill", "Updating to Skysplit \(release.version)…", tint: Theme.accent(scheme)) {
                     ProgressView().controlSize(.small)
                 }
             case let .installFailed(release, failure):
-                notice("exclamationmark.triangle.fill", failure.message, tint: .orange) {
+                notice("exclamationmark.triangle.fill", failure.message, tint: Theme.warning(scheme)) {
                     Button("Get It on GitHub") { updates.openPage(of: release) }.controlSize(.small)
                     Button("Try Again") { Task { await updates.install(release) } }.controlSize(.small)
                 }
@@ -91,9 +94,9 @@ private struct NoticeBar: View {
                     ProgressView().controlSize(.small)
                 }
             case .upToDate:
-                notice("checkmark.circle.fill", upToDate, tint: .green) { EmptyView() }
+                notice("checkmark.circle.fill", upToDate, tint: Theme.color(for: .high, scheme: scheme)) { EmptyView() }
             case .failed:
-                notice("exclamationmark.triangle.fill", "Couldn't check for updates", tint: .orange) {
+                notice("exclamationmark.triangle.fill", "Couldn't check for updates", tint: Theme.warning(scheme)) {
                     Button("Try Again") { Task { await updates.check() } }.controlSize(.small)
                 }
             default:
@@ -101,11 +104,11 @@ private struct NoticeBar: View {
             }
             switch store.locationState {
             case .denied:
-                notice("location.slash.fill", "Skysplit isn't allowed to use your location", tint: .orange) {
+                notice("location.slash.fill", "Skysplit isn't allowed to use your location", tint: Theme.warning(scheme)) {
                     Button("Open Settings") { LocationService.openSettings() }.controlSize(.small)
                 }
             case .failed:
-                notice("location.slash.fill", "Couldn't find where you are", tint: .orange) {
+                notice("location.slash.fill", "Couldn't find where you are", tint: Theme.warning(scheme)) {
                     Button("Try Again") { store.useCurrentLocation() }.controlSize(.small)
                 }
             case .locating:
@@ -116,7 +119,7 @@ private struct NoticeBar: View {
                 EmptyView()
             }
             if let failure = loginItem.failure {
-                notice("exclamationmark.triangle.fill", failure, tint: .orange) { EmptyView() }
+                notice("exclamationmark.triangle.fill", failure, tint: Theme.warning(scheme)) { EmptyView() }
             }
         }
         .padding(.horizontal, Theme.margin)
@@ -183,14 +186,21 @@ private struct HeaderBar: View {
                 Divider()
                 Button("Search for a City…") { store.isSearching = true }
             } label: {
-                Label(store.city?.name ?? "", systemImage: store.city?.isCurrentLocation == true ? "location.fill" : "mappin.and.ellipse")
-                    .font(.system(size: 14, weight: .semibold))
+                HStack(spacing: 5) {
+                    Image(systemName: store.city?.isCurrentLocation == true ? "location.fill" : "mappin.and.ellipse")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text(store.city?.name ?? "")
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
             .menuStyle(.borderlessButton)
-            .fixedSize()
+            .frame(maxWidth: 235, alignment: .leading)
             .help("Choose a city")
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
 
             Button {
                 store.refresh(force: true)
@@ -200,13 +210,17 @@ private struct HeaderBar: View {
                         ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .frame(width: 18, height: 18)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .disabled(store.isRefreshing)
+            .fixedSize()
+            .layoutPriority(1)
             .help("Refresh (⌘R)")
             .accessibilityLabel("Refresh")
 
@@ -246,10 +260,11 @@ private struct HeaderBar: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
+            .layoutPriority(1)
             .help("Units and settings")
         }
         .padding(.horizontal, Theme.margin)
-        .frame(height: 44)
+        .frame(height: 40)
     }
 
     /// The id of no city.
@@ -297,7 +312,7 @@ private struct StatusCard: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 170)
+        .frame(maxWidth: .infinity, minHeight: 160)
         .padding(Theme.margin)
         .card()
     }

@@ -16,6 +16,8 @@ struct CitySearchView: View {
     @State private var query: String
     @State private var phase = Phase.idle
     @FocusState private var isFocused: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     init(store: WeatherStore, isPresented: Binding<Bool>, query: String = "") {
         self.store = store
@@ -26,23 +28,53 @@ struct CitySearchView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search for a city", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14))
-                    .focused($isFocused)
-                    .onSubmit(pickFirst)
-                if phase == .searching {
-                    ProgressView().controlSize(.small)
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField("Search for a city", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13.5))
+                        .focused($isFocused)
+                        .onSubmit(pickFirst)
+                    if phase == .searching {
+                        ProgressView().controlSize(.small)
+                    } else if !query.isEmpty {
+                        Button {
+                            query = ""
+                            isFocused = true
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Clear search")
+                        .accessibilityLabel("Clear search")
+                    }
                 }
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Theme.innerWash(scheme))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Theme.border(scheme, contrast: contrast), lineWidth: 0.5)
+                )
+
                 if store.city != nil {
                     Button("Done") { isPresented = false }
+                        .controlSize(.small)
                         .keyboardShortcut(.cancelAction)
                 }
             }
             .padding(.horizontal, Theme.margin)
             .frame(height: 44)
-            Divider().opacity(0.6)
+            Rectangle()
+                .fill(Theme.border(scheme, contrast: contrast))
+                .frame(height: 0.5)
 
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -65,8 +97,11 @@ struct CitySearchView: View {
         case let .results(cities) where cities.isEmpty:
             message("No city matches \"\(trimmedQuery)\".")
         case let .results(cities):
-            ForEach(cities) { city in
-                CityRow(city: city, isSelected: false, onRemove: nil) { pick(city) }
+            let items = City.disambiguated(cities)
+            ForEach(items, id: \.city.id) { item in
+                CityRow(city: item.city, detail: item.detail, isSelected: false, onRemove: nil) {
+                    pick(item.city)
+                }
             }
         case let .failed(failure):
             message(failure.message)
@@ -84,10 +119,12 @@ struct CitySearchView: View {
                     .tracking(0.6)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
                 ForEach(store.cities) { city in
                     CityRow(
                         city: city,
+                        detail: city.subtitle,
                         isSelected: city.id == store.city?.id,
                         onRemove: store.cities.count > 1 ? { store.remove(city) } : nil
                     ) {
@@ -118,7 +155,9 @@ struct CitySearchView: View {
     }
 
     private func pickFirst() {
-        if case let .results(cities) = phase, let first = cities.first { pick(first) }
+        if case let .results(cities) = phase, let first = City.disambiguated(cities).first?.city {
+            pick(first)
+        }
     }
 
     /// Runs again each time the text changes, the previous run being cancelled.
@@ -146,6 +185,7 @@ private struct CurrentLocationRow: View {
     let isSelected: Bool
     let onPick: () -> Void
 
+    @Environment(\.colorScheme) private var scheme
     @State private var isHovered = false
 
     var body: some View {
@@ -153,19 +193,19 @@ private struct CurrentLocationRow: View {
             HStack(spacing: 8) {
                 Image(systemName: isSelected ? "checkmark" : "location.fill")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(Theme.accent(scheme))
                     .frame(width: 16)
                 Text("Use my current location").font(.system(size: 13, weight: .medium))
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
-            .frame(height: 40)
+            .frame(height: 38)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(isHovered ? 0.08 : 0))
+                .fill(Color.primary.opacity(isHovered ? 0.07 : 0))
         )
         .onHover { isHovered = $0 }
     }
@@ -173,11 +213,13 @@ private struct CurrentLocationRow: View {
 
 private struct CityRow: View {
     let city: City
+    let detail: String
     let isSelected: Bool
     /// Nil when the city can't be removed.
     let onRemove: (() -> Void)?
     let onPick: () -> Void
 
+    @Environment(\.colorScheme) private var scheme
     @State private var isHovered = false
 
     var body: some View {
@@ -186,12 +228,12 @@ private struct CityRow: View {
                 HStack(spacing: 8) {
                     Image(systemName: isSelected ? "checkmark" : "mappin")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(isSelected ? Theme.accent(scheme) : Color.secondary)
                         .frame(width: 16)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(city.name).font(.system(size: 13, weight: .medium))
-                        if !city.subtitle.isEmpty {
-                            Text(city.subtitle)
+                        if !detail.isEmpty {
+                            Text(detail)
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         }
@@ -203,20 +245,28 @@ private struct CityRow: View {
             }
             .buttonStyle(.plain)
 
-            if let onRemove, isHovered {
+            if let onRemove {
                 Button(action: onRemove) {
-                    Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                    Image(systemName: "minus.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .opacity(isHovered ? 0.9 : 0.25)
                 }
                 .buttonStyle(.plain)
                 .help("Remove \(city.name)")
+                .accessibilityLabel("Remove \(city.name)")
             }
         }
         .padding(.horizontal, 8)
         .frame(height: 40)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(isHovered ? 0.08 : 0))
+                .fill(Color.primary.opacity(isHovered ? 0.07 : 0))
         )
+        .contextMenu {
+            if let onRemove {
+                Button("Remove \(city.name)", role: .destructive, action: onRemove)
+            }
+        }
         .onHover { isHovered = $0 }
     }
 }

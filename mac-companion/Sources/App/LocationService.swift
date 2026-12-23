@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import AppKit
 import CoreLocation
+#if canImport(MapKit)
+import MapKit
+#endif
 
 /// Finds where the Mac is, once each time it is asked to, and the name of the place.
 @MainActor
@@ -18,7 +21,6 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     var onEvent: ((Event) -> Void)?
 
     private let manager = CLLocationManager()
-    private let geocoder = CLGeocoder()
     private(set) var lastRequest: Date?
     /// macOS also tells about the permission when the app starts, which nobody asked for.
     private var isWaiting = false
@@ -60,16 +62,56 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     private func found(_ location: CLLocation) async {
         // Without a name, the position is still worth showing.
-        let place = try? await geocoder.reverseGeocodeLocation(location).first
+        let resolved = await reverseGeocode(location)
         onEvent?(.found(.located(
             latitude: location.coordinate.latitude,
             longitude: location.coordinate.longitude,
+            name: resolved.name,
+            region: resolved.region,
+            country: resolved.country,
+            countryCode: resolved.countryCode,
+            timeZoneID: (resolved.timeZone ?? .current).identifier
+        )))
+    }
+
+    private struct ResolvedPlace {
+        var name: String?
+        var region: String?
+        var country: String?
+        var countryCode: String?
+        var timeZone: TimeZone?
+    }
+
+    private func reverseGeocode(_ location: CLLocation) async -> ResolvedPlace {
+        #if compiler(>=6.2) && canImport(MapKit)
+        if #available(macOS 26.0, *) {
+            if let request = MKReverseGeocodingRequest(location: location),
+               let item = try? await request.mapItems.first {
+                let representations = item.addressRepresentations
+                return ResolvedPlace(
+                    name: representations?.cityName ?? item.name,
+                    region: nil,
+                    country: representations?.regionName,
+                    countryCode: nil,
+                    timeZone: item.timeZone
+                )
+            }
+            return ResolvedPlace()
+        }
+        #endif
+        return await legacyReverseGeocode(location)
+    }
+
+    @available(macOS, introduced: 13.0, deprecated: 26.0, message: "Fallback for macOS 13–25")
+    private func legacyReverseGeocode(_ location: CLLocation) async -> ResolvedPlace {
+        let place = try? await CLGeocoder().reverseGeocodeLocation(location).first
+        return ResolvedPlace(
             name: place?.locality ?? place?.subLocality ?? place?.subAdministrativeArea ?? place?.administrativeArea,
             region: place?.administrativeArea,
             country: place?.country,
             countryCode: place?.isoCountryCode,
-            timeZoneID: (place?.timeZone ?? .current).identifier
-        )))
+            timeZone: place?.timeZone
+        )
     }
 
     // MARK: - CLLocationManagerDelegate

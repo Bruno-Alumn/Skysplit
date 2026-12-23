@@ -206,7 +206,7 @@ private struct RainAxis: View, Equatable {
                 guard hourOfDay % 3 == 0 else { continue }
                 let label = context.resolve(
                     hourOfDay == 0
-                        ? text(data.labels.weekday(time)).fontWeight(.semibold).foregroundColor(.primary)
+                        ? text(data.labels.weekday(time)).fontWeight(.semibold).styled(.primary)
                         : text(data.labels.hour(time))
                 )
                 let half = label.measure(in: size).width / 2
@@ -220,7 +220,7 @@ private struct RainAxis: View, Equatable {
         Text(string)
             .font(.system(size: 9.5))
             .monospacedDigit()
-            .foregroundColor(.secondary)
+            .styled(.secondary)
     }
 }
 

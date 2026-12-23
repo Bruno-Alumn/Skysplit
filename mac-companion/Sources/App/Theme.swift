@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import AppKit
 import SwiftUI
 
 extension Color {
@@ -10,6 +11,18 @@ extension Color {
             blue: Double(hex & 0xFF) / 255,
             opacity: opacity
         )
+    }
+}
+
+/// AppKit activation helper compatible with macOS 13 Ventura through macOS 26+.
+enum AppActivation {
+    @MainActor
+    static func activate() {
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 }
 
@@ -29,9 +42,47 @@ enum Theme {
         endPoint: .bottomTrailing
     )
 
-    static let popoverSize = CGSize(width: 420, height: 580)
+    /// Sized so Header, Tabs, Hero, Model Chips, Metric Picker, and the full 48h Chart + legend sit cleanly above the fold.
+    static let popoverSize = CGSize(width: 424, height: 610)
+    static let minPopoverHeight: CGFloat = 460
     static let margin: CGFloat = 14
     static let cornerRadius: CGFloat = 10
+
+    /// High-contrast accent tuned for both light and dark modes.
+    static func accent(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(hex: 0x52A8FF) : Color(hex: 0x155FE6)
+    }
+
+    /// Minimalist card surface — crisp ink-on-light paper and elevated dark charcoal,
+    /// adapting cleanly to vibrancy, Liquid Glass, and Reduced Transparency.
+    static func cardFill(_ scheme: ColorScheme, reduceTransparency: Bool = false) -> Color {
+        if scheme == .dark {
+            return Color(hex: 0x1B1D21, opacity: reduceTransparency ? 1.0 : 0.78)
+        }
+        return Color(hex: 0xFFFFFF, opacity: reduceTransparency ? 1.0 : 0.72)
+    }
+
+    /// Subtle inner surface for nested pills (insights, controls) inside a card.
+    static func innerWash(_ scheme: ColorScheme, isHovered: Bool = false) -> Color {
+        if scheme == .dark {
+            return Color.white.opacity(isHovered ? 0.10 : 0.055)
+        }
+        return Color.black.opacity(isHovered ? 0.065 : 0.038)
+    }
+
+    /// Crisp hairline border, strengthened automatically when Increase Contrast is active.
+    static func border(_ scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+        let increased = contrast == .increased
+        if scheme == .dark {
+            return Color.white.opacity(increased ? 0.28 : 0.10)
+        }
+        return Color.black.opacity(increased ? 0.24 : 0.09)
+    }
+
+    /// Opaque backdrop color matching the card surface, for Canvas halos that must stay synced with live theme switches.
+    static func canvasHalo(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(hex: 0x1B1D21) : Color(hex: 0xFFFFFF)
+    }
 
     /// Always shown next to the name of the level, so that color is not the only way to tell them apart.
     static func color(for confidence: Confidence, scheme: ColorScheme) -> Color {
@@ -47,7 +98,7 @@ enum Theme {
 
     /// Rain at its strongest. Lighter rain is more transparent.
     static func rain(_ scheme: ColorScheme) -> Color {
-        Color(hex: scheme == .dark ? 0x4DA3FF : 0x1C64D1)
+        Color(hex: scheme == .dark ? 0x52A8FF : 0x1C64D1)
     }
 
     /// For words. The orange of the system is too light to be read on a light background.
@@ -55,24 +106,61 @@ enum Theme {
         color(for: .medium, scheme: scheme)
     }
 
-    /// Background of a cell of the matrix. It stays light enough for the text to be readable in both themes.
+    /// Smooth multi-stop thermal scale matching Skysplit's Compare aesthetic.
+    private static func temperatureColor(_ celsius: Double, scheme: ColorScheme) -> Color {
+        let stops: [(Double, Double, Double, Double)] = scheme == .dark
+            ? [
+                (-10, 0x8E, 0x7D, 0xFF),
+                (2,   0x4F, 0x9D, 0xFF),
+                (11,  0x3C, 0xC6, 0xCF),
+                (18,  0xF5, 0xBE, 0x41),
+                (26,  0xFF, 0x81, 0x48),
+                (35,  0xFF, 0x50, 0x68),
+            ]
+            : [
+                (-10, 0x5B, 0x4B, 0xC4),
+                (2,   0x2F, 0x7D, 0xE1),
+                (11,  0x22, 0xA6, 0xB3),
+                (18,  0xE0, 0xA2, 0x1B),
+                (26,  0xEC, 0x6A, 0x2C),
+                (35,  0xC9, 0x24, 0x3F),
+            ]
+        let opacity = scheme == .dark ? 0.28 : 0.22
+        if celsius <= stops[0].0 {
+            let s = stops[0]
+            return Color(.sRGB, red: s.1 / 255, green: s.2 / 255, blue: s.3 / 255, opacity: opacity)
+        }
+        for i in 1..<stops.count where celsius <= stops[i].0 {
+            let lo = stops[i - 1]
+            let hi = stops[i]
+            let t = (celsius - lo.0) / (hi.0 - lo.0)
+            return Color(
+                .sRGB,
+                red: (lo.1 + (hi.1 - lo.1) * t) / 255,
+                green: (lo.2 + (hi.2 - lo.2) * t) / 255,
+                blue: (lo.3 + (hi.3 - lo.3) * t) / 255,
+                opacity: opacity
+            )
+        }
+        let s = stops[stops.count - 1]
+        return Color(.sRGB, red: s.1 / 255, green: s.2 / 255, blue: s.3 / 255, opacity: opacity)
+    }
+
+    /// Background of a cell of the matrix. Stays restrained so ink remains razor-sharp in both themes.
     ///
     /// - Parameter value: in the unit of the forecasts, so that colors don't change with the displayed unit.
-    static func cellColor(metric: Metric, value: Double) -> Color {
-        let maxOpacity = 0.5
+    static func cellColor(metric: Metric, value: Double, scheme: ColorScheme = .light) -> Color {
+        let maxOpacity = scheme == .dark ? 0.44 : 0.36
         func scaled(_ hex: UInt32, _ intensity: Double) -> Color {
             Color(hex: hex, opacity: min(max(intensity, 0), 1) * maxOpacity)
         }
         switch metric {
         case .temperature:
-            // 13 °C is mild: colder is blue, warmer is orange.
-            let intensity = (value - 13) / 22
-            return scaled(intensity < 0 ? 0x2A78D6 : 0xE8552D, abs(intensity))
+            return temperatureColor(value, scheme: scheme)
         case .wind:
-            return scaled(0x1BAF7A, value / 20)
+            return scaled(scheme == .dark ? 0x28C48B : 0x1BAF7A, value / 20)
         case .rain:
-            // Most of the time, it's less than 1 mm.
-            return value < 0.05 ? .clear : scaled(0x2A78D6, 0.15 + (value / 6).squareRoot())
+            return value < 0.05 ? .clear : scaled(scheme == .dark ? 0x4DA3FF : 0x2A78D6, 0.18 + (value / 6).squareRoot())
         case .clouds:
             return scaled(0x8A8F9A, value / 100)
         }
@@ -105,23 +193,183 @@ extension Metric {
     }
 }
 
-/// A rounded surface that sits on the popover without hiding its vibrancy.
+/// A clean minimalist surface with hairline border that respects vibrancy, Reduced Transparency, and Increase Contrast.
 struct Card: ViewModifier {
+    var cornerRadius: CGFloat = Theme.cornerRadius
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
         content
             .background(
-                RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
-                    .fill(Color.primary.opacity(0.045))
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Theme.cardFill(scheme, reduceTransparency: reduceTransparency))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Theme.border(scheme, contrast: contrast), lineWidth: contrast == .increased ? 1 : 0.5)
             )
     }
 }
 
 extension View {
-    func card() -> some View {
-        modifier(Card())
+    func card(cornerRadius: CGFloat = Theme.cornerRadius) -> some View {
+        modifier(Card(cornerRadius: cornerRadius))
+    }
+
+    /// Deployment-safe `onChange` supporting macOS 13 Ventura without deprecation warnings on macOS 14–26+.
+    @ViewBuilder
+    func onValueChange<Value: Equatable>(of value: Value, perform action: @escaping (Value) -> Void) -> some View {
+        if #available(macOS 14.0, *) {
+            onChange(of: value) { _, newValue in
+                action(newValue)
+            }
+        } else {
+            onChange(of: value, perform: action)
+        }
+    }
+}
+
+extension Text {
+    /// Deployment-safe foreground color for Canvas-resolved `Text` (macOS 13–26+).
+    func styled(_ color: Color) -> Text {
+        if #available(macOS 14.0, *) {
+            return foregroundStyle(color)
+        } else {
+            return foregroundColor(color)
+        }
+    }
+}
+
+// MARK: - Minimalist Navigation & Segmented Controls
+
+/// Minimalist top-level tab strip with an ink underline — visually distinct from metric switchers below,
+/// and consistent across macOS 13 Ventura through macOS 26/27 Tahoe.
+struct UnderlineTabBar<Item: Hashable>: View {
+    let items: [Item]
+    @Binding var selection: Item
+    let title: (Item) -> String
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovered: Item?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(items, id: \.self) { item in
+                let isSelected = selection == item
+                let isHovered = hovered == item
+                Button {
+                    selection = item
+                } label: {
+                    VStack(spacing: 0) {
+                        Text(title(item))
+                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(labelColor(isSelected: isSelected, isHovered: isHovered))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 31)
+                        Rectangle()
+                            .fill(isSelected ? Color.primary : Color.clear)
+                            .frame(height: 2)
+                            .padding(.horizontal, 12)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { isHovering in
+                    hovered = isHovering ? item : (hovered == item ? nil : hovered)
+                }
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, Theme.margin)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Theme.border(scheme, contrast: contrast))
+                .frame(height: 0.5)
+        }
+    }
+
+    private func labelColor(isSelected: Bool, isHovered: Bool) -> Color {
+        if isSelected { return Color.primary }
+        return isHovered ? Color.primary.opacity(0.85) : Color.secondary
+    }
+}
+
+/// Full-width or compact minimalist pill switcher. Replaces stock macOS `.segmented` pickers
+/// which shrink and flatten inconsistently across macOS 13–26/27.
+struct SegmentedBar<Item: Hashable>: View {
+    let items: [Item]
+    @Binding var selection: Item
+    var compact = false
+    let title: (Item) -> String
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovered: Item?
+
+    var body: some View {
+        let radius: CGFloat = compact ? 6 : 7
+        let trackRadius: CGFloat = compact ? 8 : 9
+        HStack(spacing: 2) {
+            ForEach(items, id: \.self) { item in
+                segmentButton(item, radius: radius)
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
+                .fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.055))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
+                .strokeBorder(
+                    contrast == .increased ? Theme.border(scheme, contrast: contrast) : Color.clear,
+                    lineWidth: 0.5
+                )
+        )
+    }
+
+    private func segmentButton(_ item: Item, radius: CGFloat) -> some View {
+        let isSelected = selection == item
+        let isHovered = hovered == item
+        let textColor: Color = isSelected ? .primary : (isHovered ? .primary.opacity(0.85) : .secondary)
+        let borderColor: Color = isSelected ? Theme.border(scheme, contrast: contrast) : .clear
+        let shadowColor: Color = isSelected && scheme == .light ? Color.black.opacity(0.06) : .clear
+        return Button {
+            selection = item
+        } label: {
+            Text(title(item))
+                .font(.system(size: compact ? 11 : 12, weight: isSelected ? .semibold : .medium))
+                .monospacedDigit()
+                .foregroundStyle(textColor)
+                .padding(.horizontal, compact ? 9 : 8)
+                .frame(maxWidth: compact ? nil : .infinity)
+                .frame(height: compact ? 22 : 26)
+                .background(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(pillFill(isSelected: isSelected, isHovered: isHovered))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(borderColor, lineWidth: 0.5)
+                )
+                .shadow(color: shadowColor, radius: 1.5, y: 0.5)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering in
+            hovered = isHovering ? item : (hovered == item ? nil : hovered)
+        }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func pillFill(isSelected: Bool, isHovered: Bool) -> Color {
+        if isSelected {
+            return scheme == .dark ? Color(hex: 0x2A2D33) : Color.white
+        }
+        return isHovered ? Color.primary.opacity(0.04) : Color.clear
     }
 }
