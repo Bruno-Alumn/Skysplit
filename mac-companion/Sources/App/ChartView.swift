@@ -10,21 +10,18 @@ struct ChartSection: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Picker("Metric", selection: $store.metric) {
-                ForEach(Metric.allCases, id: \.self) { metric in
-                    Text(metric.title).tag(metric)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            SegmentedBar(items: Metric.allCases, selection: $store.metric, title: \.title)
 
             VStack(spacing: 4) {
+                if let selectedDay = store.selectedDay {
+                    dayBanner(selectedDay)
+                }
                 let data = ChartData(
                     comparison: comparison,
                     models: store.comparedModels,
                     metric: store.metric,
                     formatter: store.formatter,
-                    daylight: store.daylight,
+                    daylight: store.activeDaylight,
                     labels: store.timeLabels,
                     scheme: scheme
                 )
@@ -32,7 +29,7 @@ struct ChartSection: View {
                     ChartCanvas(data: data).equatable()
                     ChartScrubLayer(scrubber: store.scrubber, data: data)
                 }
-                .frame(height: 178)
+                .frame(height: 176)
                 legend
             }
             .padding(.top, 6)
@@ -40,6 +37,45 @@ struct ChartSection: View {
             .padding(.horizontal, 6)
             .card()
         }
+    }
+
+    private func dayBanner(_ day: DailyOutlook) -> some View {
+        let dayLabel = day.hours.lowerBound == 0 ? "Today (next 24 h)" : store.timeLabels.weekday(day.start)
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(Theme.accent(scheme))
+                .frame(width: 6, height: 6)
+            Text("Inspecting \(dayLabel)")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.primary)
+            Spacer(minLength: 4)
+            Button {
+                store.clearDaySelection()
+            } label: {
+                HStack(spacing: 3) {
+                    Text("Back to 48 h")
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                }
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Theme.accent(scheme))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(Capsule().fill(Theme.accent(scheme).opacity(scheme == .dark ? 0.18 : 0.11)))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Return the chart and hourly table to the next 48 hours")
+        }
+        .padding(.horizontal, 6)
+        .padding(.top, 2)
+    }
+
+    private var horizonLabel: String {
+        if let day = store.selectedDay {
+            return day.hours.lowerBound == 0 ? "next 24 h" : store.timeLabels.weekday(day.start)
+        }
+        return "next 48 h"
     }
 
     private var legend: some View {
@@ -57,10 +93,11 @@ struct ChartSection: View {
                 Text("Spread")
             }
             Spacer()
-            Text("\(store.metric.name), \(store.formatter.unitLabel(for: store.metric)) · next 48 h")
+            Text("\(store.metric.name), \(store.formatter.unitLabel(for: store.metric)) · \(horizonLabel)")
         }
         .font(.system(size: 10))
         .foregroundStyle(.secondary)
+        .lineLimit(1)
         .padding(.horizontal, 6)
     }
 
@@ -115,7 +152,7 @@ struct ChartGeometry {
     let scale: ChartScale
 
     init(size: CGSize, hours: Int, scale: ChartScale) {
-        plot = CGRect(x: 30, y: 8, width: max(size.width - 38, 1), height: max(size.height - 28, 1))
+        plot = CGRect(x: 34, y: 8, width: max(size.width - 42, 1), height: max(size.height - 28, 1))
         self.hours = hours
         self.scale = scale
     }
@@ -140,7 +177,7 @@ struct ChartCanvas: View, Equatable {
     let data: ChartData
 
     static func bandColor(_ scheme: ColorScheme) -> Color {
-        Theme.brandMiddle.opacity(scheme == .dark ? 0.26 : 0.16)
+        Theme.accent(scheme).opacity(scheme == .dark ? 0.22 : 0.14)
     }
 
     var body: some View {
@@ -180,7 +217,7 @@ struct ChartCanvas: View, Equatable {
                     width: geometry.x(Double(hour)) - geometry.x(Double(start)),
                     height: geometry.plot.height
                 )
-                context.fill(Path(rect), with: .color(.primary.opacity(0.05)))
+                context.fill(Path(rect), with: .color(.primary.opacity(data.scheme == .dark ? 0.06 : 0.045)))
                 nightStart = nil
             }
         }
@@ -197,12 +234,12 @@ struct ChartCanvas: View, Equatable {
             context.stroke(line, with: .color(.primary.opacity(0.09)), lineWidth: 0.5)
             context.draw(
                 axisText(UnitFormatter.fixed(tick, scale.decimals)),
-                at: CGPoint(x: plot.minX - 5, y: y),
+                at: CGPoint(x: plot.minX - 6, y: y),
                 anchor: .trailing
             )
         }
 
-        // Labels along the bottom never overlap: days come first, then "Now", then the hours that still fit.
+        // Labels along the bottom never overlap: days come first, then the start label, then the hours that still fit.
         let labelY = plot.maxY + 10
         var occupied: [ClosedRange<CGFloat>] = []
         func place(_ text: Text, centeredAt x: CGFloat) {
@@ -215,21 +252,27 @@ struct ChartCanvas: View, Equatable {
             context.draw(resolved, at: CGPoint(x: minX, y: labelY), anchor: .leading)
         }
 
-        let hours = (1..<max(data.hours, 1)).map { hour in
-            (x: geometry.x(Double(hour)), time: data.comparison.grid.time(at: hour))
+        let hours = (0..<max(data.hours, 1)).map { hour in
+            (index: hour, x: geometry.x(Double(hour)), time: data.comparison.grid.time(at: hour))
         }
-        for hour in hours where data.labels.hourOfDay(hour.time) == 0 {
+        let step = data.hours <= 26 ? 3 : 6
+        for hour in hours where hour.index > 0 && data.labels.hourOfDay(hour.time) == 0 {
             var line = Path()
             line.move(to: CGPoint(x: hour.x, y: plot.minY))
             line.addLine(to: CGPoint(x: hour.x, y: plot.maxY + 3))
             context.stroke(line, with: .color(.primary.opacity(0.22)), lineWidth: 0.5)
             let day = Text(data.labels.weekday(hour.time))
                 .font(.system(size: 9.5, weight: .semibold))
-                .foregroundColor(.primary)
+                .styled(.primary)
             place(day, centeredAt: hour.x)
         }
-        place(axisText("Now"), centeredAt: plot.minX)
-        for hour in hours where data.labels.hourOfDay(hour.time) % 6 == 0 {
+        if let first = hours.first {
+            let firstLabel = data.labels.hourOfDay(first.time) == 0
+                ? Text(data.labels.weekday(first.time)).font(.system(size: 9.5, weight: .semibold)).styled(.primary)
+                : axisText(data.hours > 26 ? "Now" : data.labels.hour(first.time))
+            place(firstLabel, centeredAt: plot.minX)
+        }
+        for hour in hours where hour.index > 0 && data.labels.hourOfDay(hour.time) % step == 0 {
             place(axisText(data.labels.hour(hour.time)), centeredAt: hour.x)
         }
     }
@@ -238,7 +281,7 @@ struct ChartCanvas: View, Equatable {
         Text(text)
             .font(.system(size: 9.5))
             .monospacedDigit()
-            .foregroundColor(.secondary)
+            .styled(.secondary)
     }
 
     /// Area between the lowest and the highest model, where at least two of them have data.
@@ -303,7 +346,7 @@ struct ChartScrubLayer: View {
     @ObservedObject var scrubber: Scrubber
     let data: ChartData
 
-    private static let tooltipWidth: CGFloat = 156
+    private static let tooltipWidth: CGFloat = 152
 
     var body: some View {
         GeometryReader { proxy in
@@ -353,9 +396,9 @@ struct ChartScrubLayer: View {
         var rule = Path()
         rule.move(to: CGPoint(x: x, y: geometry.plot.minY))
         rule.addLine(to: CGPoint(x: x, y: geometry.plot.maxY))
-        context.stroke(rule, with: .color(.primary.opacity(0.55)), lineWidth: 1)
+        context.stroke(rule, with: .color(.primary.opacity(0.5)), lineWidth: 1)
 
-        let halo = Color(nsColor: .windowBackgroundColor)
+        let halo = Theme.canvasHalo(data.scheme)
         for model in data.models {
             guard let value = data.value(of: model, at: hour) else { continue }
             let dot = Path(ellipseIn: CGRect(x: x - 3.5, y: geometry.y(value) - 3.5, width: 7, height: 7))
@@ -370,23 +413,38 @@ struct ChartScrubLayer: View {
     }
 }
 
-/// Value of every model and their consensus for one hour.
+/// Value of every model and their consensus for one hour. Compact enough to never overflow past the chart area.
 private struct ChartTooltip: View {
     let data: ChartData
     let hour: Int
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(data.labels.dayTime(data.comparison.grid.time(at: hour)))
-                .font(.system(size: 11, weight: .semibold))
-                .padding(.bottom, 1)
+        let consensus = data.comparison.consensus[hour]
+        VStack(alignment: .leading, spacing: 1.5) {
+            HStack(spacing: 4) {
+                Text(data.labels.dayTime(data.comparison.grid.time(at: hour)))
+                    .font(.system(size: 10.5, weight: .semibold))
+                Spacer(minLength: 2)
+                if data.metric == .rain, let rain = consensus.rainAgreement {
+                    HStack(spacing: 2) {
+                        Image(systemName: "drop.fill").font(.system(size: 8))
+                        Text("\(rain.rainyModels)/\(rain.totalModels)")
+                    }
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(Theme.rain(scheme))
+                }
+            }
+            .padding(.bottom, 1)
             ForEach(data.models) { model in
                 row(model.shortName, value(of: model)) {
                     Circle().fill(model.color(data.scheme))
                 }
             }
-            Divider()
-            let consensus = data.comparison.consensus[hour]
+            Divider().padding(.vertical, 1)
             row("Consensus", consensus[data.metric].map { detailed($0.median) }, isStrong: true) {
                 Circle().strokeBorder(Color.primary, lineWidth: 1.5)
             }
@@ -395,22 +453,29 @@ private struct ChartTooltip: View {
                     RoundedRectangle(cornerRadius: 1.5).fill(ChartCanvas.bandColor(data.scheme))
                 }
             }
-            if data.metric == .rain, let rain = consensus.rainAgreement {
-                row("See rain", "\(rain.rainyModels)/\(rain.totalModels)") {
-                    Image(systemName: "drop.fill").resizable().scaledToFit().foregroundStyle(.secondary)
-                }
-            }
         }
-        .font(.system(size: 11))
+        .font(.system(size: 10))
         .monospacedDigit()
-        .padding(8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 6)
+        .background(tooltipBackground)
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                .strokeBorder(Theme.border(scheme, contrast: contrast), lineWidth: contrast == .increased ? 1 : 0.5)
         )
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+        .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.14), radius: 8, y: 2)
         .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var tooltipBackground: some View {
+        if reduceTransparency {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.cardFill(scheme, reduceTransparency: true))
+        } else {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(.regularMaterial)
+        }
     }
 
     private func value(of model: WeatherModel) -> String? {
@@ -427,8 +492,8 @@ private struct ChartTooltip: View {
         isStrong: Bool = false,
         @ViewBuilder marker: () -> Marker
     ) -> some View {
-        HStack(spacing: 6) {
-            marker().frame(width: 8, height: 8)
+        HStack(spacing: 5) {
+            marker().frame(width: 7, height: 7)
             Text(name).foregroundStyle(isStrong ? .primary : .secondary)
             Spacer(minLength: 4)
             Text(value ?? "–").fontWeight(isStrong ? .semibold : .regular)

@@ -21,27 +21,27 @@ struct WeatherModel: Identifiable, Hashable, Sendable {
 
     static let ecmwf = WeatherModel(
         id: "ecmwf_ifs025", name: "ECMWF IFS", shortName: "ECMWF", source: .openMeteo,
-        stepHours: 3, lightColor: 0x2A78D6, darkColor: 0x3987E5
+        stepHours: 3, lightColor: 0x2A78D6, darkColor: 0x4DA3FF
     )
     static let gfs = WeatherModel(
         id: "gfs_seamless", name: "NOAA GFS", shortName: "GFS", source: .openMeteo,
-        stepHours: 1, lightColor: 0xEB6834, darkColor: 0xD95926
+        stepHours: 1, lightColor: 0xEB6834, darkColor: 0xF07846
     )
     static let icon = WeatherModel(
         id: "icon_seamless", name: "DWD ICON", shortName: "ICON", source: .openMeteo,
-        stepHours: 1, lightColor: 0x1BAF7A, darkColor: 0x199E70
+        stepHours: 1, lightColor: 0x1BAF7A, darkColor: 0x28C48B
     )
     static let meteoFrance = WeatherModel(
         id: "meteofrance_seamless", name: "Météo-France ARPEGE/AROME", shortName: "M-France", source: .openMeteo,
-        stepHours: 1, lightColor: 0xEDA100, darkColor: 0xC98500
+        stepHours: 1, lightColor: 0xD99000, darkColor: 0xE8A825
     )
     static let metNorway = WeatherModel(
         id: "metno", name: "MET Norway", shortName: "MET No", source: .metNorway,
-        stepHours: 1, lightColor: 0xE87BA4, darkColor: 0xD55181
+        stepHours: 1, lightColor: 0xD95D8B, darkColor: 0xF078A8
     )
     static let gem = WeatherModel(
         id: "gem_seamless", name: "ECCC GEM", shortName: "GEM", source: .openMeteo,
-        stepHours: 1, lightColor: 0x008300, darkColor: 0x008300
+        stepHours: 1, lightColor: 0x1A8F3C, darkColor: 0x49C96E
     )
 
     /// Every model that is fetched, in display order. Same order and ids as Skysplit for Android.

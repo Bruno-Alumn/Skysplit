@@ -1102,6 +1102,45 @@ enum RunTests {
             expectEqual(outlook(from: spring) { (2..<20).contains($0) }.map(\.hours), [2..<25])
             expectEqual(outlook(from: autumn) { (1..<19).contains($0) }.map(\.hours), [])
         }
+
+        test("slicing a comparison keeps its timestamps, samples and consensus") {
+            let full = temperatures((0..<72).map { [Double($0), Double($0 + 2)] })
+            let day3 = full.slice(48..<72)
+            expectEqual(day3.grid.start, hour(48))
+            expectEqual(day3.grid.size, 24)
+            expectEqual(day3.sample("a", at: 0)?.temperature, 48)
+            expectEqual(day3.sample("b", at: 23)?.temperature, 73)
+            expectEqual(day3.consensus[0][.temperature]?.median, 49)
+            expectEqual(full.slice(-5..<100).grid.size, 72)
+            expectEqual(full.slice(80..<90).grid.size, 0)
+        }
+
+        test("chart range for a day expands a short late-evening today and includes midnight for full days") {
+            let lateStart = hour(11) // 23:00 UTC
+            let grid = TimeGrid.starting(at: lateStart, daysAfterToday: 5, timeZone: utc)
+            let samples = grid.indices.map { _ in sample(12) }
+            let full = Comparison(grid: grid, modelIDs: ["a"], samples: ["a": samples])
+            let outlook = DailyOutlook.days(in: full, timeZone: utc)
+            expectEqual(outlook[0].hours, 0..<1)
+            expectEqual(DailyOutlook.chartRange(for: outlook[0], in: grid.size), 0..<24)
+            expectEqual(DailyOutlook.chartRange(for: outlook[1], in: grid.size), 1..<26)
+            expectEqual(DailyOutlook.chartRange(for: outlook[5], in: grid.size), outlook[5].hours.lowerBound..<grid.size)
+        }
+
+        test("city disambiguation removes near-duplicates and distinguishes distant same-named places") {
+            let madeira1 = City(id: 1, name: "Madeira", region: "Madeira", country: "Portugal", latitude: 32.65, longitude: -16.90)
+            let madeira2 = City(id: 2, name: "Madeira", region: "Madeira", country: "Portugal", latitude: 32.66, longitude: -16.91)
+            let springfield1 = City(id: 3, name: "Springfield", region: nil, country: "United States", latitude: 39.78, longitude: -89.64)
+            let springfield2 = City(id: 4, name: "Springfield", region: nil, country: "United States", latitude: 37.21, longitude: -93.29)
+            let london = City(id: 5, name: "London", region: "England", country: "United Kingdom", latitude: 51.51, longitude: -0.13)
+
+            let result = City.disambiguated([madeira1, madeira2, springfield1, springfield2, london])
+            expectEqual(result.map(\.city.id), [1, 3, 4, 5])
+            expectEqual(result[0].detail, "Portugal")
+            expect(result[1].detail.contains("39.8°N") && result[1].detail.contains("89.6°W"))
+            expect(result[2].detail.contains("37.2°N") && result[2].detail.contains("93.3°W"))
+            expectEqual(result[3].detail, "England, United Kingdom")
+        }
     }
 
     // MARK: Rain timeline

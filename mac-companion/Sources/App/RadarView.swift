@@ -58,13 +58,13 @@ private struct RadarMap: View {
                 }
             }
             .onAppear { radar.setViewport(proxy.size, scale: displayScale) }
-            .onChange(of: proxy.size) { radar.setViewport($0, scale: displayScale) }
-            .onChange(of: displayScale) { radar.setViewport(proxy.size, scale: $0) }
+            .onValueChange(of: proxy.size) { radar.setViewport($0, scale: displayScale) }
+            .onValueChange(of: displayScale) { radar.setViewport(proxy.size, scale: $0) }
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                .strokeBorder(Theme.border(scheme), lineWidth: 0.5)
         )
     }
 
@@ -163,7 +163,11 @@ private struct RadarMap: View {
             }
         }
         .padding(14)
-        .background(MapGlass.fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(MapGlass.fill(scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(MapGlass.edge(scheme), lineWidth: 0.5)
+        )
     }
 }
 
@@ -228,14 +232,14 @@ private struct RadarCanvas: View {
         context.fill(circle(4.5), with: .color(Theme.brandStart))
     }
 
-    /// An arrow that leaves the city the way the wind goes.
+    /// An arrow that leaves the city the way the wind goes. Compact enough not to obscure nearby place names.
     private func drawWind(_ context: inout GraphicsContext, _ wind: WindStream, from pin: CGPoint) {
-        let start = CGPoint(x: pin.x + wind.x * 12, y: pin.y + wind.y * 12)
-        let end = CGPoint(x: pin.x + wind.x * 50, y: pin.y + wind.y * 50)
+        let start = CGPoint(x: pin.x + wind.x * 11, y: pin.y + wind.y * 11)
+        let end = CGPoint(x: pin.x + wind.x * 38, y: pin.y + wind.y * 38)
         // Two short lines on each side of the direction, at the end.
         func barb(_ side: Double) -> CGPoint {
-            let angle = atan2(wind.y, wind.x) + .pi + side * 0.45
-            return CGPoint(x: end.x + cos(angle) * 11, y: end.y + sin(angle) * 11)
+            let angle = atan2(wind.y, wind.x) + .pi + side * 0.48
+            return CGPoint(x: end.x + cos(angle) * 9, y: end.y + sin(angle) * 9)
         }
         var arrow = Path()
         arrow.move(to: start)
@@ -248,13 +252,13 @@ private struct RadarCanvas: View {
         // An outline keeps it readable over both the map and the rain.
         context.stroke(
             arrow,
-            with: .color(isDark ? .black.opacity(0.55) : .white.opacity(0.85)),
-            style: StrokeStyle(lineWidth: 5.5, lineCap: .round, lineJoin: .round)
+            with: .color(isDark ? .black.opacity(0.65) : .white.opacity(0.9)),
+            style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round)
         )
         context.stroke(
             arrow,
             with: .color(isDark ? .white : Color(hex: 0x14202B)),
-            style: StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round)
+            style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
         )
     }
 
@@ -333,14 +337,36 @@ private struct ScrollWheelReader: NSViewRepresentable {
 
 // MARK: - Badges and buttons
 
-/// Surfaces that sit on the map. Plain colors rather than a material: the map must stay readable under them.
+/// Surfaces that sit on the map. Scheme-aware and accessible under Reduced Transparency and Increase Contrast.
 private enum MapGlass {
-    static let fill = Color(nsColor: .windowBackgroundColor).opacity(0.88)
-    static let edge = Color.primary.opacity(0.1)
+    static func fill(_ scheme: ColorScheme, reduceTransparency: Bool = false) -> Color {
+        let opacity = reduceTransparency ? 0.98 : (scheme == .dark ? 0.88 : 0.92)
+        return scheme == .dark
+            ? Color(hex: 0x181B20, opacity: opacity)
+            : Color(hex: 0xFFFFFF, opacity: opacity)
+    }
+
+    static func edge(_ scheme: ColorScheme, contrast: ColorSchemeContrast = .standard, isHovered: Bool = false) -> Color {
+        if contrast == .increased {
+            return scheme == .dark ? Color.white.opacity(0.45) : Color.black.opacity(0.35)
+        }
+        if isHovered {
+            return scheme == .dark ? Color.white.opacity(0.36) : Color.black.opacity(0.28)
+        }
+        return scheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.14)
+    }
+
+    static func shadow(_ scheme: ColorScheme) -> Color {
+        Color.black.opacity(scheme == .dark ? 0.45 : 0.14)
+    }
 }
 
 private struct MapBadge<Content: View>: View {
     @ViewBuilder var content: Content
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         content
@@ -349,8 +375,9 @@ private struct MapBadge<Content: View>: View {
             .lineLimit(1)
             .padding(.horizontal, 8)
             .frame(height: 24)
-            .background(MapGlass.fill, in: Capsule())
-            .overlay(Capsule().strokeBorder(MapGlass.edge, lineWidth: 0.5))
+            .background(MapGlass.fill(scheme, reduceTransparency: reduceTransparency), in: Capsule())
+            .overlay(Capsule().strokeBorder(MapGlass.edge(scheme, contrast: contrast), lineWidth: contrast == .increased ? 1 : 0.5))
+            .shadow(color: MapGlass.shadow(scheme), radius: 4, y: 1)
     }
 }
 
@@ -360,13 +387,15 @@ private struct FrameBadge: View {
     let index: Int
     let labels: TimeLabels
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         let frame = min(index, timeline.latestIndex)
         let isLatest = frame == timeline.latestIndex
         MapBadge {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(isLatest ? Color.accentColor : Color.secondary.opacity(0.6))
+                    .fill(isLatest ? Theme.accent(scheme) : Color.secondary.opacity(0.6))
                     .frame(width: 6, height: 6)
                 Text(Self.name(timeline, frame))
                 Text(labels.time(timeline.frames[frame].time)).foregroundStyle(.secondary)
@@ -407,7 +436,10 @@ private struct MapButtons: View {
     @ObservedObject var store: WeatherStore
     @ObservedObject var radar: RadarStore
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
+        let activeTint = Theme.accent(scheme)
         VStack(spacing: 6) {
             MapButton(symbol: "plus", help: "Zoom in", isEnabled: radar.canZoomIn) { radar.zoomStep(1) }
             MapButton(symbol: "minus", help: "Zoom out", isEnabled: radar.canZoomOut) { radar.zoomStep(-1) }
@@ -415,7 +447,8 @@ private struct MapButtons: View {
                 MapButton(
                     symbol: radar.isCenteredOnLocation ? "location.fill" : "location",
                     help: "Center on your location",
-                    tint: radar.isCenteredOnLocation ? Theme.brandMiddle : nil
+                    tint: radar.isCenteredOnLocation ? activeTint : nil,
+                    isActive: radar.isCenteredOnLocation
                 ) {
                     radar.centerOnLocation()
                 }
@@ -423,7 +456,8 @@ private struct MapButtons: View {
                 MapButton(
                     symbol: "scope",
                     help: "Center on \(store.city?.name ?? "the city")",
-                    tint: radar.isCenteredOnLocation ? Theme.brandMiddle : nil
+                    tint: radar.isCenteredOnLocation ? activeTint : nil,
+                    isActive: radar.isCenteredOnLocation
                 ) {
                     radar.centerOnLocation()
                 }
@@ -439,8 +473,12 @@ private struct MapButton: View {
     var isEnabled = true
     /// Tells that the button is on.
     var tint: Color?
+    var isActive = false
     let action: () -> Void
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var isHovered = false
 
     var body: some View {
@@ -449,8 +487,16 @@ private struct MapButton: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(tint ?? .primary)
                 .frame(width: 28, height: 28)
-                .background(MapGlass.fill, in: Circle())
-                .overlay(Circle().strokeBorder(Color.primary.opacity(isHovered ? 0.3 : 0.1), lineWidth: 0.5))
+                .background(MapGlass.fill(scheme, reduceTransparency: reduceTransparency), in: Circle())
+                .overlay(
+                    Circle().strokeBorder(
+                        isActive
+                            ? (tint ?? Theme.accent(scheme)).opacity(scheme == .dark ? 0.75 : 0.55)
+                            : MapGlass.edge(scheme, contrast: contrast, isHovered: isHovered),
+                        lineWidth: isActive || contrast == .increased ? 1 : 0.5
+                    )
+                )
+                .shadow(color: MapGlass.shadow(scheme), radius: 4, y: 1)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -464,6 +510,10 @@ private struct MapButton: View {
 
 /// Both ask for their name to be shown on the map.
 private struct Attribution: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     var body: some View {
         HStack(spacing: 3) {
             Link("© OpenStreetMap", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
@@ -475,7 +525,8 @@ private struct Attribution: View {
         .tint(.secondary)
         .padding(.horizontal, 6)
         .frame(height: 18)
-        .background(MapGlass.fill, in: Capsule())
+        .background(MapGlass.fill(scheme, reduceTransparency: reduceTransparency), in: Capsule())
+        .overlay(Capsule().strokeBorder(MapGlass.edge(scheme, contrast: contrast), lineWidth: 0.5))
     }
 }
 
@@ -486,6 +537,8 @@ private struct PlaybackPanel: View {
     @ObservedObject var radar: RadarStore
     let labels: TimeLabels
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         HStack(spacing: 10) {
             Button {
@@ -495,7 +548,7 @@ private struct PlaybackPanel: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 30, height: 30)
-                    .background(Circle().fill(Theme.brandMiddle))
+                    .background(Circle().fill(Theme.accent(scheme)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -526,7 +579,11 @@ private struct PlaybackPanel: View {
                     .monospacedDigit()
                     .frame(width: 34, height: 26)
                     .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.08))
+                        RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.innerWash(scheme))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Theme.border(scheme), lineWidth: 0.5)
                     )
                     .contentShape(Rectangle())
             }
@@ -560,10 +617,13 @@ private struct PlaybackPanel: View {
 private struct FrameScrubber: View {
     @ObservedObject var radar: RadarStore
 
+    @Environment(\.colorScheme) private var scheme
+
     private static let thumbSize: CGFloat = 14
 
     var body: some View {
         GeometryReader { proxy in
+            let accent = Theme.accent(scheme)
             let count = radar.timeline?.frames.count ?? 0
             let inset = Self.thumbSize / 2
             let width = max(proxy.size.width - Self.thumbSize, 1)
@@ -578,7 +638,7 @@ private struct FrameScrubber: View {
                     .padding(.horizontal, inset - 2)
                 if count > 0 {
                     Capsule()
-                        .fill(Theme.brandMiddle)
+                        .fill(accent)
                         .frame(width: max(x(radar.frameIndex) - inset + 2, 0), height: 4)
                         .offset(x: inset - 2)
                     ForEach(0..<count, id: \.self) { index in
@@ -589,8 +649,8 @@ private struct FrameScrubber: View {
                     }
                     Circle()
                         .fill(Color.white)
-                        .overlay(Circle().strokeBorder(Theme.brandMiddle, lineWidth: 2.5))
-                        .shadow(color: .black.opacity(0.2), radius: 1.5, y: 0.5)
+                        .overlay(Circle().strokeBorder(accent, lineWidth: 2.5))
+                        .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
                         .frame(width: Self.thumbSize, height: Self.thumbSize)
                         .offset(x: x(radar.frameIndex) - inset)
                 }

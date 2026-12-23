@@ -5,7 +5,8 @@ import SwiftUI
 /// The window of Tailscale Sync: the switch, the passphrase, the API keys and the devices to sync with.
 struct TailscaleSyncView: View {
     @Environment(\.colorScheme) private var colorScheme
-    static let size = CGSize(width: 500, height: 640)
+    @Environment(\.colorSchemeContrast) private var contrast
+    static let size = CGSize(width: 500, height: 676)
 
     @ObservedObject var service: TailscaleSyncService
 
@@ -26,7 +27,7 @@ struct TailscaleSyncView: View {
             devicesCard
         }
         .padding(16)
-        .frame(width: Self.size.width, height: Self.size.height, alignment: .top)
+        .frame(minWidth: Self.size.width, minHeight: 620, maxHeight: .infinity, alignment: .top)
         // What is typed is only a draft until it is saved.
         .onReceive(service.$passphrase) { passphraseDraft = $0 }
         .onReceive(service.$aemetKey) { keyDraft = $0 }
@@ -37,10 +38,17 @@ struct TailscaleSyncView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Image(systemName: "arrow.triangle.2.circlepath")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 38, height: 38)
-                .background(Theme.brandGradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Theme.accent(colorScheme))
+                .frame(width: 36, height: 36)
+                .background(
+                    Theme.accent(colorScheme).opacity(colorScheme == .dark ? 0.18 : 0.11),
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Theme.accent(colorScheme).opacity(0.28), lineWidth: 0.5)
+                )
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Tailscale Sync").font(.system(size: 15, weight: .semibold))
@@ -49,9 +57,7 @@ struct TailscaleSyncView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            Toggle("Tailscale Sync", isOn: Binding(get: { service.isEnabled }, set: { service.setEnabled($0) }))
-                .toggleStyle(.switch)
-                .labelsHidden()
+            SyncSwitch(isOn: Binding(get: { service.isEnabled }, set: { service.setEnabled($0) }))
         }
     }
 
@@ -93,8 +99,8 @@ struct TailscaleSyncView: View {
             switch service.listener {
             case .off: return ("Off", .secondary)
             case .starting: return ("Starting…", .secondary)
-            case .listening: return ("Listening", .green)
-            case .failed: return ("Can't listen", .orange)
+            case .listening: return ("Listening", Theme.color(for: .high, scheme: colorScheme))
+            case .failed: return ("Can't listen", Theme.warning(colorScheme))
             }
         }()
         return HStack(spacing: 5) {
@@ -193,14 +199,19 @@ struct TailscaleSyncView: View {
                 Text("Sync weather API keys").font(.system(size: 12.5, weight: .semibold))
             }
             .toggleStyle(.checkbox)
-            HStack(spacing: 6) {
-                Text("AEMET API key").font(.system(size: 12))
-                secretField("Paste your key here", text: $keyDraft, isVisible: isKeyVisible) {
-                    service.setAEMETKey(keyDraft)
+            .tint(Theme.accent(colorScheme))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("AEMET API key")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    secretField("Paste your key here", text: $keyDraft, isVisible: isKeyVisible) {
+                        service.setAEMETKey(keyDraft)
+                    }
+                    revealButton($isKeyVisible).disabled(keyDraft.isEmpty)
+                    Button("Save") { service.setAEMETKey(keyDraft) }
+                        .disabled(SyncAPIKeys.cleaned(keyDraft) == service.aemetKey)
                 }
-                revealButton($isKeyVisible).disabled(keyDraft.isEmpty)
-                Button("Save") { service.setAEMETKey(keyDraft) }
-                    .disabled(SyncAPIKeys.cleaned(keyDraft) == service.aemetKey)
             }
             .disabled(!service.isReady)
             Text(keysNote)
@@ -343,6 +354,7 @@ private struct PeerRow: View {
     let now: Date
 
     var body: some View {
+        let isOffline = peer.isOnline == false
         HStack(spacing: 9) {
             Circle()
                 .fill(dotColor)
@@ -351,6 +363,7 @@ private struct PeerRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(peer.name)
                     .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(isOffline ? .secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(detail)
@@ -374,12 +387,14 @@ private struct PeerRow: View {
             }
             .fixedSize()
             .disabled(!canAsk || isBusy)
-            .help("Checks that Skysplit answers there, and how fast")
+            .opacity(isOffline ? 0.55 : 1)
+            .help(isOffline ? "Device appears offline. Click to check anyway." : "Checks that Skysplit answers there, and how fast")
             Button("Sync now") {
                 Task { await service.sync(with: peer) }
             }
             .fixedSize()
             .disabled(!canAsk || isBusy)
+            .opacity(isOffline ? 0.55 : 1)
             if peer.manualEntry != nil {
                 Button {
                     service.removePeer(peer)
@@ -402,8 +417,8 @@ private struct PeerRow: View {
 
     private var dotColor: Color {
         switch peer.isOnline {
-        case true?: return .green
-        case false?: return Color.secondary.opacity(0.45)
+        case true?: return Theme.color(for: .high, scheme: colorScheme)
+        case false?: return Color.secondary.opacity(0.4)
         case nil: return Color.secondary.opacity(0.8)
         }
     }
@@ -451,6 +466,35 @@ private struct PeerRow: View {
     }
 }
 
+/// Crisp switch whose ON state stays unmistakably tinted across macOS 13–26/27 and non-focused windows.
+private struct SyncSwitch: View {
+    @Binding var isOn: Bool
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) { isOn.toggle() }
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(isOn ? Theme.accent(scheme) : Color.primary.opacity(scheme == .dark ? 0.18 : 0.14))
+                    .frame(width: 40, height: 22)
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
+                    .frame(width: 18, height: 18)
+                    .padding(2)
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Tailscale Sync")
+        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
 // MARK: - Window
 
 /// Opens the window. A sheet would close with the popover, which goes away as soon as something else is clicked.
@@ -468,14 +512,14 @@ final class SyncWindowController {
         self.window = window
         service.windowDidOpen()
         // A menu-bar app is never active by itself, and the window would open behind everything else.
-        NSApp.activate(ignoringOtherApps: true)
+        AppActivation.activate()
         window.makeKeyAndOrderFront(nil)
     }
 
     private func makeWindow() -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: TailscaleSyncView.size),
-            styleMask: [.titled, .closable],
+            styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
@@ -484,6 +528,8 @@ final class SyncWindowController {
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(rootView: TailscaleSyncView(service: service))
         window.setContentSize(TailscaleSyncView.size)
+        window.contentMinSize = CGSize(width: TailscaleSyncView.size.width, height: 620)
+        window.contentMaxSize = CGSize(width: TailscaleSyncView.size.width, height: 920)
         window.center()
         return window
     }

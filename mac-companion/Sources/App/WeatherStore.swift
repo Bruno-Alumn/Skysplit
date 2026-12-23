@@ -75,6 +75,10 @@ final class WeatherStore: ObservableObject {
     @Published private(set) var accuracy: AccuracyReport?
     @Published private(set) var statuses: [String: ModelStatus] = [:]
     @Published private(set) var comparison: Comparison?
+    /// Multi-day comparison backing Days Ahead and day-scoped chart/hourly inspection.
+    @Published private(set) var extendedComparison: Comparison?
+    /// Index into `days` when the user focuses the chart and hourly table on a specific day; nil shows the next 48 h.
+    @Published private(set) var selectedDayIndex: Int?
     @Published private(set) var isRefreshing = false
     @Published private(set) var lastUpdated: Date?
 
@@ -83,8 +87,10 @@ final class WeatherStore: ObservableObject {
     private(set) var outdoorWindow: OutdoorWindow?
     private(set) var days: [DailyOutlook] = []
     private(set) var rainTimeline: RainTimeline?
-    /// Whether the sun is up, for each hour of the comparison.
+    /// Whether the sun is up, for each hour of the 48 h comparison.
     private(set) var daylight: [Bool] = []
+    /// Whether the sun is up, for each hour of `extendedComparison`.
+    private(set) var extendedDaylight: [Bool] = []
 
     let scrubber = Scrubber()
     let radar: RadarStore
@@ -149,7 +155,58 @@ final class WeatherStore: ObservableObject {
 
     /// Models with a forecast, in display order.
     var comparedModels: [WeatherModel] {
-        (comparison?.modelIDs ?? []).compactMap(WeatherModel.named)
+        (activeComparison?.modelIDs ?? []).compactMap(WeatherModel.named)
+    }
+
+    /// Day currently focused in the chart and hourly table, or nil for the default 48 h view.
+    var selectedDay: DailyOutlook? {
+        guard let selectedDayIndex, days.indices.contains(selectedDayIndex) else { return nil }
+        return days[selectedDayIndex]
+    }
+
+    /// Comparison currently displayed in the chart and hourly table (either 48 h or the selected day).
+    var activeComparison: Comparison? {
+        guard let selectedDay, let extendedComparison else { return comparison }
+        let range = DailyOutlook.chartRange(for: selectedDay, in: extendedComparison.grid.size)
+        guard !range.isEmpty else { return comparison }
+        return extendedComparison.slice(range)
+    }
+
+    /// Daylight flags aligned with `activeComparison`.
+    var activeDaylight: [Bool] {
+        guard let selectedDay, let extendedComparison else { return daylight }
+        let range = DailyOutlook.chartRange(for: selectedDay, in: extendedComparison.grid.size)
+        guard !range.isEmpty, range.upperBound <= extendedDaylight.count else { return daylight }
+        return Array(extendedDaylight[range])
+    }
+
+    /// Toggle focusing a day from Days Ahead in the chart and hourly table.
+    func toggleDaySelection(at index: Int) {
+        guard days.indices.contains(index) else { return }
+        if selectedDayIndex == index {
+            selectedDayIndex = nil
+        } else {
+            selectedDayIndex = index
+        }
+        scrubber.reset()
+    }
+
+    /// Return the chart and hourly table to the default 48-hour horizon.
+    func clearDaySelection() {
+        guard selectedDayIndex != nil else { return }
+        selectedDayIndex = nil
+        scrubber.reset()
+    }
+
+    /// Pin an hour on the 48-hour view (used by Hero insight pills, which always refer to the next 48 h).
+    func toggleInsightHour(_ hour: Int) {
+        if selectedDayIndex != nil {
+            selectedDayIndex = nil
+            scrubber.reset()
+            scrubber.pinned = hour
+        } else {
+            scrubber.togglePin(hour)
+        }
     }
 
     var biggestSplit: PeakDivergence? {
@@ -208,6 +265,7 @@ final class WeatherStore: ObservableObject {
         lastUpdated = nil
         failedAttempts = 0
         accuracy = nil
+        selectedDayIndex = nil
         scrubber.reset()
         rebuild()
         loadAccuracy()
@@ -457,7 +515,7 @@ final class WeatherStore: ObservableObject {
         case let .step(delta):
             if tab == .radar {
                 radar.step(delta)
-            } else if let comparison {
+            } else if let comparison = activeComparison {
                 // The arrows lead: the hour under the pointer comes back when it moves.
                 let hour = PopoverShortcuts.step(from: scrubber.hour, by: delta, count: comparison.grid.size)
                 scrubber.isHoveringMatrix = false
@@ -477,6 +535,9 @@ final class WeatherStore: ObservableObject {
             days = []
             rainTimeline = nil
             daylight = []
+            extendedDaylight = []
+            extendedComparison = nil
+            selectedDayIndex = nil
             comparison = nil
             return
         }
@@ -492,15 +553,21 @@ final class WeatherStore: ObservableObject {
             isDaylight: Solar.isDaylight(at: now, latitude: city.latitude, longitude: city.longitude)
         )
         outdoorWindow = ConsensusEngine.bestOutdoorWindow(in: comparison, isDaylight: isDaylight)
-        // Goes further than the chart, whose first hours are the same.
+        // Goes further than the 48 h chart, whose first hours are the same.
         let daysGrid = TimeGrid.starting(
             at: now,
             daysAfterToday: DailyOutlook.daysAfterToday,
             timeZone: city.timeZone
         )
-        days = DailyOutlook.days(in: Comparison(forecasts: enabled, grid: daysGrid), timeZone: city.timeZone)
+        let fullComparison = Comparison(forecasts: enabled, grid: daysGrid)
+        days = DailyOutlook.days(in: fullComparison, timeZone: city.timeZone)
+        if let index = selectedDayIndex, !days.indices.contains(index) {
+            selectedDayIndex = nil
+        }
         rainTimeline = RainTimeline(comparison: comparison)
         daylight = grid.indices.map { isDaylight(grid.time(at: $0)) }
+        extendedDaylight = daysGrid.indices.map { isDaylight(daysGrid.time(at: $0)) }
+        extendedComparison = fullComparison
         self.comparison = comparison
     }
 }

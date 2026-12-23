@@ -10,6 +10,8 @@ struct SnapshotOptions {
     var metric: Metric?
     var stepHours: Int?
     var pinnedHour: Int?
+    /// Focuses a day in Days Ahead (0 = Today, 1 = Tomorrow, ..., 5 = Day 5).
+    var selectedDay: Int?
     var tab: PopoverTab?
     /// Fills the Accuracy tab with made-up checks, as it takes days to get real ones.
     var hasAccuracyDemo = false
@@ -33,6 +35,7 @@ struct SnapshotOptions {
         metric = value(of: "--metric").flatMap(Metric.init(rawValue:))
         stepHours = value(of: "--step").flatMap { Int($0) }
         pinnedHour = value(of: "--pin").flatMap { Int($0) }
+        selectedDay = value(of: "--day").flatMap { Int($0) }
         tab = value(of: "--tab").flatMap(PopoverTab.init(rawValue:))
         hasAccuracyDemo = arguments.contains("--accuracy-demo")
         if arguments.contains("--sync-demo") {
@@ -200,7 +203,7 @@ enum Snapshot {
         let size = CGSize(width: Theme.popoverSize.width, height: options.height ?? Theme.popoverSize.height)
         let frame = NSRect(origin: .zero, size: size)
         // The popover brings its own background, which a bare view doesn't have.
-        let background = Color(nsColor: .windowBackgroundColor)
+        let background = options.isDark ? Color(hex: 0x121417) : Color(hex: 0xF4F5F7)
         let hosting: NSView
         if let query = options.searchQuery {
             hosting = NSHostingView(
@@ -229,9 +232,9 @@ enum Snapshot {
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
         store.isPopoverOpen = true
-        // Lets SwiftUI settle. The hour is pinned once the matrix is there, so that it scrolls to it like it does
-        // after a click.
+        // Lets SwiftUI settle. The day or hour is selected once the matrix is there, so that it scrolls like after a click.
         try? await Task.sleep(nanoseconds: 500_000_000)
+        if let day = options.selectedDay { store.toggleDaySelection(at: day) }
         store.scrubber.pinned = options.pinnedHour
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         if store.tab == .radar, options.searchQuery == nil {
