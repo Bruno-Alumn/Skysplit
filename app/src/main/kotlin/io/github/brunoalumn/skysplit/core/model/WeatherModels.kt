@@ -1,0 +1,501 @@
+package io.github.brunoalumn.skysplit.core.model
+
+import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
+import java.util.Locale
+
+/**
+ * Weather models compared in Skysplit.
+ *
+ * [wireId] is the canonical cross-device identifier shared with `mac-companion`'s Tailscale sync protocol.
+ * [openMeteoId] is the Open-Meteo `models=` query parameter (null for MET Norway, which uses api.met.no).
+ */
+@Immutable
+@Serializable
+enum class WeatherModel(
+    val wireId: String,
+    val openMeteoId: String?,
+    val displayName: String,
+    val shortName: String,
+    val provider: String,
+    val resolutionLabel: String,
+    val stepHours: Int,
+    val lightColorArgb: Long,
+    val darkColorArgb: Long,
+) {
+    ECMWF(
+        wireId = "ecmwf_ifs",
+        openMeteoId = "ecmwf_ifs025",
+        displayName = "ECMWF IFS",
+        shortName = "ECMWF",
+        provider = "European Centre",
+        resolutionLabel = "25 km",
+        stepHours = 3,
+        lightColorArgb = 0xFF2A78D6,
+        darkColorArgb = 0xFF4DA3FF,
+    ),
+    GFS(
+        wireId = "gfs",
+        openMeteoId = "gfs_seamless",
+        displayName = "NOAA GFS",
+        shortName = "GFS",
+        provider = "NOAA",
+        resolutionLabel = "3–25 km",
+        stepHours = 1,
+        lightColorArgb = 0xFFEB6834,
+        darkColorArgb = 0xFFF07846,
+    ),
+    ICON(
+        wireId = "icon",
+        openMeteoId = "icon_seamless",
+        displayName = "DWD ICON",
+        shortName = "ICON",
+        provider = "Deutscher Wetterdienst",
+        resolutionLabel = "2–11 km",
+        stepHours = 1,
+        lightColorArgb = 0xFF1BAF7A,
+        darkColorArgb = 0xFF28C48B,
+    ),
+    METEO_FRANCE(
+        wireId = "meteofrance",
+        openMeteoId = "meteofrance_seamless",
+        displayName = "Météo-France",
+        shortName = "M-France",
+        provider = "ARPEGE / AROME",
+        resolutionLabel = "1.5–25 km",
+        stepHours = 1,
+        lightColorArgb = 0xFFD99000,
+        darkColorArgb = 0xFFE8A825,
+    ),
+    MET_NORWAY(
+        wireId = "metno",
+        openMeteoId = null,
+        displayName = "MET Norway",
+        shortName = "MET No",
+        provider = "Norwegian Meteorological Institute",
+        resolutionLabel = "1–9 km",
+        stepHours = 1,
+        lightColorArgb = 0xFFD95D8B,
+        darkColorArgb = 0xFFF078A8,
+    ),
+    GEM(
+        wireId = "gem",
+        openMeteoId = "gem_seamless",
+        displayName = "ECCC GEM",
+        shortName = "GEM",
+        provider = "Environment Canada",
+        resolutionLabel = "2.5–15 km",
+        stepHours = 1,
+        lightColorArgb = 0xFF1A8F3C,
+        darkColorArgb = 0xFF49C96E,
+    ),
+    ;
+
+    companion object {
+        val defaultEnabled: Set<WeatherModel> = setOf(ECMWF, GFS, ICON, METEO_FRANCE, MET_NORWAY)
+
+        fun fromWireId(id: String): WeatherModel? {
+            val normalized = id.trim().lowercase(Locale.ROOT)
+            return entries.firstOrNull { model ->
+                model.wireId == normalized || model.openMeteoId == normalized
+            }
+        }
+    }
+}
+
+@Immutable
+@Serializable
+data class City(
+    val id: String,
+    val name: String,
+    val region: String = "",
+    val country: String = "",
+    val countryCode: String = "",
+    val latitude: Double,
+    val longitude: Double,
+    val timeZoneId: String = "UTC",
+    val isCurrentLocation: Boolean = false,
+) {
+    val subtitle: String
+        get() = listOf(region, country)
+            .filter { it.isNotBlank() && !it.equals(name, ignoreCase = true) }
+            .distinct()
+            .joinToString(", ")
+
+    val coordKey: String
+        get() = String.format(Locale.US, "%.2f,%.2f", latitude, longitude)
+}
+
+/**
+ * Single forecast step in canonical SI units (°C, m/s, mm, %, degrees).
+ */
+@Immutable
+@Serializable
+data class ForecastPoint(
+    val epochMillis: Long,
+    val temperatureC: Double? = null,
+    val windSpeedMs: Double? = null,
+    val windGustsMs: Double? = null,
+    val windDirectionDeg: Double? = null,
+    val precipitationMm: Double? = null,
+    val precipitationProbabilityPct: Double? = null,
+    val cloudCoverPct: Double? = null,
+    val humidityPct: Double? = null,
+    val weatherCode: Int? = null,
+    val precipitationStepHours: Int = 1,
+    val precipitationStepTotalMm: Double? = null,
+) {
+    /** Rain amount used for wet/dry detection, preserving 3-hour totals spread across hourly slots. */
+    val effectiveRainMm: Double?
+        get() = precipitationMm?.let { maxOf(it, precipitationStepTotalMm ?: it) }
+
+    fun valueFor(metric: MetricKind): Double? = when (metric) {
+        MetricKind.TEMP -> temperatureC
+        MetricKind.WIND -> windSpeedMs
+        MetricKind.RAIN -> precipitationMm
+        MetricKind.CLOUDS -> cloudCoverPct
+        MetricKind.HUMIDITY -> humidityPct
+    }
+}
+
+@Immutable
+@Serializable
+data class ModelForecast(
+    val model: WeatherModel,
+    val fetchedAtMillis: Long,
+    val points: List<ForecastPoint>,
+    val error: String? = null,
+)
+
+@Immutable
+enum class AgreementLevel {
+    HIGH,
+    MEDIUM,
+    LOW,
+}
+
+@Immutable
+data class MetricEnvelope(
+    val median: Double,
+    val min: Double,
+    val max: Double,
+    val spread: Double,
+    val count: Int,
+)
+
+@Immutable
+data class HourlyConsensus(
+    val epochMillis: Long,
+    val isDaylight: Boolean = true,
+    val temperatureC: MetricEnvelope? = null,
+    val windSpeedMs: MetricEnvelope? = null,
+    val windGustsMs: MetricEnvelope? = null,
+    val windDirectionDeg: Double? = null,
+    val precipitationMm: MetricEnvelope? = null,
+    val precipitationProbabilityPct: Double? = null,
+    val cloudCoverPct: MetricEnvelope? = null,
+    val humidityPct: MetricEnvelope? = null,
+    val rainyModelCount: Int = 0,
+    val rainReportingModelCount: Int = 0,
+    val agreement: AgreementLevel = AgreementLevel.HIGH,
+    val modelValues: Map<WeatherModel, ForecastPoint> = emptyMap(),
+) {
+    fun envelopeFor(metric: MetricKind): MetricEnvelope? = when (metric) {
+        MetricKind.TEMP -> temperatureC
+        MetricKind.WIND -> windSpeedMs
+        MetricKind.RAIN -> precipitationMm
+        MetricKind.CLOUDS -> cloudCoverPct
+        MetricKind.HUMIDITY -> humidityPct
+    }
+}
+
+@Immutable
+data class BiggestSplit(
+    val epochMillis: Long,
+    val metric: MetricKind,
+    val highestModel: WeatherModel,
+    val highestValue: Double,
+    val lowestModel: WeatherModel,
+    val lowestValue: Double,
+    val spread: Double,
+)
+
+@Immutable
+@Serializable
+enum class OutdoorPreset(
+    val wireId: String,
+    val label: String,
+) {
+    GENERAL("GENERAL", "General"),
+    CYCLING("CYCLING", "Cycling"),
+    HIKING("HIKING", "Hiking"),
+    WATER_WIND("WATER_WIND", "Water / Wind"),
+    ;
+
+    companion object {
+        fun fromWireId(id: String?): OutdoorPreset {
+            val normalized = id?.trim()?.uppercase(Locale.ROOT)
+            return entries.firstOrNull { it.wireId == normalized } ?: GENERAL
+        }
+    }
+}
+
+@Immutable
+data class OutdoorWindow(
+    val startMillis: Long,
+    val endMillis: Long,
+    val agreement: AgreementLevel,
+    val preset: OutdoorPreset = OutdoorPreset.GENERAL,
+    val summary: String = "",
+)
+
+@Immutable
+data class DailyOutlookDay(
+    val dayIndex: Int,
+    val startMillis: Long,
+    val endMillis: Long,
+    val firstHourIndex: Int,
+    val lastHourIndex: Int,
+    val highTempC: MetricEnvelope? = null,
+    val lowTempC: MetricEnvelope? = null,
+    val precipitationMedianMm: Double? = null,
+    val rainyModelCount: Int = 0,
+    val totalModelCount: Int = 0,
+    val agreement: AgreementLevel = AgreementLevel.HIGH,
+    val dominantWeatherCode: Int? = null,
+)
+
+@Immutable
+data class RainTimelineRow(
+    val model: WeatherModel,
+    val hourlyAmountsMm: List<Double?>,
+    val isRainy: Boolean,
+)
+
+@Immutable
+data class RainTimeline(
+    val startMillis: Long,
+    val hourCount: Int,
+    val rows: List<RainTimelineRow>,
+    val headline: String,
+    val isDry: Boolean,
+)
+
+@Immutable
+data class ComparisonData(
+    val city: City,
+    val models: List<WeatherModel>,
+    val forecasts: Map<WeatherModel, ModelForecast>,
+    val hourly: List<HourlyConsensus>,
+    val days: List<DailyOutlookDay>,
+    val rainTimeline: RainTimeline?,
+    val biggestSplit: BiggestSplit?,
+    val outdoorWindow: OutdoorWindow?,
+    val summaryHeadline: String,
+    val lastUpdatedMillis: Long,
+    val failedModels: Set<WeatherModel> = emptySet(),
+) {
+    val current: HourlyConsensus?
+        get() = hourly.firstOrNull()
+}
+
+@Immutable
+enum class AccuracyMetric(val label: String) {
+    OVERALL("Overall"),
+    TEMPERATURE("Temp"),
+    RAIN("Rain"),
+    WIND("Wind"),
+}
+
+@Immutable
+data class LeadScore(
+    val leadHours: Int,
+    val sampleCount: Int,
+    val score: Double?,
+)
+
+@Immutable
+data class ModelAccuracyScore(
+    val model: WeatherModel,
+    val rank: Int?,
+    val overallScore: Double,
+    val temperatureScore: Double? = null,
+    val rainScore: Double? = null,
+    val windScore: Double? = null,
+    val temperatureMaeC: Double? = null,
+    val windMaeMs: Double? = null,
+    val rainHitRatePct: Double? = null,
+    val temperatureBiasC: Double? = null,
+    val windBiasMs: Double? = null,
+    val sampleCount: Int = 0,
+    val tendencyLabel: String? = null,
+    val leadScores: List<LeadScore> = emptyList(),
+) {
+    fun scoreFor(metric: AccuracyMetric): Double? = when (metric) {
+        AccuracyMetric.OVERALL -> overallScore
+        AccuracyMetric.TEMPERATURE -> temperatureScore
+        AccuracyMetric.RAIN -> rainScore
+        AccuracyMetric.WIND -> windScore
+    }
+}
+
+@Immutable
+data class AccuracySummary(
+    val cityName: String,
+    val windowDays: Int = 30,
+    val scores: List<ModelAccuracyScore> = emptyList(),
+    val pendingCount: Int = 0,
+    val nextVerificationMillis: Long? = null,
+    val rankingReadyMillis: Long? = null,
+    val headline: String = "",
+)
+
+@Immutable
+enum class MetricKind(val label: String) {
+    TEMP("Temp"),
+    WIND("Wind"),
+    RAIN("Rain"),
+    CLOUDS("Clouds"),
+    HUMIDITY("Humidity"),
+}
+
+@Immutable
+@Serializable
+enum class TempUnit(
+    val wireCode: String,
+    val symbol: String,
+) {
+    CELSIUS("C", "°C"),
+    FAHRENHEIT("F", "°F"),
+}
+
+@Immutable
+@Serializable
+enum class WindUnit(
+    val wireCode: String,
+    val symbol: String,
+) {
+    KMH("km/h", "km/h"),
+    MPH("mph", "mph"),
+    MS("m/s", "m/s"),
+    KNOTS("kt", "kt"),
+}
+
+@Immutable
+@Serializable
+enum class PrecipUnit(
+    val wireCode: String,
+    val symbol: String,
+) {
+    MM("mm", "mm"),
+    INCHES("in", "in"),
+}
+
+@Immutable
+@Serializable
+enum class ClockFormat(val label: String) {
+    SYSTEM("System"),
+    H24("24-hour"),
+    H12("12-hour"),
+}
+
+@Immutable
+@Serializable
+enum class ThemeMode(val label: String) {
+    SYSTEM("System"),
+    LIGHT("Light"),
+    DARK("Dark"),
+}
+
+@Immutable
+@Serializable
+data class AppSettings(
+    val enabledModels: Set<WeatherModel> = WeatherModel.defaultEnabled,
+    val tempUnit: TempUnit = TempUnit.CELSIUS,
+    val windUnit: WindUnit = WindUnit.KMH,
+    val precipUnit: PrecipUnit = PrecipUnit.MM,
+    val clockFormat: ClockFormat = ClockFormat.SYSTEM,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val outdoorPreset: OutdoorPreset = OutdoorPreset.GENERAL,
+    val radarWindOverlay: Boolean = true,
+    val radarPlaybackSpeed: Int = 1,
+    val divergenceAlertsEnabled: Boolean = false,
+    val divergenceStrictMode: Boolean = false,
+    val autoCheckUpdates: Boolean = true,
+)
+
+@Immutable
+data class RadarFrame(
+    val epochSeconds: Long,
+    val path: String,
+    val isForecast: Boolean = false,
+)
+
+@Immutable
+data class RadarState(
+    val host: String = "",
+    val frames: List<RadarFrame> = emptyList(),
+    val activeFrameIndex: Int = 0,
+    val isPlaying: Boolean = false,
+    val playbackSpeed: Int = 1,
+    val showWindOverlay: Boolean = true,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val tileVersion: Int = 0,
+    val windSpeedMs: Double? = null,
+    val windDirectionDeg: Double? = null,
+) {
+    val activeFrame: RadarFrame?
+        get() = frames.getOrNull(activeFrameIndex)
+}
+
+@Immutable
+@Serializable
+data class SyncPeer(
+    val host: String,
+    val deviceName: String = "",
+    val lastSyncMillis: Long? = null,
+    val lastError: String? = null,
+    val latencyMillis: Long? = null,
+)
+
+@Immutable
+data class SyncState(
+    val isEnabled: Boolean = false,
+    val passphrase: String = "",
+    val localAddress: String? = null,
+    val isListening: Boolean = false,
+    val isSyncing: Boolean = false,
+    val peers: List<SyncPeer> = emptyList(),
+    val nearbyPeers: List<SyncPeer> = emptyList(),
+    val lastSummary: String? = null,
+    val lastError: String? = null,
+)
+
+@Immutable
+data class UpdateState(
+    val isChecking: Boolean = false,
+    val availableVersion: String? = null,
+    val releaseNotes: String? = null,
+    val downloadUrl: String? = null,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val readyApkPath: String? = null,
+    val errorMessage: String? = null,
+    val lastCheckedMillis: Long? = null,
+)
+
+@Immutable
+enum class SkysplitTab(val label: String) {
+    MODELS("Models"),
+    RADAR("Radar"),
+    ACCURACY("Accuracy"),
+}
+
+@Immutable
+enum class ActiveSheet {
+    NONE,
+    CITY,
+    MODELS,
+    SETTINGS,
+}

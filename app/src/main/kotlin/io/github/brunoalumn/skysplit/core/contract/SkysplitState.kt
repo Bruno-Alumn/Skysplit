@@ -1,0 +1,178 @@
+package io.github.brunoalumn.skysplit.core.contract
+
+import android.graphics.Bitmap
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
+import io.github.brunoalumn.skysplit.core.model.AccuracySummary
+import io.github.brunoalumn.skysplit.core.model.ActiveSheet
+import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.RadarState
+import io.github.brunoalumn.skysplit.core.model.SkysplitTab
+import io.github.brunoalumn.skysplit.core.model.SyncState
+import io.github.brunoalumn.skysplit.core.model.TempUnit
+import io.github.brunoalumn.skysplit.core.model.ThemeMode
+import io.github.brunoalumn.skysplit.core.model.UpdateState
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.core.model.WindUnit
+
+/**
+ * Single immutable reactive state snapshot for Skysplit 2.0 UI.
+ * Annotated with [Immutable] so Compose skips recomposing subtrees whose inputs did not change.
+ */
+@Immutable
+data class SkysplitUiState(
+    val activeCity: City? = null,
+    val savedCities: List<City> = emptyList(),
+    val isUsingCurrentLocation: Boolean = true,
+    val locationPermissionDenied: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val errorMessage: String? = null,
+    val comparisonData: ComparisonData? = null,
+    val selectedDayIndex: Int = 0,
+    val selectedHourIndex: Int? = null,
+    val selectedMetric: MetricKind = MetricKind.TEMP,
+    val matrixStepHours: Int = 3,
+    val radarState: RadarState = RadarState(),
+    val accuracySummary: AccuracySummary? = null,
+    val selectedAccuracyMetric: AccuracyMetric = AccuracyMetric.OVERALL,
+    val settings: AppSettings = AppSettings(),
+    val syncState: SyncState = SyncState(),
+    val updateState: UpdateState = UpdateState(),
+    val activeTab: SkysplitTab = SkysplitTab.MODELS,
+    val activeSheet: ActiveSheet = ActiveSheet.NONE,
+    val citySearchQuery: String = "",
+    val citySearchResults: List<City> = emptyList(),
+    val isSearchingCities: Boolean = false,
+)
+
+/**
+ * UI action contract decoupling all Compose screens and sheets from concrete data repositories.
+ */
+@Stable
+interface SkysplitActions {
+    // Navigation & sheets
+    fun selectTab(tab: SkysplitTab)
+    fun openSheet(sheet: ActiveSheet)
+    fun dismissSheet()
+
+    // Forecast & comparison
+    fun refresh()
+    fun selectDay(dayIndex: Int)
+    fun selectHour(hourIndex: Int?)
+    fun selectMetric(metric: MetricKind)
+    fun setMatrixStepHours(stepHours: Int)
+    fun selectOutdoorPreset(preset: OutdoorPreset)
+    fun shareComparison()
+
+    // Cities & location
+    fun selectCity(city: City)
+    fun useCurrentLocation()
+    fun addCity(city: City)
+    fun removeCity(city: City)
+    fun updateCitySearchQuery(query: String)
+    fun onLocationPermissionResult(granted: Boolean)
+
+    // Weather models
+    fun toggleModel(model: WeatherModel)
+    fun resetModelsToDefault()
+
+    // Radar
+    fun refreshRadar()
+    fun setRadarPlaying(playing: Boolean)
+    fun seekRadarFrame(index: Int)
+    fun cycleRadarSpeed()
+    fun toggleRadarWindOverlay()
+    fun getCachedRadarTile(url: String): Bitmap?
+    fun requestRadarTiles(urls: List<String>, optionalUrls: List<String> = emptyList())
+
+    // Accuracy
+    fun selectAccuracyMetric(metric: AccuracyMetric)
+    fun verifyAccuracyNow()
+
+    // Settings
+    fun setTempUnit(unit: TempUnit)
+    fun setWindUnit(unit: WindUnit)
+    fun setPrecipUnit(unit: PrecipUnit)
+    fun setClockFormat(format: ClockFormat)
+    fun setThemeMode(mode: ThemeMode)
+    fun setDivergenceAlerts(enabled: Boolean)
+    fun setDivergenceStrict(strict: Boolean)
+    fun setAutoCheckUpdates(enabled: Boolean)
+
+    // Tailscale peer sync
+    fun setSyncEnabled(enabled: Boolean)
+    fun setSyncPassphrase(passphrase: String)
+    fun generateSyncPassphrase()
+    fun addSyncPeer(host: String)
+    fun removeSyncPeer(host: String)
+    fun pingSyncPeer(host: String)
+    fun syncNow()
+    fun startPeerDiscovery()
+    fun stopPeerDiscovery()
+
+    // GitHub OTA updates
+    fun checkForUpdates()
+    fun downloadUpdate()
+    fun installReadyUpdate()
+}
+
+/**
+ * Default no-op implementation for Compose previews, tests, and Phase 1 stubs.
+ */
+@Stable
+object NoOpSkysplitActions : SkysplitActions {
+    override fun selectTab(tab: SkysplitTab) = Unit
+    override fun openSheet(sheet: ActiveSheet) = Unit
+    override fun dismissSheet() = Unit
+    override fun refresh() = Unit
+    override fun selectDay(dayIndex: Int) = Unit
+    override fun selectHour(hourIndex: Int?) = Unit
+    override fun selectMetric(metric: MetricKind) = Unit
+    override fun setMatrixStepHours(stepHours: Int) = Unit
+    override fun selectOutdoorPreset(preset: OutdoorPreset) = Unit
+    override fun shareComparison() = Unit
+    override fun selectCity(city: City) = Unit
+    override fun useCurrentLocation() = Unit
+    override fun addCity(city: City) = Unit
+    override fun removeCity(city: City) = Unit
+    override fun updateCitySearchQuery(query: String) = Unit
+    override fun onLocationPermissionResult(granted: Boolean) = Unit
+    override fun toggleModel(model: WeatherModel) = Unit
+    override fun resetModelsToDefault() = Unit
+    override fun refreshRadar() = Unit
+    override fun setRadarPlaying(playing: Boolean) = Unit
+    override fun seekRadarFrame(index: Int) = Unit
+    override fun cycleRadarSpeed() = Unit
+    override fun toggleRadarWindOverlay() = Unit
+    override fun getCachedRadarTile(url: String): Bitmap? = null
+    override fun requestRadarTiles(urls: List<String>, optionalUrls: List<String>) = Unit
+    override fun selectAccuracyMetric(metric: AccuracyMetric) = Unit
+    override fun verifyAccuracyNow() = Unit
+    override fun setTempUnit(unit: TempUnit) = Unit
+    override fun setWindUnit(unit: WindUnit) = Unit
+    override fun setPrecipUnit(unit: PrecipUnit) = Unit
+    override fun setClockFormat(format: ClockFormat) = Unit
+    override fun setThemeMode(mode: ThemeMode) = Unit
+    override fun setDivergenceAlerts(enabled: Boolean) = Unit
+    override fun setDivergenceStrict(strict: Boolean) = Unit
+    override fun setAutoCheckUpdates(enabled: Boolean) = Unit
+    override fun setSyncEnabled(enabled: Boolean) = Unit
+    override fun setSyncPassphrase(passphrase: String) = Unit
+    override fun generateSyncPassphrase() = Unit
+    override fun addSyncPeer(host: String) = Unit
+    override fun removeSyncPeer(host: String) = Unit
+    override fun pingSyncPeer(host: String) = Unit
+    override fun syncNow() = Unit
+    override fun startPeerDiscovery() = Unit
+    override fun stopPeerDiscovery() = Unit
+    override fun checkForUpdates() = Unit
+    override fun downloadUpdate() = Unit
+    override fun installReadyUpdate() = Unit
+}
