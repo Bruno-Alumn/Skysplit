@@ -8,6 +8,14 @@ enum ModelStatus: Equatable {
     case failed(FetchFailure)
 }
 
+/// What there is to tell about finding where the Mac is.
+enum LocationState: Equatable {
+    case idle
+    case locating
+    case denied
+    case failed
+}
+
 /// The hour picked in the chart or in the matrix. It lives apart from the store, so that moving the pointer only
 /// redraws what follows it.
 @MainActor
@@ -40,6 +48,9 @@ final class WeatherStore: ObservableObject {
 
     @Published private(set) var cities: [City]
     @Published private(set) var city: City?
+    /// Whether the city is the place where the Mac is, or will be once it is found.
+    @Published private(set) var followsLocation: Bool
+    @Published private(set) var locationState = LocationState.idle
     @Published var temperatureUnit: TemperatureUnit {
         didSet { preferences.temperatureUnit = temperatureUnit }
     }
@@ -79,6 +90,8 @@ final class WeatherStore: ObservableObject {
     let radar: RadarStore
 
     private let preferences: Preferences
+    /// Nil never looks for the position of the Mac: for snapshots.
+    private let location: LocationService?
     private let service: ForecastService
     private let cache: ForecastCache
     private let tracker: AccuracyTracker
@@ -94,9 +107,11 @@ final class WeatherStore: ObservableObject {
         preferences: Preferences = Preferences(),
         cache: ForecastCache,
         accuracy: AccuracyStore = AccuracyStore(directory: nil),
-        radarTiles: TileDiskCache? = nil
+        radarTiles: TileDiskCache? = nil,
+        location: LocationService? = nil
     ) {
         self.preferences = preferences
+        self.location = location
         self.cache = cache
         let service = ForecastService(cache: cache)
         self.service = service
@@ -106,12 +121,20 @@ final class WeatherStore: ObservableObject {
         radar = RadarStore(loader: RadarTileLoader(disk: radarTiles))
         tab = preferences.tab
         cities = preferences.cities
-        city = preferences.cities.first { $0.id == preferences.selectedCityID } ?? preferences.cities.first
+        let followsLocation = location != nil && preferences.followsLocation == true
+        self.followsLocation = followsLocation
+        city = (followsLocation ? preferences.locatedCity : nil) ?? Self.savedCity(preferences)
         temperatureUnit = preferences.temperatureUnit
         windUnit = preferences.windUnit
         metric = preferences.metric
         stepHours = preferences.stepHours
         disabledModelIDs = preferences.disabledModelIDs
+        location?.onEvent = { [weak self] event in self?.handle(event) }
+    }
+
+    /// The city that was last picked.
+    private static func savedCity(_ preferences: Preferences) -> City? {
+        preferences.cities.first { $0.id == preferences.selectedCityID } ?? preferences.cities.first
     }
 
     // MARK: - What views read
@@ -163,14 +186,21 @@ final class WeatherStore: ObservableObject {
         }
     }
 
+    /// The user picked this city: the position of the Mac is not followed anymore.
     func select(_ city: City) {
-        if !cities.contains(where: { $0.id == city.id }) {
+        setFollowsLocation(false)
+        locationState = .idle
+        show(city)
+    }
+
+    private func show(_ city: City) {
+        if !city.isCurrentLocation, !cities.contains(where: { $0.id == city.id }) {
             cities.append(city)
             preferences.cities = cities
         }
         guard self.city?.id != city.id else { return }
         self.city = city
-        preferences.selectedCityID = city.id
+        if !city.isCurrentLocation { preferences.selectedCityID = city.id }
 
         refreshTask?.cancel()
         forecasts = [:]
@@ -190,7 +220,7 @@ final class WeatherStore: ObservableObject {
         cities.removeAll { $0.id == city.id }
         preferences.cities = cities
         if self.city?.id == city.id, let first = cities.first {
-            select(first)
+            show(first)
         }
     }
 
@@ -209,7 +239,71 @@ final class WeatherStore: ObservableObject {
         guard let name = zone.split(separator: "/").last?.replacingOccurrences(of: "_", with: " ") else { return }
         guard case let .success(matches) = await searchCities(name), city == nil else { return }
         if let match = matches.first(where: { $0.timeZoneID == zone }) {
-            select(match)
+            show(match)
+        }
+    }
+
+    // MARK: - Current location
+
+    /// The user asked for it: macOS asks for the permission the first time.
+    func useCurrentLocation() {
+        guard let location else { return }
+        setFollowsLocation(true)
+        locationState = .idle
+        // The last known position, until the new one comes.
+        if let known = preferences.locatedCity, city?.isCurrentLocation != true { show(known) }
+        location.request()
+    }
+
+    /// The popover opens: unless a city was picked instead, it should be about where the Mac is now.
+    func popoverWillOpen(now: Date = Date()) {
+        guard let location, preferences.followsLocation != false else { return }
+        if preferences.followsLocation == nil || location.isUndecided {
+            useCurrentLocation()
+        } else if LocationRules.isDue(lastRequest: location.lastRequest, now: now, isOpening: true) {
+            location.request()
+        }
+    }
+
+    func dismissLocationState() {
+        if locationState == .denied || locationState == .failed { locationState = .idle }
+    }
+
+    private func setFollowsLocation(_ follows: Bool) {
+        // Only once the user was asked, so that the city of a first launch doesn't count as an answer.
+        preferences.followsLocation = follows
+        if followsLocation != follows { followsLocation = follows }
+    }
+
+    private func handle(_ event: LocationService.Event) {
+        // The user picked a city in the meantime.
+        guard followsLocation else { return }
+        switch event {
+        case .locating:
+            if city?.isCurrentLocation != true { locationState = .locating }
+        case let .found(found):
+            locationState = .idle
+            let place = LocationRules.update(preferences.locatedCity, with: found)
+            preferences.locatedCity = place
+            if city?.id == place.id {
+                if city != place { city = place }
+            } else {
+                show(place)
+            }
+        case .failed:
+            // The last known place is still there: nothing worth bothering the user with.
+            locationState = city?.isCurrentLocation == true ? .idle : .failed
+        case .denied:
+            setFollowsLocation(false)
+            locationState = .denied
+            preferences.locatedCity = nil
+            guard city?.isCurrentLocation != false else { return }
+            if let saved = Self.savedCity(preferences) {
+                show(saved)
+            } else {
+                city = nil
+                Task { await suggestCity() }
+            }
         }
     }
 
@@ -257,8 +351,9 @@ final class WeatherStore: ObservableObject {
         guard settings.cities != cities, !settings.cities.isEmpty else { return }
         cities = settings.cities
         preferences.cities = cities
-        if let current = city, cities.contains(where: { $0.id == current.id }) { return }
-        if let first = cities.first { select(first) }
+        // The position of the Mac is its own.
+        if let current = city, current.isCurrentLocation || cities.contains(where: { $0.id == current.id }) { return }
+        if let first = cities.first { show(first) }
     }
 
     // MARK: - Refreshing
@@ -286,6 +381,10 @@ final class WeatherStore: ObservableObject {
 
     /// Called every minute, and when the Mac wakes up.
     func tick(now: Date = Date()) {
+        if followsLocation, let location, !location.isUndecided,
+           LocationRules.isDue(lastRequest: location.lastRequest, now: now, isOpening: false) {
+            location.request()
+        }
         guard city != nil else { return }
         if let comparison, comparison.grid != TimeGrid.starting(at: now, hours: Self.horizonHours) {
             // A new hour has started: the consensus of the menu bar is the one of that hour.

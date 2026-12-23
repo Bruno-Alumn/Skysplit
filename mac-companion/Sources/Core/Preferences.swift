@@ -6,6 +6,8 @@ struct Preferences {
     private enum Key {
         static let cities = "cities"
         static let selectedCityID = "selectedCityID"
+        static let followsLocation = "followsLocation"
+        static let locatedCity = "locatedCity"
         static let temperatureUnit = "temperatureUnit"
         static let windUnit = "windUnit"
         static let disabledModelIDs = "disabledModelIDs"
@@ -41,6 +43,18 @@ struct Preferences {
     var selectedCityID: Int? {
         get { defaults.object(forKey: Key.selectedCityID) as? Int }
         nonmutating set { defaults.set(newValue, forKey: Key.selectedCityID) }
+    }
+
+    /// Whether the place shown is where the Mac is. Nil until the user was asked.
+    var followsLocation: Bool? {
+        get { defaults.object(forKey: Key.followsLocation) as? Bool }
+        nonmutating set { defaults.set(newValue, forKey: Key.followsLocation) }
+    }
+
+    /// Where the Mac was last found, to have something to show right away.
+    var locatedCity: City? {
+        get { defaults.data(forKey: Key.locatedCity).flatMap { try? JSONDecoder().decode(City.self, from: $0) } }
+        nonmutating set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.locatedCity) }
     }
 
     /// Follows the region of the Mac until the user picks one.

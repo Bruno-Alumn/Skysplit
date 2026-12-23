@@ -28,7 +28,7 @@ struct PopoverView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 2)
                 .help("Press 1, 2 or 3 to switch")
-                NoticeBar(updates: updates, loginItem: loginItem)
+                NoticeBar(store: store, updates: updates, loginItem: loginItem)
 
                 switch store.tab {
                 case .models:
@@ -64,6 +64,7 @@ struct PopoverView: View {
 
 /// A line under the tabs when there is something to tell: a newer version, or the answer to "Check for Updates".
 private struct NoticeBar: View {
+    @ObservedObject var store: WeatherStore
     @ObservedObject var updates: UpdateChecker
     @ObservedObject var loginItem: LoginItem
 
@@ -72,9 +73,18 @@ private struct NoticeBar: View {
             switch updates.status {
             case let .available(release):
                 notice("arrow.down.circle.fill", "Skysplit \(release.version) is available", tint: Theme.brandMiddle) {
-                    Button("Download") { updates.download(release) }
+                    Button("Update") { Task { await updates.install(release) } }
                         .controlSize(.small)
-                        .help("Downloads the zip of the new app from GitHub")
+                        .help("Installs the new version and opens Skysplit again")
+                }
+            case let .installing(release):
+                notice("arrow.down.circle.fill", "Updating to Skysplit \(release.version)…", tint: Theme.brandMiddle) {
+                    ProgressView().controlSize(.small)
+                }
+            case let .installFailed(release, failure):
+                notice("exclamationmark.triangle.fill", failure.message, tint: .orange) {
+                    Button("Get It on GitHub") { updates.openPage(of: release) }.controlSize(.small)
+                    Button("Try Again") { Task { await updates.install(release) } }.controlSize(.small)
                 }
             case .checking where updates.isManualCheck:
                 notice("arrow.triangle.2.circlepath", "Checking for updates…", tint: .secondary) {
@@ -89,12 +99,33 @@ private struct NoticeBar: View {
             default:
                 EmptyView()
             }
+            switch store.locationState {
+            case .denied:
+                notice("location.slash.fill", "Skysplit isn't allowed to use your location", tint: .orange) {
+                    Button("Open Settings") { LocationService.openSettings() }.controlSize(.small)
+                }
+            case .failed:
+                notice("location.slash.fill", "Couldn't find where you are", tint: .orange) {
+                    Button("Try Again") { store.useCurrentLocation() }.controlSize(.small)
+                }
+            case .locating:
+                notice("location.fill", "Finding where you are…", tint: .secondary) {
+                    ProgressView().controlSize(.small)
+                }
+            case .idle:
+                EmptyView()
+            }
             if let failure = loginItem.failure {
                 notice("exclamationmark.triangle.fill", failure, tint: .orange) { EmptyView() }
             }
         }
         .padding(.horizontal, Theme.margin)
-        .padding(.top, updates.status == .idle && loginItem.failure == nil ? 0 : 8)
+        .padding(.top, updates.status == .idle && store.locationState == .idle && loginItem.failure == nil ? 0 : 8)
+        .task(id: store.locationState) {
+            guard store.locationState == .denied || store.locationState == .failed else { return }
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            if !Task.isCancelled { store.dismissLocationState() }
+        }
         // "You're up to date" doesn't need to stay.
         .task(id: updates.status) {
             guard updates.status == .upToDate || updates.status == .failed else { return }
@@ -141,6 +172,7 @@ private struct HeaderBar: View {
         HStack(spacing: 10) {
             Menu {
                 Picker(selection: selectedCityID) {
+                    Label("Current Location", systemImage: "location.fill").tag(Self.currentLocationTag)
                     ForEach(store.cities) { city in
                         Text(title(of: city)).tag(city.id)
                     }
@@ -151,7 +183,7 @@ private struct HeaderBar: View {
                 Divider()
                 Button("Search for a City…") { store.isSearching = true }
             } label: {
-                Label(store.city?.name ?? "", systemImage: "mappin.and.ellipse")
+                Label(store.city?.name ?? "", systemImage: store.city?.isCurrentLocation == true ? "location.fill" : "mappin.and.ellipse")
                     .font(.system(size: 14, weight: .semibold))
             }
             .menuStyle(.borderlessButton)
@@ -195,12 +227,13 @@ private struct HeaderBar: View {
                 Toggle("Launch at Login", isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set($0) }))
                 Button("Tailscale Sync…", action: openSync)
                 if let release = updates.availableRelease {
-                    Button("Download Skysplit \(release.version)…") { updates.download(release) }
+                    Button("Update to Skysplit \(release.version)") { Task { await updates.install(release) } }
+                        .disabled(updates.isBusy)
                 }
                 Button("Check for Updates…") {
                     Task { await updates.check() }
                 }
-                .disabled(updates.status == .checking)
+                .disabled(updates.isBusy)
                 Divider()
                 if let version = updates.currentVersion {
                     Text("Skysplit \(version)")
@@ -219,10 +252,14 @@ private struct HeaderBar: View {
         .frame(height: 44)
     }
 
+    /// The id of no city.
+    private static let currentLocationTag = Int.min
+
     private var selectedCityID: Binding<Int> {
         Binding(
-            get: { store.city?.id ?? 0 },
+            get: { store.city.map { $0.isCurrentLocation ? Self.currentLocationTag : $0.id } ?? 0 },
             set: { id in
+                if id == Self.currentLocationTag { store.useCurrentLocation() }
                 if let city = store.cities.first(where: { $0.id == id }) { store.select(city) }
             }
         )

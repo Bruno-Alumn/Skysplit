@@ -71,6 +71,10 @@ struct CitySearchView: View {
         case let .failed(failure):
             message(failure.message)
         case .idle, .searching:
+            CurrentLocationRow(isSelected: store.city?.isCurrentLocation == true) {
+                store.useCurrentLocation()
+                isPresented = false
+            }
             if store.cities.isEmpty {
                 message("Skysplit compares six weather models for one place.\nSearch for your city to start.")
             } else {
@@ -135,6 +139,35 @@ struct CitySearchView: View {
         case let .success(cities): phase = .results(cities)
         case let .failure(failure): phase = .failed(failure)
         }
+    }
+}
+
+private struct CurrentLocationRow: View {
+    let isSelected: Bool
+    let onPick: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onPick) {
+            HStack(spacing: 8) {
+                Image(systemName: isSelected ? "checkmark" : "location.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 16)
+                Text("Use my current location").font(.system(size: 13, weight: .medium))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 40)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(isHovered ? 0.08 : 0))
+        )
+        .onHover { isHovered = $0 }
     }
 }
 

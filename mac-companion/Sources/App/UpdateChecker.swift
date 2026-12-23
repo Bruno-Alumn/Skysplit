@@ -11,10 +11,12 @@ enum UpdateStatus: Equatable {
     case available(AppRelease)
     /// GitHub couldn't be reached.
     case failed
+    /// On its way. The app then quits and opens again by itself.
+    case installing(AppRelease)
+    case installFailed(AppRelease, UpdateFailure)
 }
 
-/// Looks for a newer version of the app in the releases of Skysplit on GitHub. It only tells: downloading and
-/// replacing the app is left to the user.
+/// Looks for a newer version of the app in the releases of Skysplit on GitHub, and installs it when the user says so.
 @MainActor
 final class UpdateChecker: ObservableObject {
     @Published private(set) var status = UpdateStatus.idle
@@ -55,13 +57,20 @@ final class UpdateChecker: ObservableObject {
     }
 
     var availableRelease: AppRelease? {
-        if case let .available(release) = status { return release }
-        return nil
+        switch status {
+        case let .available(release), let .installFailed(release, _): return release
+        default: return nil
+        }
+    }
+
+    var isBusy: Bool {
+        if case .installing = status { return true }
+        return status == .checking
     }
 
     /// Called every minute. Asks GitHub twice a day at most.
     func checkIfDue(now: Date = Date()) {
-        guard isAutomatic, currentVersion != nil, status != .checking else { return }
+        guard isAutomatic, currentVersion != nil, !isBusy else { return }
         guard ReleaseCheck.isDue(lastCheck: preferences.lastUpdateCheck, now: now) else { return }
         Task { await check(isManual: false) }
     }
@@ -69,7 +78,7 @@ final class UpdateChecker: ObservableObject {
     /// - Parameter isManual: the user asked: the answer is shown even when there is nothing new.
     @discardableResult
     func check(isManual: Bool = true) async -> UpdateStatus {
-        guard status != .checking else { return status }
+        guard !isBusy else { return status }
         let previous = status
         isManualCheck = isManual
         status = .checking
@@ -103,8 +112,27 @@ final class UpdateChecker: ObservableObject {
         if status == .upToDate || status == .failed { status = .idle }
     }
 
-    func download(_ release: AppRelease) {
-        NSWorkspace.shared.open(release.downloadURL)
+    /// Downloads the new version, puts it in place of this one and opens it.
+    ///
+    /// - Returns: what went wrong. Otherwise the app is about to quit.
+    @discardableResult
+    func install(_ release: AppRelease) async -> UpdateFailure? {
+        guard !isBusy, let currentVersion else { return nil }
+        status = .installing(release)
+        do {
+            let app = try await UpdateInstaller.install(release, current: currentVersion, session: session)
+            UpdateInstaller.relaunch(app)
+            return nil
+        } catch {
+            let failure = error as? UpdateFailure ?? .notWritable
+            status = .installFailed(release, failure)
+            return failure
+        }
+    }
+
+    /// When the app can't do it by itself.
+    func openPage(of release: AppRelease) {
+        NSWorkspace.shared.open(release.pageURL ?? release.downloadURL)
     }
 
     private func isNewer(_ release: AppRelease) -> Bool {

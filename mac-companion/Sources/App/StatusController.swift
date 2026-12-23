@@ -115,6 +115,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
         store.isPopoverOpen = true
+        store.popoverWillOpen()
         startKeyMonitor()
     }
 
@@ -196,11 +197,11 @@ final class StatusController: NSObject, NSPopoverDelegate {
         menu.addItem(.separator())
 
         if let release = updates.availableRelease {
-            let download = NSMenuItem(
-                title: "Download Skysplit \(release.version)…", action: #selector(downloadUpdate), keyEquivalent: ""
+            let update = NSMenuItem(
+                title: "Update to Skysplit \(release.version)", action: #selector(installUpdate), keyEquivalent: ""
             )
-            download.target = self
-            menu.addItem(download)
+            update.target = self
+            menu.addItem(update)
         }
         let check = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         check.target = self
@@ -250,8 +251,18 @@ final class StatusController: NSObject, NSPopoverDelegate {
         }
     }
 
-    @objc private func downloadUpdate() {
-        if let release = updates.availableRelease { updates.download(release) }
+    @objc private func installUpdate() {
+        if let release = updates.availableRelease { install(release) }
+    }
+
+    /// From the menu, there is no popover to tell what went wrong in.
+    private func install(_ release: AppRelease) {
+        Task {
+            guard let failure = await updates.install(release) else { return }
+            if alert("Couldn't update Skysplit", failure.message, buttons: ["Get It on GitHub", "Cancel"]) {
+                updates.openPage(of: release)
+            }
+        }
     }
 
     /// From the menu, there is no popover to show the answer in.
@@ -260,17 +271,17 @@ final class StatusController: NSObject, NSPopoverDelegate {
             let current = updates.currentVersion.map { "Skysplit \($0)" } ?? "This version"
             switch await updates.check() {
             case let .available(release):
-                let download = alert(
+                let isAccepted = alert(
                     "Skysplit \(release.version) is available",
-                    "\(current) is the one you have. The download is a zip of the new app, to put in place of this one.",
-                    buttons: ["Download", "Later"]
+                    "\(current) is the one you have. Skysplit installs the new one and opens again by itself.",
+                    buttons: ["Update", "Later"]
                 )
-                if download { updates.download(release) }
+                if isAccepted { install(release) }
             case .upToDate:
                 alert("You're up to date", "\(current) is the latest one.")
             case .failed:
                 alert("Couldn't check for updates", "GitHub couldn't be reached. Check your connection and try again.")
-            case .idle, .checking:
+            case .idle, .checking, .installing, .installFailed:
                 break
             }
             updates.dismiss()

@@ -138,7 +138,7 @@ private struct RadarMap: View {
                 HStack(alignment: .bottom) {
                     Attribution()
                     Spacer(minLength: 8)
-                    MapButtons(radar: radar)
+                    MapButtons(store: store, radar: radar)
                 }
             }
             .padding(8)
@@ -404,18 +404,30 @@ private struct WindBadge: View {
 }
 
 private struct MapButtons: View {
+    @ObservedObject var store: WeatherStore
     @ObservedObject var radar: RadarStore
 
     var body: some View {
         VStack(spacing: 6) {
             MapButton(symbol: "plus", help: "Zoom in", isEnabled: radar.canZoomIn) { radar.zoomStep(1) }
             MapButton(symbol: "minus", help: "Zoom out", isEnabled: radar.canZoomOut) { radar.zoomStep(-1) }
-            MapButton(
-                symbol: radar.isCenteredOnLocation ? "location.fill" : "location",
-                help: "Center on the city",
-                tint: radar.isCenteredOnLocation ? Theme.brandMiddle : nil
-            ) {
-                radar.centerOnLocation()
+            if store.city?.isCurrentLocation == true {
+                MapButton(
+                    symbol: radar.isCenteredOnLocation ? "location.fill" : "location",
+                    help: "Center on your location",
+                    tint: radar.isCenteredOnLocation ? Theme.brandMiddle : nil
+                ) {
+                    radar.centerOnLocation()
+                }
+            } else {
+                MapButton(
+                    symbol: "scope",
+                    help: "Center on \(store.city?.name ?? "the city")",
+                    tint: radar.isCenteredOnLocation ? Theme.brandMiddle : nil
+                ) {
+                    radar.centerOnLocation()
+                }
+                MapButton(symbol: "location", help: "Show the radar where you are") { store.useCurrentLocation() }
             }
         }
     }

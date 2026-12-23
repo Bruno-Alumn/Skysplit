@@ -1,6 +1,6 @@
 # Skysplit for Mac
 
-A menu-bar app that shows what six weather models agree on for your city, how far apart they are, and when they split over the next 48 hours. It also has a live rain radar and keeps score of which model is right most often where you live. It needs no API key, no account and no location permission. With **Tailscale Sync**, it shares your cities, models, units and weather API keys with Skysplit on your phones, encrypted and without any server.
+A menu-bar app that shows what six weather models agree on for your city, how far apart they are, and when they split over the next 48 hours. It also has a live rain radar and keeps score of which model is right most often where you live. It needs no API key and no account, and your location is optional. With **Tailscale Sync**, it shares your cities, models, units and weather API keys with Skysplit on your phones, encrypted and without any server.
 
 ```bash
 cd mac-companion
@@ -100,7 +100,8 @@ The same rules and the same bytes as Skysplit for Android.
 
 ## Good to know
 
-- On first launch the app guesses a city from the Mac's time zone, for example Madrid for `Europe/Madrid`. It never asks for your location. Pick another city under **Search for a City…**.
+- The first time the popover opens, macOS asks whether Skysplit can use your location. Allow it, and the forecasts and the radar are those of the place where you are. They follow the Mac: the position is looked up again when the popover opens, and every 30 minutes otherwise. Refuse, and the app keeps your city, or guesses one from the time zone of the Mac, for example Madrid for `Europe/Madrid`.
+- Pick **Current Location** in the city menu, or the arrow on the radar, to go back to where you are after choosing a city. If you refused, allow Skysplit under **System Settings › Privacy & Security › Location Services** first. This place is not one of your saved cities, and is never synced.
 - Forecasts refresh every 15 minutes and after the Mac wakes. **Refresh** asks again right away, but not more than once a minute per model.
 - Each model is fetched on its own. If one fails, its chip shows a warning and the others carry on. Without a connection, forecasts up to 6 hours old stay on screen.
 - Forecasts are kept in `~/Library/Caches/io.github.brunoalumn.skysplit.mac`. Cities and settings are in the `io.github.brunoalumn.skysplit.mac` defaults.
@@ -108,14 +109,14 @@ The same rules and the same bytes as Skysplit for Android.
 - The accuracy history is in `~/Library/Application Support/SkysplitBar`, as one `accuracy_<latitude>_<longitude>.json` per city. Delete a file to start over for that city. Files of cities that were not opened for 30 days are removed.
 - ECMWF comes in 3-hour steps. Its line is drawn between them, and its rain is spread over the three hours.
 - **Launch at Login** is in the right-click menu and in the units menu. macOS may ask you to allow it under **System Settings › General › Login Items**. Move the app to where you want to keep it first, for example `/Applications`, as macOS remembers its place.
-- The app asks GitHub for a newer version twice a day at most, and whenever you choose **Check for Updates…**. When there is one, a bar in the popover and the menus link to its `SkysplitBar-macos-v….zip`. Nothing is downloaded or installed on its own. A release without a Mac app is not offered.
+- The app asks GitHub for a newer version twice a day at most, and whenever you choose **Check for Updates…**. When there is one, **Update** in the popover or in the menus downloads it, checks that it is signed by the developer of Skysplit, puts it in place of the app and opens it again. Nothing is installed before you click. An app that runs from the Downloads folder or from a disk image goes to `/Applications`. Versions before 1.8 only download the zip: replace the app by hand one last time. A release without a Mac app is not offered.
 - The passphrase and the API keys of Tailscale Sync are in `~/Library/Application Support/SkysplitBar/sync-secrets.json`, in plain text, in a file that only your user can read (`0600`). They are never written to the defaults or to a log. New builds read it without asking for anything.
 - Versions before 1.5 kept them in your login keychain, under `io.github.brunoalumn.skysplit.mac.sync`. The first time sync is on, or that you open the **Tailscale Sync** window, they are copied from there. macOS may ask for your password that one time: choose **Allow**. If you refuse, you are not asked again, and can paste the key in the window instead. The entry in the keychain is left as it was. You can delete it in **Keychain Access**.
 - The first time sync is on, macOS may ask to let Skysplit find devices on your local network, and the firewall to let it accept connections. Sync over Tailscale needs the second one only.
 - Sync needs the clocks of your devices to agree within 15 minutes. A device that shows **Refused** has another passphrase or another time. **Not listening** means that Skysplit is not running there or has sync off, and **No answer** that the device is asleep or out of reach.
 - The devices of your tailnet are listed by asking the Tailscale app (`tailscale status --json`). Without it, add them by hand.
 - The menu-bar item keeps its name (`skysplit_menubar`) and its place between launches, so menu-bar managers such as Tuckaway can hide and show it.
-- The default build is signed ad hoc. To sign with your own certificate: `CODESIGN_IDENTITY="Apple Development: …" ./build.sh`.
+- Releases are signed with a Developer ID and notarized by Apple. What `./build.sh` makes is signed ad hoc. To sign with your own certificate: `CODESIGN_IDENTITY="Developer ID Application: …" ./build.sh`.
 - For a faster build of one architecture: `ARCHS=arm64 ./build.sh`.
 
 ## Privacy
@@ -126,7 +127,8 @@ The app collects nothing and has no analytics. Network requests are limited to:
 - `geocoding-api.open-meteo.com` for city search, sending what you type and your language. On first launch it is asked once for the city in your time zone's name.
 - `api.open-meteo.com` again for the weather of the hours that just passed, to check earlier forecasts. At most every 20 minutes, and only when a forecast is due.
 - `api.rainviewer.com` and `tilecache.rainviewer.com` for the list of radar images and their tiles, and `tile.openstreetmap.org` for the map under them, only while the **Radar** tab is open. They receive the numbers of the tiles in view, which tell the area you look at, not the place of your city in it.
-- `api.github.com` for the latest release of Skysplit. Nothing about you or your Mac is sent.
+- `api.github.com` for the latest release of Skysplit, and `github.com` to download it when you click **Update**. Nothing about you or your Mac is sent.
+- Apple, when you allow your location: macOS finds where the Mac is, and gives the name of the place. The position is then used like that of a city, rounded to about 100 m.
 - With **Tailscale Sync** on, the devices you sync with, directly: there is no server in between. They receive your cities, your settings and the name of your Mac, and your weather API keys unless you unchecked the box, all encrypted, with your passphrase if you set one. On your local network, the Mac also advertises its name as a `_skysplit-sync._tcp` service.
 
 Weather data by [Open-Meteo.com](https://open-meteo.com/) and [MET Norway](https://api.met.no/), both under CC BY 4.0. Radar by [RainViewer](https://www.rainviewer.com/). Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, under ODbL.
@@ -142,7 +144,7 @@ This compiles `Sources/Core` together with `Tests/RunTests.swift` and runs the r
 | Path | Contents |
 |:--|:--|
 | `Sources/Core` | Models, parsing, consensus, units and caches, plus the map math, the accuracy engine and the release check. Foundation and CryptoKit only, but for sync: `SyncCrypto` (CommonCrypto), `SyncBundle`, `SyncState`, `SyncSecretFile` and `SyncTransport` (Network) |
-| `Sources/App` | Menu-bar item, popover and views, radar loading, login item and update checker, plus `TailscaleSyncService` and its window. AppKit, SwiftUI, Network and Security |
+| `Sources/App` | Menu-bar item, popover and views, radar loading, location, login item, update checker and installer, plus `TailscaleSyncService` and its window. AppKit, SwiftUI, Network and Security |
 | `Tests/RunTests.swift` | Test runner without XCTest, so the Command Line Tools are enough |
 | `Tools/MakeIcon.swift` | Draws the app icon at build time |
 
@@ -155,3 +157,5 @@ build/SkysplitBar.app/Contents/MacOS/SkysplitBar --snapshot popover.png --city L
 Other options are `--step 1|3`, `--pin <hour>`, `--height <points>`, `--search <text>` and `--tab models|radar|accuracy`. With `--accuracy-demo`, the **Accuracy** tab is filled with made-up checks, to see it without waiting for real ones. With `--sync-demo`, the picture is the **Tailscale Sync** window with made-up devices. Add `blank` (the default), `passphrase`, `trouble`, `empty` or `off` to choose what is in it. A snapshot fetches live forecasts and leaves your settings, caches, accuracy history, API keys and keychain alone.
 
 The version is `VERSION` in `build.sh`. The update check compares it with the version in the name of the `SkysplitBar-macos-v<version>.zip` of the latest GitHub release, so a release has to carry a zip with that name to be offered.
+
+To make that zip, run `./release.sh`. It builds the app, signs it with the Developer ID of the team, has it notarized by Apple and puts it in `../dist`. It needs that certificate and a `notarytool` login in the keychain, whose name is in `NOTARY_PROFILE`. The app refuses to install anything that isn't signed by this team.

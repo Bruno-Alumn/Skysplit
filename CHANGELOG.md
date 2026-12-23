@@ -4,6 +4,14 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 1.8.0
+
+**Mac app**
+- Notarized by Apple: it opens without any warning
+- One-click updates: **Update** downloads the new version, checks who signed it, replaces the app and opens it again. Coming from 1.7.0 or earlier, replace the app by hand one last time
+- Your real location: Skysplit asks to use it the first time you open it, and shows the radar and the forecasts of where you are instead of a city guessed from the time zone. You can still pick any city, and come back with **Current Location** in the city menu or with the arrow on the radar
+
+
 # Skysplit 1.7.0
 
 **New look of the Compare screen (Android)**

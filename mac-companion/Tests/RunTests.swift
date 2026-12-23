@@ -2872,6 +2872,42 @@ enum RunTests {
             expect(!ReleaseCheck.isNewer(release("1.4.0"), than: ""))
         }
 
+        test("only the announced version of our own app is installed") {
+            let release = AppRelease(version: "1.8.0", downloadURL: URL(string: "https://example.com/a.zip")!, pageURL: nil)
+            let system = OperatingSystemVersion(majorVersion: 14, minorVersion: 2, patchVersion: 0)
+            func problem(_ changes: [String: Any] = [:], current: String = "1.7.0") -> UpdateFailure? {
+                let info: [String: Any] = [
+                    "CFBundleIdentifier": UpdateRules.bundleID,
+                    "CFBundleShortVersionString": "1.8.0",
+                    "LSMinimumSystemVersion": "13.0",
+                ]
+                return UpdateRules.problem(
+                    with: info.merging(changes) { $1 }, release: release, current: current, system: system
+                )
+            }
+            expectEqual(problem(), nil)
+            expectEqual(problem(["CFBundleIdentifier": "com.example.other"]), .invalidApp)
+            // An old build under the name of a new one would bring back what was fixed since.
+            expectEqual(problem(["CFBundleShortVersionString": "1.6.0"]), .invalidApp)
+            expectEqual(problem(current: "1.8.0"), .invalidApp)
+            expectEqual(problem(current: "1.9.0"), .invalidApp)
+            expectEqual(problem(["LSMinimumSystemVersion": "14.2"]), nil)
+            expectEqual(problem(["LSMinimumSystemVersion": "15.0"]), .needsNewerSystem("15.0"))
+            expectEqual(
+                UpdateRules.problem(with: [:], release: release, current: "1.7.0", system: system), .invalidApp
+            )
+        }
+
+        test("the app is replaced where it is, or put in Applications") {
+            func destination(_ path: String, isWritable: Bool = true) -> String {
+                UpdateRules.destination(for: URL(fileURLWithPath: path)) { _ in isWritable }.path
+            }
+            let applications = "/Applications/SkysplitBar.app"
+            expectEqual(destination("/Users/me/Apps/Skysplit.app"), "/Users/me/Apps/Skysplit.app")
+            expectEqual(destination("/Volumes/Disk/SkysplitBar.app", isWritable: false), applications)
+            expectEqual(destination("/private/var/folders/x/T/AppTranslocation/A-B/d/SkysplitBar.app"), applications)
+        }
+
         test("GitHub is asked every 12 hours at most") {
             expect(ReleaseCheck.isDue(lastCheck: nil, now: noon))
             expect(!ReleaseCheck.isDue(lastCheck: noon, now: noon.addingTimeInterval(60)))
@@ -2879,6 +2915,60 @@ enum RunTests {
             expect(ReleaseCheck.isDue(lastCheck: noon, now: hour(12)))
             // The clock was changed.
             expect(ReleaseCheck.isDue(lastCheck: hour(5), now: noon))
+        }
+
+        test("the place of the Mac is told from cities") {
+            let bergen = City.located(latitude: 60.39299, longitude: 5.32415, name: "Bergen", timeZoneID: "Europe/Oslo")
+            expect(bergen.isCurrentLocation)
+            expectEqual(bergen.latitude, 60.393)
+            expectEqual(bergen.longitude, 5.324)
+            expect(City.located(latitude: -90, longitude: -180, name: nil, timeZoneID: nil).isCurrentLocation)
+            expectEqual(City.located(latitude: 0, longitude: 0, name: "", timeZoneID: nil).name, "Current Location")
+            // Neither cities of a phone nor those of the search.
+            var city = bergen
+            city.id = SyncReconciler.syntheticID(latitude: 90, longitude: 180)
+            expect(!city.isCurrentLocation)
+            city.id = 3_161_732
+            expect(!city.isCurrentLocation)
+        }
+
+        test("a new position only counts when the Mac has moved") {
+            func place(_ latitude: Double, _ name: String?) -> City {
+                .located(latitude: latitude, longitude: 5.324, name: name, timeZoneID: "Europe/Oslo")
+            }
+            let home = place(60.393, "Bergen")
+            expectClose(home.distance(to: place(60.403, nil)), 1112, accuracy: 1)
+            expectEqual(LocationRules.update(nil, with: home), home)
+            expectEqual(LocationRules.update(home, with: place(60.395, "Bergen")), home)
+            expectEqual(LocationRules.update(home, with: place(60.5, "Åsane")), place(60.5, "Åsane"))
+            // Offline, the name is not known. It is kept, or comes later, without the place changing.
+            expectEqual(LocationRules.update(home, with: place(60.395, nil)), home)
+            let unnamed = place(60.393, nil)
+            let named = LocationRules.update(unnamed, with: place(60.395, "Bergen"))
+            expectEqual(named, home)
+        }
+
+        test("the position is asked for sooner when the popover opens") {
+            func isDue(_ minutes: Double, _ isOpening: Bool) -> Bool {
+                LocationRules.isDue(lastRequest: noon, now: noon.addingTimeInterval(minutes * 60), isOpening: isOpening)
+            }
+            expect(LocationRules.isDue(lastRequest: nil, now: noon, isOpening: false))
+            expect(!isDue(4, true))
+            expect(isDue(5, true))
+            expect(!isDue(29, false))
+            expect(isDue(30, false))
+            expect(isDue(-1, false))
+        }
+
+        test("preferences remember whether to follow the Mac") {
+            let preferences = Preferences(defaults: MemoryDefaults())
+            expectEqual(preferences.followsLocation, nil)
+            expectEqual(preferences.locatedCity, nil)
+            let place = City.located(latitude: 1, longitude: 2, name: "Here", timeZoneID: nil)
+            preferences.followsLocation = false
+            preferences.locatedCity = place
+            expectEqual(preferences.followsLocation, false)
+            expectEqual(preferences.locatedCity, place)
         }
 
         test("preferences remember the last check and what it found") {

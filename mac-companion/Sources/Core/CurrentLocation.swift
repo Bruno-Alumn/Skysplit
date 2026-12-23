@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import Foundation
+
+/// The place where the Mac is, which is shown like a city but is not one of the saved ones: it is neither in the list
+/// of cities nor synced.
+extension City {
+    /// Below the ids of cities that come from a phone, which are negative too.
+    private static let locatedIDBase = -1_000_000_000_000
+
+    static let currentLocationName = "Current Location"
+
+    var isCurrentLocation: Bool { id < Self.locatedIDBase }
+
+    /// - Parameter name: nil when the name of the place is not known.
+    static func located(
+        latitude: Double,
+        longitude: Double,
+        name: String?,
+        region: String? = nil,
+        country: String? = nil,
+        countryCode: String? = nil,
+        timeZoneID: String?
+    ) -> City {
+        // About 100 m: enough for the weather and the map.
+        let latitude = (latitude * 1000).rounded() / 1000
+        let longitude = (longitude * 1000).rounded() / 1000
+        return City(
+            // Another place has another id, so that an answer for the previous one is never taken for the new one.
+            id: locatedIDBase + SyncReconciler.syntheticID(latitude: latitude, longitude: longitude),
+            name: name.flatMap { $0.isEmpty ? nil : $0 } ?? currentLocationName,
+            region: region,
+            country: country,
+            countryCode: countryCode,
+            latitude: latitude,
+            longitude: longitude,
+            timeZoneID: timeZoneID
+        )
+    }
+
+    /// The same place under the name of another one.
+    func renamed(like other: City) -> City {
+        var city = other
+        city.id = id
+        city.latitude = latitude
+        city.longitude = longitude
+        return city
+    }
+
+    /// In meters, along the surface.
+    func distance(to other: City) -> Double {
+        let toRadians = Double.pi / 180
+        let latitudes = (latitude * toRadians, other.latitude * toRadians)
+        let a = pow(sin((latitudes.1 - latitudes.0) / 2), 2)
+            + cos(latitudes.0) * cos(latitudes.1) * pow(sin((other.longitude - longitude) * toRadians / 2), 2)
+        return 2 * 6_371_000 * asin(min(1, a.squareRoot()))
+    }
+}
+
+enum LocationRules {
+    /// Wi-Fi never gives exactly the same position twice: nothing is fetched again for less than that.
+    static let minimumMove: Double = 500
+    /// How old a position can be when the popover opens, and the rest of the time.
+    static let freshWhenOpened: TimeInterval = 5 * 60
+    static let freshInBackground: TimeInterval = 30 * 60
+
+    /// - Returns: what to show now that the Mac was found at `found`.
+    static func update(_ previous: City?, with found: City) -> City {
+        guard let previous, previous.distance(to: found) < minimumMove else { return found }
+        // The name can only be asked for with a connection: it may come later than the position.
+        return found.name == City.currentLocationName ? previous : previous.renamed(like: found)
+    }
+
+    static func isDue(lastRequest: Date?, now: Date, isOpening: Bool) -> Bool {
+        guard let lastRequest else { return true }
+        let elapsed = now.timeIntervalSince(lastRequest)
+        return elapsed < 0 || elapsed >= (isOpening ? freshWhenOpened : freshInBackground)
+    }
+}
