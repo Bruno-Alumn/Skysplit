@@ -29,18 +29,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -70,7 +66,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.breezyweather.R
@@ -88,6 +83,7 @@ import org.breezyweather.ui.compare.CompareCard
 import org.breezyweather.ui.compare.CompareData
 import org.breezyweather.ui.compare.CompareFormatter
 import org.breezyweather.ui.compare.MaxContentWidth
+import org.breezyweather.ui.compare.PaneLayout
 import org.breezyweather.ui.compare.color
 import org.breezyweather.ui.compare.isDarkTheme
 import org.breezyweather.ui.compare.rememberCompareFormatter
@@ -156,17 +152,13 @@ private val rankColor: Color
 internal fun AccuracyPane(
     data: CompareData,
     report: AccuracyReport?,
+    panes: PaneLayout,
     contentPadding: PaddingValues,
 ) {
     val formatter = rememberCompareFormatter(data.location)
     val place = data.location.getPlace(LocalContext.current)
     var metric by rememberSaveable { mutableStateOf(AccuracyMetric.OVERALL) }
-    LazyColumn(
-        contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.fillMaxSize()
-    ) {
+    val scores: LazyListScope.() -> Unit = {
         if (report != null) {
             item(key = "scores") {
                 CompareCard {
@@ -178,12 +170,14 @@ internal fun AccuracyPane(
                 }
             }
         }
+    }
+    val explanation: LazyListScope.() -> Unit = {
         item(key = "explanation") {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .widthIn(max = MaxContentWidth)
-                    .padding(horizontal = 28.dp, vertical = 4.dp)
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
             ) {
                 listOf(
                     stringResource(R.string.accuracy_explanation),
@@ -197,6 +191,18 @@ internal fun AccuracyPane(
                 }
             }
         }
+    }
+    if (panes.kind == PaneLayout.Kind.SINGLE) {
+        PaneList(contentPadding = contentPadding) {
+            scores()
+            explanation()
+        }
+    } else {
+        TwoPanes(
+            layout = panes,
+            first = { PaneList(contentPadding = contentPadding, content = scores) },
+            second = { PaneList(contentPadding = contentPadding, content = explanation) }
+        )
     }
 }
 
@@ -277,7 +283,7 @@ private fun CheckProgress(done: Int, modifier: Modifier = Modifier) {
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(6.dp)
+                    .height(3.dp)
                     .background(color, CircleShape)
             )
         }
@@ -311,9 +317,9 @@ private fun ColumnScope.RankingContent(
     val bestModelId = report.bestModelIdOf(metric)
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 14.dp)
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 14.dp)
     ) {
-        Column(modifier = Modifier.padding(horizontal = 4.dp)) {
+        Column {
             Text(
                 text = stringResource(R.string.accuracy_title, place),
                 style = MaterialTheme.typography.titleMedium,
@@ -351,39 +357,13 @@ private fun MetricFilter(
     onSelect: (AccuracyMetric) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    WordTabs(
+        items = AccuracyMetric.entries,
+        selected = selected,
+        label = { it.label },
+        onSelect = onSelect,
         modifier = modifier
-            .fillMaxWidth()
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .padding(4.dp)
-            .selectableGroup()
-    ) {
-        AccuracyMetric.entries.forEach { metric ->
-            val isSelected = metric == selected
-            val background by animateColorAsState(
-                if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
-            )
-            Text(
-                text = metric.label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (isSelected) {
-                    MaterialTheme.colorScheme.onSecondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(CircleShape)
-                    .background(background)
-                    .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(metric) })
-                    .padding(vertical = 8.dp, horizontal = 4.dp)
-            )
-        }
-    }
+    )
 }
 
 /**
@@ -445,8 +425,7 @@ private fun Standing(
             stringResource(R.string.accuracy_too_close, best.first.shortName, runnerUp.first.shortName)
         },
         style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 4.dp)
+        color = MaterialTheme.colorScheme.onSurfaceVariant
     )
 }
 
@@ -466,17 +445,9 @@ private fun LeaderBanner(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(rankColor.copy(alpha = 0.12f))
             .semantics(mergeDescendants = true) {}
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(vertical = 8.dp)
     ) {
-        Icon(
-            imageVector = Icons.Default.EmojiEvents,
-            contentDescription = null,
-            tint = rankColor,
-            modifier = Modifier.size(24.dp)
-        )
         Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
             Text(
                 text = if (metric == AccuracyMetric.OVERALL) {
@@ -543,10 +514,8 @@ private fun CriterionWinners(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .clickable(role = Role.Button) { onSelectMetric(metric) }
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .padding(vertical = 8.dp)
             ) {
                 Text(
                     text = label,
@@ -697,7 +666,7 @@ private fun ScoreBar(fraction: Double, color: Color) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(6.dp)
+            .height(3.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
     ) {
@@ -729,13 +698,13 @@ private fun ModelInsights(accuracy: ModelAccuracy, metric: AccuracyMetric, forma
     val tendencies = accuracy.tendenciesOf(metric)
     if (leads == null && tendencies.isEmpty()) return
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        if (leads != null) InsightPill(text = leads.joinToString(" · "), icon = Icons.Default.Schedule)
+        if (leads != null) Insight(text = leads.joinToString(" · "), icon = Icons.Default.Schedule)
         tendencies.forEach {
-            InsightPill(
+            Insight(
                 text = formatter.tendency(it),
                 icon = if (it.isOver) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward
             )
@@ -744,14 +713,10 @@ private fun ModelInsights(accuracy: ModelAccuracy, metric: AccuracyMetric, forma
 }
 
 @Composable
-private fun InsightPill(text: String, icon: ImageVector) {
+private fun Insight(text: String, icon: ImageVector) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Icon(
             imageVector = icon,
@@ -796,9 +761,6 @@ internal fun RankBadge(rank: Int, modifier: Modifier = Modifier) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
-            .clip(CircleShape)
-            .background(color.copy(alpha = 0.16f))
-            .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Icon(
             imageVector = Icons.Default.EmojiEvents,

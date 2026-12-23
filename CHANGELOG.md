@@ -4,6 +4,33 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 1.7.0
+
+**New look of the Compare screen (Android)**
+- Ink on white or true black, open space instead of cards, and one typeface (Geist). The only colors left are those of the data
+- Custom chart: a bold consensus line which models go through, hours as dots, rain as thin capsules, and what comes after the hour you touch fades out
+- “Days ahead” draws the range of all models as a thin line, and what they agree on in the color of its temperature
+- “Rain timeline” is made of drops: the more it rains, the larger they are
+- The hourly table has no more colored cells: a short mark under each value has the color of its temperature
+- Tabs are in a floating bar of liquid glass that bends what scrolls behind it: tap a tab, or drag the lens from one to another. The radar now fills the screen, with its controls in the same glass (refraction needs Android 13 and blur Android 12: older versions get a plain bar)
+- The model consensus card of the main screen has the same look
+
+**Simpler Compare screen (Android)**
+- Values are now above the chart instead of next to your finger: slide along the chart, and the hour, the consensus and the value of each model are always visible. They are also the legend, so the row of model chips is gone
+- What you tap is where thumbs are: Models, Radar and Accuracy are at the bottom, and Temp, Wind, Rain, Clouds and Humidity are below the chart
+- Tap a day in “Days ahead” to see it in the chart. It replaces the row of days, and quick presets that did the same thing as Temp, Wind, Rain and Clouds are gone
+- Refresh is now in the menu, and you can still pull down
+- The model consensus card of the main screen no longer shows the same temperatures twice
+
+**Foldables**
+- Unfolded: the chart stays on one half while you scroll the other one, and nothing is ever across the hinge
+- Half opened on a table: chart, radar and ranking stand above the hinge, and what you touch is below
+- Landscape and small cover screens: tabs move to the side to leave more height to the chart
+
+**Fixes**
+- Fixed a crash of the Compare screen on narrow screens with large fonts, caused by “Days ahead” since 1.6.0
+
+
 # Skysplit 1.6.0
 
 **Compare: Days ahead and Rain timeline (Android and macOS)**

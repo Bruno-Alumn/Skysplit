@@ -27,45 +27,43 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableIntState
@@ -84,11 +82,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -100,6 +105,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import breezyweather.domain.location.model.Location
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -115,20 +122,25 @@ import org.breezyweather.domain.compare.RainTimeline
 import org.breezyweather.domain.location.model.getPlace
 import org.breezyweather.domain.settings.SettingsManager
 import org.breezyweather.ui.common.widgets.Material3Scaffold
-import org.breezyweather.ui.common.widgets.cardBorder
 import org.breezyweather.ui.compare.components.AccuracyPane
+import org.breezyweather.ui.compare.components.BottomTabs
+import org.breezyweather.ui.compare.components.ChartReadout
 import org.breezyweather.ui.compare.components.CompareChart
 import org.breezyweather.ui.compare.components.CompareMatrix
 import org.breezyweather.ui.compare.components.CompareMenu
 import org.breezyweather.ui.compare.components.CompareSummary
 import org.breezyweather.ui.compare.components.DaysAhead
+import org.breezyweather.ui.compare.components.Glyphs
+import org.breezyweather.ui.compare.components.InkSwitch
 import org.breezyweather.ui.compare.components.MetricSwitcher
-import org.breezyweather.ui.compare.components.ModelChips
 import org.breezyweather.ui.compare.components.ModelDetailsSheet
-import org.breezyweather.ui.compare.components.PresetChips
+import org.breezyweather.ui.compare.components.PaneList
 import org.breezyweather.ui.compare.components.RainTimelineSection
+import org.breezyweather.ui.compare.components.RefreshLine
+import org.breezyweather.ui.compare.components.SideTabs
 import org.breezyweather.ui.compare.components.StepSwitcher
-import org.breezyweather.ui.compare.components.TabSwitcher
+import org.breezyweather.ui.compare.components.TwoPanes
+import org.breezyweather.ui.compare.components.rememberHinge
 import org.breezyweather.ui.compare.radar.RadarPane
 import org.breezyweather.ui.theme.ThemeManager
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
@@ -141,9 +153,9 @@ import kotlin.math.min
 internal val MaxContentWidth = CompareLayout.MAX_CONTENT_WIDTH.dp
 
 /**
- * Space around cards, and between them
+ * Width from which values are next to the chart when height is limited
  */
-private val CardSpacing = 12.dp
+private val WideChartCardMinWidth = 560.dp
 
 @Composable
 internal fun CompareScreen(
@@ -182,62 +194,63 @@ internal fun CompareScreen(
     val shareContext = activity ?: LocalContext.current
 
     BreezyWeatherTheme(!isLightTheme) {
-        CompareContent(
-            data = data,
-            options = options,
-            locations = locations,
-            isRefreshing = isRefreshing,
-            tab = tab,
-            accuracy = accuracy,
-            focusTime = focusTime,
-            outdoorPreset = outdoorPreset,
-            isSharing = isSharing,
-            snackbarHostState = snackbarHostState,
-            actions = remember(viewModel, shareContext) {
-                CompareActions(
-                    onBackPressed = onBackPressed,
-                    onTabSelect = viewModel::selectTab,
-                    onFocusHandled = viewModel::onFocusHandled,
-                    onLocationSelect = { viewModel.selectLocation(it.formattedId) },
-                    onRefresh = { viewModel.refresh(force = true) },
-                    onPresetSelect = viewModel::setPreset,
-                    onMetricSelect = viewModel::setMetric,
-                    onStepSelect = viewModel::setStepHours,
-                    onOutdoorPresetSelect = viewModel::setOutdoorPreset,
-                    onShare = share@{
-                        val current = viewModel.data.value ?: return@share
-                        if (isSharing) return@share
-                        isSharing = true
-                        scope.launch {
-                            val result = try {
-                                CompareShare.share(shareContext, current, viewModel.outdoorPreset.value)
-                            } finally {
-                                isSharing = false
-                            }
-                            val message = when (result) {
-                                CompareShare.Result.SHARED -> null
-                                CompareShare.Result.NO_DATA -> resources.getString(R.string.compare_no_data)
-                                CompareShare.Result.NO_APP -> resources.getString(R.string.action_share_no_app)
-                                // Not translated yet
-                                CompareShare.Result.FAILED -> "Couldn’t create the image"
-                            }
-                            if (message != null) {
-                                snackbarHostState.currentSnackbarData?.dismiss()
-                                snackbarHostState.showSnackbar(message)
-                            }
-                        }
-                    },
-                    onModelToggle = {
-                        if (!viewModel.toggleModel(it.id)) {
+        CompareTheme {
+            CompareContent(
+                data = data,
+                options = options,
+                locations = locations,
+                isRefreshing = isRefreshing,
+                tab = tab,
+                accuracy = accuracy,
+                focusTime = focusTime,
+                outdoorPreset = outdoorPreset,
+                isSharing = isSharing,
+                snackbarHostState = snackbarHostState,
+                actions = remember(viewModel, shareContext) {
+                    CompareActions(
+                        onBackPressed = onBackPressed,
+                        onTabSelect = viewModel::selectTab,
+                        onFocusHandled = viewModel::onFocusHandled,
+                        onLocationSelect = { viewModel.selectLocation(it.formattedId) },
+                        onRefresh = { viewModel.refresh(force = true) },
+                        onMetricSelect = viewModel::setMetric,
+                        onStepSelect = viewModel::setStepHours,
+                        onOutdoorPresetSelect = viewModel::setOutdoorPreset,
+                        onShare = share@{
+                            val current = viewModel.data.value ?: return@share
+                            if (isSharing) return@share
+                            isSharing = true
                             scope.launch {
-                                snackbarHostState.currentSnackbarData?.dismiss()
-                                snackbarHostState.showSnackbar(resources.getString(R.string.compare_keep_one_model))
+                                val result = try {
+                                    CompareShare.share(shareContext, current, viewModel.outdoorPreset.value)
+                                } finally {
+                                    isSharing = false
+                                }
+                                val message = when (result) {
+                                    CompareShare.Result.SHARED -> null
+                                    CompareShare.Result.NO_DATA -> resources.getString(R.string.compare_no_data)
+                                    CompareShare.Result.NO_APP -> resources.getString(R.string.action_share_no_app)
+                                    // Not translated yet
+                                    CompareShare.Result.FAILED -> "Couldn’t create the image"
+                                }
+                                if (message != null) {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    snackbarHostState.showSnackbar(message)
+                                }
+                            }
+                        },
+                        onModelToggle = {
+                            if (!viewModel.toggleModel(it.id)) {
+                                scope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    snackbarHostState.showSnackbar(resources.getString(R.string.compare_keep_one_model))
+                                }
                             }
                         }
-                    }
-                )
-            }
-        )
+                    )
+                }
+            )
+        }
     }
 }
 
@@ -247,7 +260,6 @@ internal class CompareActions(
     val onFocusHandled: () -> Unit = {},
     val onLocationSelect: (Location) -> Unit = {},
     val onRefresh: () -> Unit = {},
-    val onPresetSelect: (ComparePreset) -> Unit = {},
     val onMetricSelect: (CompareMetric) -> Unit = {},
     val onStepSelect: (Int) -> Unit = {},
     val onModelToggle: (CompareModel) -> Unit = {},
@@ -270,81 +282,100 @@ internal fun CompareContent(
     outdoorPreset: OutdoorPreset = OutdoorPreset.GENERAL,
     isSharing: Boolean = false,
 ) {
+    val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    val hasSideTabs = CompareLayout.hasSideTabs(windowHeight.value)
+    // What tabs float above
+    val paper = MaterialTheme.colorScheme.surface
+    val backdrop = rememberLayerBackdrop {
+        drawRect(paper)
+        drawContent()
+    }
     Material3Scaffold(
         topBar = {
-            TopAppBar(
-                title = { LocationSelector(data?.location, locations, actions.onLocationSelect) },
-                navigationIcon = {
-                    IconButton(onClick = actions.onBackPressed) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back)
-                        )
-                    }
-                },
-                actions = {
-                    // An image of what models say, for those who don’t have the app
-                    IconButton(onClick = actions.onShare, enabled = data?.isEmpty == false && !isSharing) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = stringResource(R.string.action_share)
-                        )
-                    }
-                    IconButton(onClick = actions.onRefresh, enabled = data != null && !isRefreshing) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_sync),
-                            contentDescription = stringResource(R.string.action_refresh)
-                        )
-                    }
-                    CompareMenu(snackbarHostState)
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surface
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
+                    )
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 8.dp)
+            ) {
+                GlyphButton(Glyphs.Back, stringResource(R.string.action_back), actions.onBackPressed)
+                Box(modifier = Modifier.weight(1f)) {
+                    LocationSelector(data?.location, locations, actions.onLocationSelect)
+                }
+                // An image of what models say, for those who don’t have the app
+                GlyphButton(
+                    glyph = Glyphs.Share,
+                    description = stringResource(R.string.action_share),
+                    onClick = actions.onShare,
+                    isEnabled = data?.isEmpty == false && !isSharing
                 )
-            )
+                CompareMenu(
+                    snackbarHostState = snackbarHostState,
+                    onRefresh = actions.onRefresh.takeIf { data != null && !isRefreshing }
+                )
+            }
+        },
+        bottomBar = {
+            if (!hasSideTabs) {
+                BottomTabs(
+                    tabs = CompareTab.available,
+                    selected = tab,
+                    onSelect = actions.onTabSelect,
+                    backdrop = backdrop,
+                    isFaded = tab != CompareTab.RADAR
+                )
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { paddings ->
         // Each tab keeps its state while another one is displayed
         val stateHolder = rememberSaveableStateHolder()
-        val contentPadding = PaddingValues(top = 4.dp, bottom = paddings.calculateBottomPadding() + 16.dp)
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
+        val tabsHeight = if (hasSideTabs) 0.dp else paddings.calculateBottomPadding()
+        val contentPadding = PaddingValues(top = 4.dp, bottom = tabsHeight + 16.dp)
+        Row(
             modifier = Modifier
                 .fillMaxSize()
+                .layerBackdrop(backdrop)
                 // Navigation bar and display cutout can be on the sides
                 .padding(
                     start = paddings.calculateStartPadding(LocalLayoutDirection.current),
                     top = paddings.calculateTopPadding(),
-                    end = paddings.calculateEndPadding(LocalLayoutDirection.current)
+                    end = paddings.calculateEndPadding(LocalLayoutDirection.current),
+                    bottom = if (hasSideTabs) paddings.calculateBottomPadding() else 0.dp
                 )
         ) {
-            TabSwitcher(
-                tabs = CompareTab.available,
-                selected = tab,
-                onSelect = actions.onTabSelect,
+            if (hasSideTabs) {
+                SideTabs(
+                    tabs = CompareTab.available,
+                    selected = tab,
+                    onSelect = actions.onTabSelect,
+                    modifier = Modifier.align(Alignment.CenterVertically)
+                )
+            }
+            var position by remember { mutableStateOf(Rect.Zero) }
+            val hinge = rememberHinge(position)
+            BoxWithConstraints(
+                contentAlignment = Alignment.TopCenter,
                 modifier = Modifier
-                    .widthIn(max = MaxContentWidth)
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 8.dp)
-            )
-            when {
-                data == null -> BoxWithConstraints(
-                    contentAlignment = Alignment.TopCenter,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp)
-                ) {
-                    LoadingContent(isTwoPane = CompareLayout.isTwoPane(maxWidth.value))
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .onGloballyPositioned { position = it.boundsInWindow() }
+            ) {
+                // Changes when a foldable is unfolded, or when the window is resized: what is selected is kept
+                val availableHeight = (maxHeight - tabsHeight).value
+                val panes = CompareLayout.panesOf(maxWidth.value, availableHeight, hinge)
+                if (data == null) {
+                    LoadingContent(panes, contentPadding)
+                    return@BoxWithConstraints
                 }
                 // Another location starts from the current hour, with its own scroll positions
-                else -> stateHolder.SaveableStateProvider("${tab.name}&${data.location.formattedId}") {
+                stateHolder.SaveableStateProvider("${tab.name}&${data.location.formattedId}") {
                     when (tab) {
-                        CompareTab.MODELS -> PullToRefreshBox(
-                            isRefreshing = isRefreshing,
-                            onRefresh = actions.onRefresh
-                        ) {
+                        CompareTab.MODELS -> Refreshable(isRefreshing, actions.onRefresh) {
                             CompareList(
                                 data = data,
                                 options = options,
@@ -352,21 +383,22 @@ internal fun CompareContent(
                                 focusTime = focusTime,
                                 outdoorPreset = outdoorPreset,
                                 actions = actions,
-                                contentPadding = contentPadding
+                                contentPadding = contentPadding,
+                                panes = panes,
+                                chartHeight = CompareLayout.chartHeight(panes.kind, availableHeight).dp
                             )
                         }
                         // It can be moved in all directions, so there is no pull to refresh
                         CompareTab.RADAR -> RadarPane(
                             data = data,
+                            panes = panes,
                             contentPadding = contentPadding
                         )
-                        CompareTab.ACCURACY -> PullToRefreshBox(
-                            isRefreshing = isRefreshing,
-                            onRefresh = actions.onRefresh
-                        ) {
+                        CompareTab.ACCURACY -> Refreshable(isRefreshing, actions.onRefresh) {
                             AccuracyPane(
                                 data = data,
                                 report = accuracy,
+                                panes = panes,
                                 contentPadding = contentPadding
                             )
                         }
@@ -381,7 +413,7 @@ internal fun CompareContent(
  * Settings that only make sense here
  */
 @Composable
-private fun CompareMenu(snackbarHostState: SnackbarHostState) {
+private fun CompareMenu(snackbarHostState: SnackbarHostState, onRefresh: (() -> Unit)?) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -412,13 +444,16 @@ private fun CompareMenu(snackbarHostState: SnackbarHostState) {
         enableAlerts()
     }
     Box {
-        IconButton(onClick = { isExpanded = true }) {
-            Icon(
-                painter = painterResource(R.drawable.ic_more_vert),
-                contentDescription = stringResource(R.string.action_more)
-            )
-        }
+        GlyphButton(Glyphs.More, stringResource(R.string.action_more), onClick = { isExpanded = true })
         CompareMenu(isExpanded = isExpanded, onDismiss = { isExpanded = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_refresh)) },
+                enabled = onRefresh != null,
+                onClick = {
+                    isExpanded = false
+                    onRefresh?.invoke()
+                }
+            )
             DropdownMenuItem(
                 text = {
                     Column {
@@ -430,8 +465,7 @@ private fun CompareMenu(snackbarHostState: SnackbarHostState) {
                         )
                     }
                 },
-                leadingIcon = { Icon(painterResource(R.drawable.ic_notifications), contentDescription = null) },
-                trailingIcon = { Checkbox(checked = isAlertEnabled, onCheckedChange = null) },
+                trailingIcon = { InkSwitch(isChecked = isAlertEnabled) },
                 onClick = {
                     isExpanded = false
                     if (isAlertEnabled) {
@@ -471,22 +505,15 @@ private fun LocationSelector(
                 )
                 .padding(vertical = 4.dp, horizontal = 8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f, fill = false)) {
-                Text(
-                    text = location?.getPlace(context).orEmpty(),
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = stringResource(R.string.compare_title),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
+            Text(
+                text = location?.getPlace(context).orEmpty(),
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
             if (locations.size > 1) {
-                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                Icon(Glyphs.Expand, contentDescription = null, modifier = Modifier.size(20.dp))
             }
         }
         CompareMenu(isExpanded = isExpanded, onDismiss = { isExpanded = false }) {
@@ -506,6 +533,41 @@ private fun LocationSelector(
             }
         }
     }
+}
+
+@Composable
+private fun GlyphButton(
+    glyph: ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    isEnabled: Boolean = true,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(48.dp)
+            .clickable(enabled = isEnabled, role = Role.Button, onClick = onClick)
+    ) {
+        Icon(
+            imageVector = glyph,
+            contentDescription = description,
+            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (isEnabled) 1f else 0.3f),
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Refreshable(isRefreshing: Boolean, onRefresh: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+    val state = rememberPullToRefreshState()
+    PullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        state = state,
+        indicator = { RefreshLine(isRefreshing, pulled = { state.distanceFraction }) },
+        content = content
+    )
 }
 
 /**
@@ -576,34 +638,8 @@ private class DaySynchronizer(
     }
 }
 
-@Composable
-private fun CompareList(
-    data: CompareData,
-    options: CompareOptions,
-    bestModelId: String?,
-    focusTime: Long?,
-    outdoorPreset: OutdoorPreset,
-    actions: CompareActions,
-    contentPadding: PaddingValues,
-) {
-    // Changes when a foldable is unfolded, or when the window is resized: what is selected is kept
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        CompareList(
-            data = data,
-            options = options,
-            bestModelId = bestModelId,
-            focusTime = focusTime,
-            outdoorPreset = outdoorPreset,
-            actions = actions,
-            contentPadding = contentPadding,
-            isTwoPane = CompareLayout.isTwoPane(maxWidth.value),
-            chartHeight = CompareLayout.chartHeight(CompareLayout.isTwoPane(maxWidth.value), maxHeight.value).dp
-        )
-    }
-}
-
 /**
- * @param isTwoPane whether the chart and the table are side by side, rather than one above the other
+ * @param chartHeight ignored when the chart fills its pane
  */
 @Composable
 private fun CompareList(
@@ -614,7 +650,7 @@ private fun CompareList(
     outdoorPreset: OutdoorPreset,
     actions: CompareActions,
     contentPadding: PaddingValues,
-    isTwoPane: Boolean,
+    panes: PaneLayout,
     chartHeight: Dp,
 ) {
     val formatter = rememberCompareFormatter(data.location)
@@ -692,8 +728,13 @@ private fun CompareList(
             else -> currentData.dayOffsetAt(hour)
         }
     }
-    // With two panes, the chart is the first card of the item which follows models
-    val chartItemIndex = if (isTwoPane) TWO_PANE_CHART_ITEM_INDEX else CHART_ITEM_INDEX
+    // It’s always the first card of the first pane, but it may have been scrolled away
+    val showChart: suspend (Boolean) -> Unit = { animate ->
+        val isVisible = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        if (panes.kind != PaneLayout.Kind.TABLETOP && !isVisible) {
+            if (animate) listState.animateScrollToItem(0) else listState.scrollToItem(0)
+        }
+    }
 
     // Coming from a notification
     LaunchedEffect(focusTime, data.isEmpty) {
@@ -702,7 +743,7 @@ private fun CompareList(
         if (hour in currentData.comparison.grid.indices) {
             showHour(hour)
             synchronizer.scrollTo(currentData, currentStep, hour, animate = false)
-            listState.scrollToItem(chartItemIndex)
+            showChart(false)
         }
         actions.onFocusHandled()
     }
@@ -715,7 +756,7 @@ private fun CompareList(
     val showHourInChart = { hour: Int ->
         showHour(hour)
         synchronizer.scrollTo(currentData, currentStep, hour, animate = false)
-        scope.launch { listState.animateScrollToItem(chartItemIndex) }
+        scope.launch { showChart(true) }
         Unit
     }
 
@@ -729,19 +770,28 @@ private fun CompareList(
             onOutdoorPresetSelect = actions.onOutdoorPresetSelect
         )
     }
-    val chartSection: @Composable ColumnScope.() -> Unit = {
+    val metricSection = @Composable {
         MetricSwitcher(
             selected = options.metric,
             onSelect = actions.onMetricSelect,
-            modifier = Modifier.padding(12.dp)
+            modifier = Modifier.padding(horizontal = 12.dp)
         )
-        DayTabs(
+    }
+    val range = remember(data.days, day.offset) { getChartRange(data, day.offset) }
+    val readout = @Composable { modifier: Modifier ->
+        ChartReadout(
             data = data,
-            selected = day.offset,
+            metric = options.metric,
+            bestModelId = bestModelId,
             formatter = formatter,
-            onSelect = showDay
+            cursor = { cursorHour()?.takeIf { it in range } },
+            // Around noon, except for today
+            defaultHour = if (day.offset == 0) 0 else (range.first + 12).coerceAtMost(range.last),
+            onShowModels = { isShowingDetails = true },
+            modifier = modifier
         )
-        val range = remember(data.days, day.offset) { getChartRange(data, day.offset) }
+    }
+    val chartCanvas = @Composable { modifier: Modifier ->
         CompareChart(
             data = data,
             metric = options.metric,
@@ -753,11 +803,32 @@ private fun CompareList(
                 // The table follows the cursor, which highlights the same hour in both
                 if (hour != null) synchronizer.reveal(data, options.stepHours, hour)
             },
-            modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
-            height = chartHeight,
+            modifier = modifier,
             // Like the table, which displays it below temperatures
             showRain = options.secondaryMetric == CompareMetric.PRECIPITATION
         )
+    }
+    val chartSection: @Composable ColumnScope.() -> Unit = {
+        readout(Modifier.padding(top = 14.dp))
+        chartCanvas(Modifier.height(chartHeight))
+        // Below the chart, so that it’s still visible when choosing what it displays
+        metricSection()
+    }
+    // As high as the half above the hinge, which can be much wider than high
+    val tabletopChartSection: @Composable ColumnScope.() -> Unit = {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(vertical = 8.dp)) {
+            if (maxWidth >= WideChartCardMinWidth) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    readout(Modifier.weight(5f))
+                    chartCanvas(Modifier.weight(6f).fillMaxHeight())
+                }
+            } else {
+                Column {
+                    readout(Modifier.padding(top = 6.dp))
+                    chartCanvas(Modifier.weight(1f))
+                }
+            }
+        }
     }
     val daysSection: @Composable ColumnScope.() -> Unit = {
         DaysAhead(
@@ -766,7 +837,7 @@ private fun CompareList(
             formatter = formatter,
             onDaySelect = {
                 showDay(it)
-                scope.launch { listState.animateScrollToItem(chartItemIndex) }
+                scope.launch { showChart(true) }
             }
         )
     }
@@ -774,7 +845,7 @@ private fun CompareList(
     val tableSection: @Composable ColumnScope.() -> Unit = {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 12.dp)
+            modifier = Modifier.padding(start = 20.dp, end = 12.dp)
         ) {
             Text(
                 text = stringResource(
@@ -805,103 +876,88 @@ private fun CompareList(
             onHourSelect = { hour -> if (hour != null) showHour(hour) else cursorTime = null }
         )
     }
-    val contentWidth = Modifier
-        .widthIn(max = CompareLayout.maxContentWidth(isTwoPane).dp)
-        .fillMaxWidth()
+    val attribution = @Composable {
+        Text(
+            text = listOfNotNull(
+                data.lastUpdate?.let { stringResource(R.string.compare_updated_at, formatter.time(it)) },
+                stringResource(R.string.compare_attribution)
+            ).joinToString("\n"),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+        )
+    }
+    val chart: LazyListScope.() -> Unit = {
+        item(key = "chart") { CompareCard(content = chartSection) }
+    }
+    val summary: LazyListScope.() -> Unit = {
+        item(key = "summary") { CompareCard(content = summarySection) }
+    }
+    val days: LazyListScope.() -> Unit = {
+        item(key = "days") { CompareCard(content = daysSection) }
+    }
+    val hours: LazyListScope.() -> Unit = {
+        if (rainTimeline != null) {
+            item(key = "rain") {
+                CompareCard {
+                    RainTimelineSection(data, rainTimeline, formatter, cursorHour, showHourInChart)
+                }
+            }
+        }
+        item(key = "table") { CompareCard(content = tableSection) }
+        item(key = "attribution") { attribution() }
+    }
 
-    LazyColumn(
-        state = listState,
-        contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(CardSpacing),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.fillMaxSize()
-    ) {
-        item(key = "presets") {
-            PresetChips(
-                selected = options.preset,
-                onSelect = actions.onPresetSelect,
-                modifier = contentWidth
-            )
+    when {
+        data.isEmpty -> if (data.isLoading) {
+            LoadingContent(panes, contentPadding)
+        } else {
+            PaneList(contentPadding = contentPadding) {
+                item { ErrorContent(data, actions.onRefresh, onShowModels = { isShowingDetails = true }) }
+            }
         }
-        when {
-            data.isEmpty -> {
-                item(key = "models") {
-                    ModelSection(data, bestModelId, actions, contentWidth, onShowDetails = { isShowingDetails = true })
+        panes.kind == PaneLayout.Kind.SINGLE -> PaneList(contentPadding = contentPadding, state = listState) {
+            chart()
+            days()
+            summary()
+            hours()
+        }
+        // The chart stays there while the other half is scrolled
+        panes.kind == PaneLayout.Kind.SIDE_BY_SIDE -> TwoPanes(
+            layout = panes,
+            first = {
+                PaneList(contentPadding = contentPadding, state = listState) {
+                    chart()
+                    summary()
                 }
-                item(key = "empty") {
-                    if (data.isLoading) LoadingContent(isTwoPane) else ErrorContent(data, actions.onRefresh)
+            },
+            second = {
+                PaneList(contentPadding = contentPadding) {
+                    days()
+                    hours()
                 }
             }
-            // The chart and the table are next to each other, to see the hour selected in one in the other. What
-            // models agree on now is below, as it’s also what the chart starts with.
-            isTwoPane -> {
-                item(key = "models") {
-                    ModelSection(data, bestModelId, actions, contentWidth, onShowDetails = { isShowingDetails = true })
+        )
+        // What is touched is on the half that is flat
+        else -> TwoPanes(
+            layout = panes,
+            first = {
+                Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize().padding(bottom = 8.dp)) {
+                    CompareCard(modifier = Modifier.fillMaxHeight(), content = tabletopChartSection)
                 }
-                item(key = "panes") {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(CardSpacing),
-                        modifier = contentWidth.padding(horizontal = CardSpacing)
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(CardSpacing),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            PaneCard(content = chartSection)
-                            PaneCard(content = summarySection)
-                            if (rainTimeline != null) {
-                                PaneCard {
-                                    RainTimelineSection(data, rainTimeline, formatter, cursorHour, showHourInChart)
-                                }
-                            }
-                        }
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(CardSpacing),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            PaneCard(content = tableSection)
-                            PaneCard(content = daysSection)
-                        }
+            },
+            second = {
+                PaneList(contentPadding = contentPadding) {
+                    item(key = "metric") {
+                        Box(modifier = Modifier.widthIn(max = MaxContentWidth)) { metricSection() }
                     }
+                    days()
+                    summary()
+                    hours()
                 }
             }
-            else -> {
-                item(key = "summary") {
-                    CompareCard(content = summarySection)
-                }
-                item(key = "models") {
-                    ModelSection(data, bestModelId, actions, contentWidth, onShowDetails = { isShowingDetails = true })
-                }
-                item(key = "chart") {
-                    CompareCard(content = chartSection)
-                }
-                item(key = "days") {
-                    CompareCard(content = daysSection)
-                }
-                if (rainTimeline != null) {
-                    item(key = "rain") {
-                        CompareCard {
-                            RainTimelineSection(data, rainTimeline, formatter, cursorHour, showHourInChart)
-                        }
-                    }
-                }
-                item(key = "table") {
-                    CompareCard(content = tableSection)
-                }
-            }
-        }
-        item(key = "attribution") {
-            Text(
-                text = listOfNotNull(
-                    data.lastUpdate?.let { stringResource(R.string.compare_updated_at, formatter.time(it)) },
-                    stringResource(R.string.compare_attribution)
-                ).joinToString("\n"),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
-            )
-        }
+        )
     }
 
     if (isShowingDetails) {
@@ -923,95 +979,16 @@ private fun getChartRange(data: CompareData, dayOffset: Int): IntRange {
     return if (day.offset == 0) 0..minOf(24, lastIndex) else day.firstIndex..minOf(day.lastIndex + 1, lastIndex)
 }
 
-private const val CHART_ITEM_INDEX = 3
-private const val TWO_PANE_CHART_ITEM_INDEX = 2
-
 @Composable
-private fun ModelSection(
-    data: CompareData,
-    bestModelId: String?,
-    actions: CompareActions,
-    modifier: Modifier = Modifier,
-    onShowDetails: () -> Unit,
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-    ) {
-        ModelChips(
-            data = data,
-            bestModelId = bestModelId,
-            onToggle = actions.onModelToggle,
-            onShowDetails = onShowDetails,
-            modifier = Modifier.weight(1f)
-        )
-        IconButton(onClick = onShowDetails, modifier = Modifier.padding(end = 8.dp)) {
-            Icon(
-                imageVector = Icons.Default.Info,
-                contentDescription = stringResource(R.string.compare_models_details),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun DayTabs(
-    data: CompareData,
-    selected: Int,
-    formatter: CompareFormatter,
-    onSelect: (Int) -> Unit,
-) {
-    PrimaryScrollableTabRow(
-        selectedTabIndex = selected,
-        edgePadding = 12.dp,
-        minTabWidth = 72.dp,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        divider = {}
-    ) {
-        data.days.forEach { day ->
-            Tab(
-                selected = day.offset == selected,
-                onClick = { onSelect(day.offset) },
-                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                text = {
-                    Text(
-                        text = formatter.day(data.comparison.grid.timeAt(day.firstIndex), day.offset),
-                        maxLines = 1
-                    )
-                }
-            )
-        }
-    }
-}
-
-@Composable
-internal fun CompareCard(content: @Composable ColumnScope.() -> Unit) {
-    PaneCard(
-        modifier = Modifier
-            .widthIn(max = MaxContentWidth)
-            .fillMaxWidth()
-            .padding(horizontal = CardSpacing),
-        content = content
-    )
-}
-
-/**
- * Card which takes the width of its pane
- */
-@Composable
-private fun PaneCard(
+internal fun CompareCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card(
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            contentColor = MaterialTheme.colorScheme.onSurface
-        ),
-        border = cardBorder(),
-        modifier = modifier.fillMaxWidth(),
+    // Only spaces between sections: there is nothing to look at but data
+    Column(
+        modifier = modifier
+            .widthIn(max = MaxContentWidth)
+            .fillMaxWidth(),
         content = content
     )
 }
@@ -1020,25 +997,13 @@ private fun PaneCard(
  * Has about the same layout as the content, to avoid jumps
  */
 @Composable
-private fun LoadingContent(isTwoPane: Boolean) {
-    if (isTwoPane) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(CardSpacing),
-            modifier = Modifier
-                .widthIn(max = CompareLayout.MAX_TWO_PANE_WIDTH.dp)
-                .fillMaxWidth()
-                .padding(horizontal = CardSpacing)
-        ) {
-            repeat(2) {
-                PaneCard(modifier = Modifier.weight(1f)) { LoadingLines() }
-            }
-        }
-    } else {
-        Column(verticalArrangement = Arrangement.spacedBy(CardSpacing)) {
-            CompareCard { Box(modifier = Modifier.height(220.dp)) }
-            CompareCard { LoadingLines() }
+private fun LoadingContent(panes: PaneLayout, contentPadding: PaddingValues) {
+    val card = @Composable {
+        PaneList(contentPadding = contentPadding) {
+            item { CompareCard { LoadingLines() } }
         }
     }
+    if (panes.kind == PaneLayout.Kind.SINGLE) card() else TwoPanes(panes, first = card, second = card)
 }
 
 @Composable
@@ -1060,7 +1025,7 @@ private fun LoadingLines() {
 }
 
 @Composable
-private fun ErrorContent(data: CompareData, onRetry: () -> Unit) {
+private fun ErrorContent(data: CompareData, onRetry: () -> Unit, onShowModels: () -> Unit) {
     val error = data.models.filter { it.id in data.selectedIds }.firstNotNullOfOrNull { data.statuses[it.id]?.error }
     CompareCard {
         Column(
@@ -1083,6 +1048,9 @@ private fun ErrorContent(data: CompareData, onRetry: () -> Unit) {
             )
             FilledTonalButton(onClick = onRetry) {
                 Text(stringResource(R.string.compare_retry))
+            }
+            TextButton(onClick = onShowModels) {
+                Text(stringResource(R.string.compare_models))
             }
         }
     }

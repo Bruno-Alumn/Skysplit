@@ -18,7 +18,6 @@ package org.breezyweather.ui.compare.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,7 +33,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -48,14 +46,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.painter.Painter
@@ -83,18 +78,20 @@ import org.breezyweather.ui.compare.CompareFormatter
 import org.breezyweather.ui.compare.CompareOptions
 import org.breezyweather.ui.compare.cellColor
 import org.breezyweather.ui.compare.color
+import org.breezyweather.ui.compare.isDarkTheme
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Names of models and hours are in different columns, so sizes must be the same. They follow the font size of the system.
  */
 private class MatrixSizes(fontScale: Float) {
     val header = 40.dp * fontScale
-    val row = 42.dp * fontScale
+    val row = 50.dp * fontScale
     val consensus = 50.dp * fontScale
 
     // Names can be truncated: keep some space for values
-    val modelWidth = 92.dp * fontScale.coerceAtMost(1.4f)
+    val modelWidth = 96.dp * fontScale.coerceAtMost(1.4f)
     val hourWidth = 46.dp * fontScale
     val threeHourWidth = 54.dp * fontScale
 }
@@ -172,7 +169,7 @@ private fun ModelColumn(
             contentAlignment = Alignment.BottomStart,
             modifier = Modifier
                 .height(sizes.header)
-                .padding(start = 16.dp, bottom = 6.dp)
+                .padding(start = 20.dp, bottom = 6.dp)
         ) {
             formatter.unitName(options.metric)?.let {
                 Text(
@@ -188,7 +185,7 @@ private fun ModelColumn(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .height(sizes.row)
-                    .padding(start = 16.dp, end = 4.dp)
+                    .padding(start = 20.dp, end = 4.dp)
             ) {
                 ModelDot(color = model.color)
                 Text(
@@ -206,8 +203,7 @@ private fun ModelColumn(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(sizes.consensus)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .padding(start = 16.dp, end = 4.dp)
+                .padding(start = 20.dp, end = 4.dp)
         ) {
             Text(
                 text = stringResource(R.string.compare_consensus),
@@ -235,7 +231,8 @@ private fun MatrixColumn(
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    val separatorColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+    val isDark = isDarkTheme
+    val separatorColor = MaterialTheme.colorScheme.outlineVariant
     // Neutral, as colors of cells are values. Only read when drawing.
     val highlight = animateFloatAsState(
         targetValue = if (isSelected) 1f else 0f,
@@ -260,13 +257,6 @@ private fun MatrixColumn(
                     val outlineSize = Size(size.width - 2 * inset, size.height - 2 * inset)
                     val radius = CornerRadius(10.dp.toPx())
                     drawRoundRect(highlightColor.copy(alpha = 0.06f * fraction), topLeft, outlineSize, radius)
-                    drawRoundRect(
-                        color = highlightColor.copy(alpha = 0.65f * fraction),
-                        topLeft = topLeft,
-                        size = outlineSize,
-                        cornerRadius = radius,
-                        style = Stroke(1.25.dp.toPx())
-                    )
                 }
             }
             .clearAndSetSemantics {
@@ -317,9 +307,17 @@ private fun MatrixColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(sizes.row)
-                    .padding(1.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(value?.let { options.metric.cellColor(it) } ?: Color.Transparent)
+                    .drawBehind {
+                        // The stronger the color, the more there is of it
+                        val color = value?.let { options.metric.cellColor(it, isDark) } ?: return@drawBehind
+                        val mark = Size(min(size.width * 0.3f, 14.dp.toPx()), 2.dp.toPx())
+                        drawRoundRect(
+                            color = color,
+                            topLeft = Offset((size.width - mark.width) / 2, size.height - 3.dp.toPx()),
+                            size = mark,
+                            cornerRadius = CornerRadius(mark.height / 2)
+                        )
+                    }
             ) {
                 CellContent(
                     value = value?.let { formatter.value(options.metric, it) },
@@ -335,7 +333,6 @@ private fun MatrixColumn(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(sizes.consensus)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
         ) {
             val envelope = column.consensus[options.metric]
             CellContent(
@@ -445,13 +442,12 @@ private fun CellContent(
                 maxLines = 1
             )
         }
-        if (secondary != null) {
-            Text(
-                text = secondary,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
-        }
+        // Keeps the same place when it’s missing, so that values stay aligned
+        Text(
+            text = secondary.orEmpty(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
     }
 }

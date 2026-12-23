@@ -191,38 +191,16 @@ internal enum class CompareTab {
 }
 
 /**
- * Combinations of settings for common uses
- */
-internal enum class ComparePreset(
-    val metric: CompareMetric,
-    val stepHours: Int,
-    /**
-     * Additional metric to display in the table
-     */
-    val secondaryMetric: CompareMetric? = null,
-) {
-    ALL_ROUND(CompareMetric.TEMPERATURE, stepHours = 3, CompareMetric.PRECIPITATION),
-    WIND(CompareMetric.WIND, stepHours = 1),
-    RAIN(CompareMetric.PRECIPITATION, stepHours = 1),
-    SKY(CompareMetric.TEMPERATURE, stepHours = 1, CompareMetric.CLOUD_COVER),
-}
-
-/**
  * What the user chose to display
  */
 internal data class CompareOptions(
-    val metric: CompareMetric = ComparePreset.ALL_ROUND.metric,
-    val stepHours: Int = ComparePreset.ALL_ROUND.stepHours,
-    val secondaryMetric: CompareMetric? = ComparePreset.ALL_ROUND.secondaryMetric,
-) {
-    constructor(preset: ComparePreset) : this(preset.metric, preset.stepHours, preset.secondaryMetric)
-
+    val metric: CompareMetric = CompareMetric.TEMPERATURE,
+    val stepHours: Int = 3,
     /**
-     * Null if the user changed something after choosing a preset
+     * Additional metric to display in the table, and below the chart
      */
-    val preset: ComparePreset?
-        get() = ComparePreset.entries.firstOrNull { CompareOptions(it) == this }
-
+    val secondaryMetric: CompareMetric? = CompareMetric.PRECIPITATION,
+) {
     fun withMetric(metric: CompareMetric) = copy(
         metric = metric,
         // Only makes sense with temperatures

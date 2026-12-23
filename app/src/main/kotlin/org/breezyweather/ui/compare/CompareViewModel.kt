@@ -254,7 +254,6 @@ class CompareViewModel @Inject constructor(
 
     fun setOutdoorPreset(preset: OutdoorPreset) = outdoorPresetStore.select(preset)
 
-    internal fun setPreset(preset: ComparePreset) = updateOptions { CompareOptions(preset) }
     internal fun setMetric(metric: CompareMetric) = updateOptions { it.withMetric(metric) }
     internal fun setStepHours(stepHours: Int) = updateOptions { it.copy(stepHours = stepHours) }
 

@@ -15,11 +15,12 @@
  */
 package org.breezyweather.ui.compare.components
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,10 +39,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -70,8 +72,12 @@ import org.breezyweather.domain.compare.RainTimeline
 import org.breezyweather.ui.compare.CompareData
 import org.breezyweather.ui.compare.CompareFormatter
 import org.breezyweather.ui.compare.color
+import org.breezyweather.ui.compare.isDarkTheme
 import org.breezyweather.ui.compare.nameId
 import org.breezyweather.ui.compare.rainColor
+import org.breezyweather.ui.compare.temperatureColor
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
@@ -92,7 +98,7 @@ internal fun DaysAhead(
     // Common to all days, so that a warmer day is also further to the right
     val coldest = days.minOf { it.low.min }
     val warmest = days.maxOf { it.high.max }
-    Column(modifier = modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp)) {
+    Column(modifier = modifier.fillMaxWidth()) {
         OutlookTitle(
             title = stringResource(R.string.compare_days_ahead),
             description = stringResource(R.string.compare_days_ahead_description)
@@ -133,11 +139,12 @@ private fun DayRow(
             ?.let { formatter.measure(CompareMetric.PRECIPITATION, it) },
         outlook.confidence?.let { stringResource(it.nameId) }
     ).joinToString()
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    val ink = MaterialTheme.colorScheme.onSurface
+    val mark by animateFloatAsState(if (isSelected) 1f else 0f)
+    BoxWithConstraints(
+        contentAlignment = Alignment.CenterStart,
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
             .clickable(onClick = onClick)
             .clearAndSetSemantics {
                 contentDescription = label
@@ -148,56 +155,84 @@ private fun DayRow(
                     true
                 }
             }
+            .drawBehind {
+                // Day displayed in the chart
+                val height = 20.dp.toPx() * mark
+                drawRect(
+                    color = ink,
+                    topLeft = Offset(mirrored(8.dp.toPx(), 2.dp.toPx()), (size.height - height) / 2),
+                    size = Size(2.dp.toPx(), height)
+                )
+            }
             .heightIn(min = 48.dp)
             .padding(horizontal = 20.dp, vertical = 6.dp)
     ) {
-        Text(
-            text = name,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(74.dp * fontScale)
-        )
-        ModelDot(color = outlook.confidence?.color ?: MaterialTheme.colorScheme.outlineVariant)
-        Spacer(modifier = Modifier.width(12.dp))
-        val isWet = rain != null && rain.rainyModels > 0
-        val rainTint = if (isWet) rainColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-        Icon(
-            painter = painterResource(R.drawable.ic_water),
-            contentDescription = null,
-            tint = rainTint,
-            modifier = Modifier.size(14.dp)
-        )
-        Text(
-            text = rain?.let { "${it.rainyModels}/${it.totalModels}" } ?: "–",
-            style = MaterialTheme.typography.labelMedium,
-            color = if (isWet) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            modifier = Modifier.padding(start = 4.dp).width(26.dp * fontScale)
-        )
-        Text(
-            text = low,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.End,
-            maxLines = 1,
-            modifier = Modifier.width(36.dp * fontScale)
-        )
-        TemperatureRange(
-            outlook = outlook,
-            scale = scale,
-            modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
-        )
-        Text(
-            text = high,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            modifier = Modifier.width(36.dp * fontScale)
-        )
+        // Narrow screens with large fonts: there is nothing left between temperatures
+        val hasOwnLine = maxWidth < RowWidthWithoutText + RowTextWidth * fontScale + MinRangeWidth
+        val range = @Composable { rangeModifier: Modifier -> TemperatureRange(outlook, scale, rangeModifier) }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (hasOwnLine) Modifier.weight(1f) else Modifier.width(74.dp * fontScale)
+                )
+                ModelDot(color = outlook.confidence?.color ?: MaterialTheme.colorScheme.outlineVariant)
+                Spacer(modifier = Modifier.width(12.dp))
+                val isWet = rain != null && rain.rainyModels > 0
+                val rainTint = if (isWet) rainColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                Icon(
+                    painter = painterResource(R.drawable.ic_water),
+                    contentDescription = null,
+                    tint = rainTint,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = rain?.let { "${it.rainyModels}/${it.totalModels}" } ?: "–",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isWet) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 4.dp).width(26.dp * LocalDensity.current.fontScale)
+                )
+                Text(
+                    text = low,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier.width(36.dp * fontScale)
+                )
+                if (hasOwnLine) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                } else {
+                    range(Modifier.weight(1f).padding(horizontal = 10.dp))
+                }
+                Text(
+                    text = high,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.width(36.dp * fontScale)
+                )
+            }
+            if (hasOwnLine) range(Modifier.padding(bottom = 4.dp))
+        }
     }
 }
+
+/**
+ * Icons and spaces, then all texts with the default font size
+ */
+private val RowWidthWithoutText = 64.dp
+private val RowTextWidth = 172.dp
+private val MinRangeWidth = 40.dp
 
 /**
  * What most models say, extended on both sides up to the coldest and the warmest of them
@@ -208,27 +243,38 @@ private fun TemperatureRange(
     scale: ClosedFloatingPointRange<Double>,
     modifier: Modifier = Modifier,
 ) {
-    val track = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-    val color = MaterialTheme.colorScheme.primary
+    val ends = MaterialTheme.colorScheme.outline
+    val isDark = isDarkTheme
     Canvas(modifier = modifier.fillMaxWidth().height(8.dp)) {
         val length = (scale.endInclusive - scale.start).coerceAtLeast(1.0)
 
-        fun drawRange(from: Double, to: Double, color: Color) {
-            val start = ((from - scale.start) / length).toFloat() * size.width
-            val end = ((to - scale.start) / length).toFloat() * size.width
-            // Still visible when the temperature doesn’t change
-            val width = (end - start).coerceAtLeast(size.height)
-            val left = start.coerceIn(0f, size.width - width)
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(mirrored(left, width), 0f),
-                size = Size(width, size.height),
-                cornerRadius = CornerRadius(size.height / 2)
-            )
-        }
-        drawRoundRect(color = track, cornerRadius = CornerRadius(size.height / 2))
-        drawRange(outlook.low.min, outlook.high.max, color.copy(alpha = 0.38f))
-        drawRange(outlook.low.median, outlook.high.median, color)
+        fun x(value: Double) = ((value - scale.start) / length).toFloat() * size.width
+
+        // From the coldest model to the warmest one
+        val thin = 1.5.dp.toPx()
+        val left = x(outlook.low.min)
+        val extent = max(x(outlook.high.max) - left, thin)
+        drawRoundRect(
+            color = ends,
+            topLeft = Offset(mirrored(left, extent), (size.height - thin) / 2),
+            size = Size(extent, thin),
+            cornerRadius = CornerRadius(thin / 2)
+        )
+        // Consensus. Still visible when the temperature doesn’t change.
+        val start = x(outlook.low.median)
+        val width = (x(outlook.high.median) - start).coerceAtLeast(size.height)
+        val visibleStart = mirrored(start.coerceIn(0f, max(0f, size.width - width)), width)
+        val colors = listOf(outlook.low.median, outlook.high.median).map { temperatureColor(it, isDark) }
+        drawRoundRect(
+            brush = Brush.horizontalGradient(
+                colors = if (layoutDirection == LayoutDirection.Rtl) colors.reversed() else colors,
+                startX = visibleStart,
+                endX = visibleStart + width
+            ),
+            topLeft = Offset(visibleStart, 0f),
+            size = Size(width, size.height),
+            cornerRadius = CornerRadius(size.height / 2)
+        )
     }
 }
 
@@ -255,7 +301,7 @@ internal fun RainTimelineSection(
     fun time(index: Int) = formatter.time(data.comparison.grid.timeAt(index))
 
     val isDry = timeline.headline is RainTimeline.Headline.Dry
-    Column(modifier = modifier.fillMaxWidth().padding(top = 16.dp, bottom = if (isDry) 8.dp else 16.dp)) {
+    Column(modifier = modifier.fillMaxWidth()) {
         OutlookTitle(
             title = stringResource(R.string.compare_rain_timeline),
             description = when (val headline = timeline.headline) {
@@ -280,7 +326,7 @@ internal fun RainTimelineSection(
         // Rows without any rain would not tell more than the title
         if (isDry) return@Column
         val wet = rainColor
-        val dry = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+        val dry = MaterialTheme.colorScheme.outline
         val noData = MaterialTheme.colorScheme.outline
         val cursorColor = MaterialTheme.colorScheme.onSurface
         models.forEach { model ->
@@ -333,25 +379,29 @@ internal fun RainTimelineSection(
                         }
                 ) {
                     val cell = size.width / timeline.size
-                    val gap = 1.dp.toPx()
-                    val top = 5.dp.toPx()
+                    val centerY = size.height / 2
                     amounts.forEachIndexed { index, amount ->
-                        val isWet = amount != null && ConsensusCalculator.isRain(amount)
-                        // A thin line when we don’t know
-                        val height = if (amount == null) 2.dp.toPx() else size.height - 2 * top
-                        drawRoundRect(
-                            color = when {
-                                amount == null -> noData
-                                isWet -> wet.copy(alpha = (0.4 + sqrt(amount / 6) * 0.6).coerceAtMost(1.0).toFloat())
-                                else -> dry
-                            },
-                            topLeft = Offset(mirrored(index * cell + gap / 2, cell - gap), (size.height - height) / 2),
-                            size = Size(cell - gap, height),
-                            cornerRadius = CornerRadius(2.dp.toPx())
-                        )
+                        val center = Offset(mirrored((index + 0.5f) * cell, 0f), centerY)
+                        when {
+                            // A dash when we don’t know
+                            amount == null -> drawLine(
+                                color = noData,
+                                start = center.copy(x = center.x - cell * 0.22f),
+                                end = center.copy(x = center.x + cell * 0.22f),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                            // The more it rains, the larger the drop
+                            ConsensusCalculator.isRain(amount) -> drawCircle(
+                                color = wet,
+                                radius = min(cell / 2 - 0.5.dp.toPx(), 7.dp.toPx()) *
+                                    (0.42 + sqrt(amount / 6) * 0.58).coerceAtMost(1.0).toFloat(),
+                                center = center
+                            )
+                            else -> drawCircle(dry, radius = 1.dp.toPx(), center = center)
+                        }
                     }
                     cursor()?.takeIf { it < timeline.size }?.let { hour ->
-                        val width = 2.dp.toPx()
+                        val width = 1.dp.toPx()
                         drawRect(
                             color = cursorColor,
                             topLeft = Offset(mirrored((hour + 0.5f) * cell - width / 2, width), 0f),
@@ -405,6 +455,6 @@ private fun OutlookTitle(
 /**
  * Canvas always start from the left
  */
-private fun DrawScope.mirrored(left: Float, width: Float): Float {
+internal fun DrawScope.mirrored(left: Float, width: Float): Float {
     return if (layoutDirection == LayoutDirection.Rtl) size.width - left - width else left
 }

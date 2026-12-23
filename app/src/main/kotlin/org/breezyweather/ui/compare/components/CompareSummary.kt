@@ -17,8 +17,6 @@
 package org.breezyweather.ui.compare.components
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,8 +28,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -67,6 +63,7 @@ import org.breezyweather.ui.compare.CompareData
 import org.breezyweather.ui.compare.CompareFormatter
 import org.breezyweather.ui.compare.color
 import org.breezyweather.ui.compare.nameId
+import org.breezyweather.ui.compare.rainColor
 
 internal const val RAIN_OUTLOOK_HOURS = 12
 
@@ -98,21 +95,11 @@ internal fun CompareSummary(
     outdoorPreset: OutdoorPreset = OutdoorPreset.GENERAL,
     onOutdoorPresetSelect: ((OutdoorPreset) -> Unit)? = null,
 ) {
-    val now = data.comparison.consensus.first()
     val divergence = remember(data, metric) { CompareInsights.findPeakDivergence(data.comparison, metric) }
-    val rainOutlook = remember(data) { CompareInsights.findRainOutlook(data.comparison, RAIN_OUTLOOK_HOURS) }
     val names = remember(data) { data.models.associate { it.id to it.shortName } }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        ConsensusHeadline(
-            now = now,
-            rainOutlook = rainOutlook,
-            formatter = formatter,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 12.dp)
-        )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         InsightRow(
-            icon = R.drawable.ic_compare,
             title = stringResource(R.string.compare_biggest_split),
             description = if (divergence != null) {
                 stringResource(
@@ -140,11 +127,10 @@ internal fun CompareSummary(
         )
         HorizontalDivider(
             color = MaterialTheme.colorScheme.outlineVariant,
-            modifier = Modifier.padding(start = 56.dp)
+            modifier = Modifier.padding(horizontal = 20.dp)
         )
         val window = remember(data, outdoorPreset) { data.findBestWindow(outdoorPreset) }
         InsightRow(
-            icon = R.drawable.ic_sunshine_duration,
             // Other activities are not translated yet
             title = if (outdoorPreset == OutdoorPreset.GENERAL) {
                 stringResource(R.string.compare_best_window)
@@ -199,8 +185,8 @@ internal fun ConsensusHeadline(
     ) {
         Text(
             text = temperature?.let { formatter.value(CompareMetric.TEMPERATURE, it.median) } ?: "–",
-            style = MaterialTheme.typography.displayMedium.copy(fontSize = 48.sp, lineHeight = 52.sp),
-            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.displayMedium.copy(fontSize = 56.sp, lineHeight = 60.sp),
+            fontWeight = FontWeight.Light,
             color = MaterialTheme.colorScheme.onSurface
         )
         FlowRow(
@@ -237,6 +223,17 @@ internal fun ConfidencePill(
     )
 }
 
+@Composable
+internal fun rainOutlookText(outlook: RainAgreement): String = if (outlook.rainyModels == 0) {
+    stringResource(R.string.compare_rain_none, RAIN_OUTLOOK_HOURS)
+} else {
+    stringResource(
+        R.string.compare_rain_agreement,
+        "${outlook.rainyModels}/${outlook.totalModels}",
+        RAIN_OUTLOOK_HOURS
+    )
+}
+
 /**
  * Such as “4/5 models see rain within 12 h”
  */
@@ -246,16 +243,8 @@ internal fun RainPill(
     modifier: Modifier = Modifier,
 ) {
     Pill(
-        text = if (outlook.rainyModels == 0) {
-            stringResource(R.string.compare_rain_none, RAIN_OUTLOOK_HOURS)
-        } else {
-            stringResource(
-                R.string.compare_rain_agreement,
-                "${outlook.rainyModels}/${outlook.totalModels}",
-                RAIN_OUTLOOK_HOURS
-            )
-        },
-        color = MaterialTheme.colorScheme.primary,
+        text = rainOutlookText(outlook),
+        color = rainColor,
         icon = R.drawable.ic_umbrella,
         modifier = modifier
     )
@@ -272,11 +261,6 @@ private fun Pill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
-            .clip(CircleShape)
-            .background(color.copy(alpha = 0.16f))
-            // Tints are hard to see on a black background: the edge stays sharp
-            .border(1.dp, color.copy(alpha = 0.32f), CircleShape)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
         if (icon != null) {
             Icon(painterResource(icon), contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
@@ -308,7 +292,6 @@ private fun OutdoorPresetPicker(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .clip(CircleShape)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                 .clickable(
                     onClickLabel = PRESET_PICKER_LABEL,
                     role = Role.DropdownList,
@@ -323,7 +306,7 @@ private fun OutdoorPresetPicker(
                 maxLines = 1
             )
             Icon(
-                imageVector = Icons.Default.ArrowDropDown,
+                imageVector = Glyphs.Expand,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp)
@@ -344,7 +327,7 @@ private fun OutdoorPresetPicker(
                         }
                     },
                     trailingIcon = if (preset == selected) {
-                        { Icon(Icons.Default.Check, contentDescription = null) }
+                        { Icon(Glyphs.Check, contentDescription = null, modifier = Modifier.size(20.dp)) }
                     } else {
                         null
                     },
@@ -368,7 +351,6 @@ private const val PRESET_PICKER_LABEL = "Choose an activity"
  */
 @Composable
 private fun InsightRow(
-    @DrawableRes icon: Int,
     title: String,
     description: String,
     onClick: (() -> Unit)?,
@@ -384,12 +366,6 @@ private fun InsightRow(
             // The chip brings its own space above and below
             .padding(vertical = if (trailing != null) 8.dp else 12.dp)
     ) {
-        Icon(
-            painter = painterResource(icon),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp)
-        )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,

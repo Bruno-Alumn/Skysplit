@@ -16,40 +16,45 @@
 
 package org.breezyweather.ui.compare.components
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
@@ -59,104 +64,34 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.Backdrop
 import org.breezyweather.R
 import org.breezyweather.domain.compare.CompareMetric
 import org.breezyweather.domain.compare.CompareModel
 import org.breezyweather.sources.compare.ModelStatus
 import org.breezyweather.ui.compare.CompareData
 import org.breezyweather.ui.compare.CompareFormatter
-import org.breezyweather.ui.compare.ComparePreset
 import org.breezyweather.ui.compare.CompareTab
 import org.breezyweather.ui.compare.color
-import org.breezyweather.ui.compare.iconId
 import org.breezyweather.ui.compare.messageId
 import org.breezyweather.ui.compare.shortNameId
-
-@Composable
-internal fun PresetChips(
-    selected: ComparePreset?,
-    onSelect: (ComparePreset) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        modifier = modifier
-    ) {
-        items(ComparePreset.entries, key = { it.name }) { preset ->
-            FilterChip(
-                selected = preset == selected,
-                onClick = { onSelect(preset) },
-                label = {
-                    Text(
-                        stringResource(
-                            when (preset) {
-                                ComparePreset.ALL_ROUND -> R.string.compare_preset_all_round
-                                ComparePreset.WIND -> R.string.compare_preset_wind
-                                ComparePreset.RAIN -> R.string.compare_preset_rain
-                                ComparePreset.SKY -> R.string.compare_preset_sky
-                            }
-                        )
-                    )
-                },
-                shape = CircleShape
-            )
-        }
-    }
-}
-
-/**
- * They are also the legend of the chart
- */
-@Composable
-internal fun ModelChips(
-    data: CompareData,
-    bestModelId: String?,
-    onToggle: (CompareModel) -> Unit,
-    onShowDetails: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val listState = rememberLazyListState()
-    LazyRow(
-        state = listState,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        modifier = modifier.fadingEnd(listState)
-    ) {
-        items(data.models, key = { it.id }) { model ->
-            ModelChip(
-                model = model,
-                isSelected = model.id in data.selectedIds,
-                isBest = model.id == bestModelId,
-                status = data.statuses[model.id],
-                onClick = { onToggle(model) },
-                onLongClick = onShowDetails
-            )
-        }
-    }
-}
 
 /**
  * Menu that can be told apart from the cards it is on top of, which are almost as dark
@@ -170,162 +105,167 @@ internal fun CompareMenu(
     DropdownMenu(
         expanded = isExpanded,
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(16.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(14.dp),
+        shadowElevation = 0.dp,
+        containerColor = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         content = content
     )
 }
 
+@get:StringRes
+private val CompareTab.nameId: Int
+    get() = when (this) {
+        CompareTab.MODELS -> R.string.compare_models
+        CompareTab.RADAR -> R.string.compare_radar
+        CompareTab.ACCURACY -> R.string.compare_accuracy
+    }
+
 /**
- * Fades out what is cut at the end of a row, to tell that there is more
+ * Words, with a short line which slides below the selected one
+ *
+ * @param style of all words. They are only told apart by their color, so that nothing moves.
  */
-private fun Modifier.fadingEnd(state: LazyListState): Modifier = this
-    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
-        if (state.canScrollForward) {
-            val width = 28.dp.toPx()
-            val isLtr = layoutDirection == LayoutDirection.Ltr
-            val left = if (isLtr) size.width - width else 0f
-            val colors = listOf(Color.Black, Color.Transparent)
-            drawRect(
-                brush = Brush.horizontalGradient(if (isLtr) colors else colors.reversed(), left, left + width),
-                topLeft = Offset(left, 0f),
-                size = Size(width, size.height),
-                blendMode = BlendMode.DstIn
-            )
-        }
-    }
-
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ModelChip(
-    model: CompareModel,
-    isSelected: Boolean,
-    isBest: Boolean,
-    status: ModelStatus?,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
+internal fun <T> WordTabs(
+    items: List<T>,
+    selected: T,
+    label: @Composable (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.labelLarge,
+    role: Role = Role.Tab,
 ) {
-    val description = when {
-        !isSelected -> null
-        status?.isLoading == true -> stringResource(R.string.compare_loading)
-        status?.error != null -> stringResource(status.error.messageId)
-        else -> null
-    }
+    val position by animateFloatAsState(
+        targetValue = items.indexOf(selected).coerceAtLeast(0).toFloat(),
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+    )
+    val ink = MaterialTheme.colorScheme.onSurface
     Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
-            .border(
-                BorderStroke(
-                    1.dp,
-                    if (isSelected) model.color.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant
-                ),
-                CircleShape
-            )
-            .combinedClickable(
-                onLongClickLabel = stringResource(R.string.compare_models_details),
-                onLongClick = onLongClick,
-                onClick = onClick
-            )
-            .semantics {
-                role = Role.Checkbox
-                selected = isSelected
-                description?.let { stateDescription = it }
+        modifier = modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val item = size.width / items.size
+                val width = 18.dp.toPx()
+                val left = (position + 0.5f) * item - width / 2
+                drawRoundRect(
+                    color = ink,
+                    topLeft = Offset(
+                        if (layoutDirection == LayoutDirection.Rtl) size.width - left - width else left,
+                        size.height - 6.dp.toPx()
+                    ),
+                    size = Size(width, 2.dp.toPx()),
+                    cornerRadius = CornerRadius(1.dp.toPx())
+                )
             }
-            .heightIn(min = 36.dp)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .selectableGroup()
     ) {
-        StatusDot(model, isSelected, status)
-        Text(
-            text = model.shortName,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (isSelected) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1
-        )
-        if (isBest) RankBadge(rank = 1)
-        if (isSelected && status?.error != null && !status.isLoading) {
-            Icon(
-                imageVector = Icons.Default.Warning,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(14.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun StatusDot(model: CompareModel, isSelected: Boolean, status: ModelStatus?) {
-    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(12.dp)) {
-        when {
-            isSelected && status?.isLoading == true -> CircularProgressIndicator(
-                color = model.color,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(12.dp)
-            )
-            isSelected -> ModelDot(color = model.color, size = 10.dp)
-            else -> Box(
+        items.forEach { item ->
+            Word(
+                text = label(item),
+                isSelected = item == selected,
+                style = style,
                 modifier = Modifier
-                    .size(10.dp)
-                    .border(1.5.dp, model.color, CircleShape)
+                    .weight(1f)
+                    .selectable(selected = item == selected, role = role, onClick = { onSelect(item) })
+                    .heightIn(min = 48.dp)
             )
         }
     }
 }
 
 @Composable
-internal fun TabSwitcher(
+internal fun Word(text: String, isSelected: Boolean, style: TextStyle, modifier: Modifier = Modifier) {
+    val color by animateColorAsState(
+        if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Box(contentAlignment = Alignment.Center, modifier = modifier) {
+        Text(
+            text = text,
+            style = style,
+            fontWeight = FontWeight.Medium,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * At the bottom, where thumbs are
+ *
+ * @param backdrop content of the screen, which goes below the bar
+ * @param isFaded hides texts little by little as they get to the bottom
+ */
+@Composable
+internal fun BottomTabs(
+    tabs: List<CompareTab>,
+    selected: CompareTab,
+    onSelect: (CompareTab) -> Unit,
+    backdrop: Backdrop,
+    isFaded: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val paper = MaterialTheme.colorScheme.surface
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .drawBehind {
+                if (isFaded) drawRect(Brush.verticalGradient(listOf(paper.copy(alpha = 0f), paper)))
+            }
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 8.dp)
+    ) {
+        GlassTabs(
+            items = tabs,
+            selected = selected,
+            label = { stringResource(it.nameId) },
+            onSelect = onSelect,
+            backdrop = backdrop,
+            modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth()
+        )
+    }
+}
+
+/**
+ * On the side when the window is short, to leave its height to the content
+ */
+@Composable
+internal fun SideTabs(
     tabs: List<CompareTab>,
     selected: CompareTab,
     onSelect: (CompareTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    val ink = MaterialTheme.colorScheme.onSurface
+    Column(
         modifier = modifier
-            .fillMaxWidth()
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(4.dp)
+            .width(92.dp)
+            .verticalScroll(rememberScrollState())
             .selectableGroup()
     ) {
         tabs.forEach { tab ->
             val isSelected = tab == selected
-            val background by animateColorAsState(
-                if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
-            )
-            Text(
-                text = stringResource(
-                    when (tab) {
-                        CompareTab.MODELS -> R.string.compare_models
-                        CompareTab.RADAR -> R.string.compare_radar
-                        CompareTab.ACCURACY -> R.string.compare_accuracy
-                    }
-                ),
-                style = MaterialTheme.typography.labelLarge,
-                color = if (isSelected) {
-                    MaterialTheme.colorScheme.onPrimary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            val mark by animateFloatAsState(if (isSelected) 1f else 0f)
+            Box(
+                contentAlignment = Alignment.CenterStart,
                 modifier = Modifier
-                    .weight(1f)
-                    .clip(CircleShape)
-                    .background(background)
+                    .fillMaxWidth()
                     .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(tab) })
-                    .padding(vertical = 10.dp, horizontal = 4.dp)
-            )
+                    .drawBehind {
+                        val height = 18.dp.toPx() * mark
+                        drawRect(
+                            color = ink,
+                            topLeft = Offset(mirrored(12.dp.toPx(), 2.dp.toPx()), (size.height - height) / 2),
+                            size = Size(2.dp.toPx(), height)
+                        )
+                    }
+                    .heightIn(min = 48.dp)
+                    .padding(start = 22.dp)
+            ) {
+                Word(stringResource(tab.nameId), isSelected, MaterialTheme.typography.labelLarge)
+            }
         }
     }
 }
@@ -336,47 +276,13 @@ internal fun MetricSwitcher(
     onSelect: (CompareMetric) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    WordTabs(
+        items = CompareMetric.entries,
+        selected = selected,
+        label = { stringResource(it.shortNameId) },
+        onSelect = onSelect,
         modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(4.dp)
-            .selectableGroup()
-    ) {
-        CompareMetric.entries.forEach { metric ->
-            val isSelected = metric == selected
-            val color = if (isSelected) {
-                MaterialTheme.colorScheme.onPrimary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                    .selectable(selected = isSelected, role = Role.Tab, onClick = { onSelect(metric) })
-                    .padding(vertical = 8.dp, horizontal = 2.dp)
-            ) {
-                Icon(
-                    painter = painterResource(metric.iconId),
-                    contentDescription = null,
-                    tint = color,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = stringResource(metric.shortNameId),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = color,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
+    )
 }
 
 @Composable
@@ -385,31 +291,68 @@ internal fun StepSwitcher(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(3.dp)
-            .selectableGroup()
-    ) {
-        listOf(1, 3).forEach { step ->
-            val isSelected = step == stepHours
-            Text(
-                text = stringResource(R.string.compare_step_hours, step),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                color = if (isSelected) {
-                    MaterialTheme.colorScheme.onPrimary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                    .selectable(selected = isSelected, role = Role.RadioButton, onClick = { onSelect(step) })
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            )
+    WordTabs(
+        items = listOf(1, 3),
+        selected = stepHours,
+        label = { stringResource(R.string.compare_step_hours, it) },
+        onSelect = onSelect,
+        role = Role.RadioButton,
+        modifier = modifier.width(112.dp)
+    )
+}
+
+/**
+ * Part of a row which is clickable as a whole
+ */
+@Composable
+internal fun InkSwitch(isChecked: Boolean, modifier: Modifier = Modifier) {
+    val fraction by animateFloatAsState(if (isChecked) 1f else 0f, spring(stiffness = Spring.StiffnessMedium))
+    val ink = MaterialTheme.colorScheme.onSurface
+    val paper = MaterialTheme.colorScheme.surface
+    val off = MaterialTheme.colorScheme.outline
+    Canvas(modifier = modifier.size(width = 36.dp, height = 20.dp)) {
+        val stroke = 1.5.dp.toPx()
+        val radius = CornerRadius(size.height / 2)
+        drawRoundRect(
+            color = lerp(off, ink, fraction),
+            topLeft = Offset(stroke / 2, stroke / 2),
+            size = Size(size.width - stroke, size.height - stroke),
+            cornerRadius = radius,
+            style = Stroke(stroke)
+        )
+        drawRoundRect(ink.copy(alpha = fraction), cornerRadius = radius)
+        val knob = 6.dp.toPx()
+        val x = size.height / 2 + (size.width - size.height) * fraction
+        drawCircle(lerp(off, paper, fraction), knob, Offset(mirrored(x, 0f), size.height / 2))
+    }
+}
+
+/**
+ * Pulling the page draws a line at the top, which then goes back and forth until models are updated
+ */
+@Composable
+internal fun RefreshLine(isRefreshing: Boolean, pulled: () -> Float, modifier: Modifier = Modifier) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    val sweep = if (isRefreshing) {
+        rememberInfiniteTransition().animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(durationMillis = 900), RepeatMode.Reverse)
+        )
+    } else {
+        null
+    }
+    Canvas(modifier = modifier.fillMaxWidth().height(2.dp)) {
+        val width: Float
+        val left: Float
+        if (sweep != null) {
+            width = size.width * 0.24f
+            left = (size.width - width) * sweep.value
+        } else {
+            width = size.width * pulled().coerceIn(0f, 1f)
+            left = (size.width - width) / 2
         }
+        if (width > 0f) drawRect(ink, Offset(left, 0f), Size(width, size.height))
     }
 }
 
@@ -447,7 +390,7 @@ internal fun ModelDetailsSheet(
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(role = Role.Switch) { onToggle(model) }
+                        .toggleable(value = isSelected, role = Role.Switch, onValueChange = { onToggle(model) })
                         .padding(horizontal = 24.dp, vertical = 12.dp)
                 ) {
                     ModelDot(color = model.color, size = 12.dp)
@@ -476,7 +419,7 @@ internal fun ModelDetailsSheet(
                         }
                     }
                     // The whole row is clickable
-                    Switch(checked = isSelected, onCheckedChange = null)
+                    InkSwitch(isChecked = isSelected)
                 }
             }
         }

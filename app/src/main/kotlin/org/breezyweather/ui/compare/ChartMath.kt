@@ -152,48 +152,6 @@ internal object ChartMath {
      */
     fun windArrowRotation(direction: Double): Float = (((direction + 180) % 360 + 360) % 360).toFloat()
 
-    enum class Side {
-        START,
-        END,
-    }
-
-    /**
-     * Width of the callout, so that it always fits on one side of the cursor, wherever it is
-     *
-     * @param available width in which the cursor and the callout can be
-     * @param gap distance between the cursor and the callout
-     */
-    fun calloutWidth(preferred: Float, available: Float, gap: Float): Float {
-        return min(preferred, available / 2 - gap).coerceAtLeast(0f)
-    }
-
-    /**
-     * Side of the cursor for the callout. It stays on the same side until there is no room left, rather than jumping
-     * each time the cursor goes through the middle of the chart.
-     *
-     * @param anchor position of the cursor, between [start] and [end]
-     * @param current where the callout is, if it’s already displayed
-     */
-    fun calloutSide(anchor: Float, width: Float, gap: Float, start: Float, end: Float, current: Side?): Side {
-        val fitsAtEnd = anchor + gap + width <= end + PIXEL_TOLERANCE
-        val fitsAtStart = anchor - gap - width >= start - PIXEL_TOLERANCE
-        return when {
-            current == Side.END && fitsAtEnd -> Side.END
-            current == Side.START && fitsAtStart -> Side.START
-            fitsAtEnd != fitsAtStart -> if (fitsAtEnd) Side.END else Side.START
-            // The one with the most room
-            else -> if (end - anchor >= anchor - start) Side.END else Side.START
-        }
-    }
-
-    /**
-     * Where the callout starts. It’s never truncated, even when it’s too wide to be beside the cursor.
-     */
-    fun calloutOffset(anchor: Float, width: Float, gap: Float, start: Float, end: Float, side: Side): Float {
-        val offset = if (side == Side.END) anchor + gap else anchor - gap - width
-        return offset.coerceIn(start, max(start, end - width))
-    }
-
     /**
      * How much a list has to scroll for an item to be entirely visible, with a [margin] around it to see what comes
      * next
@@ -217,39 +175,6 @@ internal object ChartMath {
         }
     }
 
-    /**
-     * Position from 0 to 1 of a value between [low] and [high]. The range is at least [minRange] wide, around the
-     * middle of values, so that small differences don’t look like large ones.
-     */
-    fun rangeFraction(value: Double, low: Double, high: Double, minRange: Double): Float {
-        val range = max(high - low, minRange)
-        if (range <= 0) return 0.5f
-        val start = (low + high - range) / 2
-        return ((value - start) / range).coerceIn(0.0, 1.0).toFloat()
-    }
-
-    /**
-     * Levels for markers that are on the same axis, so that close ones are stacked instead of hiding each other
-     *
-     * @param positions of markers on the axis, in any order
-     * @param minGap distance below which two markers overlap
-     * @param maxLevel markers still overlap when there are too many of them at the same place
-     * @return level of each marker, 0 being on the axis
-     */
-    fun stackLevels(positions: List<Float>, minGap: Float, maxLevel: Int): List<Int> {
-        val levels = IntArray(positions.size)
-        val placed = mutableListOf<Pair<Float, Int>>()
-        positions.indices.sortedBy { positions[it] }.forEach { index ->
-            val position = positions[index]
-            val level = (0..maxLevel).firstOrNull { level ->
-                placed.none { it.second == level && abs(it.first - position) < minGap }
-            } ?: maxLevel
-            levels[index] = level
-            placed.add(position to level)
-        }
-        return levels.toList()
-    }
-
     private val STEP_FACTORS = listOf(1.0, 2.0, 2.5, 5.0, 10.0, 20.0, 25.0, 50.0)
     private val LABEL_INTERVALS = listOf(1, 2, 3, 4, 6, 8, 12, 24)
     private const val EPSILON = 1e-9
@@ -263,9 +188,4 @@ internal object ChartMath {
      * Rain of moderate intensity, in mm per hour
      */
     private const val FULL_RAIN_AMOUNT = 2.0
-
-    /**
-     * Positions are made from divisions, they are not exact
-     */
-    private const val PIXEL_TOLERANCE = 0.01f
 }
