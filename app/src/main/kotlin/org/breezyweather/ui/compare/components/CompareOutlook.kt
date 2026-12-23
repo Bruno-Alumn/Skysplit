@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -125,7 +126,8 @@ private fun DayRow(
     formatter: CompareFormatter,
     onClick: () -> Unit,
 ) {
-    val fontScale = LocalDensity.current.fontScale.coerceAtMost(1.4f)
+    val rawFontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val fontScale = rawFontScale.coerceAtMost(1.4f)
     val low = formatter.value(CompareMetric.TEMPERATURE, outlook.low.median)
     val high = formatter.value(CompareMetric.TEMPERATURE, outlook.high.median)
     val rain = outlook.rain
@@ -167,8 +169,8 @@ private fun DayRow(
             .heightIn(min = 48.dp)
             .padding(horizontal = 20.dp, vertical = 6.dp)
     ) {
-        // Narrow screens with large fonts: there is nothing left between temperatures
-        val hasOwnLine = maxWidth < RowWidthWithoutText + RowTextWidth * fontScale + MinRangeWidth
+        // Narrow screens with large fonts: put the range bar on its own line so temperatures never clip
+        val hasOwnLine = maxWidth < RowWidthWithoutText + RowTextWidth * rawFontScale + MinRangeWidth
         val range = @Composable { rangeModifier: Modifier -> TemperatureRange(outlook, scale, rangeModifier) }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -199,7 +201,15 @@ private fun DayRow(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     maxLines = 1,
-                    modifier = Modifier.padding(start = 4.dp).width(26.dp * LocalDensity.current.fontScale)
+                    modifier = Modifier
+                        .padding(start = 4.dp)
+                        .then(
+                            if (hasOwnLine) {
+                                Modifier.widthIn(min = 26.dp)
+                            } else {
+                                Modifier.width(26.dp * rawFontScale)
+                            }
+                        )
                 )
                 Text(
                     text = low,
@@ -207,7 +217,11 @@ private fun DayRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.End,
                     maxLines = 1,
-                    modifier = Modifier.width(36.dp * fontScale)
+                    modifier = if (hasOwnLine) {
+                        Modifier.padding(start = 8.dp).widthIn(min = 36.dp)
+                    } else {
+                        Modifier.width(36.dp * rawFontScale)
+                    }
                 )
                 if (hasOwnLine) {
                     Spacer(modifier = Modifier.width(8.dp))
@@ -219,7 +233,11 @@ private fun DayRow(
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
-                    modifier = Modifier.width(36.dp * fontScale)
+                    modifier = if (hasOwnLine) {
+                        Modifier.widthIn(min = 36.dp)
+                    } else {
+                        Modifier.width(36.dp * rawFontScale)
+                    }
                 )
             }
             if (hasOwnLine) range(Modifier.padding(bottom = 4.dp))
@@ -329,6 +347,8 @@ internal fun RainTimelineSection(
         val dry = MaterialTheme.colorScheme.outline
         val noData = MaterialTheme.colorScheme.outline
         val cursorColor = MaterialTheme.colorScheme.onSurface
+        val rawFontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val rowHeight = if (models.size <= 1) 48.dp else 36.dp
         models.forEach { model ->
             val amounts = timeline.amounts.getValue(model.id)
             val firstRain = amounts.indexOfFirst { it != null && ConsensusCalculator.isRain(it) }
@@ -368,9 +388,10 @@ internal fun RainTimelineSection(
                 Canvas(
                     modifier = Modifier
                         .weight(1f)
-                        .height(28.dp)
+                        .height(rowHeight)
                         .pointerInput(timeline.size, isRtl) {
                             detectTapGestures { offset ->
+                                if (size.width <= 0 || timeline.size <= 0) return@detectTapGestures
                                 val x = if (isRtl) size.width - offset.x else offset.x
                                 currentOnHourSelect(
                                     (x / size.width * timeline.size).toInt().coerceIn(0, timeline.size - 1)
@@ -378,6 +399,7 @@ internal fun RainTimelineSection(
                             }
                         }
                 ) {
+                    if (timeline.size <= 0) return@Canvas
                     val cell = size.width / timeline.size
                     val centerY = size.height / 2
                     amounts.forEachIndexed { index, amount ->
@@ -393,14 +415,14 @@ internal fun RainTimelineSection(
                             // The more it rains, the larger the drop
                             ConsensusCalculator.isRain(amount) -> drawCircle(
                                 color = wet,
-                                radius = min(cell / 2 - 0.5.dp.toPx(), 7.dp.toPx()) *
+                                radius = min(cell / 2 - 0.5.dp.toPx(), 7.dp.toPx()).coerceAtLeast(1.dp.toPx()) *
                                     (0.42 + sqrt(amount / 6) * 0.58).coerceAtMost(1.0).toFloat(),
                                 center = center
                             )
                             else -> drawCircle(dry, radius = 1.dp.toPx(), center = center)
                         }
                     }
-                    cursor()?.takeIf { it < timeline.size }?.let { hour ->
+                    cursor()?.takeIf { it in 0 until timeline.size }?.let { hour ->
                         val width = 1.dp.toPx()
                         drawRect(
                             color = cursorColor,
@@ -411,21 +433,25 @@ internal fun RainTimelineSection(
                 }
             }
         }
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .clearAndSetSemantics {}
                 .padding(start = 20.dp + nameWidth, end = 20.dp, top = 2.dp)
         ) {
-            // Same width for all labels, each one starting with its hour
-            for (index in 0 until timeline.size step HOURS_BETWEEN_LABELS) {
-                Text(
-                    text = formatter.hour(data.comparison.grid.timeAt(index)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier.weight(minOf(HOURS_BETWEEN_LABELS, timeline.size - index).toFloat())
-                )
+            val step = if (maxWidth < 192.dp * rawFontScale) HOURS_BETWEEN_LABELS * 2 else HOURS_BETWEEN_LABELS
+            Row(modifier = Modifier.fillMaxWidth()) {
+                // Same width for all labels, each one starting with its hour
+                for (index in 0 until timeline.size step step) {
+                    Text(
+                        text = formatter.hour(data.comparison.grid.timeAt(index)),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(minOf(step, timeline.size - index).toFloat())
+                    )
+                }
             }
         }
     }

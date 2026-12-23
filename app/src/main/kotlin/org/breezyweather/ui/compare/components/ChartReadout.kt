@@ -23,6 +23,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,7 +47,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.core.os.ConfigurationCompat
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
@@ -68,6 +71,7 @@ import org.breezyweather.ui.compare.messageId
 import org.breezyweather.ui.compare.nameId
 import org.breezyweather.ui.compare.rainColor
 import org.breezyweather.ui.theme.compose.TABULAR_NUMBERS
+import java.util.Locale
 import kotlin.math.ceil
 
 private const val NO_VALUE = "–"
@@ -76,6 +80,11 @@ private const val NO_VALUE = "–"
  * Font size from which texts no longer fit next to the consensus on phones
  */
 private const val LARGE_FONT_SCALE = 1.3f
+
+/**
+ * Width below which stacking the headline above agreement details avoids cramped single-line truncation
+ */
+private val NarrowHeaderWidth = 340.dp
 
 /**
  * What models say at the selected hour. It’s above the chart rather than next to the cursor, so that it’s never hidden
@@ -106,19 +115,22 @@ internal fun ChartReadout(
             }
         }
         val headerModifier = Modifier.padding(horizontal = 20.dp).semantics(mergeDescendants = true) {}
-        if (LocalDensity.current.fontScale >= LARGE_FONT_SCALE) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = headerModifier) {
-                headline()
-                details(Modifier)
-            }
-        } else {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-                modifier = headerModifier
-            ) {
-                headline()
-                details(Modifier.weight(1f))
+        val fontScale = LocalDensity.current.fontScale
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            if (fontScale >= LARGE_FONT_SCALE || maxWidth < NarrowHeaderWidth) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = headerModifier) {
+                    headline()
+                    details(Modifier)
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    modifier = headerModifier
+                ) {
+                    headline()
+                    details(Modifier.weight(1f))
+                }
             }
         }
         ModelValues(
@@ -158,17 +170,31 @@ private fun Headline(
             maxLines = 1
         )
         val value = consensus[metric]?.let { formatter.value(metric, it.median) }
+        val minHeadlineFontSize = with(LocalDensity.current) { 36.dp.toSp() }
+        val maxHeadlineFontSize = with(LocalDensity.current) { 78.dp.toSp() }.let { cap ->
+            if (64.sp > cap) cap else 64.sp
+        }
         Row {
             Text(
                 text = value ?: NO_VALUE,
                 style = MaterialTheme.typography.displayLarge.copy(
-                    fontSize = 64.sp,
-                    lineHeight = 68.sp
+                    fontSize = maxHeadlineFontSize,
+                    lineHeight = maxHeadlineFontSize * 1.06f
                 ),
                 fontWeight = FontWeight.Light,
                 color = MaterialTheme.colorScheme.onSurface,
+                autoSize = if (maxHeadlineFontSize > minHeadlineFontSize) {
+                    TextAutoSize.StepBased(
+                        minFontSize = minHeadlineFontSize,
+                        maxFontSize = maxHeadlineFontSize,
+                        stepSize = 2.sp
+                    )
+                } else {
+                    null
+                },
                 maxLines = 1,
-                modifier = Modifier.alignByBaseline()
+                softWrap = false,
+                modifier = Modifier.weight(1f, fill = false).alignByBaseline()
             )
             formatter.unitName(metric)?.takeIf { value != null }?.let {
                 Text(
@@ -223,6 +249,7 @@ private fun SecondaryLine(
         )
         return
     }
+    val locale = ConfigurationCompat.getLocales(LocalConfiguration.current)[0] ?: Locale.ROOT
     val outlook = remember(data) { CompareInsights.findRainOutlook(data.comparison, RAIN_OUTLOOK_HOURS) }
     val agreement = consensus.rainAgreement
     val text = when {
@@ -230,7 +257,7 @@ private fun SecondaryLine(
         isNow && outlook != null -> rainOutlookText(outlook)
         agreement == null -> NO_VALUE
         agreement.rainyModels == 0 -> stringResource(R.string.compare_rain_timeline_model_dry)
-            .replaceFirstChar { it.uppercase() }
+            .replaceFirstChar { it.titlecase(locale) }
         else -> stringResource(R.string.compare_rain_possible, agreement.rainyModels, agreement.totalModels)
     }
     ReadoutLine(text = text, marker = { LineIcon(painterResource(R.drawable.ic_umbrella), rainColor) })
@@ -309,12 +336,17 @@ private fun ModelValues(
                                 formatter = formatter,
                                 modifier = Modifier.weight(1f)
                             )
-                            index == models.size -> Icon(
-                                imageVector = Glyphs.Adjust,
-                                contentDescription = stringResource(R.string.compare_models),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f).size(20.dp)
-                            )
+                            index == models.size -> Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Glyphs.Adjust,
+                                    contentDescription = stringResource(R.string.compare_models),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                             else -> Spacer(modifier = Modifier.weight(1f))
                         }
                     }
@@ -370,7 +402,9 @@ private fun ModelValue(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Medium,
                 color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
             val direction = sample?.windDirection
             if (metric == CompareMetric.WIND && direction != null) {

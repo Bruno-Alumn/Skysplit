@@ -28,8 +28,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,7 +38,6 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -53,14 +50,16 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,16 +70,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop
 import org.breezyweather.R
 import org.breezyweather.domain.compare.CompareMetric
@@ -90,6 +89,7 @@ import org.breezyweather.ui.compare.CompareData
 import org.breezyweather.ui.compare.CompareFormatter
 import org.breezyweather.ui.compare.CompareTab
 import org.breezyweather.ui.compare.color
+import org.breezyweather.ui.compare.isDarkTheme
 import org.breezyweather.ui.compare.messageId
 import org.breezyweather.ui.compare.shortNameId
 
@@ -165,26 +165,41 @@ internal fun <T> WordTabs(
                 text = label(item),
                 isSelected = item == selected,
                 style = style,
+                autoSize = true,
                 modifier = Modifier
                     .weight(1f)
                     .selectable(selected = item == selected, role = role, onClick = { onSelect(item) })
                     .heightIn(min = 48.dp)
+                    .padding(horizontal = 3.dp)
             )
         }
     }
 }
 
 @Composable
-internal fun Word(text: String, isSelected: Boolean, style: TextStyle, modifier: Modifier = Modifier) {
+internal fun Word(
+    text: String,
+    isSelected: Boolean,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    autoSize: Boolean = false,
+) {
     val color by animateColorAsState(
         if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
     )
+    val minFontSize = with(LocalDensity.current) { 10.dp.toSp() }
+    val resolvedAutoSize = if (autoSize && style.fontSize > minFontSize) {
+        TextAutoSize.StepBased(minFontSize = minFontSize, maxFontSize = style.fontSize, stepSize = 0.5.sp)
+    } else {
+        null
+    }
     Box(contentAlignment = Alignment.Center, modifier = modifier) {
         Text(
             text = text,
             style = style,
             fontWeight = FontWeight.Medium,
             color = color,
+            autoSize = resolvedAutoSize,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -194,7 +209,7 @@ internal fun Word(text: String, isSelected: Boolean, style: TextStyle, modifier:
 /**
  * At the bottom, where thumbs are
  *
- * @param backdrop content of the screen, which goes below the bar
+ * @param backdrop content of the screen, which goes below the bar, or null on API 24–30
  * @param isFaded hides texts little by little as they get to the bottom
  */
 @Composable
@@ -202,7 +217,7 @@ internal fun BottomTabs(
     tabs: List<CompareTab>,
     selected: CompareTab,
     onSelect: (CompareTab) -> Unit,
-    backdrop: Backdrop,
+    backdrop: Backdrop?,
     isFaded: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -239,9 +254,10 @@ internal fun SideTabs(
     modifier: Modifier = Modifier,
 ) {
     val ink = MaterialTheme.colorScheme.onSurface
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
     Column(
         modifier = modifier
-            .width(92.dp)
+            .width(92.dp * fontScale)
             .verticalScroll(rememberScrollState())
             .selectableGroup()
     ) {
@@ -262,9 +278,9 @@ internal fun SideTabs(
                         )
                     }
                     .heightIn(min = 48.dp)
-                    .padding(start = 22.dp)
+                    .padding(start = 22.dp, end = 8.dp)
             ) {
-                Word(stringResource(tab.nameId), isSelected, MaterialTheme.typography.labelLarge)
+                Word(stringResource(tab.nameId), isSelected, MaterialTheme.typography.labelLarge, autoSize = true)
             }
         }
     }
@@ -291,13 +307,14 @@ internal fun StepSwitcher(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
     WordTabs(
         items = listOf(1, 3),
         selected = stepHours,
         label = { stringResource(R.string.compare_step_hours, it) },
         onSelect = onSelect,
         role = Role.RadioButton,
-        modifier = modifier.width(112.dp)
+        modifier = modifier.width(112.dp * fontScale)
     )
 }
 
@@ -368,13 +385,19 @@ internal fun ModelDetailsSheet(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+        ),
+        containerColor = if (isDarkTheme) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        }
     ) {
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
                 .padding(bottom = 16.dp)
         ) {
             Text(
@@ -427,6 +450,7 @@ internal fun ModelDetailsSheet(
 }
 
 @Composable
+@ReadOnlyComposable
 private fun getDescription(model: CompareModel): String {
     if (model.isPrimary) return stringResource(R.string.compare_model_primary)
     val details = listOfNotNull(
@@ -455,6 +479,7 @@ private fun getDescription(model: CompareModel): String {
 }
 
 @Composable
+@ReadOnlyComposable
 private fun getStatus(status: ModelStatus?, formatter: CompareFormatter): String {
     val update = status?.forecast?.fetchedAt?.takeIf { it > 0 }?.let {
         stringResource(R.string.compare_updated_at, formatter.time(it))

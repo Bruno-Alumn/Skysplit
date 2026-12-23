@@ -311,6 +311,10 @@ internal fun CompareChart(
     val points = remember(data, metric, range, formatter, showRain) {
         ChartPoints.create(data, metric, range, formatter, showRain)
     }
+    if (points.times.isEmpty() || points.ticks.size < 2) {
+        Spacer(modifier = modifier.fillMaxWidth())
+        return
+    }
     val textMeasurer = rememberTextMeasurer()
     // Digits have the same width, so that values don’t move while the cursor does
     val axisStyle = MaterialTheme.typography.labelSmall.copy(
@@ -322,14 +326,17 @@ internal fun CompareChart(
     val gustsName = stringResource(R.string.wind_gusts_short)
     val rainName = stringResource(R.string.compare_metric_rain)
 
-    // Labels of the vertical axis determine where the chart starts
+    // Labels of the vertical axis determine where the chart starts, and their height scales with fontScale
     val density = LocalDensity.current
     val tickLabels = remember(points, formatter, axisStyle, density) {
         val step = points.ticks[1] - points.ticks[0]
         points.ticks.map { textMeasurer.measure(formatter.tick(metric, it, step), axisStyle) }
     }
-    val paddingStart = with(density) { tickLabels.maxOf { it.size.width }.toDp() } + 12.dp
-    val paddingBottom = if (points.hasWindDirections) HourLabelsHeight + WindStripHeight else HourLabelsHeight
+    val labelHeightDp = with(density) { (tickLabels.maxOfOrNull { it.size.height } ?: 0).toDp() }
+    val paddingTop = maxOf(PaddingTop, labelHeightDp + 10.dp)
+    val hourLabelsHeight = maxOf(HourLabelsHeight, labelHeightDp + 8.dp)
+    val paddingStart = with(density) { (tickLabels.maxOfOrNull { it.size.width } ?: 0).toDp() } + 12.dp
+    val paddingBottom = if (points.hasWindDirections) hourLabelsHeight + WindStripHeight else hourLabelsHeight
 
     val haptic = LocalHapticFeedback.current
     val currentCursor by rememberUpdatedState(cursor)
@@ -354,6 +361,7 @@ internal fun CompareChart(
                     val step = hourStep(size.width.toFloat(), start, range.count())
 
                     fun moveTo(x: Float) {
+                        if (step <= 0f || range.isEmpty()) return
                         val index = range.first + ((x - start) / step).roundToInt().coerceIn(0, range.count() - 1)
                         if (index != currentCursor()) {
                             // One tick each time the cursor goes through an hour
@@ -387,7 +395,15 @@ internal fun CompareChart(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawWithCache {
-                        val area = ChartArea(size, points, paddingStart.toPx(), paddingBottom.toPx(), density = this)
+                        val area = ChartArea(
+                            size = size,
+                            points = points,
+                            left = paddingStart.toPx(),
+                            paddingTop = paddingTop.toPx(),
+                            paddingBottom = paddingBottom.toPx(),
+                            hourLabelsHeight = hourLabelsHeight.toPx(),
+                            density = this
+                        )
                         val lines = points.series.map { area.linePath(it.values) }
                         val median = area.linePath(points.medians)
                         val band = area.bandPath(points.envelopes)
@@ -450,22 +466,29 @@ internal fun CompareChart(
                                     center = Offset(area.x(index), area.bottom + 5.dp.toPx())
                                 )
                             }
-                            points.ticks.forEachIndexed { index, tick ->
+                            // Walk from top tick down so labels never overlap vertically at large font scales
+                            var lastLabelBottom = Float.NEGATIVE_INFINITY
+                            val minTickGap = 2.dp.toPx()
+                            for (index in points.ticks.lastIndex downTo 1) {
+                                val tick = points.ticks[index]
                                 val y = area.y(tick)
-                                // The lowest one is next to dots
-                                if (index == 0) return@forEachIndexed
                                 val label = tickLabels[index]
+                                val top = y - label.size.height / 2f
+                                if (top < lastLabelBottom + minTickGap) continue
+                                lastLabelBottom = top + label.size.height
                                 drawText(
                                     textLayoutResult = label,
                                     topLeft = Offset(
                                         area.left - 6.dp.toPx() - label.size.width,
-                                        y - label.size.height / 2
+                                        top
                                     )
                                 )
                             }
-                            unit?.let {
-                                drawText(it, topLeft = Offset(area.right - it.size.width, 2.dp.toPx()))
-                            }
+                            val unitLeft = unit?.let {
+                                val x = (area.right - it.size.width).coerceAtLeast(area.left)
+                                drawText(it, topLeft = Offset(x, 2.dp.toPx()))
+                                x
+                            } ?: area.right
                             hours.forEach { (index, label) ->
                                 drawText(
                                     textLayoutResult = label,
@@ -490,30 +513,35 @@ internal fun CompareChart(
                             lines.forEachIndexed { index, path ->
                                 drawPath(path, seriesColors[index], style = lineStroke)
                             }
+                            val legendRightLimit = unitLeft - 8.dp.toPx()
                             gustsLegend?.let {
                                 // Lines of all models would hide those of wind: only their median is displayed
                                 drawPath(gusts, secondaryColor, style = gustsStroke)
-                                val legendY = 2.dp.toPx() + it.size.height / 2
-                                drawLine(
-                                    color = secondaryColor,
-                                    start = Offset(area.left, legendY),
-                                    end = Offset(area.left + 14.dp.toPx(), legendY),
-                                    strokeWidth = gustsStroke.width,
-                                    cap = StrokeCap.Round,
-                                    pathEffect = gustsStroke.pathEffect
-                                )
-                                drawText(it, topLeft = Offset(area.left + 19.dp.toPx(), 2.dp.toPx()))
+                                if (area.left + 19.dp.toPx() + it.size.width <= legendRightLimit) {
+                                    val legendY = 2.dp.toPx() + it.size.height / 2
+                                    drawLine(
+                                        color = secondaryColor,
+                                        start = Offset(area.left, legendY),
+                                        end = Offset(area.left + 14.dp.toPx(), legendY),
+                                        strokeWidth = gustsStroke.width,
+                                        cap = StrokeCap.Round,
+                                        pathEffect = gustsStroke.pathEffect
+                                    )
+                                    drawText(it, topLeft = Offset(area.left + 19.dp.toPx(), 2.dp.toPx()))
+                                }
                             }
                             rainLegend?.let {
-                                val legendTop = 2.dp.toPx()
-                                val bar = Size(3.dp.toPx(), 9.dp.toPx())
-                                drawRoundRect(
-                                    color = rain.copy(alpha = 0.85f),
-                                    topLeft = Offset(area.left, legendTop + (it.size.height - bar.height) / 2),
-                                    size = bar,
-                                    cornerRadius = CornerRadius(bar.width / 2)
-                                )
-                                drawText(it, topLeft = Offset(area.left + 8.dp.toPx(), legendTop))
+                                if (area.left + 8.dp.toPx() + it.size.width <= legendRightLimit) {
+                                    val legendTop = 2.dp.toPx()
+                                    val bar = Size(3.dp.toPx(), 9.dp.toPx())
+                                    drawRoundRect(
+                                        color = rain.copy(alpha = 0.85f),
+                                        topLeft = Offset(area.left, legendTop + (it.size.height - bar.height) / 2),
+                                        size = bar,
+                                        cornerRadius = CornerRadius(bar.width / 2)
+                                    )
+                                    drawText(it, topLeft = Offset(area.left + 8.dp.toPx(), legendTop))
+                                }
                             }
                         }
                     }
@@ -534,7 +562,15 @@ internal fun CompareChart(
                     .fillMaxSize()
                     .graphicsLayer { alpha = scrub.alpha.value }
                     .drawWithCache {
-                        val area = ChartArea(size, points, paddingStart.toPx(), paddingBottom.toPx(), density = this)
+                        val area = ChartArea(
+                            size = size,
+                            points = points,
+                            left = paddingStart.toPx(),
+                            paddingTop = paddingTop.toPx(),
+                            paddingBottom = paddingBottom.toPx(),
+                            hourLabelsHeight = hourLabelsHeight.toPx(),
+                            density = this
+                        )
                         val arrow = arrowPath(12.dp.toPx())
                         val arrowOutline = Stroke(3.dp.toPx(), join = StrokeJoin.Round)
                         onDrawBehind {
@@ -733,20 +769,22 @@ private class ChartArea(
     size: Size,
     private val points: ChartPoints,
     val left: Float,
+    paddingTop: Float,
     paddingBottom: Float,
+    hourLabelsHeight: Float,
     private val density: Density,
 ) {
-    val top = with(density) { PaddingTop.toPx() }
+    val top = paddingTop
     val right = size.width - with(density) { PaddingEnd.toPx() }
-    val bottom = size.height - paddingBottom
-    val height = bottom - top
-    val step = (right - left) / (points.times.size - 1).coerceAtLeast(1)
+    val bottom = (size.height - paddingBottom).coerceAtLeast(top + 1f)
+    val height = (bottom - top).coerceAtLeast(1f)
+    val step = ((right - left) / (points.times.size - 1).coerceAtLeast(1)).coerceAtLeast(0f)
 
     /**
      * Arrows are between the chart and hours
      */
     val windStripCenter = bottom + with(density) { WindStripHeight.toPx() / 2 + 2.dp.toPx() }
-    val labelsTop = size.height - with(density) { HourLabelsHeight.toPx() - 6.dp.toPx() }
+    val labelsTop = size.height - hourLabelsHeight + with(density) { 6.dp.toPx() }
     private val labelsRight = size.width - with(density) { 8.dp.toPx() }
     private val labelSpacing = with(density) { 14.dp.toPx() }
     private val min = points.ticks.first()
@@ -754,7 +792,11 @@ private class ChartArea(
 
     fun x(index: Int): Float = left + index * step
     fun x(position: Float): Float = left + position * step
-    fun y(value: Double): Float = bottom - ((value - min) / (max - min) * height).toFloat()
+    fun y(value: Double): Float {
+        val span = max - min
+        if (span <= 0.0) return top + height / 2f
+        return bottom - ((value - min) / span * height).toFloat()
+    }
 
     fun linePath(values: List<Double?>): Path = linePath(values, { x(it) }, { y(it) })
 
@@ -768,6 +810,7 @@ private class ChartArea(
      * As many labels as possible, without overlaps
      */
     fun hourLabels(times: List<Long>, measure: (Long) -> TextLayoutResult): List<Pair<Int, TextLayoutResult>> {
+        if (times.isEmpty()) return emptyList()
         val widest = times.maxOf { measure(it).size.width }
         val interval = ChartMath.labelInterval(step, widest.toFloat(), labelSpacing)
         return times.indices.step(interval).map { it to measure(times[it]) }

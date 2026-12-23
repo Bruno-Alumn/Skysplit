@@ -47,6 +47,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -82,6 +83,7 @@ import org.breezyweather.ui.compare.messageId
 import org.breezyweather.ui.compare.rainColor
 import org.breezyweather.ui.theme.compose.TABULAR_NUMBERS
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -315,6 +317,7 @@ private fun ConsensusSparkline(
         return
     }
     val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
     val seriesColors = data.displayedModels.map { it.color }
     val medianColor = MaterialTheme.colorScheme.onSurface
     val hairlineColor = MaterialTheme.colorScheme.outlineVariant
@@ -324,17 +327,23 @@ private fun ConsensusSparkline(
         fontFeatureSettings = TABULAR_NUMBERS
     )
     val valueStyle = hourStyle.copy(color = medianColor, fontWeight = FontWeight.SemiBold)
+    val labelHeightDp = remember(hourStyle, density) {
+        with(density) { textMeasurer.measure("00", hourStyle).size.height.toDp() }
+    }
+    val topMargin = maxOf(19.dp, labelHeightDp + 5.dp)
+    val bottomHoursHeight = maxOf(17.dp, labelHeightDp + 4.dp)
+    val extraHeight = (topMargin - 19.dp) + (bottomHoursHeight - 17.dp)
 
     Spacer(
         modifier = modifier
             .fillMaxWidth()
-            .height(SparklineHeight)
+            .height(SparklineHeight + extraHeight)
             .drawWithCache {
                 // Values are above the highest point, and below the lowest one, where rain is
-                val top = 19.dp.toPx()
-                val bottom = size.height - 36.dp.toPx()
-                val baseline = size.height - 17.dp.toPx()
-                val step = size.width / (sparkline.times.size - 1)
+                val top = topMargin.toPx()
+                val baseline = size.height - bottomHoursHeight.toPx()
+                val bottom = (baseline - 19.dp.toPx()).coerceAtLeast(top + 8.dp.toPx())
+                val step = size.width / (sparkline.times.size - 1).coerceAtLeast(1)
                 val x = { index: Int -> index * step }
                 val y = { value: Double ->
                     bottom - ((value - sparkline.low) / (sparkline.high - sparkline.low) * (bottom - top)).toFloat()
@@ -434,50 +443,70 @@ private fun CurrentModels(
     formatter: CompareFormatter,
     modifier: Modifier = Modifier,
 ) {
-    val temperatures = data.displayedModels.map { data.comparison.samples[it.id]?.first()?.temperature }
-    Column(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-                .padding(top = 8.dp)
-        ) {
-            data.displayedModels.forEachIndexed { index, model ->
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics(mergeDescendants = true) {}
-                ) {
-                    // Same as its line and its dot
-                    Box(
-                        modifier = Modifier
-                            .padding(bottom = 3.dp)
-                            .size(width = 14.dp, height = 3.dp)
-                            .clip(CircleShape)
-                            .background(model.color)
-                    )
-                    Text(
-                        text = temperatures[index]?.let { formatter.value(CompareMetric.TEMPERATURE, it) } ?: "–",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = model.shortName,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 2.dp)
-                    )
+    val models = data.displayedModels
+    if (models.isEmpty()) return
+    val temperatures = models.map { data.comparison.samples[it.id]?.firstOrNull()?.temperature }
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(top = 8.dp)
+    ) {
+        val fitting = (maxWidth / (MinCardModelWidth * fontScale)).toInt().coerceAtLeast(2)
+        val rows = ceil(models.size.toFloat() / fitting).toInt()
+        val columns = ceil(models.size.toFloat() / rows).toInt()
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (row in 0 until rows) {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    for (index in row * columns until (row + 1) * columns) {
+                        if (index < models.size) {
+                            val model = models[index]
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics(mergeDescendants = true) {}
+                            ) {
+                                // Same as its line and its dot
+                                Box(
+                                    modifier = Modifier
+                                        .padding(bottom = 3.dp)
+                                        .size(width = 14.dp, height = 3.dp)
+                                        .clip(CircleShape)
+                                        .background(model.color)
+                                )
+                                Text(
+                                    text = temperatures[index]?.let {
+                                        formatter.value(CompareMetric.TEMPERATURE, it)
+                                    } ?: "–",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = model.shortName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 2.dp)
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
     }
 }
+
+private val MinCardModelWidth = 54.dp
 
 @Composable
 private fun CardPlaceholder() {

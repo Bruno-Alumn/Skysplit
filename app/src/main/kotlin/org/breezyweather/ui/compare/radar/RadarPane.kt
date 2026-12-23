@@ -27,6 +27,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,6 +62,7 @@ import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -100,6 +102,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -110,8 +113,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import breezyweather.domain.weather.model.Wind
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -132,7 +133,9 @@ import org.breezyweather.ui.compare.PaneLayout
 import org.breezyweather.ui.compare.components.GlassStyle
 import org.breezyweather.ui.compare.components.TwoPanes
 import org.breezyweather.ui.compare.components.glass
+import org.breezyweather.ui.compare.components.optionalLayerBackdrop
 import org.breezyweather.ui.compare.components.rememberGlass
+import org.breezyweather.ui.compare.components.rememberOptionalLayerBackdrop
 import org.breezyweather.ui.compare.isDarkTheme
 import org.breezyweather.ui.compare.rememberCompareFormatter
 import kotlin.math.roundToInt
@@ -385,9 +388,9 @@ internal fun RadarPane(
         }
     }
     val isDark = isDarkTheme
-    val mapBackdrop = rememberLayerBackdrop()
-    val glass = rememberGlass(mapBackdrop)
-    val flatGlass = rememberGlass(backdrop = null)
+    val mapBackdrop = rememberOptionalLayerBackdrop()
+    val glass = rememberGlass(mapBackdrop, elevated = true)
+    val flatGlass = rememberGlass(backdrop = null, elevated = false)
     val isTabletop = panes.kind == PaneLayout.Kind.TABLETOP
     val bottomPadding = contentPadding.calculateBottomPadding()
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -420,9 +423,11 @@ internal fun RadarPane(
         val map = @Composable { modifier: Modifier ->
             // From edge to edge, and below tabs
             Box(modifier = modifier.clipToBounds()) {
-                Box(modifier = Modifier.fillMaxSize().layerBackdrop(mapBackdrop)) {
+                Box(modifier = Modifier.fillMaxSize().optionalLayerBackdrop(mapBackdrop)) {
                     RadarMap(
-                        viewModel = viewModel,
+                        timeline = timeline,
+                        tileVersion = { viewModel.tileVersion },
+                        getTile = viewModel::getTile,
                         camera = { camera },
                         onGestureStart = { cameraJob?.cancel() },
                         onCameraChange = {
@@ -461,35 +466,40 @@ internal fun RadarPane(
                     }
                 }
 
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                // Shared top row so badges and map buttons never overlap on narrow screens or large fonts
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
                     modifier = Modifier
-                        .align(Alignment.TopStart)
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
                         .padding(12.dp)
                 ) {
-                    if (timeline != null && frameIndex != null) {
-                        FrameBadge(timeline, frameIndex, isLive, formatter, glass)
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                    ) {
+                        if (timeline != null && frameIndex != null) {
+                            FrameBadge(timeline, frameIndex, isLive, formatter, glass)
+                        }
+                        if (windSpeed != null) {
+                            WindBadge(
+                                speed = formatter.measure(CompareMetric.WIND, windSpeed),
+                                direction = windDirection,
+                                glass = glass
+                            )
+                        }
                     }
-                    if (windSpeed != null) {
-                        WindBadge(
-                            speed = formatter.measure(CompareMetric.WIND, windSpeed),
-                            direction = windDirection,
-                            glass = glass
-                        )
-                    }
+                    MapButtons(
+                        isCompact = isShort,
+                        isWindVisible = isWindVisible.takeIf { windStream != null },
+                        glass = glass,
+                        onZoomIn = { zoomBy(1.0) },
+                        onZoomOut = { zoomBy(-1.0) },
+                        onCenter = { centerOnLocation() },
+                        onWindVisibleChange = { viewModel.isWindVisible = it }
+                    )
                 }
-                MapButtons(
-                    isCompact = isShort,
-                    isWindVisible = isWindVisible.takeIf { windStream != null },
-                    glass = glass,
-                    onZoomIn = { zoomBy(1.0) },
-                    onZoomOut = { zoomBy(-1.0) },
-                    onCenter = { centerOnLocation() },
-                    onWindVisibleChange = { viewModel.isWindVisible = it },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp)
-                )
 
                 Column(
                     horizontalAlignment = Alignment.End,
@@ -498,7 +508,9 @@ internal fun RadarPane(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
-                        .padding(bottom = if (isTabletop || hasSideControls) 12.dp else bottomPadding - 8.dp)
+                        .padding(
+                            bottom = if (isTabletop || hasSideControls) 12.dp else (bottomPadding - 8.dp).coerceAtLeast(0.dp)
+                        )
                 ) {
                     if (timeline != null && (viewModel.hasTileError || (viewModel.hasTimelineError && !isLive))) {
                         RadarError(
@@ -576,7 +588,8 @@ private fun FrameBadge(
     MapBadge(glass) {
         Text(
             text = formatter.time(timeline.frames[index].time),
-            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+            maxLines = 1
         )
         if (isLatest && isLive) {
             Box(
@@ -588,12 +601,15 @@ private fun FrameBadge(
         Text(
             text = getFrameName(timeline, index, isLive),
             style = MaterialTheme.typography.labelMedium,
-            color = if (isLatest) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            color = if (isLatest) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
 @Composable
+@ReadOnlyComposable
 private fun getFrameName(timeline: RadarTimeline, index: Int, isLive: Boolean): String {
     val offset = timeline.offsetInMinutes(index)
     return when {
@@ -627,7 +643,12 @@ private fun WindBadge(speed: String, direction: Double?, glass: GlassStyle) {
         } else {
             Icon(painterResource(R.drawable.ic_wind), contentDescription = null, modifier = Modifier.size(18.dp))
         }
-        Text(text = speed, style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
+        Text(
+            text = speed,
+            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -760,6 +781,8 @@ private fun Attribution(glass: GlassStyle, modifier: Modifier = Modifier) {
         },
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .glass(glass, CircleShape)
             .padding(horizontal = 8.dp, vertical = 3.dp)
@@ -768,13 +791,15 @@ private fun Attribution(glass: GlassStyle, modifier: Modifier = Modifier) {
 
 @Composable
 private fun RadarError(message: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(24.dp)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier
             .padding(horizontal = 24.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(24.dp))
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
+            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, shape)
             .padding(horizontal = 20.dp, vertical = 16.dp)
     ) {
         Text(text = message, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
@@ -869,13 +894,18 @@ private fun FrameScrubber(
     val onActiveColor = MaterialTheme.colorScheme.onPrimary
     val contentColor = MaterialTheme.colorScheme.onSurface
 
+    val isDark = isDarkTheme
     val steps = (lastIndex - 1).coerceAtLeast(0)
     val range = 0f..lastIndex.coerceAtLeast(1).toFloat()
     // The only way to draw the thumb and the track ourselves
     val sliderState = remember(steps, range) { SliderState(index.toFloat(), steps, range) }
-    sliderState.value = index.toFloat()
+    LaunchedEffect(index, sliderState) {
+        if (sliderState.value.roundToInt() != index) {
+            sliderState.value = index.toFloat()
+        }
+    }
 
-    Box(modifier = modifier.height(ScrubberHeight + 8.dp)) {
+    Column(modifier = modifier) {
         Slider(
             state = sliderState,
             onValueChange = { value ->
@@ -884,14 +914,19 @@ private fun FrameScrubber(
             },
             enabled = isEnabled,
             thumb = {
-                // Looks like the location on the map
+                // Looks like the location pin on the map, keeping crisp contrast on both light and dark themes
+                val thumbCenter = when {
+                    !isEnabled -> contentColor.copy(alpha = 0.3f)
+                    isDark -> Color(0xFF0D1014)
+                    else -> activeColor
+                }
                 Box(
                     modifier = Modifier
                         .size(ThumbSize)
                         .shadow(2.dp, CircleShape)
                         .background(Color.White, CircleShape)
                         .padding(5.dp)
-                        .background(if (isEnabled) activeColor else contentColor.copy(alpha = 0.3f), CircleShape)
+                        .background(thumbCenter, CircleShape)
                 )
             },
             track = {
@@ -937,7 +972,7 @@ private fun FrameScrubber(
                 }
             },
             modifier = Modifier
-                .align(Alignment.TopCenter)
+                .fillMaxWidth()
                 .height(ScrubberHeight)
                 .semantics {
                     contentDescription = description
@@ -948,17 +983,24 @@ private fun FrameScrubber(
             Row(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(horizontal = 2.dp)
             ) {
-                listOf(timeline.frames.first(), timeline.frames.last()).forEach {
-                    Text(
-                        text = formatter.time(it.time),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = formatter.time(timeline.frames.first().time),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = formatter.time(timeline.frames.last().time),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 8.dp)
+                )
             }
         }
     }
@@ -1028,11 +1070,14 @@ private fun Legend(modifier: Modifier = Modifier) {
         Text(
             text = stringResource(R.string.radar_light_rain),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Canvas(
             modifier = Modifier
                 .weight(1f)
+                .widthIn(min = 60.dp)
                 .height(16.dp)
                 .clip(CircleShape)
         ) {
@@ -1078,7 +1123,9 @@ private fun Legend(modifier: Modifier = Modifier) {
         Text(
             text = stringResource(R.string.radar_heavy_rain),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

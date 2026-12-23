@@ -75,7 +75,7 @@ internal class CompareFormatter(
         .formatMeasure(context, precipitationUnit, valueWidth = UnitWidth.NARROW)
         .withoutNumber()
 
-    private fun String.withoutNumber() = filterNot { it.isDigit() || it.isWhitespace() || it == '.' || it == ',' }
+    private fun String.withoutNumber() = stripNumericParts(this)
 
     /**
      * Converts a value from the unit used in the domain to the one chosen by the user
@@ -188,10 +188,11 @@ internal class CompareFormatter(
     }
 
     private fun number(value: Double, decimals: Int): String {
-        val text = numberFormats[decimals].format(value)
+        val format = numberFormats[decimals.coerceIn(0, numberFormats.lastIndex)]
+        val text = format.format(value)
         // -0.3 is displayed as “-0”
-        return if (value < 0 && text.none { it.isDigit() && it.digitToInt() != 0 }) {
-            numberFormats[decimals].format(0)
+        return if (value < 0 && text.none { it.isNonZeroDigit() }) {
+            format.format(0)
         } else {
             text
         }
@@ -213,6 +214,29 @@ internal class CompareFormatter(
  * @param high formatted value, without unit
  */
 internal fun joinRange(low: String, high: String): String = if (low == high) low else "$low–$high"
+
+/**
+ * Handles all Unicode decimal digits (e.g. Arabic-Indic, Persian, Bengali), unlike [Char.digitToInt] which throws on
+ * non-ASCII digits.
+ */
+internal fun Char.isNonZeroDigit(): Boolean = isDigit() && Character.digit(this, 10) > 0
+
+/**
+ * Extracts a localized unit symbol from a formatted zero-value measurement, stripping Unicode digits, regular and
+ * non-breaking spaces (such as U+00A0 / U+202F used by ICU), decimal/grouping punctuation, and BiDi isolates/marks.
+ */
+internal fun stripNumericParts(formatted: String): String = formatted.filterNot { ch ->
+    ch.isDigit() ||
+        ch.isWhitespace() ||
+        Character.isSpaceChar(ch) ||
+        ch == '.' ||
+        ch == ',' ||
+        ch == '\u066B' ||
+        ch == '\u066C' ||
+        ch == '\u200E' ||
+        ch == '\u200F' ||
+        ch in '\u2066'..'\u2069'
+}.trim()
 
 /**
  * What the user chose in settings

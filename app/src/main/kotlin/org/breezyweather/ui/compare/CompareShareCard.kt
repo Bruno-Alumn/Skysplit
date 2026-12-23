@@ -16,6 +16,7 @@
 
 package org.breezyweather.ui.compare
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -28,6 +29,8 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withRotation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.breezyweather.R
@@ -456,7 +459,7 @@ internal object ShareCardRenderer {
 
     fun render(card: CompareShareCard): Bitmap {
         val layout = ShareCardLayout.of(card.rows.size, hasWindow = card.window != null)
-        val bitmap = Bitmap.createBitmap(layout.width, layout.height, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(layout.width, layout.height, Bitmap.Config.ARGB_8888)
         Painter(Canvas(bitmap), card, layout).draw()
         return bitmap
     }
@@ -516,10 +519,9 @@ internal object ShareCardRenderer {
             canvas.drawArc(rect, 315f, 180f, true, fill)
             stroke.color = BACKGROUND
             stroke.strokeWidth = 6f
-            canvas.save()
-            canvas.rotate(45f, rect.centerX(), rect.centerY())
-            canvas.drawLine(rect.centerX(), rect.top - 4, rect.centerX(), rect.bottom + 4, stroke)
-            canvas.restore()
+            canvas.withRotation(45f, rect.centerX(), rect.centerY()) {
+                drawLine(rect.centerX(), rect.top - 4, rect.centerX(), rect.bottom + 4, stroke)
+            }
 
             val nameLeft = box.left + radius * 2 + 20
             val nameWidth = drawText(card.appName, box.copy(left = nameLeft), size = 44f, typeface = bold)
@@ -709,20 +711,22 @@ internal object ShareCardRenderer {
          * @param maxWidth the text is shortened if there is not enough room
          */
         private fun drawPill(label: String, color: Int, left: Float, centerY: Float, maxWidth: Float) {
+            val dotSpace = DOT_RADIUS * 2 + 14
+            val available = maxWidth - PILL_PADDING * 2 - dotSpace
+            if (available <= 0f) return
             text.typeface = medium
             text.textSize = 30f
             text.letterSpacing = 0f
-            val dotSpace = DOT_RADIUS * 2 + 14
             val shortened = TextUtils.ellipsize(
                 label,
                 text,
-                maxWidth - PILL_PADDING * 2 - dotSpace,
+                available,
                 TextUtils.TruncateAt.END
             ).toString()
             rect.set(
                 left,
                 centerY - PILL_HEIGHT / 2,
-                left + PILL_PADDING * 2 + dotSpace + text.measureText(shortened),
+                minOf(left + maxWidth, left + PILL_PADDING * 2 + dotSpace + text.measureText(shortened)),
                 centerY + PILL_HEIGHT / 2
             )
             fill.color = color
@@ -791,10 +795,9 @@ private class AndroidShareCardTexts(
     override val subtitle: String = context.getString(R.string.compare_title)
     override val consensusTitle: String = context.getString(R.string.compare_consensus)
 
-    // Not translated yet
-    override val chartTitle: String = "Next ${CompareShareCard.HOURS} h"
-    override val high: String = "High"
-    override val low: String = "Low"
+    override val chartTitle: String = context.getString(R.string.compare_share_next_hours, CompareShareCard.HOURS)
+    override val high: String = context.getString(R.string.compare_share_high)
+    override val low: String = context.getString(R.string.compare_share_low)
     override val rain: String = context.getString(R.string.compare_metric_rain)
     override val wind: String = context.getString(R.string.compare_metric_wind)
     override val footer: String = context.getString(R.string.compare_attribution)
@@ -923,7 +926,12 @@ internal object CompareShare {
                 clipData = ClipData.newUri(context.contentResolver, title, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(intent, context.getString(R.string.action_share)))
+            val chooser = Intent.createChooser(intent, context.getString(R.string.action_share)).apply {
+                clipData = intent.clipData
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
             Result.SHARED
         } catch (e: ActivityNotFoundException) {
             Result.NO_APP

@@ -171,7 +171,9 @@ internal class RadarFrameFader(frame: RadarFrame?) {
  */
 @Composable
 internal fun RadarMap(
-    viewModel: RadarViewModel,
+    timeline: RadarTimeline?,
+    tileVersion: () -> Int,
+    getTile: (String) -> Bitmap?,
     camera: () -> RadarCamera,
     onGestureStart: () -> Unit,
     onCameraChange: (RadarCamera) -> Unit,
@@ -232,14 +234,13 @@ internal fun RadarMap(
             }
     ) {
         // Draws again when a tile is available
-        viewModel.tileVersion
+        if (tileVersion() < 0) return@Canvas
         val visibleCamera = camera()
 
         drawRect(backgroundColor)
         viewport.getMapTiles(visibleCamera).forEach { tile ->
-            drawTile(tile, mapFilter) { viewModel.getTile(RadarRepository.getMapTileUrl(it)) }
+            drawTile(tile, mapFilter) { getTile(RadarRepository.getMapTileUrl(it)) }
         }
-        val timeline = viewModel.timeline
         val current = fader.current
         if (current != null && timeline != null) {
             val tiles = viewport.getRadarTiles(visibleCamera)
@@ -251,18 +252,18 @@ internal fun RadarMap(
                 drawIntoCanvas { canvas ->
                     canvas.saveLayer(size.toRect(), radarPaint)
                     tiles.forEach { tile ->
-                        drawTile(tile, alpha = 1f - progress) { viewModel.getTile(timeline.getTileUrl(previous, it)) }
+                        drawTile(tile, alpha = 1f - progress) { getTile(timeline.getTileUrl(previous, it)) }
                     }
                     tiles.forEach { tile ->
                         drawTile(tile, alpha = progress, blendMode = BlendMode.Plus) {
-                            viewModel.getTile(timeline.getTileUrl(current, it))
+                            getTile(timeline.getTileUrl(current, it))
                         }
                     }
                     canvas.restore()
                 }
             } else {
                 tiles.forEach { tile ->
-                    drawTile(tile, alpha = RADAR_ALPHA) { viewModel.getTile(timeline.getTileUrl(current, it)) }
+                    drawTile(tile, alpha = RADAR_ALPHA) { getTile(timeline.getTileUrl(current, it)) }
                 }
             }
         }
@@ -270,9 +271,11 @@ internal fun RadarMap(
         val (x, y) = visibleCamera.offsetOf(location, viewport.tileSize)
         val pin = center + Offset(x.toFloat(), y.toFloat())
         if (windDirection != null) drawWind(pin, windDirection, isDark)
-        drawCircle(Color.Black.copy(alpha = 0.25f), radius = 11.dp.toPx(), center = pin)
+        // High-contrast ring + center dot on both light and dark maps (accentColor is near-white in dark mode)
+        val pinCenterColor = if (isDark) Color(0xFF0D1014) else accentColor
+        drawCircle(Color.Black.copy(alpha = if (isDark) 0.45f else 0.25f), radius = 11.dp.toPx(), center = pin)
         drawCircle(Color.White, radius = 9.dp.toPx(), center = pin)
-        drawCircle(accentColor, radius = 6.dp.toPx(), center = pin)
+        drawCircle(pinCenterColor, radius = 5.5.dp.toPx(), center = pin)
     }
 }
 
@@ -356,16 +359,17 @@ private fun DrawScope.drawTile(
     for (levels in 0..minOf(MAX_FALLBACK_LEVELS, tile.id.zoom)) {
         val id = TileId(tile.id.zoom - levels, tile.id.x shr levels, tile.id.y shr levels)
         val bitmap = getBitmap(id) ?: continue
-        // Nothing on this one
-        if (bitmap.width <= 1) return
-        val sourceSize = bitmap.width shr levels
+        // Nothing on this one, or evicted and recycled
+        if (bitmap.isRecycled || bitmap.width <= 1 || bitmap.height <= 1) return
+        val sourceWidth = bitmap.width shr levels
+        val sourceHeight = bitmap.height shr levels
+        if (sourceWidth <= 0 || sourceHeight <= 0) continue
+        val srcX = ((tile.id.x - (id.x shl levels)) * sourceWidth).coerceIn(0, bitmap.width - sourceWidth)
+        val srcY = ((tile.id.y - (id.y shl levels)) * sourceHeight).coerceIn(0, bitmap.height - sourceHeight)
         drawImage(
             image = bitmap.asImageBitmap(),
-            srcOffset = IntOffset(
-                x = (tile.id.x - (id.x shl levels)) * sourceSize,
-                y = (tile.id.y - (id.y shl levels)) * sourceSize
-            ),
-            srcSize = IntSize(sourceSize, sourceSize),
+            srcOffset = IntOffset(x = srcX, y = srcY),
+            srcSize = IntSize(sourceWidth, sourceHeight),
             dstOffset = IntOffset(left, top),
             dstSize = size,
             alpha = alpha,

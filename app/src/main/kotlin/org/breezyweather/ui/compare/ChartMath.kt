@@ -31,8 +31,9 @@ internal object ChartMath {
      * @return round values, evenly spaced, the first and the last of which include [min] and [max]
      */
     fun niceTicks(min: Double, max: Double, maxIntervals: Int = 4): List<Double> {
+        if (!min.isFinite() || !max.isFinite()) return listOf(0.0, 1.0)
         if (max <= min) return listOf(min, min + 1)
-        val roughStep = (max - min) / maxIntervals
+        val roughStep = (max - min) / maxIntervals.coerceAtLeast(1)
         val magnitude = 10.0.pow(floor(log10(roughStep)))
         for (factor in STEP_FACTORS) {
             val step = factor * magnitude
@@ -129,6 +130,7 @@ internal object ChartMath {
      * @return number of hours between two labels, for as many of them as possible without overlaps
      */
     fun labelInterval(step: Float, widest: Float, spacing: Float): Int {
+        if (!step.isFinite() || step <= 0f) return LABEL_INTERVALS.last()
         return LABEL_INTERVALS.firstOrNull { it * step >= widest + spacing } ?: LABEL_INTERVALS.last()
     }
 
@@ -140,7 +142,7 @@ internal object ChartMath {
      * @param peak highest amount to display, in mm
      */
     fun rainBarFraction(amount: Double, peak: Double): Float {
-        if (amount < MIN_RAIN_AMOUNT) return 0f
+        if (!amount.isFinite() || !peak.isFinite() || amount < MIN_RAIN_AMOUNT) return 0f
         return sqrt(amount / max(peak, FULL_RAIN_AMOUNT)).coerceAtMost(1.0).toFloat()
     }
 

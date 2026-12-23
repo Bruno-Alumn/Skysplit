@@ -20,6 +20,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -28,7 +29,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,11 +45,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.breezyweather.R
@@ -178,21 +181,25 @@ internal fun ConsensusHeadline(
     modifier: Modifier = Modifier,
 ) {
     val temperature = now[CompareMetric.TEMPERATURE]
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = modifier.semantics(mergeDescendants = true) {}
-    ) {
+    val fontScale = LocalDensity.current.fontScale
+    val tempFontSize = with(LocalDensity.current) { 72.dp.toSp() }.let { cap -> if (56.sp > cap) cap else 56.sp }
+    val tempText = @Composable {
         Text(
             text = temperature?.let { formatter.value(CompareMetric.TEMPERATURE, it.median) } ?: "–",
-            style = MaterialTheme.typography.displayMedium.copy(fontSize = 56.sp, lineHeight = 60.sp),
+            style = MaterialTheme.typography.displayMedium.copy(
+                fontSize = tempFontSize,
+                lineHeight = tempFontSize * 1.07f
+            ),
             fontWeight = FontWeight.Light,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1
         )
+    }
+    val pills = @Composable { pillsModifier: Modifier ->
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.weight(1f)
+            modifier = pillsModifier
         ) {
             now.confidence?.let { confidence ->
                 ConfidencePill(
@@ -202,6 +209,24 @@ internal fun ConsensusHeadline(
                 )
             }
             rainOutlook?.let { RainPill(it) }
+        }
+    }
+    if (fontScale >= 1.3f) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = modifier.semantics(mergeDescendants = true) {}
+        ) {
+            tempText()
+            pills(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = modifier.semantics(mergeDescendants = true) {}
+        ) {
+            tempText()
+            pills(Modifier.weight(1f))
         }
     }
 }
@@ -224,6 +249,7 @@ internal fun ConfidencePill(
 }
 
 @Composable
+@ReadOnlyComposable
 internal fun rainOutlookText(outlook: RainAgreement): String = if (outlook.rainyModels == 0) {
     stringResource(R.string.compare_rain_none, RAIN_OUTLOOK_HOURS)
 } else {
@@ -293,7 +319,7 @@ private fun OutdoorPresetPicker(
                 .minimumInteractiveComponentSize()
                 .clip(CircleShape)
                 .clickable(
-                    onClickLabel = PRESET_PICKER_LABEL,
+                    onClickLabel = stringResource(R.string.compare_choose_activity),
                     role = Role.DropdownList,
                     onClick = { isExpanded = true }
                 )
@@ -303,7 +329,8 @@ private fun OutdoorPresetPicker(
                 text = selected.shortName,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Icon(
                 imageVector = Glyphs.Expand,
@@ -342,11 +369,6 @@ private fun OutdoorPresetPicker(
 }
 
 /**
- * Not translated yet, like the names of activities
- */
-private const val PRESET_PICKER_LABEL = "Choose an activity"
-
-/**
  * @param trailing what is displayed at the end of the row, with its own action
  */
 @Composable
@@ -356,29 +378,60 @@ private fun InsightRow(
     onClick: (() -> Unit)?,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(start = 20.dp, end = if (trailing != null) 12.dp else 20.dp)
-            // The chip brings its own space above and below
-            .padding(vertical = if (trailing != null) 8.dp else 12.dp)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+        val stackTrailing = trailing != null && (fontScale >= 1.5f || maxWidth < 300.dp)
+        if (stackTrailing) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Box(modifier = Modifier.align(Alignment.End)) {
+                    trailing()
+                }
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = if (trailing != null) 12.dp else 20.dp)
+                    // The chip brings its own space above and below
+                    .padding(vertical = if (trailing != null) 8.dp else 12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                trailing?.invoke()
+            }
         }
-        trailing?.invoke()
     }
 }

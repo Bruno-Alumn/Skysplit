@@ -16,6 +16,7 @@
 
 package org.breezyweather.ui.compare
 
+import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.IndicationNodeFactory
@@ -129,11 +130,20 @@ private val DarkInks = Inks(
 )
 
 @OptIn(ExperimentalTextApi::class)
-private val Geist = FontFamily(
-    listOf(FontWeight.Light, FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map {
-        Font(R.font.geist, weight = it, variationSettings = FontVariation.Settings(FontVariation.weight(it.weight)))
-    }
-)
+private val Geist: FontFamily = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    FontFamily(
+        listOf(FontWeight.Light, FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map {
+            Font(
+                R.font.geist,
+                weight = it,
+                variationSettings = FontVariation.Settings(FontVariation.weight(it.weight))
+            )
+        }
+    )
+} else {
+    // Variable font axes require API 26+; fall back to system sans-serif so Light/Medium/Bold stay distinct on API 24–25
+    FontFamily.SansSerif
+}
 
 private val CompareTypography: Typography = BaseTypography.run {
     fun TextStyle.inGeist(tracking: Float = 0f) = copy(fontFamily = Geist, letterSpacing = tracking.em)
