@@ -4,6 +4,18 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 1.9.0
+
+**Android (API 24–37)**
+- **Compare screen & Liquid Glass:** tiered glass fallbacks (AGSL lens on Android 13+, RenderEffect blur on Android 12, crisp frosted fallback on Android 7–11), Android 7–8 Geist fallback, fixed non-ASCII Unicode digit crashes, checked `POST_NOTIFICATIONS` grant before enabling alerts, fixed dark-mode radar pin/control contrast and overlaps, and improved 2× font, RTL, narrow cover-screen, and tabletop layouts
+- **Main & secondary screens:** unified ink-on-paper light and true-black `#000000` OLED dark tokens with hairline borders across Compose and XML, consistent edge-to-edge system bars and insets across Android 7–17, fixed predictive back in Search, clamped tablet/unfolded widths to `840.dp`, enforced `48dp` touch targets and RTL layout alignment, and fixed dialog/ViewModel leaks
+
+**Mac app (macOS 13–26)**
+- **Minimalist look & layout:** replaced heavy blue gradients and shrinking macOS 26/27 segmented pickers with clean minimalist cards and custom tab/metric switchers; the full 48 h chart, X-axis, and legend now fit above the fold
+- **Days Ahead ↔ Chart sync:** clicking any day in Days Ahead (including beyond 48 h) focuses both the chart and hourly table on that day
+- **Polish & compatibility:** fixed rain tooltip overflow, dark radar button contrast and wind arrow size, search clear button and duplicate-city deduplication, and Tailscale Sync switch/offline-peer contrast; added `#available` guards across macOS 13–26 and Reduce Transparency / Increase Contrast support
+
+
 # Skysplit 1.8.0
 
 **Mac app**
