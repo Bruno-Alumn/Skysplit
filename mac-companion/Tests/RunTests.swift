@@ -500,6 +500,10 @@ enum RunTests {
         outdoorWindowTests()
         print("Summary")
         summaryTests()
+        print("Days ahead")
+        dailyOutlookTests()
+        print("Rain timeline")
+        rainTimelineTests()
         print("Alignment")
         alignmentTests()
         print("Parsing")
@@ -938,6 +942,251 @@ enum RunTests {
             // One model out of three is not enough for a rain icon.
             expectEqual(symbol([sample(rain: 1, clouds: 90), sample(clouds: 90), sample(clouds: 90)]), "cloud.fill")
             expectEqual(symbol([sample(clouds: nil)]), "cloud.sun.fill")
+        }
+    }
+
+    // MARK: Days ahead
+
+    static func dailyOutlookTests() {
+        /// Models a, b, c… over 48 hours from noon: 12 hours, a whole day, then 12 hours.
+        func days(_ models: [(Int) -> HourlySample?]) -> [DailyOutlook] {
+            DailyOutlook.days(in: compare((0..<48).map { hour in models.map { $0(hour) } }), timeZone: utc)
+        }
+
+        test("there is one entry per local day, the first being what is left of today") {
+            let outlook = days([{ _ in sample() }, { _ in sample() }])
+            expectEqual(outlook.map(\.hours), [0..<12, 12..<36, 36..<48])
+            expectEqual(outlook.map(\.start), [noon, hour(12), hour(36)])
+            expectEqual(outlook.map(\.end), [hour(12), hour(36), hour(48)])
+        }
+
+        test("days are those of the city") {
+            let comparison = compare((0..<48).map { _ in [sample()] })
+            let tokyo = DailyOutlook.days(in: comparison, timeZone: TimeZone(identifier: "Asia/Tokyo")!)
+            expectEqual(tokyo.map(\.hours), [0..<3, 3..<27, 27..<48])
+        }
+
+        test("highs and lows are those of each model, whatever their hour is") {
+            let outlook = days([
+                { sample($0 == 13 ? 20 : $0 == 20 ? 8 : 12) },
+                { sample($0 == 30 ? 22 : $0 == 15 ? 9 : 12) },
+                { sample($0 == 25 ? 27 : $0 == 35 ? 4 : 12) },
+            ])
+            expectEqual(outlook[1].high, Envelope(median: 22, min: 20, max: 27, count: 3))
+            expectEqual(outlook[1].low, Envelope(median: 8, min: 4, max: 9, count: 3))
+            expectEqual(outlook[0].high, Envelope(median: 12, min: 12, max: 12, count: 3))
+        }
+
+        test("a model needs three quarters of the hours of a day") {
+            // 18 hours out of 24, then 17.
+            let outlook = days([
+                { _ in sample(10) },
+                { $0 < 30 ? sample(20) : nil },
+                { $0 < 29 ? sample(30) : nil },
+            ])
+            expectEqual(outlook[1].high, Envelope(median: 15, min: 10, max: 20, count: 2))
+            expectEqual(outlook[1].rain?.totalModels, 2)
+            expectEqual(outlook[2].high?.count, 1)
+        }
+
+        test("temperature and rain are counted separately") {
+            let outlook = days([
+                { _ in sample(10, rain: nil) },
+                { _ in sample(nil, rain: 1) },
+                { sample($0 < 20 ? 14 : nil, rain: 0) },
+            ])
+            expectEqual(outlook[1].high?.count, 1)
+            expectEqual(outlook[1].rain, RainAgreement(rainyModels: 1, totalModels: 2))
+        }
+
+        test("days without any model are omitted, and others keep their hours") {
+            let outlook = days([{ $0 < 12 || $0 >= 36 ? sample() : nil }])
+            expectEqual(outlook.map(\.hours), [0..<12, 36..<48])
+            expectEqual(days([{ _ in nil }]), [])
+            expectEqual(days([]), [])
+        }
+
+        test("a day can have rain without temperatures") {
+            let outlook = days([{ _ in sample(nil, rain: 0) }, { _ in sample(nil, rain: 0) }])
+            expectEqual(outlook[1].high, nil)
+            expectEqual(outlook[1].low, nil)
+            expectEqual(outlook[1].confidence, .high)
+        }
+
+        test("a model is rainy when one hour reaches the threshold") {
+            let outlook = days([
+                { sample(rain: $0 == 20 ? 0.1 : 0) },
+                { _ in sample(rain: 0.09) },
+                { sample(rain: $0 == 40 ? 3 : 0) },
+            ])
+            expectEqual(outlook[0].rain, RainAgreement(rainyModels: 0, totalModels: 3))
+            expectEqual(outlook[1].rain, RainAgreement(rainyModels: 1, totalModels: 3))
+            expectEqual(outlook[2].rain, RainAgreement(rainyModels: 1, totalModels: 3))
+        }
+
+        test("the total of a 3-hour step makes a model rainy, but is only added up once") {
+            let outlook = days([{ index in
+                var value = sample(rain: (12..<15).contains(index) ? 0.07 : 0)
+                if (12..<15).contains(index) {
+                    value.precipitationStep = PrecipitationStep(start: hour(12), hours: 3, total: 0.2)
+                }
+                return value
+            }])
+            expectEqual(outlook[1].rain, RainAgreement(rainyModels: 1, totalModels: 1))
+            expectClose(outlook[1].precipitation, 0.21)
+        }
+
+        test("precipitation is the median of the totals of the models") {
+            let outlook = days([
+                { _ in sample(rain: 0.5) },
+                { sample(rain: $0 == 20 ? 4 : 0) },
+                { _ in sample(rain: 0) },
+            ])
+            expectClose(outlook[1].precipitation, 4)
+            expectClose(outlook[0].precipitation, 0)
+        }
+
+        test("confidence is the weakest of the high, the low and the rain") {
+            func confidence(highs: (Double, Double), lows: (Double, Double), rain: Double = 0) -> Confidence? {
+                days([
+                    { sample($0 % 2 == 0 ? highs.0 : lows.0) },
+                    { sample($0 % 2 == 0 ? highs.1 : lows.1, rain: rain) },
+                ])[1].confidence
+            }
+            expectEqual(confidence(highs: (20, 21), lows: (10, 11)), .high)
+            expectEqual(confidence(highs: (20, 25), lows: (10, 11)), .medium)
+            expectEqual(confidence(highs: (20, 21), lows: (3, 11)), .low)
+            expectEqual(confidence(highs: (20, 21), lows: (10, 11), rain: 1), .low)
+        }
+
+        test("one model has no confidence") {
+            let outlook = days([{ _ in sample(rain: 1) }])
+            expectEqual(outlook.count, 3)
+            expectEqual(outlook[1].high?.count, 1)
+            expectEqual(outlook[1].rain, RainAgreement(rainyModels: 1, totalModels: 1))
+            expectEqual(outlook[1].confidence, nil)
+        }
+
+        test("days ahead go up to midnight in the city") {
+            let tokyo = TimeZone(identifier: "Asia/Tokyo")!
+            let kathmandu = TimeZone(identifier: "Asia/Kathmandu")!
+            for zone in [utc, tokyo, kathmandu] {
+                let grid = TimeGrid.starting(at: hour(10), daysAfterToday: 5, timeZone: zone)
+                expectEqual(grid.start, hour(10))
+                expectEqual(grid.blocks(stepHours: 24, timeZone: zone).count, 6)
+                // Open-Meteo gives whole UTC days, starting with the current one.
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = utc
+                let lastHour = calendar.startOfDay(for: hour(10))
+                    .addingTimeInterval(Double(ForecastAPI.forecastDays) * 24 * 3600)
+                expect(grid.time(at: grid.size) <= lastHour)
+            }
+        }
+
+        test("days have 23 or 25 hours when the clock changes") {
+            let lisbon = TimeZone(identifier: "Europe/Lisbon")!
+            func outlook(from start: Date, count: (Int) -> Bool = { _ in true }) -> [DailyOutlook] {
+                let samples = (0..<48).map { count($0) ? sample(Double($0)) : nil }
+                return DailyOutlook.days(
+                    in: Comparison(grid: TimeGrid(start: start, size: 48), modelIDs: ["a"], samples: ["a": samples]),
+                    timeZone: lisbon
+                )
+            }
+            // 27 March 2027 at 22:00, then 24 October 2026 at 23:00, both in Lisbon.
+            let spring = hour(95 * 24 + 10)
+            let autumn = hour(-59 * 24 + 10)
+            expectEqual(outlook(from: spring).map(\.hours), [0..<2, 2..<25, 25..<48])
+            expectEqual(outlook(from: autumn).map(\.hours), [0..<1, 1..<26, 26..<48])
+            expectEqual(outlook(from: spring)[1].high?.max, 24)
+            // 18 hours are enough for a day of 23 hours, not for a day of 25.
+            expectEqual(outlook(from: spring) { (2..<20).contains($0) }.map(\.hours), [2..<25])
+            expectEqual(outlook(from: autumn) { (1..<19).contains($0) }.map(\.hours), [])
+        }
+    }
+
+    // MARK: Rain timeline
+
+    static func rainTimelineTests() {
+        let labels = TimeLabels(timeZone: utc, uses24Hours: true)
+
+        /// Hours at which each model sees 1 mm. Other hours are dry.
+        func timeline(_ rainy: [Set<Int>], hours: Int = 48) -> RainTimeline {
+            RainTimeline(comparison: compare((0..<hours).map { hour in
+                rainy.map { sample(rain: $0.contains(hour) ? 1 : 0) }
+            }))
+        }
+        func headline(_ timeline: RainTimeline) -> String? { timeline.headline?.text(labels) }
+
+        test("the timeline covers 24 hours, or the whole grid when it is shorter") {
+            expectEqual(timeline([[], []]).hours, 0..<24)
+            expectEqual(timeline([[], []]).rows.map(\.amounts.count), [24, 24])
+            let short = timeline([[], []], hours: 5)
+            expectEqual(short.hours, 0..<5)
+            expectEqual(short.agreement.count, 5)
+        }
+
+        test("hours without data are not dry, and models without any data are omitted") {
+            let timeline = RainTimeline(comparison: compare([
+                [sample(rain: 0.4), nil, sample(rain: nil)],
+                [nil, nil, sample(rain: 0)],
+            ]))
+            expectEqual(timeline.rows, [
+                RainTimeline.Row(modelID: "a", amounts: [0.4, nil]),
+                RainTimeline.Row(modelID: "c", amounts: [nil, 0]),
+            ])
+            expectEqual(timeline.agreement, [
+                RainAgreement(rainyModels: 1, totalModels: 1), RainAgreement(rainyModels: 0, totalModels: 1),
+            ])
+        }
+
+        test("an hour that no model has is not counted") {
+            let timeline = RainTimeline(comparison: compare([[nil, nil], [sample(rain: 1), sample(rain: 1)]]))
+            expectEqual(timeline.agreement, [nil, RainAgreement(rainyModels: 2, totalModels: 2)])
+            expectEqual(headline(timeline), "At least half of models see rain from 13:00")
+        }
+
+        test("a 3-hour total counts for each of its hours") {
+            var value = sample(rain: 0.07)
+            value.precipitationStep = PrecipitationStep(start: noon, hours: 3, total: 0.2)
+            let timeline = RainTimeline(comparison: compare([[value, sample()], [value, sample()]]))
+            expectEqual(timeline.rows[0].amounts, [0.2, 0.2])
+            expectEqual(timeline.agreement[0]?.rainyModels, 1)
+        }
+
+        test("no rain in the window, even if it comes later") {
+            expectEqual(headline(timeline([[], []])), "No model sees rain in the next 24 h")
+            expectEqual(headline(timeline([[24], [24]])), "No model sees rain in the next 24 h")
+        }
+
+        test("most models see rain from the first hour that half of them agree on") {
+            expectEqual(headline(timeline([[2, 3], [3, 4], [], []])), "At least half of models see rain from 15:00")
+            expectEqual(headline(timeline([[0], [0], []])), "At least half of models see rain now")
+        }
+
+        test("half is counted among the models that have data for that hour") {
+            let timeline = RainTimeline(comparison: compare([
+                [sample(), sample(), sample(), sample()],
+                [sample(rain: 1), sample(), nil, nil],
+            ]))
+            expectEqual(headline(timeline), "At least half of models see rain from 13:00")
+        }
+
+        test("models can see rain without agreeing on when") {
+            expectEqual(headline(timeline([[2], [5], [9], []])), "3 of 4 models see rain, not at the same time")
+            expectEqual(headline(timeline([[2], [5], [], []])), "2 of 4 models see rain, not at the same time")
+            expectEqual(headline(timeline([[2], [], []])), "1 of 3 models see rain")
+        }
+
+        test("one model has a row but no headline") {
+            let single = timeline([[2]])
+            expectEqual(single.rows.count, 1)
+            expectEqual(single.headline, nil)
+            expectEqual(timeline([]).headline, nil)
+        }
+
+        test("consecutive hours of rain are grouped") {
+            expectEqual(timeline([[0, 1, 5, 23]]).rows[0].rainyRanges, [0..<2, 5..<6, 23..<24])
+            expectEqual(timeline([[]]).rows[0].rainyRanges, [])
         }
     }
 

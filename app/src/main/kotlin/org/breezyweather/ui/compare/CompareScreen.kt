@@ -111,6 +111,7 @@ import org.breezyweather.domain.compare.CompareMetric
 import org.breezyweather.domain.compare.CompareModel
 import org.breezyweather.domain.compare.HOUR_IN_MILLIS
 import org.breezyweather.domain.compare.OutdoorPreset
+import org.breezyweather.domain.compare.RainTimeline
 import org.breezyweather.domain.location.model.getPlace
 import org.breezyweather.domain.settings.SettingsManager
 import org.breezyweather.ui.common.widgets.Material3Scaffold
@@ -120,10 +121,12 @@ import org.breezyweather.ui.compare.components.CompareChart
 import org.breezyweather.ui.compare.components.CompareMatrix
 import org.breezyweather.ui.compare.components.CompareMenu
 import org.breezyweather.ui.compare.components.CompareSummary
+import org.breezyweather.ui.compare.components.DaysAhead
 import org.breezyweather.ui.compare.components.MetricSwitcher
 import org.breezyweather.ui.compare.components.ModelChips
 import org.breezyweather.ui.compare.components.ModelDetailsSheet
 import org.breezyweather.ui.compare.components.PresetChips
+import org.breezyweather.ui.compare.components.RainTimelineSection
 import org.breezyweather.ui.compare.components.StepSwitcher
 import org.breezyweather.ui.compare.components.TabSwitcher
 import org.breezyweather.ui.compare.radar.RadarPane
@@ -704,17 +707,24 @@ private fun CompareList(
         actions.onFocusHandled()
     }
 
+    val showDay = { offset: Int ->
+        selectedDay = offset
+        cursorTime = null
+        synchronizer.scrollTo(currentData, currentStep, currentData.days[offset].firstIndex, animate = false)
+    }
+    val showHourInChart = { hour: Int ->
+        showHour(hour)
+        synchronizer.scrollTo(currentData, currentStep, hour, animate = false)
+        scope.launch { listState.animateScrollToItem(chartItemIndex) }
+        Unit
+    }
+
     val summarySection: @Composable ColumnScope.() -> Unit = {
         CompareSummary(
             data = data,
             metric = options.metric,
             formatter = formatter,
-            onTimeClick = { time ->
-                val hour = ((time - gridStart) / HOUR_IN_MILLIS).toInt()
-                showHour(hour)
-                synchronizer.scrollTo(data, options.stepHours, hour, animate = false)
-                scope.launch { listState.animateScrollToItem(chartItemIndex) }
-            },
+            onTimeClick = { time -> showHourInChart(((time - gridStart) / HOUR_IN_MILLIS).toInt()) },
             outdoorPreset = outdoorPreset,
             onOutdoorPresetSelect = actions.onOutdoorPresetSelect
         )
@@ -729,11 +739,7 @@ private fun CompareList(
             data = data,
             selected = day.offset,
             formatter = formatter,
-            onSelect = {
-                selectedDay = it
-                cursorTime = null
-                synchronizer.scrollTo(data, options.stepHours, data.days[it].firstIndex, animate = false)
-            }
+            onSelect = showDay
         )
         val range = remember(data.days, day.offset) { getChartRange(data, day.offset) }
         CompareChart(
@@ -753,6 +759,18 @@ private fun CompareList(
             showRain = options.secondaryMetric == CompareMetric.PRECIPITATION
         )
     }
+    val daysSection: @Composable ColumnScope.() -> Unit = {
+        DaysAhead(
+            data = data,
+            selectedDay = day.offset,
+            formatter = formatter,
+            onDaySelect = {
+                showDay(it)
+                scope.launch { listState.animateScrollToItem(chartItemIndex) }
+            }
+        )
+    }
+    val rainTimeline = remember(data) { RainTimeline.create(data.comparison) }
     val tableSection: @Composable ColumnScope.() -> Unit = {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -831,8 +849,19 @@ private fun CompareList(
                         ) {
                             PaneCard(content = chartSection)
                             PaneCard(content = summarySection)
+                            if (rainTimeline != null) {
+                                PaneCard {
+                                    RainTimelineSection(data, rainTimeline, formatter, cursorHour, showHourInChart)
+                                }
+                            }
                         }
-                        PaneCard(modifier = Modifier.weight(1f), content = tableSection)
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(CardSpacing),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            PaneCard(content = tableSection)
+                            PaneCard(content = daysSection)
+                        }
                     }
                 }
             }
@@ -845,6 +874,16 @@ private fun CompareList(
                 }
                 item(key = "chart") {
                     CompareCard(content = chartSection)
+                }
+                item(key = "days") {
+                    CompareCard(content = daysSection)
+                }
+                if (rainTimeline != null) {
+                    item(key = "rain") {
+                        CompareCard {
+                            RainTimelineSection(data, rainTimeline, formatter, cursorHour, showHourInChart)
+                        }
+                    }
                 }
                 item(key = "table") {
                     CompareCard(content = tableSection)

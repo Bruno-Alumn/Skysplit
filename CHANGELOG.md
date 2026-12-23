@@ -4,6 +4,17 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 1.6.0
+
+**Compare: Days ahead and Rain timeline (Android and macOS)**
+- New “Days ahead” card - For today and the next 5 days: consensus low and high, how far apart models are, how many of them see rain, and how much they agree. Tap a day to see it in the chart
+- New “Rain timeline” card - One strip per model for the next 24 hours, to see who sees rain, when and how much, with the first hour at which at least half of them agree. Tap an hour to see it in the chart
+- macOS: forecasts are now fetched for 7 days instead of 4, and the last days of “Days ahead” go further than the 48-hour chart
+
+**New icon**
+- Half cloud, half sun: one sky, split in two forecasts. Includes the themed icon, the splash screen and the macOS app
+
+
 # Skysplit 1.5.0
 
 **Relaxed Tailscale Sync (Android and macOS)**

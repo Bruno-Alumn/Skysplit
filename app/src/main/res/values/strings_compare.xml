@@ -1,5 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <!-- What models say about the next days -->
+    <string name="compare_days_ahead">Days ahead</string>
+    <string name="compare_days_ahead_description">Wider pale bars mean models disagree more. Drops count the models that see rain.</string>
+    <string name="compare_rain_timeline">Rain timeline</string>
+    <!-- Number of hours -->
+    <string name="compare_rain_timeline_dry">No model sees rain in the next %d h</string>
+    <string name="compare_rain_timeline_now">At least half of models see rain now</string>
+    <!-- Time -->
+    <string name="compare_rain_timeline_from">At least half of models see rain from %s</string>
+    <!-- Number of models that see rain, then number of models (at least 2) -->
+    <string name="compare_rain_timeline_unclear">%1$d of %2$d models see rain, not at the same time</string>
+    <!-- Number of models that see rain, then number of models -->
+    <string name="compare_rain_possible">%1$d of %2$d models see rain</string>
+    <!-- For screen readers, after the name of a model. Time. -->
+    <string name="compare_rain_timeline_model">rain from %s</string>
+    <!-- For screen readers, after the name of a model -->
+    <string name="compare_rain_timeline_model_dry">no rain</string>
+
     <!-- Accuracy of models -->
     <!-- All criteria together, next to Temp, Rain and Wind. Must be as short as possible -->
     <string name="accuracy_metric_overall">Overall</string>
