@@ -92,8 +92,8 @@ Releases for updates automatically in the standard flavor.
 A native SwiftUI and AppKit menu bar app in [`mac-companion/`](mac-companion/README.md)
 puts the live consensus temperature and model spread in your macOS menu bar
 (macOS 13 or later, Apple Silicon and Intel) with **Models**, **Radar** and
-**Accuracy** tabs, city search, Launch at Login and GitHub update checking,
-using no API key.
+**Accuracy** tabs, your current location or any city, Launch at Login and one-click updates,
+using no API key. Releases are notarized by Apple.
 
 ```sh
 cd mac-companion && ./build.sh && open build/SkysplitBar.app

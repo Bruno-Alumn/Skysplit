@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 
 MIN_MACOS=13.0
-VERSION=1.7.0
+VERSION=1.8.0
 # Apple Silicon and Intel in one binary. Set ARCHS=arm64 or ARCHS=x86_64 for a faster build of one of them.
 ARCHS=${ARCHS:-"arm64 x86_64"}
 APP=build/SkysplitBar.app
@@ -19,7 +19,7 @@ for ARCH in $ARCHS; do
     swiftc -O -swift-version 5 -module-name SkysplitBar \
         -target "$ARCH-apple-macos$MIN_MACOS" \
         -framework AppKit -framework SwiftUI -framework ServiceManagement \
-        -framework Network -framework CryptoKit -framework Security -framework SystemConfiguration \
+        -framework CoreLocation -framework Network -framework CryptoKit -framework Security -framework SystemConfiguration \
         Sources/Core/*.swift Sources/App/*.swift -o "$WORK/SkysplitBar-$ARCH"
     SLICES="$SLICES $WORK/SkysplitBar-$ARCH"
 done
@@ -44,7 +44,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleVersion</key><string>$VERSION</string>
     <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.weather</string>
     <key>LSUIElement</key><true/>
@@ -52,6 +52,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSBonjourServices</key><array><string>_skysplit-sync._tcp</string></array>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Skysplit syncs your cities and settings with Skysplit on your other devices, when you turn Tailscale Sync on.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>Skysplit shows the rain radar and the forecasts of the place where you are.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Skysplit shows the rain radar and the forecasts of the place where you are.</string>
     <key>NSHumanReadableCopyright</key>
     <string>LGPL-3.0. Weather data by Open-Meteo.com and MET Norway (CC BY 4.0).</string>
 </dict>
@@ -59,7 +63,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 plutil -lint "$APP/Contents/Info.plist"
-# "-" is an ad-hoc signature. Set CODESIGN_IDENTITY to use a certificate instead.
-codesign --force --sign "${CODESIGN_IDENTITY:--}" --identifier io.github.brunoalumn.skysplit.mac "$APP"
+# "-" is an ad-hoc signature. Set CODESIGN_IDENTITY to use a certificate instead: release.sh does.
+IDENTITY=${CODESIGN_IDENTITY:--}
+if [ "$IDENTITY" = "-" ]; then
+    codesign --force --sign - --identifier io.github.brunoalumn.skysplit.mac "$APP"
+else
+    # What Apple asks for to notarize an app.
+    codesign --force --sign "$IDENTITY" --identifier io.github.brunoalumn.skysplit.mac \
+        --options runtime --timestamp --entitlements SkysplitBar.entitlements "$APP"
+fi
 rm -rf "$WORK"
 echo "Built $APP ($(lipo -archs "$APP/Contents/MacOS/SkysplitBar"))"

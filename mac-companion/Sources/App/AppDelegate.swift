@@ -34,7 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let store = WeatherStore(
             cache: ForecastCache(directory: forecasts),
             accuracy: AccuracyStore(directory: AccuracyStore.defaultDirectory),
-            radarTiles: tiles.map { TileDiskCache(directory: $0) }
+            radarTiles: tiles.map { TileDiskCache(directory: $0) },
+            location: LocationService()
         )
         let controller = StatusController(
             store: store, updates: UpdateChecker(), loginItem: LoginItem(), sync: TailscaleSyncService(store: store)
