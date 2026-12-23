@@ -1,0 +1,186 @@
+package io.github.brunoalumn.skysplit.ui.radar
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import io.github.brunoalumn.skysplit.core.model.WindUnit
+import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+private data class WindParticleSeed(
+    val xFrac: Float,
+    val yFrac: Float,
+    val phaseOffset: Float,
+    val lengthFactor: Float,
+)
+
+private const val WIND_PARTICLE_COUNT = 26
+
+private fun generateWindSeeds(): List<WindParticleSeed> = List(WIND_PARTICLE_COUNT) { index ->
+    // Golden-ratio low-discrepancy distribution so streaks spread evenly without clustering.
+    val xFrac = ((index * 0.6180339887f) % 1f)
+    val yFrac = (((index + 0.5f) / WIND_PARTICLE_COUNT.toFloat()) + (index % 3) * 0.03f) % 1f
+    val phase = ((index * 0.3819660113f) % 1f)
+    val lenFactor = 0.72f + ((index * 7) % 5) * 0.14f
+    WindParticleSeed(
+        xFrac = xFrac,
+        yFrac = yFrac,
+        phaseOffset = phase,
+        lengthFactor = lenFactor,
+    )
+}
+
+/**
+ * Minimalist flowing wind streaks strictly gated on [enabled] and [Lifecycle.State.RESUMED]
+ * so it consumes 0% CPU/GPU whenever backgrounded, disabled, or on another tab.
+ */
+@Composable
+internal fun RadarWindLayer(
+    enabled: Boolean,
+    windSpeedMs: Double?,
+    windDirectionDeg: Double?,
+    modifier: Modifier = Modifier,
+) {
+    if (!enabled || windSpeedMs == null || windDirectionDeg == null || windSpeedMs <= 0.15) {
+        return
+    }
+
+    val colors = LocalSkysplitColors.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val seeds = remember { generateWindSeeds() }
+    var elapsedSeconds by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(lifecycleOwner, enabled) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var lastNanos = 0L
+            while (true) {
+                withFrameNanos { frameNanos ->
+                    if (lastNanos != 0L) {
+                        val deltaSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                        elapsedSeconds = (elapsedSeconds + deltaSec) % 3600f
+                    }
+                    lastNanos = frameNanos
+                }
+            }
+        }
+    }
+
+    val downwindBearingRad = Math.toRadians(RadarMath.downwindBearingDegrees(windDirectionDeg))
+    // Compass bearing: 0° = North (0, -1), 90° = East (+1, 0)
+    val dirX = sin(downwindBearingRad).toFloat()
+    val dirY = (-cos(downwindBearingRad)).toFloat()
+
+    // Calm visual flow speed scaled softly from real wind m/s (0.28..0.85 cycles/sec)
+    val cycleSpeed = (0.24 + (windSpeedMs.coerceIn(0.5, 22.0) / 22.0) * 0.56).toFloat()
+
+    val strokeColor = if (colors.isDark) Color(0xFFF4F5F6) else Color(0xFF0D1014)
+    val haloColor = if (colors.isDark) Color.Black else Color.White
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+
+        val travelPx = (minOf(w, h) * 0.16f).coerceIn(56.dp.toPx(), 132.dp.toPx())
+        val baseStreakPx = (24.dp.toPx() + (windSpeedMs.coerceIn(0.0, 20.0).toFloat() * 1.4.dp.toPx()))
+        val mainStrokeWidth = 1.6.dp.toPx()
+        val haloStrokeWidth = 3.2.dp.toPx()
+
+        for (seed in seeds) {
+            val progress = (seed.phaseOffset + elapsedSeconds * cycleSpeed) % 1f
+            val envelope = sin(progress * PI).toFloat().coerceIn(0f, 1f)
+            val alpha = envelope * (if (colors.isDark) 0.44f else 0.34f)
+            if (alpha <= 0.02f) continue
+
+            val anchorX = seed.xFrac * w
+            val anchorY = seed.yFrac * h
+            val shift = (progress - 0.5f) * travelPx
+
+            val headX = anchorX + dirX * shift
+            val headY = anchorY + dirY * shift
+            val tailLength = baseStreakPx * seed.lengthFactor * (0.45f + 0.55f * envelope)
+            val tailX = headX - dirX * tailLength
+            val tailY = headY - dirY * tailLength
+
+            val start = Offset(tailX, tailY)
+            val end = Offset(headX, headY)
+
+            drawLine(
+                color = haloColor.copy(alpha = alpha * 0.45f),
+                start = start,
+                end = end,
+                strokeWidth = haloStrokeWidth,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = strokeColor.copy(alpha = alpha),
+                start = start,
+                end = end,
+                strokeWidth = mainStrokeWidth,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+/**
+ * Compact consensus wind indicator (`14 km/h NW` + directional arrow).
+ */
+@Composable
+internal fun WindSummaryContent(
+    windSpeedMs: Double,
+    windDirectionDeg: Double,
+    windUnit: WindUnit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val speedLabel = RadarMath.formatWindSpeed(windSpeedMs, windUnit)
+    val cardinal = RadarMath.windDirectionCardinal(windDirectionDeg)
+    val downwindRotation = RadarMath.downwindBearingDegrees(windDirectionDeg).toFloat()
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Navigation,
+            contentDescription = "Wind direction $cardinal",
+            tint = colors.ink,
+            modifier = Modifier
+                .size(14.dp)
+                .rotate(downwindRotation),
+        )
+        Text(
+            text = "$speedLabel $cardinal",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = colors.ink,
+        )
+    }
+}

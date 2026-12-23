@@ -1,0 +1,201 @@
+package io.github.brunoalumn.skysplit.ui.radar
+
+import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.RadarFrame
+import io.github.brunoalumn.skysplit.core.model.WindUnit
+import io.github.brunoalumn.skysplit.ui.sheets.deduplicateSearchResults
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class RadarMathTest {
+
+    @Test
+    fun `web mercator projection round trips accurately across hemispheres`() {
+        val points = listOf(
+            GeoPoint(0.0, 0.0),
+            GeoPoint(52.52, 13.405),
+            GeoPoint(35.6762, 139.6503),
+            GeoPoint(-33.8688, 151.2093),
+            GeoPoint(-23.5505, -46.6333),
+            GeoPoint(64.1466, -21.9426),
+        )
+        for (zoom in listOf(3.0, 6.5, 9.25, 12.0)) {
+            for (pt in points) {
+                val tile = RadarMath.latLonToWorldTile(pt.latitude, pt.longitude, zoom)
+                val restored = RadarMath.worldTileToLatLon(tile.x, tile.y, zoom)
+                assertEquals(pt.latitude, restored.latitude, 1e-6, "lat mismatch at zoom=$zoom")
+                assertEquals(pt.longitude, restored.longitude, 1e-6, "lon mismatch at zoom=$zoom")
+            }
+        }
+    }
+
+    @Test
+    fun `origin at equator and prime meridian maps to exact world center`() {
+        val tile = RadarMath.latLonToWorldTile(0.0, 0.0, 4.0)
+        assertEquals(8.0, tile.x, 1e-9)
+        assertEquals(8.0, tile.y, 1e-9)
+    }
+
+    @Test
+    fun `zoomAroundFocalPoint keeps focal coordinate pinned on screen`() {
+        val startCenter = GeoPoint(48.8566, 2.3522)
+        val tileSizePx = 256f
+        val focalOffsetX = 120f
+        val focalOffsetY = -85f
+
+        val oldCenterTile = RadarMath.latLonToWorldTile(startCenter.latitude, startCenter.longitude, 7.0)
+        val focalGeoBefore = RadarMath.worldTileToLatLon(
+            oldCenterTile.x + focalOffsetX / tileSizePx,
+            oldCenterTile.y + focalOffsetY / tileSizePx,
+            7.0,
+        )
+
+        val (newCenter, newZoom) = RadarMath.zoomAroundFocalPoint(
+            center = startCenter,
+            currentZoom = 7.0,
+            targetZoom = 9.0,
+            focalOffsetFromCenterPxX = focalOffsetX,
+            focalOffsetFromCenterPxY = focalOffsetY,
+            tileDrawSizePx = tileSizePx,
+        )
+
+        assertEquals(9.0, newZoom, 1e-9)
+        val (screenX, screenY) = RadarMath.geoToScreenOffset(
+            point = focalGeoBefore,
+            center = newCenter,
+            zoom = newZoom,
+            viewportWidthPx = 1000f,
+            viewportHeightPx = 1000f,
+            tileDrawSizePx = tileSizePx,
+        )
+        assertEquals(500f + focalOffsetX, screenX, 0.5f)
+        assertEquals(500f + focalOffsetY, screenY, 0.5f)
+    }
+
+    @Test
+    fun `panCenter moves west when dragging east`() {
+        val center = GeoPoint(51.5074, -0.1278)
+        val panned = RadarMath.panCenter(
+            center = center,
+            zoom = 7.0,
+            dragPxX = 256f,
+            dragPxY = 0f,
+            tileDrawSizePx = 256f,
+        )
+        assertTrue(panned.longitude < center.longitude)
+        assertEquals(center.latitude, panned.latitude, 1e-6)
+    }
+
+    @Test
+    fun `computeVisibleTiles returns bounded visible tiles and disjoint 1-tile prefetch ring`() {
+        val grid = RadarMath.computeVisibleTiles(
+            center = GeoPoint(52.52, 13.405),
+            zoom = 7.35,
+            viewportWidthPx = 800f,
+            viewportHeightPx = 1200f,
+            tileDrawSizePx = 256f,
+            maxTileZoom = 12,
+            includePrefetchRing = true,
+        )
+        assertEquals(7, grid.tileZoom)
+        assertTrue(grid.visible.isNotEmpty())
+        assertTrue(grid.visible.size <= 25)
+        assertTrue(grid.prefetch.isNotEmpty())
+
+        val visibleCoords = grid.visible.map { it.coord }.toSet()
+        assertTrue(grid.prefetch.none { it in visibleCoords })
+        assertTrue(grid.visible.all { it.coord.x in 0 until 128 && it.coord.y in 0 until 128 })
+    }
+
+    @Test
+    fun `computeVisibleTiles respects RainViewer max zoom cap and wraps antimeridian`() {
+        val grid = RadarMath.computeVisibleTiles(
+            center = GeoPoint(10.0, 179.9),
+            zoom = 10.5,
+            viewportWidthPx = 600f,
+            viewportHeightPx = 600f,
+            tileDrawSizePx = 256f,
+            maxTileZoom = RadarMath.RAINVIEWER_MAX_ZOOM,
+        )
+        assertEquals(RadarMath.RAINVIEWER_MAX_ZOOM, grid.tileZoom)
+        val xValues = grid.visible.map { it.coord.x }.toSet()
+        assertTrue(0 in xValues || 127 in xValues)
+        assertTrue(grid.visible.all { it.coord.x in 0 until 128 })
+    }
+
+    @Test
+    fun `tile url builders format OSM and RainViewer endpoints cleanly`() {
+        val coord = TileCoord(z = 7, x = 68, y = 42)
+        assertEquals(
+            "https://tile.openstreetmap.org/7/68/42.png",
+            RadarMath.osmTileUrl(coord),
+        )
+        assertEquals(
+            "https://tilecache.rainviewer.com/v2/radar/1700000000/512/7/68/42/2/1_1.png",
+            RadarMath.rainViewerTileUrl(
+                host = "https://tilecache.rainviewer.com/",
+                framePath = "/v2/radar/1700000000",
+                coord = coord,
+            ),
+        )
+    }
+
+    @Test
+    fun `formatRadarTimestamp distinguishes past, live now, and forecast frames`() {
+        val baseSec = 1_700_000_000L
+        val frames = listOf(
+            RadarFrame(epochSeconds = baseSec - 2400L, path = "/p1", isForecast = false),
+            RadarFrame(epochSeconds = baseSec, path = "/p2", isForecast = false),
+            RadarFrame(epochSeconds = baseSec + 1200L, path = "/f1", isForecast = true),
+        )
+        val nowMillis = baseSec * 1000L + 5 * 60_000L
+
+        val pastLabel = RadarMath.formatRadarTimestamp(frames, 0, nowMillis, "UTC", use24Hour = true)
+        assertNotNull(pastLabel)
+        assertEquals("40 min ago", pastLabel!!.relativeText)
+        assertFalse(pastLabel.isForecast)
+        assertFalse(pastLabel.isNow)
+
+        val nowLabel = RadarMath.formatRadarTimestamp(frames, 1, nowMillis, "UTC", use24Hour = true)
+        assertNotNull(nowLabel)
+        assertEquals("Now", nowLabel!!.relativeText)
+        assertTrue(nowLabel.isNow)
+        assertFalse(nowLabel.isForecast)
+
+        val forecastLabel = RadarMath.formatRadarTimestamp(frames, 2, nowMillis, "UTC", use24Hour = true)
+        assertNotNull(forecastLabel)
+        assertEquals("+20 min", forecastLabel!!.relativeText)
+        assertTrue(forecastLabel.isForecast)
+        assertFalse(forecastLabel.isNow)
+    }
+
+    @Test
+    fun `wind formatting converts SI meters per second and cardinal directions`() {
+        assertEquals("N", RadarMath.windDirectionCardinal(0.0))
+        assertEquals("NE", RadarMath.windDirectionCardinal(45.0))
+        assertEquals("NW", RadarMath.windDirectionCardinal(315.0))
+        assertEquals("N", RadarMath.windDirectionCardinal(355.0))
+        assertEquals(180.0, RadarMath.downwindBearingDegrees(0.0), 1e-6)
+        assertEquals(90.0, RadarMath.downwindBearingDegrees(270.0), 1e-6)
+
+        assertEquals("36 km/h", RadarMath.formatWindSpeed(10.0, WindUnit.KMH))
+        assertEquals("22 mph", RadarMath.formatWindSpeed(10.0, WindUnit.MPH))
+        assertEquals("19 kt", RadarMath.formatWindSpeed(10.0, WindUnit.KNOTS))
+        assertEquals("10 m/s", RadarMath.formatWindSpeed(10.0, WindUnit.MS))
+    }
+
+    @Test
+    fun `deduplicateSearchResults collapses identical city entries while keeping distinct locations`() {
+        val dupA = City(id = "1", name = "Springfield", region = "Illinois", country = "USA", latitude = 39.7817, longitude = -89.6501)
+        val dupB = City(id = "2", name = "Springfield", region = "Illinois", country = "USA", latitude = 39.7820, longitude = -89.6502)
+        val distinct = City(id = "3", name = "Springfield", region = "Missouri", country = "USA", latitude = 37.2090, longitude = -93.2923)
+
+        val result = deduplicateSearchResults(listOf(dupA, dupB, distinct))
+        assertEquals(2, result.size)
+        assertEquals("1", result[0].id)
+        assertEquals("3", result[1].id)
+    }
+}
