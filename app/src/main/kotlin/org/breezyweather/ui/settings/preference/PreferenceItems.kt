@@ -17,21 +17,14 @@
 package org.breezyweather.ui.settings.preference
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import org.breezyweather.R
-import org.breezyweather.ui.common.widgets.getCardListItemMarginDp
 import org.breezyweather.ui.settings.preference.composables.SectionFooter
 import org.breezyweather.ui.settings.preference.composables.SectionHeader
 
@@ -91,10 +84,7 @@ fun LazyListScope.bottomInsetItem() {
         key = token.preferenceKey,
         contentType = token::class.java
     ) {
-        Column {
-            Spacer(modifier = Modifier.height(getCardListItemMarginDp(LocalContext.current).dp))
-            Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
-        }
+        Spacer(modifier = Modifier.height(dimensionResource(R.dimen.normal_margin)))
     }
 }
 

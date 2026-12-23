@@ -269,7 +269,7 @@ fun DetailsConditions(
                                 append(it)
                             }
                             daily.night?.weatherSummary?.let {
-                                if (it.isNotEmpty()) append("\n")
+                                if (isNotEmpty()) append("\n")
                                 append(stringResource(R.string.nighttime))
                                 append(stringResource(R.string.colon_separator))
                                 append(it)
@@ -341,7 +341,7 @@ fun DetailsConditions(
                                 .clearAndSetSemantics {
                                     contentDescription = context.getString(R.string.temperature_degree_day_cooling) +
                                         context.getString(R.string.colon_separator) +
-                                        daily.degreeDay!!.heating!!.toDoubleDeviation(temperatureUnit)
+                                        daily.degreeDay!!.cooling!!.toDoubleDeviation(temperatureUnit)
                                             .toTemperature(temperatureUnit)
                                             .formatMeasure(context, temperatureUnit, unitWidth = UnitWidth.LONG)
                                 }

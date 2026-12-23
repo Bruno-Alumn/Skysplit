@@ -20,13 +20,16 @@ import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -43,13 +46,13 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -60,8 +63,33 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.breezyweather.R
+import org.breezyweather.common.extensions.pxToDp
 import org.breezyweather.ui.theme.compose.OledBackground
-import kotlin.math.ln
+
+/**
+ * Maximum readable content width on unfolded foldables, tablets, and landscape displays,
+ * aligned with CompareLayout.MAX_CONTENT_WIDTH.
+ */
+val MaxReadableContentWidth = 840.dp
+
+@Composable
+fun ResponsiveContentBox(
+    modifier: Modifier = Modifier,
+    maxWidth: Dp = MaxReadableContentWidth,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = maxWidth),
+            content = content
+        )
+    }
+}
 
 // helper.
 
@@ -73,16 +101,13 @@ fun getWidgetSurfaceColor(
     if (elevation == 0.dp) {
         return surface
     }
-    // A tint would be barely visible on black
     if (surface == OledBackground) {
         return MaterialTheme.colorScheme.surfaceContainer
     }
-
-    return MaterialTheme
-        .colorScheme
-        .surfaceTint
-        .copy(alpha = ((4.5f * ln(elevation.value + 1)) + 2f) / 100f)
-        .compositeOver(surface)
+    if (surface == MaterialTheme.colorScheme.surface) {
+        return MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    return surface
 }
 
 @Composable
@@ -140,7 +165,7 @@ fun Material3SearchBarInputField(
         value = query,
         onValueChange = onQueryChange,
         modifier = modifier
-            .height(SearchBarDefaults.InputFieldHeight)
+            .heightIn(min = SearchBarDefaults.InputFieldHeight)
             .fillMaxWidth()
             .focusRequester(focusRequester)
             .onFocusChanged { if (it.isFocused) onActiveChange(true) }
@@ -193,8 +218,7 @@ fun Material3SearchBarInputField(
 val defaultCardListItemElevation = 2.dp
 
 fun getCardListItemMarginDp(context: Context) = context
-    .resources
-    .getDimension(R.dimen.small_margin)
+    .pxToDp(context.resources.getDimensionPixelSize(R.dimen.small_margin))
 
 @Composable
 fun Material3ExpressiveCardListItem(
@@ -238,13 +262,9 @@ fun Material3ExpressiveCardListItem(
 )
 
 /**
- * Cards don’t have enough contrast with a black background. In light theme, a tint is enough.
+ * Crisp 1dp hairline border in both light and dark modes, matching Skysplit’s ink-on-paper look.
  */
 @Composable
-fun cardBorder(): BorderStroke? {
-    return if (MaterialTheme.colorScheme.surface == OledBackground) {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    } else {
-        null
-    }
+fun cardBorder(): BorderStroke {
+    return BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
 }

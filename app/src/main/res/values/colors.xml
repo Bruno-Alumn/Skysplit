@@ -78,18 +78,17 @@
     <color name="colorTextLight">#ffffff</color>
     <color name="colorTextLight2nd">#999999</color>
 
-    <color name="colorTextTitle">#000000</color>
-    <color name="colorTextContent">#666666</color>
-    <color name="colorTextSubtitle">#b2b2b2</color>
+    <color name="colorTextTitle">#0D1014</color>
+    <color name="colorTextContent">#5A6069</color>
+    <color name="colorTextSubtitle">#666B73</color>
 
-    <color name="colorMainCardBackground">#FDFCFF</color>
-    <!-- Cards only have a border in dark theme -->
-    <color name="colorMainCardStroke">@android:color/transparent</color>
-    <color name="colorPrecipitationProbability">@color/md_theme_primary</color>
+    <color name="colorMainCardBackground">#FFFFFF</color>
+    <color name="colorMainCardStroke">#E7E8EA</color>
+    <color name="colorPrecipitationProbability">#2A78D6</color>
 
     <color name="colorNotificationSecondary">@color/secondary_text_default_material_light</color>
 
-    <color name="colorSplashScreen">#155FE6</color>
+    <color name="colorSplashScreen">#FFFFFF</color>
 
     <!-- widget. -->
 
@@ -100,39 +99,39 @@
     <color name="colorWidgetTextShadow">#99000000</color>
 
     <!-- Alert card -->
-    <color name="alert_background">#FFB4AB</color>
-    <color name="alert_text">#BA1A1A</color>
+    <color name="alert_background">#FDECEA</color>
+    <color name="alert_text">#B3261E</color>
 
-    <!-- material 3. -->
+    <!-- material 3 (ink on paper). Must stay aligned with Color.kt -->
 
-    <color name="md_theme_primary">#205DAF</color>
+    <color name="md_theme_primary">#0D1014</color>
     <color name="md_theme_onPrimary">#FFFFFF</color>
-    <color name="md_theme_primaryContainer">#D6E3FF</color>
-    <color name="md_theme_onPrimaryContainer">#001B3F</color>
-    <color name="md_theme_secondary">#00677E</color>
+    <color name="md_theme_primaryContainer">#ECEDEE</color>
+    <color name="md_theme_onPrimaryContainer">#0D1014</color>
+    <color name="md_theme_secondary">#3C424B</color>
     <color name="md_theme_onSecondary">#FFFFFF</color>
-    <color name="md_theme_secondaryContainer">#B1EBFF</color>
-    <color name="md_theme_onSecondaryContainer">#001F28</color>
-    <color name="md_theme_tertiary">#775A00</color>
+    <color name="md_theme_secondaryContainer">#F5F5F6</color>
+    <color name="md_theme_onSecondaryContainer">#0D1014</color>
+    <color name="md_theme_tertiary">#0D1014</color>
     <color name="md_theme_onTertiary">#FFFFFF</color>
-    <color name="md_theme_tertiaryContainer">#FFDF8E</color>
-    <color name="md_theme_onTertiaryContainer">#251A00</color>
+    <color name="md_theme_tertiaryContainer">#ECEDEE</color>
+    <color name="md_theme_onTertiaryContainer">#0D1014</color>
     <color name="md_theme_error">#B3261E</color>
     <color name="md_theme_errorContainer">#F9DEDC</color>
     <color name="md_theme_onError">#FFFFFF</color>
     <color name="md_theme_onErrorContainer">#410E0B</color>
-    <color name="md_theme_background">#FDFBFF</color>
-    <color name="md_theme_onBackground">#1B1B1D</color>
-    <color name="md_theme_surface">#FDFBFF</color>
-    <color name="md_theme_onSurface">#1B1B1D</color>
-    <color name="md_theme_surfaceVariant">#DCE1FC</color>
-    <color name="md_theme_onSurfaceVariant">#49454F</color>
-    <color name="md_theme_outline">#10000000</color>
-    <color name="md_theme_inverseOnSurface">#F2F0F4</color>
-    <color name="md_theme_inverseSurface">#2F3033</color>
-    <color name="md_theme_inversePrimary">#A8C7FF</color>
+    <color name="md_theme_background">#FFFFFF</color>
+    <color name="md_theme_onBackground">#0D1014</color>
+    <color name="md_theme_surface">#FFFFFF</color>
+    <color name="md_theme_onSurface">#0D1014</color>
+    <color name="md_theme_surfaceVariant">#F5F5F6</color>
+    <color name="md_theme_onSurfaceVariant">#5A6069</color>
+    <color name="md_theme_outline">#C3C6CB</color>
+    <color name="md_theme_inverseOnSurface">#FFFFFF</color>
+    <color name="md_theme_inverseSurface">#0D1014</color>
+    <color name="md_theme_inversePrimary">#F4F5F6</color>
     <color name="md_theme_shadow">#000000</color>
-    <color name="md_theme_primaryInverse">#A8C7FF</color>
+    <color name="md_theme_primaryInverse">#F4F5F6</color>
 
     <!-- Material You -->
     <color name="sys_widget_background">#DCE2F9</color>

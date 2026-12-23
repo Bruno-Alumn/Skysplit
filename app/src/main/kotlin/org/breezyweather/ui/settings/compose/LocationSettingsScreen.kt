@@ -26,8 +26,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -91,6 +94,9 @@ fun LocationSettingsScreen(
     } else {
         null
     }
+    var coarseRequested by rememberSaveable { mutableStateOf(false) }
+    var backgroundRequested by rememberSaveable { mutableStateOf(false) }
+    var fineRequested by rememberSaveable { mutableStateOf(false) }
 
     Material3Scaffold(
         modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -197,11 +203,13 @@ fun LocationSettingsScreen(
                     onClick = {
                         if (accessCoarseLocationPermissionState.status != PermissionStatus.Granted) {
                             if (
+                                !coarseRequested ||
                                 ActivityCompat.shouldShowRequestPermissionRationale(
                                     context,
                                     Manifest.permission.ACCESS_COARSE_LOCATION
                                 )
                             ) {
+                                coarseRequested = true
                                 accessCoarseLocationPermissionState.launchPermissionRequest()
                             } else {
                                 context.openApplicationDetailsSettings()
@@ -229,11 +237,13 @@ fun LocationSettingsScreen(
                         onClick = {
                             if (it.status != PermissionStatus.Granted) {
                                 if (
+                                    !backgroundRequested ||
                                     ActivityCompat.shouldShowRequestPermissionRationale(
                                         context,
                                         Manifest.permission.ACCESS_BACKGROUND_LOCATION
                                     )
                                 ) {
+                                    backgroundRequested = true
                                     it.launchPermissionRequest()
                                 } else {
                                     context.openApplicationDetailsSettings()
@@ -262,11 +272,13 @@ fun LocationSettingsScreen(
                         onClick = {
                             if (accessFineLocationPermissionState.status != PermissionStatus.Granted) {
                                 if (
+                                    !fineRequested ||
                                     ActivityCompat.shouldShowRequestPermissionRationale(
                                         context,
                                         Manifest.permission.ACCESS_FINE_LOCATION
                                     )
                                 ) {
+                                    fineRequested = true
                                     accessFineLocationPermissionState.launchPermissionRequest()
                                 } else {
                                     context.openApplicationDetailsSettings()

@@ -114,7 +114,7 @@ class HourlyViewHolder(parent: ViewGroup) : AbstractMainCardViewHolder(
                     MaterialButton(
                         context,
                         null,
-                        com.google.android.material.R.attr.materialButtonStyle
+                        com.google.android.material.R.attr.materialButtonOutlinedStyle
                     ).apply {
                         text = button.name
                         isCheckable = true

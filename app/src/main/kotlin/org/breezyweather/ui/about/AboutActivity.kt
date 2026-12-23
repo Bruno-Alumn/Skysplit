@@ -18,9 +18,11 @@ package org.breezyweather.ui.about
 
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
 import dagger.hilt.android.AndroidEntryPoint
 import org.breezyweather.common.activities.BreezyActivity
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
+import org.breezyweather.ui.theme.compose.SystemBarStyleEffect
 
 @AndroidEntryPoint
 class AboutActivity : BreezyActivity() {
@@ -29,7 +31,9 @@ class AboutActivity : BreezyActivity() {
         super.onCreate(savedInstanceState)
 
         setContent {
-            BreezyWeatherTheme {
+            val darkTheme = isSystemInDarkTheme()
+            SystemBarStyleEffect(lightBars = !darkTheme)
+            BreezyWeatherTheme(darkTheme = darkTheme) {
                 AboutScreen(
                     onBackPressed = {
                         finish()

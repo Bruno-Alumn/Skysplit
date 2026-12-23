@@ -19,8 +19,9 @@ package org.breezyweather.ui.settings.activities
 import android.app.Application
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Text
@@ -37,10 +38,10 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEach
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkQuery
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -51,6 +52,7 @@ import org.breezyweather.common.extensions.getFormattedDate
 import org.breezyweather.common.extensions.toDate
 import org.breezyweather.common.extensions.workManager
 import org.breezyweather.ui.common.widgets.Material3Scaffold
+import org.breezyweather.ui.common.widgets.ResponsiveContentBox
 import org.breezyweather.ui.common.widgets.generateCollapsedScrollBehavior
 import org.breezyweather.ui.common.widgets.getCardListItemMarginDp
 import org.breezyweather.ui.common.widgets.insets.FitStatusBarTopAppBar
@@ -58,6 +60,7 @@ import org.breezyweather.ui.common.widgets.insets.bottomInsetItem
 import org.breezyweather.ui.settings.preference.sectionFooterItem
 import org.breezyweather.ui.settings.preference.sectionHeaderItem
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
+import org.breezyweather.ui.theme.compose.SystemBarStyleEffect
 import javax.inject.Inject
 
 /**
@@ -74,7 +77,9 @@ class WorkerInfoActivity : BreezyActivity() {
         initModel()
 
         setContent {
-            BreezyWeatherTheme {
+            val darkTheme = isSystemInDarkTheme()
+            SystemBarStyleEffect(lightBars = !darkTheme)
+            BreezyWeatherTheme(darkTheme = darkTheme) {
                 ContentView()
             }
         }
@@ -102,28 +107,28 @@ class WorkerInfoActivity : BreezyActivity() {
                     scrollBehavior = scrollBehavior
                 )
             }
-        ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxHeight(),
-                // .horizontalScroll(rememberScrollState()),
-                contentPadding = it
-            ) {
-                sectionHeaderItem(R.string.settings_background_updates_worker_info_enqueued)
-                item { SectionText(enqueued) }
-                sectionFooterItem(R.string.settings_background_updates_worker_info_enqueued)
+        ) { paddingValues ->
+            ResponsiveContentBox {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = paddingValues
+                ) {
+                    sectionHeaderItem(R.string.settings_background_updates_worker_info_enqueued)
+                    item { SectionText(enqueued) }
+                    sectionFooterItem(R.string.settings_background_updates_worker_info_enqueued)
 
-                sectionHeaderItem(R.string.settings_background_updates_worker_info_finished)
-                item { SectionText(finished) }
-                sectionFooterItem(R.string.settings_background_updates_worker_info_finished)
+                    sectionHeaderItem(R.string.settings_background_updates_worker_info_finished)
+                    item { SectionText(finished) }
+                    sectionFooterItem(R.string.settings_background_updates_worker_info_finished)
 
-                sectionHeaderItem(R.string.settings_background_updates_worker_info_running)
-                item { SectionText(running) }
-                sectionFooterItem(R.string.settings_background_updates_worker_info_running)
+                    sectionHeaderItem(R.string.settings_background_updates_worker_info_running)
+                    item { SectionText(running) }
+                    sectionFooterItem(R.string.settings_background_updates_worker_info_running)
 
-                bottomInsetItem(
-                    extraHeight = getCardListItemMarginDp(this@WorkerInfoActivity).dp
-                )
+                    bottomInsetItem(
+                        extraHeight = getCardListItemMarginDp(this@WorkerInfoActivity).dp
+                    )
+                }
             }
         }
     }
@@ -151,24 +156,23 @@ class WorkerInfoActivity : BreezyActivity() {
 @HiltViewModel
 class WorkerInfoViewModel @Inject constructor(application: Application) : BreezyViewModel(application) {
     private val workManager = application.workManager
-    private val ioCoroutineScope = MainScope()
 
     val finished = workManager
         .getWorkInfosFlow(
             WorkQuery.fromStates(WorkInfo.State.SUCCEEDED, WorkInfo.State.FAILED, WorkInfo.State.CANCELLED)
         )
         .map(::constructString)
-        .stateIn(ioCoroutineScope, SharingStarted.WhileSubscribed(), "")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     val running = workManager
         .getWorkInfosFlow(WorkQuery.fromStates(WorkInfo.State.RUNNING))
         .map(::constructString)
-        .stateIn(ioCoroutineScope, SharingStarted.WhileSubscribed(), "")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     val enqueued = workManager
         .getWorkInfosFlow(WorkQuery.fromStates(WorkInfo.State.ENQUEUED))
         .map(::constructString)
-        .stateIn(ioCoroutineScope, SharingStarted.WhileSubscribed(), "")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     private fun constructString(list: List<WorkInfo>) = buildString {
         if (list.isEmpty()) {

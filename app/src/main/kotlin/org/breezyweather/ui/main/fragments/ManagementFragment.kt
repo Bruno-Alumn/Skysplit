@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -58,7 +60,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +71,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -79,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.ItemTouchHelper
@@ -117,6 +121,7 @@ import org.breezyweather.ui.main.adapters.location.LocationAdapter
 import org.breezyweather.ui.main.widgets.LocationItemTouchCallback
 import org.breezyweather.ui.main.widgets.LocationItemTouchCallback.TouchReactor
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
+import org.breezyweather.ui.theme.compose.SystemBarStyleEffect
 import org.breezyweather.ui.theme.compose.themeRipple
 import org.breezyweather.ui.theme.resource.ResourcesProviderFactory
 import org.breezyweather.ui.theme.resource.providers.ResourceProvider
@@ -170,7 +175,16 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
     private fun ContentView() {
         ensureResourceProvider()
 
-        val validLocationListState = viewModel.validLocationList.collectAsState()
+        val mainActivity = activity as? MainActivity
+        val isDrawerLayoutVisible = mainActivity?.isDrawerLayoutVisible == true
+        val layoutDirection = LocalLayoutDirection.current
+        val density = LocalDensity.current
+
+        if (!isDrawerLayoutVisible) {
+            SystemBarStyleEffect(lightBars = !LocalContext.current.isDarkMode)
+        }
+
+        val validLocationListState = viewModel.validLocationList.collectAsStateWithLifecycle()
         var notificationDismissed by remember {
             mutableStateOf(viewModel.statementManager.isPostNotificationDialogAlreadyShown)
         }
@@ -178,12 +192,16 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
             mutableStateOf(viewModel.statementManager.isAppUpdateCheckDialogAlreadyShown)
         }
 
-        val dialogChooseWeatherSourcesOpenState = viewModel.dialogChooseWeatherSourcesOpen.collectAsState()
-        val selectedLocationState = viewModel.selectedLocation.collectAsState()
+        val dialogChooseWeatherSourcesOpenState = viewModel.dialogChooseWeatherSourcesOpen.collectAsStateWithLifecycle()
+        val selectedLocationState = viewModel.selectedLocation.collectAsStateWithLifecycle()
 
-        val dialogChooseDebugLocationOpenState = viewModel.dialogChooseDebugLocationOpen.collectAsState()
+        val dialogChooseDebugLocationOpenState = viewModel.dialogChooseDebugLocationOpen.collectAsStateWithLifecycle()
 
-        val locationLoadingState = viewModel.locationListLoading.collectAsState()
+        val locationLoadingState = viewModel.locationListLoading.collectAsStateWithLifecycle()
+
+        val hasCurrentPosition = validLocationListState.value.any { it.isCurrentPosition }
+        val fabCount = 1 + (if (!hasCurrentPosition) 1 else 0) + (if (BreezyWeather.instance.debugMode) 1 else 0)
+        val fabBottomPaddingPx = with(density) { (fabCount * 72.dp.value + 24f).dp.roundToPx() }
 
         /*
          * We should add a scroll behavior to make the top bar change color when scrolling, but
@@ -195,8 +213,8 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
             topBar = {
                 BWCenterAlignedTopAppBar(
                     title = stringResource(R.string.locations),
-                    onBackPressed = if (!((requireActivity() as MainActivity).isDrawerLayoutVisible)) {
-                        { (requireActivity() as MainActivity).setManagementFragmentVisibility(false) }
+                    onBackPressed = if (!isDrawerLayoutVisible) {
+                        { mainActivity?.setManagementFragmentVisibility(false) }
                     } else {
                         null
                     },
@@ -213,7 +231,11 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
                             )
                         }
                     },
-                    windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top)
+                    windowInsets = if (isDrawerLayoutVisible) {
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start)
+                    } else {
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                    }
                 )
             },
             floatingActionButton = {
@@ -221,7 +243,8 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
                     Column {
                         if (BreezyWeather.instance.debugMode) {
                             FloatingActionButton(
-                                containerColor = MaterialTheme.colorScheme.tertiary,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 onClick = {
                                     viewModel.openChooseDebugLocationDialog()
                                 }
@@ -233,13 +256,14 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
                             }
                             Spacer(modifier = Modifier.height(dimensionResource(R.dimen.normal_margin)))
                         }
-                        if (validLocationListState.value.firstOrNull { it.isCurrentPosition } == null) {
+                        if (!hasCurrentPosition && mainActivity != null) {
                             FloatingActionButton(
-                                containerColor = MaterialTheme.colorScheme.tertiary,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 onClick = {
                                     viewModel.openChooseWeatherSourcesDialog(
                                         Location(isCurrentPosition = true)
-                                            .applyDefaultPreset((requireActivity() as MainActivity).sourceManager)
+                                            .applyDefaultPreset(mainActivity.sourceManager)
                                     )
                                 }
                             ) {
@@ -251,7 +275,8 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
                             Spacer(modifier = Modifier.height(dimensionResource(R.dimen.normal_margin)))
                         }
                         FloatingActionButton(
-                            containerColor = MaterialTheme.colorScheme.tertiary,
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
                             onClick = {
                                 callback?.onSearchBarClicked()
                             }
@@ -266,16 +291,16 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
             }
         ) { paddings ->
             if (validLocationListState.value.isNotEmpty()) {
+                val startInset = paddings.calculateStartPadding(layoutDirection)
+                val endInset = if (isDrawerLayoutVisible) 0.dp else paddings.calculateEndPadding(layoutDirection)
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
-                            // Do not set a horizontal padding as this adds too much padding in
-                            // landscape mode.
                             top = paddings.calculateTopPadding(),
                             bottom = paddings.calculateBottomPadding(),
-                            start = dimensionResource(R.dimen.normal_margin),
-                            end = dimensionResource(R.dimen.normal_margin)
+                            start = startInset + dimensionResource(R.dimen.normal_margin),
+                            end = endInset + dimensionResource(R.dimen.normal_margin)
                         )
                 ) {
                     if (locationLoadingState.value) {
@@ -368,6 +393,12 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
                             .clipToBounds(),
                         factory = {
                             recyclerView
+                        },
+                        update = { rv ->
+                            rv.clipToPadding = false
+                            if (rv.paddingBottom != fabBottomPaddingPx) {
+                                rv.setPadding(rv.paddingLeft, rv.paddingTop, rv.paddingRight, fabBottomPaddingPx)
+                            }
                         }
                     )
                 }
@@ -376,13 +407,11 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
-                            // Do not set a horizontal padding as this adds too much padding in
-                            // landscape mode.
-                            PaddingValues(horizontal = dimensionResource(R.dimen.normal_margin)) +
-                                PaddingValues(
-                                    top = paddings.calculateTopPadding(),
-                                    bottom = paddings.calculateBottomPadding() + dimensionResource(R.dimen.large_margin)
-                                )
+                            paddings + PaddingValues(
+                                start = dimensionResource(R.dimen.normal_margin),
+                                end = dimensionResource(R.dimen.normal_margin),
+                                bottom = dimensionResource(R.dimen.large_margin)
+                            )
                         ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -405,10 +434,12 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
                         }
                         OutlinedButton(
                             onClick = {
-                                viewModel.openChooseWeatherSourcesDialog(
-                                    Location(isCurrentPosition = true)
-                                        .applyDefaultPreset((requireActivity() as MainActivity).sourceManager)
-                                )
+                                mainActivity?.let { ma ->
+                                    viewModel.openChooseWeatherSourcesDialog(
+                                        Location(isCurrentPosition = true)
+                                            .applyDefaultPreset(ma.sourceManager)
+                                    )
+                                }
                             }
                         ) {
                             Icon(
@@ -449,10 +480,10 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
             }
         }
 
-        if (dialogChooseWeatherSourcesOpenState.value) {
+        if (dialogChooseWeatherSourcesOpenState.value && mainActivity != null) {
             selectedLocationState.value?.let {
                 SecondarySourcesPreference(
-                    sourceManager = (requireActivity() as MainActivity).sourceManager,
+                    sourceManager = mainActivity.sourceManager,
                     location = it,
                     onClose = { newLocation: Location? ->
                         viewModel.closeChooseWeatherSourcesDialog()
@@ -486,9 +517,9 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
             }
         }
 
-        if (BreezyWeather.instance.debugMode && dialogChooseDebugLocationOpenState.value) {
+        if (BreezyWeather.instance.debugMode && dialogChooseDebugLocationOpenState.value && mainActivity != null) {
             DebugLocationScreen(
-                sourceManager = (requireActivity() as MainActivity).sourceManager,
+                sourceManager = mainActivity.sourceManager,
                 onClose = { addedLocation: Location? ->
                     viewModel.closeChooseDebugLocationDialog()
 
@@ -512,10 +543,13 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val firstHolderPosition = layout.findFirstVisibleItemPosition()
-        adapter.notifyItemRangeChanged(
-            firstHolderPosition,
-            layout.findLastVisibleItemPosition() - firstHolderPosition + 1
-        )
+        val lastHolderPosition = layout.findLastVisibleItemPosition()
+        if (firstHolderPosition != RecyclerView.NO_POSITION && lastHolderPosition >= firstHolderPosition) {
+            adapter.notifyItemRangeChanged(
+                firstHolderPosition,
+                lastHolderPosition - firstHolderPosition + 1
+            )
+        }
     }
 
     private fun initModel() {
@@ -523,12 +557,13 @@ open class ManagementFragment : MainModuleFragment(), TouchReactor {
     }
 
     private fun initView() {
+        val mainActivity = activity as? MainActivity ?: return
         adapter =
             LocationAdapter(
-                requireActivity(),
+                mainActivity,
                 ArrayList(),
                 null,
-                (requireActivity() as MainActivity).sourceManager,
+                mainActivity.sourceManager,
                 mClickListener = { formattedId ->
                     viewModel.setLocation(formattedId)
                     parentFragmentManager.popBackStack()

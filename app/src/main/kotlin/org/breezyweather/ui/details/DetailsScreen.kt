@@ -17,35 +17,31 @@
 package org.breezyweather.ui.details
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.FabPosition
 import androidx.compose.material3.FloatingActionButtonMenu
 import androidx.compose.material3.FloatingActionButtonMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleFloatingActionButton
+import androidx.compose.material3.ToggleFloatingActionButtonDefaults
 import androidx.compose.material3.ToggleFloatingActionButtonDefaults.animateIcon
-import androidx.compose.material3.animateFloatingActionButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -68,6 +64,8 @@ import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import breezyweather.domain.location.model.Location
 import kotlinx.collections.immutable.ImmutableList
@@ -81,7 +79,6 @@ import org.breezyweather.common.extensions.getFormattedDayOfTheMonth
 import org.breezyweather.common.extensions.getFormattedFullDayAndMonth
 import org.breezyweather.common.extensions.getFormattedMediumDayAndMonthInAdditionalCalendar
 import org.breezyweather.common.extensions.getWeek
-import org.breezyweather.common.extensions.setSystemBarStyle
 import org.breezyweather.common.extensions.toCalendarWithTimeZone
 import org.breezyweather.common.extensions.toTimezoneSpecificHour
 import org.breezyweather.common.options.appearance.CalendarHelper
@@ -91,6 +88,7 @@ import org.breezyweather.domain.weather.index.PollutantIndex
 import org.breezyweather.domain.weather.model.getConcentration
 import org.breezyweather.domain.weather.model.isToday
 import org.breezyweather.ui.common.widgets.Material3Scaffold
+import org.breezyweather.ui.common.widgets.ResponsiveContentBox
 import org.breezyweather.ui.common.widgets.insets.BWCenterAlignedTopAppBar
 import org.breezyweather.ui.details.components.DetailsAirQuality
 import org.breezyweather.ui.details.components.DetailsCloudCover
@@ -105,6 +103,7 @@ import org.breezyweather.ui.details.components.DetailsVisibility
 import org.breezyweather.ui.details.components.DetailsWind
 import org.breezyweather.ui.theme.ThemeManager
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
+import org.breezyweather.ui.theme.compose.SystemBarStyleEffect
 import java.util.Calendar
 import java.util.Date
 
@@ -116,15 +115,8 @@ internal fun DailyWeatherScreen(
     val detailsUiState by detailsViewModel.uiState.collectAsState()
 
     val context = LocalContext.current
-    val activity = LocalActivity.current
-
     val isLightTheme = ThemeManager.isLightTheme(context, detailsUiState.location)
-    LaunchedEffect(detailsUiState.location) {
-        // re-setting the status bar color once the location is fetched
-        if (detailsUiState.location != null && activity != null) {
-            activity.window.setSystemBarStyle(isLightTheme)
-        }
-    }
+    SystemBarStyleEffect(lightBars = isLightTheme)
 
     BreezyWeatherTheme(!isLightTheme) {
         Material3Scaffold(
@@ -147,45 +139,50 @@ internal fun DailyWeatherScreen(
         ) { paddings ->
             detailsUiState.location?.let { loc ->
                 val scope = rememberCoroutineScope()
-                val pages = remember(loc.weather!!.dailyForecast) {
-                    loc.weather!!.dailyForecast.map { it.date }.toImmutableList()
+                val dailyForecast = loc.weather?.dailyForecast.orEmpty()
+                if (dailyForecast.isEmpty()) return@let
+                val pages = remember(dailyForecast) {
+                    dailyForecast.map { it.date }.toImmutableList()
                 }
-                val pagerState = rememberPagerState(initialPage = detailsUiState.initialIndex) {
-                    loc.weather!!.dailyForecast.size
+                val initialPage = detailsUiState.initialIndex.coerceIn(0, pages.lastIndex)
+                val pagerState = rememberPagerState(initialPage = initialPage) {
+                    pages.size
                 }
                 val pagerPage by remember {
                     derivedStateOf { pagerState.currentPage }
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(
-                            top = paddings.calculateTopPadding(),
-                            start = paddings.calculateStartPadding(LocalLayoutDirection.current),
-                            end = paddings.calculateEndPadding(LocalLayoutDirection.current)
-                        )
-                ) {
-                    DailyPagerIndicator(
-                        pages = pages,
-                        selected = pagerPage,
-                        location = loc,
-                        onClick = {
-                            scope.launch {
-                                pagerState.animateScrollToPage(it)
-                            }
-                        },
-                        todayIndex = loc.weather!!.todayIndex
+                ResponsiveContentBox(
+                    modifier = Modifier.padding(
+                        top = paddings.calculateTopPadding(),
+                        start = paddings.calculateStartPadding(LocalLayoutDirection.current),
+                        end = paddings.calculateEndPadding(LocalLayoutDirection.current)
                     )
-                    HorizontalPager(state = pagerState) { page ->
-                        DailyPagerContent(
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        DailyPagerIndicator(
+                            pages = pages,
+                            selected = pagerPage,
                             location = loc,
-                            selected = page,
-                            selectedChart = detailsUiState.selectedChart,
-                            setSelectedChart = { chart -> detailsViewModel.setSelectedChart(chart) },
-                            selectedPollutant = detailsUiState.selectedPollutant,
-                            setSelectedPollutant = { pollutant -> detailsViewModel.setSelectedPollutant(pollutant) },
-                            pollenIndexSource = detailsViewModel.getPollenIndexSource(loc)
+                            onClick = {
+                                scope.launch {
+                                    pagerState.animateScrollToPage(it)
+                                }
+                            },
+                            todayIndex = loc.weather?.todayIndex
                         )
+                        HorizontalPager(state = pagerState) { page ->
+                            DailyPagerContent(
+                                location = loc,
+                                selected = page,
+                                selectedChart = detailsUiState.selectedChart,
+                                setSelectedChart = { chart -> detailsViewModel.setSelectedChart(chart) },
+                                selectedPollutant = detailsUiState.selectedPollutant,
+                                setSelectedPollutant = { pollutant -> detailsViewModel.setSelectedPollutant(pollutant) },
+                                pollenIndexSource = detailsViewModel.getPollenIndexSource(loc)
+                            )
+                        }
                     }
                 }
             }
@@ -208,7 +205,10 @@ fun DailyPagerIndicator(
     }
 
     PrimaryScrollableTabRow(
-        selectedTabIndex = selected,
+        selectedTabIndex = selected.coerceIn(0, (pages.size - 1).coerceAtLeast(0)),
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        divider = { HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant) },
         modifier = modifier.fillMaxWidth()
     ) {
         pages.forEachIndexed { i, date ->
@@ -271,9 +271,6 @@ fun DetailsDropdownMenu(
         DetailScreen.toDetailScreenList(location)
     }
 
-    val listState = rememberLazyListState()
-    val fabVisible by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
-
     Box(
         modifier = modifier
     ) {
@@ -282,7 +279,9 @@ fun DetailsDropdownMenu(
         BackHandler(fabMenuExpanded) { fabMenuExpanded = false }
 
         FloatingActionButtonMenu(
-            modifier = Modifier.align(Alignment.BottomEnd),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .statusBarsPadding(),
             expanded = fabMenuExpanded,
             button = {
                 ToggleFloatingActionButton(
@@ -293,12 +292,13 @@ fun DetailsDropdownMenu(
                                 if (fabMenuExpanded) R.string.label_expanded else R.string.label_collapsed
                             )
                             contentDescription = context.getString(R.string.action_toggle_data_type_menu)
-                        }.animateFloatingActionButton(
-                            visible = fabVisible || fabMenuExpanded,
-                            alignment = Alignment.BottomEnd
-                        ),
+                        },
                     checked = fabMenuExpanded,
-                    onCheckedChange = { fabMenuExpanded = !fabMenuExpanded }
+                    onCheckedChange = { fabMenuExpanded = !fabMenuExpanded },
+                    containerColor = ToggleFloatingActionButtonDefaults.containerColor(
+                        initialColor = MaterialTheme.colorScheme.primary,
+                        finalColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    )
                 ) {
                     val imageVector by remember(selectedChart.iconId, checkedProgress) {
                         derivedStateOf {
@@ -308,14 +308,19 @@ fun DetailsDropdownMenu(
                     Icon(
                         painter = painterResource(imageVector),
                         contentDescription = null,
+                        tint = if (checkedProgress > 0.5f) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onPrimary
+                        },
                         modifier = Modifier.animateIcon({ checkedProgress })
                     )
                 }
             }
         ) {
-            // Workaround until the missing spacing is fixed upstream
-            Spacer(modifier = Modifier.height(WindowInsets.statusBars.asPaddingValues().calculateTopPadding() * 2))
+            Spacer(modifier = Modifier.height(8.dp))
             detailScreenEntries.forEachIndexed { i, item ->
+                val isSelected = item == selectedChart
                 FloatingActionButtonMenuItem(
                     modifier = Modifier
                         .semantics {
@@ -340,8 +345,24 @@ fun DetailsDropdownMenu(
                         setSelectedChart(item)
                         fabMenuExpanded = false
                     },
+                    containerColor = if (isSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                     icon = { Icon(painterResource(item.iconId), contentDescription = null) },
-                    text = { Text(text = item.getName(context)) }
+                    text = {
+                        Text(
+                            text = item.getName(context),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 )
             }
         }

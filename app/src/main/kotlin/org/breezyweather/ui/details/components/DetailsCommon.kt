@@ -28,9 +28,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyListScope
@@ -71,12 +73,10 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import kotlinx.coroutines.launch
 import org.breezyweather.R
-import org.breezyweather.common.extensions.pxToDp
-import org.breezyweather.common.extensions.spToPx
 import org.breezyweather.ui.common.widgets.Material3ExpressiveCardListItem
-import kotlin.math.roundToInt
 
 @Composable
 fun DetailsItem(
@@ -86,7 +86,9 @@ fun DetailsItem(
     @DrawableRes icon: Int? = null,
     withHelp: Boolean = false,
 ) {
-    val context = LocalContext.current
+    val iconSize = with(LocalDensity.current) {
+        MaterialTheme.typography.bodyLarge.fontSize.toDp()
+    }
 
     Row(
         horizontalArrangement = Arrangement.spacedBy(dimensionResource(R.dimen.small_margin)),
@@ -116,19 +118,17 @@ fun DetailsItem(
                         imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
                         // TooltipBox already takes care of adding the info that there is a tooltip
                         contentDescription = null,
-                        modifier = Modifier
-                            .size(
-                                context.pxToDp(
-                                    context.spToPx(
-                                        MaterialTheme.typography.bodyLarge.fontSize.value.roundToInt()
-                                    ).roundToInt()
-                                ).dp
-                            )
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(iconSize)
                     )
                 }
             }
             supportingText?.let {
-                Text(text = it)
+                Text(
+                    text = it,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium
+                )
             }
         }
     }
@@ -143,18 +143,22 @@ fun UnavailableChart(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxWidth()
-            .padding(bottom = dimensionResource(R.dimen.small_margin))
+            .padding(
+                horizontal = dimensionResource(R.dimen.normal_margin),
+                vertical = dimensionResource(R.dimen.small_margin)
+            )
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(dimensionResource(R.dimen.small_margin)),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .fillMaxWidth(0.5f)
+                .widthIn(max = 360.dp)
                 .clearAndSetSemantics {} // Chart is not read by screen readers, so just ignore the info message
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_about),
-                contentDescription = null
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
                 text = if (size == 0) {
@@ -162,6 +166,7 @@ fun UnavailableChart(
                 } else {
                     stringResource(R.string.chart_not_enough_hourly_data)
                 },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall
             )
         }
@@ -311,6 +316,7 @@ fun DetailsSectionDivider(
     modifier: Modifier = Modifier,
 ) {
     HorizontalDivider(
+        color = MaterialTheme.colorScheme.outlineVariant,
         modifier = modifier
             .padding(vertical = dimensionResource(R.dimen.normal_margin))
     )
@@ -364,14 +370,19 @@ fun TextFixedHeight(
     onTextLayout: ((TextLayoutResult) -> Unit)? = null,
     style: TextStyle = LocalTextStyle.current,
 ) {
+    val minHeightModifier = if (style.lineHeight.isSpecified) {
+        Modifier.heightIn(
+            min = with(LocalDensity.current) {
+                style.lineHeight.times(maxLines).toDp()
+            }
+        )
+    } else {
+        Modifier
+    }
     Text(
         text,
         modifier
-            .height(
-                with(LocalDensity.current) {
-                    style.lineHeight.times(maxLines).toDp()
-                }
-            )
+            .then(minHeightModifier)
             .wrapContentHeight(align = Alignment.CenterVertically),
         color,
         autoSize,
@@ -414,14 +425,19 @@ fun TextFixedHeight(
     onTextLayout: (TextLayoutResult) -> Unit = {},
     style: TextStyle = LocalTextStyle.current,
 ) {
+    val minHeightModifier = if (style.lineHeight.isSpecified) {
+        Modifier.heightIn(
+            min = with(LocalDensity.current) {
+                style.lineHeight.times(maxLines).toDp()
+            }
+        )
+    } else {
+        Modifier
+    }
     Text(
         text,
         modifier
-            .height(
-                with(LocalDensity.current) {
-                    style.lineHeight.times(maxLines).toDp()
-                }
-            )
+            .then(minHeightModifier)
             .wrapContentHeight(align = Alignment.CenterVertically),
         color,
         autoSize,
@@ -452,7 +468,7 @@ fun LazyListScope.bottomDetailsInset(modifier: Modifier = Modifier) {
     item(key = "bottom_inset") {
         Column(modifier = modifier) {
             Spacer(modifier = Modifier.height(16.dp * 3 + 56.dp))
-            Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
+            Spacer(modifier = Modifier.windowInsetsBottomHeight(WindowInsets.safeDrawing))
         }
     }
 }

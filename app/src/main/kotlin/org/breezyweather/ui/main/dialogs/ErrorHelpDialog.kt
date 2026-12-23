@@ -18,6 +18,7 @@ package org.breezyweather.ui.main.dialogs
 
 import android.app.Activity
 import android.view.LayoutInflater
+import android.view.ViewGroup
 import androidx.annotation.StringRes
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -39,12 +40,17 @@ object ErrorHelpDialog {
         @StringRes action: Int? = null,
         onActionClick: ((Activity) -> Unit)? = null,
     ) {
-        val view = LayoutInflater
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val composeView = LayoutInflater
             .from(activity)
-            .inflate(R.layout.dialog_error_help, activity.findViewById(android.R.id.content), true)
+            .inflate(R.layout.dialog_error_help, root, false) as ComposeView
+        root.addView(composeView)
 
-        val composeView = view.findViewById<ComposeView>(R.id.api_help_dialog)
         val dialogOpenState = mutableStateOf(true)
+        fun dismiss() {
+            dialogOpenState.value = false
+            root.removeView(composeView)
+        }
         val isDaylight = if (activity is MainActivity &&
             (!activity.isManagementFragmentVisible || activity.isDrawerLayoutVisible)
         ) { // only use the location-based daylight setting when the home fragment is visible
@@ -59,14 +65,10 @@ object ErrorHelpDialog {
             ) {
                 if (dialogOpenState.value) {
                     AlertDialog(
-                        onDismissRequest = {
-                            dialogOpenState.value = false
-                        },
+                        onDismissRequest = { dismiss() },
                         confirmButton = {
                             TextButton(
-                                onClick = {
-                                    dialogOpenState.value = false
-                                }
+                                onClick = { dismiss() }
                             ) {
                                 Text(stringResource(id = R.string.action_close))
                             }
@@ -76,7 +78,7 @@ object ErrorHelpDialog {
                                 TextButton(
                                     onClick = {
                                         onActionClick(activity)
-                                        dialogOpenState.value = false
+                                        dismiss()
                                     }
                                 ) {
                                     Text(stringResource(id = action))

@@ -22,6 +22,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,7 @@ import org.breezyweather.ui.settings.compose.TailscaleSyncSettingsScreen
 import org.breezyweather.ui.settings.compose.UnitSettingsScreen
 import org.breezyweather.ui.settings.compose.WeatherSourcesSettingsScreen
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
+import org.breezyweather.ui.theme.compose.SystemBarStyleEffect
 import javax.inject.Inject
 
 private const val PERMISSION_CODE_POST_NOTIFICATION = 0
@@ -109,7 +111,9 @@ class SettingsActivity : BreezyActivity() {
         super.onCreate(savedInstanceState)
 
         setContent {
-            BreezyWeatherTheme {
+            val darkTheme = isSystemInDarkTheme()
+            SystemBarStyleEffect(lightBars = !darkTheme)
+            BreezyWeatherTheme(darkTheme = darkTheme) {
                 ContentView()
             }
         }

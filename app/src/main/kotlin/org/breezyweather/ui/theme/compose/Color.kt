@@ -18,50 +18,40 @@ package org.breezyweather.ui.theme.compose
 
 import androidx.compose.ui.graphics.Color
 
-// Brand colors, used when dynamic colors are not available
+// Minimalist ink-on-paper light theme. Must be consistent with values/colors.xml
 
-val Cobalt90 = Color(0xFFD9E2FF)
-val Cobalt80 = Color(0xFFAFC6FF)
-val Cobalt40 = Color(0xFF155FE6)
-val Cobalt30 = Color(0xFF0A44AB)
-val Cobalt20 = Color(0xFF002D6E)
-val Cobalt10 = Color(0xFF001944)
+val PaperBackground = Color(0xFFFFFFFF)
+val PaperSurface = Color(0xFFFFFFFF)
+val PaperSurfaceLow = Color(0xFFF8F9FA)
+val PaperSurfaceWash = Color(0xFFF5F5F6)
+val PaperSurfaceStrongWash = Color(0xFFECEDEE)
+val PaperSurfaceHighest = Color(0xFFE4E6E9)
+val PaperHairline = Color(0xFFE7E8EA)
+val PaperOutline = Color(0xFFC3C6CB)
+val PaperInk = Color(0xFF0D1014)
+val PaperInkSecondary = Color(0xFF3C424B)
+val PaperInkSoft = Color(0xFF5A6069)
 
-val Sky90 = Color(0xFFC5E7FF)
-val Sky80 = Color(0xFF7FD0FF)
-val Sky40 = Color(0xFF00658E)
-val Sky30 = Color(0xFF004C6C)
-val Sky20 = Color(0xFF00344C)
-val Sky10 = Color(0xFF001E2E)
-
-val Amber90 = Color(0xFFFFDF9E)
-val Amber80 = Color(0xFFF2C04C)
-val Amber40 = Color(0xFF7A5900)
-val Amber30 = Color(0xFF5C4300)
-val Amber20 = Color(0xFF402D00)
-val Amber10 = Color(0xFF261A00)
-
-val Neutral100 = Color(0xFFFFFFFF)
-val Neutral98 = Color(0xFFF9F9FF)
-val Neutral96 = Color(0xFFF2F3FB)
-val Neutral94 = Color(0xFFEDEDF5)
-val Neutral92 = Color(0xFFE7E8F0)
-val Neutral90 = Color(0xFFE1E2EA)
-val Neutral87 = Color(0xFFD9D9E1)
-val Neutral10 = Color(0xFF191B21)
-
-val NeutralVariant90 = Color(0xFFE1E2EC)
-val NeutralVariant80 = Color(0xFFC5C6D0)
-val NeutralVariant50 = Color(0xFF757780)
-val NeutralVariant30 = Color(0xFF44464F)
-
-// Dark theme. Must be consistent with values-night/colors.xml
+// True-black OLED dark theme. Must be consistent with values-night/colors.xml
 
 val OledBackground = Color(0xFF000000)
-val OledSurface = Color(0xFF111318)
-val OledSurfaceHigh = Color(0xFF1A1D23)
+val OledSurface = Color(0xFF0F1113)
+val OledSurfaceHigh = Color(0xFF1A1D20)
 val OledSurfaceHighest = Color(0xFF252830)
-val OledHairline = Color(0xFF262A33)
-val OledOutline = Color(0xFF8A8F9A)
-val OledOnSurface = Color(0xFFE9EAEF)
-val OledOnSurfaceVariant = Color(0xFFB4B8C2)
+val OledHairline = Color(0xFF1F2226)
+val OledOutline = Color(0xFF3D4147)
+val OledOnSurface = Color(0xFFF4F5F6)
+val OledOnSurfaceSecondary = Color(0xFFC5C9D0)
+val OledOnSurfaceVariant = Color(0xFF9AA0A8)
+
+// Semantic error tokens
+
+val LightError = Color(0xFFB3261E)
+val LightOnError = Color(0xFFFFFFFF)
+val LightErrorContainer = Color(0xFFF9DEDC)
+val LightOnErrorContainer = Color(0xFF410E0B)
+
+val DarkError = Color(0xFFFF7B72)
+val DarkOnError = Color(0xFF3B0907)
+val DarkErrorContainer = Color(0xFF5C1512)
+val DarkOnErrorContainer = Color(0xFFFFDAD6)

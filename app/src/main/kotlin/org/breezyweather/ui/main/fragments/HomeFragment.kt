@@ -46,6 +46,7 @@ import org.breezyweather.common.extensions.getBlocksPerRow
 import org.breezyweather.common.extensions.getThemeColor
 import org.breezyweather.common.extensions.isDarkMode
 import org.breezyweather.common.extensions.isMotionReduced
+import org.breezyweather.common.extensions.isRtl
 import org.breezyweather.common.extensions.isTabletDevice
 import org.breezyweather.common.extensions.setSystemBarStyle
 import org.breezyweather.common.options.appearance.BackgroundAnimationMode
@@ -184,8 +185,13 @@ class HomeFragment : MainModuleFragment() {
         )
 
         binding.appBar.doOnApplyWindowInsets { view, insets ->
+            val mainActivity = activity as? MainActivity
+            val hasDrawer = mainActivity?.isDrawerLayoutVisible == true
+            val isRtl = view.context.isRtl
             view.updatePadding(
-                top = insets.top
+                top = insets.top,
+                left = if (hasDrawer && !isRtl) 0 else insets.left,
+                right = if (hasDrawer && isRtl) 0 else insets.right
             )
         }
 
@@ -215,7 +221,12 @@ class HomeFragment : MainModuleFragment() {
             ColorUtils.setAlphaComponent(Color.WHITE, (0.5 * 255).toInt())
         )
         binding.indicator.doOnApplyWindowInsets { view, insets ->
+            val mainActivity = activity as? MainActivity
+            val hasDrawer = mainActivity?.isDrawerLayoutVisible == true
+            val isRtl = view.context.isRtl
             view.updatePadding(
+                left = if (hasDrawer && !isRtl) 0 else insets.left,
+                right = if (hasDrawer && isRtl) 0 else insets.right,
                 bottom = insets.bottom
             )
         }
@@ -266,6 +277,13 @@ class HomeFragment : MainModuleFragment() {
             }
         }
         binding.recyclerView.doOnApplyWindowInsets { view, insets ->
+            val mainActivity = activity as? MainActivity
+            val hasDrawer = mainActivity?.isDrawerLayoutVisible == true
+            val isRtl = view.context.isRtl
+            binding.recyclerView.updateSafeHorizontalInsets(
+                left = if (hasDrawer && !isRtl) 0 else insets.left,
+                right = if (hasDrawer && isRtl) 0 else insets.right
+            )
             view.updatePadding(bottom = insets.bottom)
         }
         binding.recyclerView.addOnScrollListener(OnScrollListener().also { scrollListener = it })

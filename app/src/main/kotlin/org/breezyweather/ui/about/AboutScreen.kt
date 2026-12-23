@@ -71,6 +71,7 @@ import org.breezyweather.data.appTranslators
 import org.breezyweather.ui.common.composables.AlertDialogLink
 import org.breezyweather.ui.common.widgets.Material3ExpressiveCardListItem
 import org.breezyweather.ui.common.widgets.Material3Scaffold
+import org.breezyweather.ui.common.widgets.ResponsiveContentBox
 import org.breezyweather.ui.common.widgets.generateCollapsedScrollBehavior
 import org.breezyweather.ui.common.widgets.getCardListItemMarginDp
 import org.breezyweather.ui.common.widgets.insets.FitStatusBarTopAppBar
@@ -192,13 +193,14 @@ internal fun AboutScreen(
                 scrollBehavior = scrollBehavior
             )
         }
-    ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxHeight(),
-            contentPadding = it.plus(
-                PaddingValues(horizontal = dimensionResource(R.dimen.normal_margin))
-            )
-        ) {
+    ) { paddingValues ->
+        ResponsiveContentBox {
+            LazyColumn(
+                modifier = Modifier.fillMaxHeight(),
+                contentPadding = paddingValues.plus(
+                    PaddingValues(horizontal = dimensionResource(R.dimen.normal_margin))
+                )
+            ) {
             item {
                 Header()
             }
@@ -398,6 +400,7 @@ internal fun AboutScreen(
             bottomInsetItem(
                 extraHeight = getCardListItemMarginDp(context).dp
             )
+            }
         }
 
         if (dialogLinkOpenState.value) {
@@ -546,6 +549,7 @@ private fun ContributorView(
             if (contribution != null) {
                 Text(
                     text = stringResource(contribution),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
