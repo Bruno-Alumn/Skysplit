@@ -18,7 +18,7 @@ package org.breezyweather.ui.settings.activities
 
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
-import android.annotation.SuppressLint
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.os.Bundle
 import android.view.animation.AccelerateInterpolator
@@ -34,8 +34,9 @@ import org.breezyweather.common.activities.BreezyActivity
 import org.breezyweather.common.bus.EventBus
 import org.breezyweather.common.extensions.doOnApplyWindowInsets
 import org.breezyweather.common.extensions.getThemeColor
+import org.breezyweather.common.extensions.isDarkMode
+import org.breezyweather.common.extensions.setSystemBarStyle
 import org.breezyweather.common.options.appearance.CardDisplay
-import org.breezyweather.common.utils.ColorUtils
 import org.breezyweather.databinding.ActivityCardDisplayManageBinding
 import org.breezyweather.domain.settings.SettingsChangedMessage
 import org.breezyweather.domain.settings.SettingsManager
@@ -126,16 +127,13 @@ class CardDisplayManageActivity : BreezyActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setSystemBarStyle(!isDarkMode)
         mBinding = ActivityCardDisplayManageBinding.inflate(layoutInflater)
         setContentView(mBinding.root)
         mElevation = resources.getDimensionPixelSize(R.dimen.touch_rise_z)
         mBinding.appBar.injectDefaultSurfaceTintColor()
         mBinding.toolbar.setBackgroundColor(
-            ColorUtils.getWidgetSurfaceColor(
-                6f,
-                getThemeColor(androidx.appcompat.R.attr.colorPrimary),
-                getThemeColor(com.google.android.material.R.attr.colorSurface)
-            )
+            getThemeColor(com.google.android.material.R.attr.colorSurface)
         )
         mBinding.toolbar.setNavigationOnClickListener { finish() }
         mBinding.toolbar.inflateMenu(R.menu.activity_sorting)
@@ -156,10 +154,12 @@ class CardDisplayManageActivity : BreezyActivity() {
             }
         )
         mBinding.recyclerView.layoutManager = LinearLayoutManager(this)
+        mBinding.recyclerView.clipToPadding = false
         mBinding.recyclerView.doOnApplyWindowInsets { view, insets ->
             view.updatePadding(
                 left = insets.left,
-                right = insets.right
+                right = insets.right,
+                bottom = insets.bottom
             )
         }
         mBinding.recyclerView.addItemDecoration(
@@ -229,9 +229,9 @@ class CardDisplayManageActivity : BreezyActivity() {
         }
     }
 
-    @SuppressLint("MissingSuperCall")
-    override fun onSaveInstanceState(outState: Bundle) {
-        // do nothing.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        window.setSystemBarStyle(!isDarkMode)
     }
 
     private fun resetBottomBarVisibility() {

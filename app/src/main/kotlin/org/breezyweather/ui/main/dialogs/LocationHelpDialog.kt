@@ -18,6 +18,7 @@ package org.breezyweather.ui.main.dialogs
 
 import android.app.Activity
 import android.view.LayoutInflater
+import android.view.ViewGroup
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -46,12 +47,17 @@ object LocationHelpDialog {
     fun show(
         activity: Activity,
     ) {
-        val view = LayoutInflater
+        val root = activity.findViewById<ViewGroup>(android.R.id.content)
+        val composeView = LayoutInflater
             .from(activity)
-            .inflate(R.layout.dialog_location_help, activity.findViewById(android.R.id.content), true)
+            .inflate(R.layout.dialog_location_help, root, false) as ComposeView
+        root.addView(composeView)
 
-        val composeView = view.findViewById<ComposeView>(R.id.location_help_dialog)
         val dialogOpenState = mutableStateOf(true)
+        fun dismiss() {
+            dialogOpenState.value = false
+            root.removeView(composeView)
+        }
         val isDaylight = if (activity is MainActivity &&
             (!activity.isManagementFragmentVisible || activity.isDrawerLayoutVisible)
         ) { // only use the location-based daylight setting when the home fragment is visible
@@ -66,14 +72,10 @@ object LocationHelpDialog {
             ) {
                 if (dialogOpenState.value) {
                     AlertDialog(
-                        onDismissRequest = {
-                            dialogOpenState.value = false
-                        },
+                        onDismissRequest = { dismiss() },
                         confirmButton = {
                             TextButton(
-                                onClick = {
-                                    dialogOpenState.value = false
-                                }
+                                onClick = { dismiss() }
                             ) {
                                 Text(stringResource(R.string.action_close))
                             }
@@ -94,7 +96,7 @@ object LocationHelpDialog {
                                     iconId = R.drawable.ic_factory,
                                     onClick = {
                                         IntentHelper.startLocationProviderSettingsActivity(activity)
-                                        dialogOpenState.value = false
+                                        dismiss()
                                     }
                                 )
                                 DialogListItem(
@@ -109,7 +111,7 @@ object LocationHelpDialog {
                                         } else {
                                             IntentHelper.startMainActivityForManagement(activity)
                                         }
-                                        dialogOpenState.value = false
+                                        dismiss()
                                     }
                                 )
                             }

@@ -58,6 +58,7 @@ fun SwitchPreferenceView(
     @StringRes summaryOnId: Int,
     @StringRes summaryOffId: Int,
     checked: Boolean,
+    modifier: Modifier = Modifier,
     @DrawableRes iconId: Int? = null,
     withState: Boolean = true,
     enabled: Boolean = true,
@@ -68,11 +69,12 @@ fun SwitchPreferenceView(
     onValueChanged: (Boolean) -> Unit,
 ) = SwitchPreferenceView(
     title = stringResource(titleId),
-    iconId = iconId,
     summary = { context, it ->
         context.getString(if (it) summaryOnId else summaryOffId)
     },
     checked = checked,
+    modifier = modifier,
+    iconId = iconId,
     withState = withState,
     enabled = enabled,
     card = card,
@@ -87,6 +89,7 @@ fun SwitchPreferenceView(
     title: String,
     summary: (Context, Boolean) -> String?,
     checked: Boolean,
+    modifier: Modifier = Modifier,
     @DrawableRes iconId: Int? = null,
     withState: Boolean = true,
     enabled: Boolean = true,
@@ -97,11 +100,13 @@ fun SwitchPreferenceView(
     onValueChanged: (Boolean) -> Unit,
 ) {
     val state = remember { mutableStateOf(checked) }
-    val currentSummary = summary(LocalContext.current, if (withState) state.value else checked)
+    val currentChecked = if (withState) state.value else checked
+    val currentSummary = summary(LocalContext.current, currentChecked)
 
     // TODO: Redundancy
     if (card) {
         Material3ExpressiveCardListItem(
+            modifier = modifier,
             elevation = if (enabled) defaultCardListItemElevation else 0.dp,
             isFirst = isFirst,
             isLast = isLast
@@ -114,8 +119,9 @@ fun SwitchPreferenceView(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = themeRipple(),
                         onClick = {
-                            state.value = if (withState) !state.value else !checked
-                            onValueChanged(state.value)
+                            val next = !currentChecked
+                            state.value = next
+                            onValueChanged(next)
                         },
                         enabled = enabled
                     )
@@ -143,7 +149,7 @@ fun SwitchPreferenceView(
                 Spacer(modifier = Modifier.width(dimensionResource(R.dimen.small_margin)))
                 Switch(
                     enabled = enabled,
-                    checked = if (withState) state.value else checked,
+                    checked = currentChecked,
                     onCheckedChange = {
                         state.value = it
                         onValueChanged(it)
@@ -155,15 +161,16 @@ fun SwitchPreferenceView(
         ListItem(
             colors = colors,
             tonalElevation = 0.dp,
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxWidth()
                 .alpha(if (enabled) 1f else 0.5f)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = themeRipple(),
                     onClick = {
-                        state.value = !state.value
-                        onValueChanged(state.value)
+                        val next = !currentChecked
+                        state.value = next
+                        onValueChanged(next)
                     },
                     enabled = enabled
                 ),

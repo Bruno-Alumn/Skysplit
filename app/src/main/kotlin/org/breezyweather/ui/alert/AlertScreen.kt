@@ -16,7 +16,6 @@
 
 package org.breezyweather.ui.alert
 
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +23,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -60,16 +59,17 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import org.breezyweather.R
 import org.breezyweather.common.actionmodecallback.BreezySelectionContainer
 import org.breezyweather.common.extensions.plus
-import org.breezyweather.common.extensions.setSystemBarStyle
 import org.breezyweather.domain.weather.model.getFormattedDates
 import org.breezyweather.ui.common.widgets.Material3ExpressiveCardListItem
 import org.breezyweather.ui.common.widgets.Material3Scaffold
+import org.breezyweather.ui.common.widgets.ResponsiveContentBox
 import org.breezyweather.ui.common.widgets.generateCollapsedScrollBehavior
 import org.breezyweather.ui.common.widgets.getCardListItemMarginDp
 import org.breezyweather.ui.common.widgets.insets.FitStatusBarTopAppBar
 import org.breezyweather.ui.common.widgets.insets.bottomInsetItem
 import org.breezyweather.ui.theme.ThemeManager
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
+import org.breezyweather.ui.theme.compose.SystemBarStyleEffect
 
 @Composable
 internal fun AlertScreen(
@@ -80,11 +80,12 @@ internal fun AlertScreen(
 
     val listState = rememberLazyListState()
     val context = LocalContext.current
-    val activity = LocalActivity.current
 
     val scrollBehavior = generateCollapsedScrollBehavior()
 
     val isLightTheme = ThemeManager.isLightTheme(context, alertUiState.location)
+    SystemBarStyleEffect(lightBars = isLightTheme)
+
     LaunchedEffect(alertUiState.location) {
         alertUiState.location?.weather?.alertList?.let { alerts ->
             if (alerts.isNotEmpty()) {
@@ -100,11 +101,6 @@ internal fun AlertScreen(
                 }
             }
         }
-
-        // re-setting the status bar color once the location is fetched
-        if (alertUiState.location != null && activity != null) {
-            activity.window.setSystemBarStyle(isLightTheme)
-        }
     }
 
     BreezyWeatherTheme(!isLightTheme) {
@@ -117,15 +113,17 @@ internal fun AlertScreen(
                     scrollBehavior = scrollBehavior
                 )
             }
-        ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxHeight(),
-                contentPadding = it.plus(
-                    PaddingValues(horizontal = dimensionResource(R.dimen.normal_margin))
-                ),
-                state = listState
-            ) {
-                itemsIndexed(alertUiState.location?.weather?.alertList ?: emptyList()) { index, alert ->
+        ) { paddingValues ->
+            val alerts = alertUiState.location?.weather?.alertList ?: emptyList()
+            ResponsiveContentBox {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = paddingValues.plus(
+                        PaddingValues(horizontal = dimensionResource(R.dimen.normal_margin))
+                    ),
+                    state = listState
+                ) {
+                    itemsIndexed(alerts) { index, alert ->
                     Material3ExpressiveCardListItem(isFirst = true, isLast = true) {
                         Column(
                             modifier = Modifier
@@ -155,23 +153,26 @@ internal fun AlertScreen(
                                             style = MaterialTheme.typography.titleMedium
                                         )
                                     }
-                                    alert.getFormattedDates(alertUiState.location!!, context)
-                                        .takeUnless { dates -> dates.isEmpty() }
-                                        ?.let { dates ->
-                                            Text(
-                                                text = dates,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                modifier = Modifier
-                                                    .clearAndSetSemantics {
-                                                        contentDescription = alert.getFormattedDates(
-                                                            alertUiState.location!!,
-                                                            context,
-                                                            full = true
-                                                        )
-                                                    }
-                                            )
-                                        }
+                                    val loc = alertUiState.location
+                                    loc?.let { currentLoc ->
+                                        alert.getFormattedDates(currentLoc, context)
+                                            .takeUnless { dates -> dates.isEmpty() }
+                                            ?.let { dates ->
+                                                Text(
+                                                    text = dates,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    modifier = Modifier
+                                                        .clearAndSetSemantics {
+                                                            contentDescription = alert.getFormattedDates(
+                                                                currentLoc,
+                                                                context,
+                                                                full = true
+                                                            )
+                                                        }
+                                                )
+                                            }
+                                    }
                                 }
                             }
                             BreezySelectionContainer {
@@ -189,7 +190,7 @@ internal fun AlertScreen(
                                     if (!alert.instruction.isNullOrBlank()) {
                                         if (!alert.description.isNullOrBlank()) {
                                             Spacer(modifier = Modifier.height(dimensionResource(R.dimen.small_margin)))
-                                            HorizontalDivider()
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                         }
                                         Spacer(modifier = Modifier.height(dimensionResource(R.dimen.small_margin)))
                                         Text(
@@ -203,7 +204,7 @@ internal fun AlertScreen(
                             if (!alert.source.isNullOrBlank()) {
                                 if (!alert.description.isNullOrBlank() || !alert.instruction.isNullOrBlank()) {
                                     Spacer(modifier = Modifier.height(dimensionResource(R.dimen.small_margin)))
-                                    HorizontalDivider()
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 }
                                 Spacer(modifier = Modifier.height(dimensionResource(R.dimen.small_margin)))
                                 Text(
@@ -214,7 +215,7 @@ internal fun AlertScreen(
                             }
                         }
                     }
-                    if (index != alertUiState.location!!.weather!!.alertList.lastIndex) {
+                    if (index != alerts.lastIndex) {
                         Spacer(modifier = Modifier.height(dimensionResource(R.dimen.normal_margin)))
                     }
                 }
@@ -222,6 +223,7 @@ internal fun AlertScreen(
                 bottomInsetItem(
                     extraHeight = getCardListItemMarginDp(context).dp
                 )
+            }
             }
         }
     }

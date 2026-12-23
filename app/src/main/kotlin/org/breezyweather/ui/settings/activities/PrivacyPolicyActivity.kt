@@ -18,6 +18,7 @@ package org.breezyweather.ui.settings.activities
 
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
@@ -46,6 +47,7 @@ import org.breezyweather.ui.settings.preference.clickablePreferenceItem
 import org.breezyweather.ui.settings.preference.composables.PreferenceScreen
 import org.breezyweather.ui.settings.preference.composables.PreferenceViewWithCard
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
+import org.breezyweather.ui.theme.compose.SystemBarStyleEffect
 import java.text.Collator
 import javax.inject.Inject
 
@@ -59,7 +61,9 @@ class PrivacyPolicyActivity : BreezyActivity() {
         super.onCreate(savedInstanceState)
 
         setContent {
-            BreezyWeatherTheme {
+            val darkTheme = isSystemInDarkTheme()
+            SystemBarStyleEffect(lightBars = !darkTheme)
+            BreezyWeatherTheme(darkTheme = darkTheme) {
                 ContentView()
             }
         }

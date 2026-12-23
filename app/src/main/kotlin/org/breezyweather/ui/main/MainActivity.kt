@@ -20,7 +20,6 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -51,7 +50,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.isVisible
-import androidx.core.view.updatePadding
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.Lifecycle
@@ -71,7 +69,6 @@ import org.breezyweather.R
 import org.breezyweather.common.activities.BreezyActivity
 import org.breezyweather.common.bus.EventBus
 import org.breezyweather.common.extensions.conditional
-import org.breezyweather.common.extensions.doOnApplyWindowInsets
 import org.breezyweather.common.extensions.getThemeColor
 import org.breezyweather.common.extensions.hasPermission
 import org.breezyweather.common.extensions.isLandscape
@@ -254,7 +251,8 @@ class MainActivity : BreezyActivity(), HomeFragment.Callback, ManagementFragment
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        consumeIntentAction(getIntent())
+        setIntent(intent)
+        consumeIntentAction(intent)
     }
 
     override fun onActivityReenter(resultCode: Int, data: Intent) {
@@ -279,22 +277,6 @@ class MainActivity : BreezyActivity(), HomeFragment.Callback, ManagementFragment
             LicenseComplianceDialog.show(this)
         } else {
             viewModel.checkToUpdate()
-        }
-
-        binding.root.doOnApplyWindowInsets { view, insets ->
-            if (this.getResources().configuration.orientation == 2) {
-                // Apply root insets in landscape mode for a consistent look across different
-                // device types and navigation modes.
-                view.updatePadding(
-                    left = insets.left,
-                    right = insets.right
-                )
-            } else {
-                view.updatePadding(
-                    left = 0,
-                    right = 0
-                )
-            }
         }
     }
 
@@ -594,7 +576,7 @@ class MainActivity : BreezyActivity(), HomeFragment.Callback, ManagementFragment
         if (dialogRefreshErrorDetailsOpenState.value) {
             AlertDialogNoPadding(
                 modifier = modifier,
-                onDismissRequest = { /* do nothing */ },
+                onDismissRequest = { viewModel.setRefreshErrorDetailsDialogVisible(false) },
                 title = {
                     Column {
                         Text(stringResource(R.string.dialog_refresh_error_details_title))
@@ -616,7 +598,7 @@ class MainActivity : BreezyActivity(), HomeFragment.Callback, ManagementFragment
                 },
                 text = {
                     LazyColumn {
-                        items(viewModel.snackbarError.value!!) {
+                        items(viewModel.snackbarError.value.orEmpty()) {
                             val source = it.getSourceWithOptionalFeature(this@MainActivity, sourceManager)
                             val message = this@MainActivity.getString(it.error.shortMessage)
 
@@ -794,13 +776,7 @@ class MainActivity : BreezyActivity(), HomeFragment.Callback, ManagementFragment
     }
 
     private fun updateDayNightColors() {
-        if (this.getResources().configuration.orientation == 2) {
-            // Set a black background to keep the background of the system bars black when root
-            // insets are applied in landscape mode.
-            binding.root.setBackgroundColor(Color.BLACK)
-        } else {
-            binding.root.setBackgroundColor(getThemeColor(android.R.attr.colorBackground))
-        }
+        binding.root.setBackgroundColor(getThemeColor(android.R.attr.colorBackground))
     }
 
     private val isOrWillManagementFragmentVisible: Boolean

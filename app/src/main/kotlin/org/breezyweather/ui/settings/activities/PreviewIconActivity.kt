@@ -17,6 +17,7 @@
 package org.breezyweather.ui.settings.activities
 
 import android.annotation.SuppressLint
+import android.content.res.Configuration
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.view.MenuItem
@@ -28,7 +29,8 @@ import org.breezyweather.common.activities.BreezyActivity
 import org.breezyweather.common.extensions.doOnApplyWindowInsets
 import org.breezyweather.common.extensions.getThemeColor
 import org.breezyweather.common.extensions.isDarkMode
-import org.breezyweather.common.utils.ColorUtils
+import org.breezyweather.common.extensions.setSystemBarStyle
+import org.breezyweather.common.extensions.windowWidthInDp
 import org.breezyweather.common.utils.helpers.IntentHelper
 import org.breezyweather.databinding.ActivityPreviewIconBinding
 import org.breezyweather.ui.settings.adapters.WeatherIconAdapter
@@ -48,15 +50,16 @@ class PreviewIconActivity : BreezyActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setSystemBarStyle(!isDarkMode)
         binding = ActivityPreviewIconBinding.inflate(layoutInflater)
         setContentView(binding.root)
         initData()
         initWidget()
     }
 
-    @SuppressLint("MissingSuperCall")
-    override fun onSaveInstanceState(outState: Bundle) {
-        // do nothing.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        window.setSystemBarStyle(!isDarkMode)
     }
 
     private fun initData() {
@@ -131,14 +134,11 @@ class PreviewIconActivity : BreezyActivity() {
                 true
             }
             setBackgroundColor(
-                ColorUtils.getWidgetSurfaceColor(
-                    6f,
-                    getThemeColor(androidx.appcompat.R.attr.colorPrimary),
-                    getThemeColor(com.google.android.material.R.attr.colorSurface)
-                )
+                getThemeColor(com.google.android.material.R.attr.colorSurface)
             )
         }
 
+        binding.activityPreviewIconRecyclerView.clipToPadding = false
         binding.activityPreviewIconRecyclerView.doOnApplyWindowInsets { view, insets ->
             view.updatePadding(
                 left = insets.left,
@@ -146,8 +146,9 @@ class PreviewIconActivity : BreezyActivity() {
                 bottom = insets.bottom
             )
         }
-        val manager = GridLayoutManager(this, 4)
-        manager.spanSizeLookup = WeatherIconAdapter.getSpanSizeLookup(4, mItemList)
+        val spanCount = (windowWidthInDp / 92f).toInt().coerceIn(3, 8)
+        val manager = GridLayoutManager(this, spanCount)
+        manager.spanSizeLookup = WeatherIconAdapter.getSpanSizeLookup(spanCount, mItemList)
         binding.activityPreviewIconRecyclerView.apply {
             layoutManager = manager
             adapter = WeatherIconAdapter(this@PreviewIconActivity, mItemList)

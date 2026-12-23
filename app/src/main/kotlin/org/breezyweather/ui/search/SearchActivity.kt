@@ -18,12 +18,12 @@ package org.breezyweather.ui.search
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -33,25 +33,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.BottomAppBar
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,9 +59,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.ViewModelProvider
@@ -86,9 +86,11 @@ import org.breezyweather.ui.common.composables.SecondarySourcesPreference
 import org.breezyweather.ui.common.widgets.Material3ExpressiveCardListItem
 import org.breezyweather.ui.common.widgets.Material3Scaffold
 import org.breezyweather.ui.common.widgets.Material3SearchBarInputField
+import org.breezyweather.ui.common.widgets.ResponsiveContentBox
 import org.breezyweather.ui.settings.preference.LargeSeparatorItem
 import org.breezyweather.ui.settings.preference.composables.RadioButton
 import org.breezyweather.ui.theme.compose.BreezyWeatherTheme
+import org.breezyweather.ui.theme.compose.SystemBarStyleEffect
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -103,12 +105,12 @@ class SearchActivity : BreezyActivity() {
 
         initModel()
         setContent {
-            BreezyWeatherTheme {
+            val darkTheme = isSystemInDarkTheme()
+            SystemBarStyleEffect(lightBars = !darkTheme)
+            BreezyWeatherTheme(darkTheme = darkTheme) {
                 ContentView()
             }
         }
-
-        onBackPressedDispatcher.addCallback(this, onBackPressedCallback)
     }
 
     @Composable
@@ -126,125 +128,184 @@ class SearchActivity : BreezyActivity() {
 
         Material3Scaffold(
             bottomBar = {
-                BottomAppBar(
-                    windowInsets = WindowInsets.safeDrawing.only(
-                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
-                    ),
-                    actions = {
-                        Box(
-                            modifier = Modifier
-                                .padding(start = 16.dp, end = 16.dp)
-                                .weight(100f)
-                        ) {
-                            Column {
-                                Text(
-                                    text = stringResource(
-                                        R.string.location_results_by,
-                                        locationSearchSource.locationSearchAttribution
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(
+                                    WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
                                 )
-                            }
-                        }
-                    },
-                    floatingActionButton = {
-                        FloatingActionButton(
-                            onClick = { viewModel.openDialogLocationSearchSource() },
-                            containerColor = FloatingActionButtonDefaults.containerColor,
-                            elevation = FloatingActionButtonDefaults.bottomAppBarFabElevation()
+                            )
+                    ) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(Icons.Filled.Tune, stringResource(R.string.location_search_change_source))
+                            Text(
+                                text = stringResource(
+                                    R.string.location_results_by,
+                                    locationSearchSource.locationSearchAttribution
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
-                )
+                }
             }
         ) { paddings ->
             Surface(
-                // shape = shape,
-                color = SearchBarDefaults.colors().containerColor,
-                contentColor = contentColorFor(SearchBarDefaults.colors().containerColor),
-                tonalElevation = SearchBarDefaults.TonalElevation,
-                modifier = Modifier.fillMaxWidth()
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.fillMaxSize()
             ) {
-                Column(
+                ResponsiveContentBox(
                     modifier = Modifier.padding(paddings)
                 ) {
-                    Material3SearchBarInputField(
-                        query = text,
-                        onSearch = {
-                            if (it.isNotEmpty()) {
-                                hideKeyboard()
-                                viewModel.requestLocationList(it)
-                                latestTextSearch = it
-                            }
-                        },
-                        onQueryChange = { text = it },
-                        active = true,
-                        onActiveChange = {
-                            if (!it) finishSelf(null)
-                        },
-                        placeholder = { Text(stringResource(R.string.location_search_placeholder)) },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }
-                    )
-                    HorizontalDivider(color = SearchBarDefaults.colors().dividerColor)
-                    val listResourceState = viewModel.listResource.collectAsState()
-                    if (listResourceState.value.second == LoadableLocationStatus.LOADING || isLoading.value) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                    if (listResourceState.value.first.isNotEmpty()) {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            items(listResourceState.value.first) { location ->
-                                ListItem(
-                                    colors = ListItemDefaults
-                                        .colors(containerColor = SearchBarDefaults.colors().containerColor),
-                                    headlineContent = { Text(location.getPlace(context)) },
-                                    supportingContent = { Text(location.administrationLevels()) },
-                                    modifier = Modifier.clickable {
-                                        viewModel.setSelectedLocation(location, locationSearchSource)
-                                    }
-                                )
-                            }
-                        }
-                        if (dialogLocationSourcesOpenState.value && selectedLocation.value != null) {
-                            SecondarySourcesPreference(
-                                sourceManager = sourceManager,
-                                location = selectedLocation.value!!,
-                                onClose = { location: Location? ->
-                                    if (location != null) {
-                                        finishSelf(location)
-                                    }
-                                    viewModel.closeDialogLocationSources()
+                    Column(
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Material3SearchBarInputField(
+                            query = text,
+                            onSearch = {
+                                if (it.isNotEmpty()) {
+                                    hideKeyboard()
+                                    viewModel.requestLocationList(it)
+                                    latestTextSearch = it
                                 }
-                            )
+                            },
+                            onQueryChange = { text = it },
+                            active = true,
+                            onActiveChange = {
+                                if (!it) finishSelf(null)
+                            },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.location_search_placeholder),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                IconButton(onClick = { finishSelf(null) }) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = stringResource(R.string.action_back),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            },
+                            trailingIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (text.isNotEmpty()) {
+                                        IconButton(onClick = { text = "" }) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = stringResource(R.string.action_close),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = { viewModel.openDialogLocationSearchSource() }) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Tune,
+                                            contentDescription = stringResource(R.string.location_search_change_source),
+                                            tint = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        val listResourceState = viewModel.listResource.collectAsState()
+                        if (listResourceState.value.second == LoadableLocationStatus.LOADING || isLoading.value) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(dimensionResource(R.dimen.normal_margin))
-                        ) {
-                            if (latestTextSearch.isNotEmpty() &&
-                                listResourceState.value.second == LoadableLocationStatus.SUCCESS
+                        if (listResourceState.value.first.isNotEmpty()) {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize()
                             ) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.location_search_no_results,
-                                        locationSearchSource.name,
-                                        latestTextSearch
-                                    ),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                itemsIndexed(listResourceState.value.first) { index, location ->
+                                    ListItem(
+                                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                        headlineContent = {
+                                            Text(
+                                                text = location.getPlace(context),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                style = MaterialTheme.typography.titleMedium
+                                            )
+                                        },
+                                        supportingContent = {
+                                            val admin = location.administrationLevels()
+                                            if (admin.isNotEmpty()) {
+                                                Text(
+                                                    text = admin,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    style = MaterialTheme.typography.bodyMedium
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.clickable {
+                                            viewModel.setSelectedLocation(location, locationSearchSource)
+                                        }
+                                    )
+                                    if (index < listResourceState.value.first.lastIndex) {
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.outlineVariant,
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (dialogLocationSourcesOpenState.value && selectedLocation.value != null) {
+                                SecondarySourcesPreference(
+                                    sourceManager = sourceManager,
+                                    location = selectedLocation.value!!,
+                                    onClose = { location: Location? ->
+                                        if (location != null) {
+                                            finishSelf(location)
+                                        }
+                                        viewModel.closeDialogLocationSources()
+                                    }
                                 )
-                                Spacer(modifier = Modifier.height(dimensionResource(R.dimen.small_margin)))
-                                Text(
-                                    text = stringResource(R.string.location_search_no_results_advice),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(dimensionResource(R.dimen.normal_margin))
+                            ) {
+                                if (latestTextSearch.isNotEmpty() &&
+                                    listResourceState.value.second == LoadableLocationStatus.SUCCESS
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.location_search_no_results,
+                                            locationSearchSource.name,
+                                            latestTextSearch
+                                        ),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.height(dimensionResource(R.dimen.small_margin)))
+                                    Text(
+                                        text = stringResource(R.string.location_search_no_results_advice),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -315,7 +376,7 @@ class SearchActivity : BreezyActivity() {
                                 LargeSeparatorItem()
                             }
                         }
-                        items(sourceManager.getLocationSearchSources()) {
+                        itemsIndexed(sourceManager.getLocationSearchSources()) { _, it ->
                             val enabled = it !is RemovedSource &&
                                 (it !is ConfigurableSource || it.isConfigured) &&
                                 (BuildConfig.FLAVOR != "freenet" || it !is NonFreeNetSource)
@@ -358,12 +419,6 @@ class SearchActivity : BreezyActivity() {
         }
     }
 
-    private val onBackPressedCallback = object : OnBackPressedCallback(true) {
-        override fun handleOnBackPressed() {
-            finishSelf(null)
-        }
-    }
-
     // init.
     private fun initModel() {
         viewModel = ViewModelProvider(this)[SearchViewModel::class.java]
@@ -371,7 +426,9 @@ class SearchActivity : BreezyActivity() {
 
     // control.
     private fun finishSelf(location: Location?) {
-        setResult(RESULT_OK, Intent().putExtra(KEY_LOCATION, location))
+        if (location != null) {
+            setResult(RESULT_OK, Intent().putExtra(KEY_LOCATION, location))
+        }
         ActivityCompat.finishAfterTransition(this)
     }
 

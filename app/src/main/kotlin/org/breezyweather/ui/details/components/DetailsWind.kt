@@ -211,7 +211,7 @@ fun WindHeader(
                     style = MaterialTheme.typography.labelMedium
                 )
             },
-            activeItem?.second
+            defaultValue?.second
         )
     }
 }

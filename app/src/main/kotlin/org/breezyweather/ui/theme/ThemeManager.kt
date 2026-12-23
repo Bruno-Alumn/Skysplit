@@ -18,7 +18,9 @@ package org.breezyweather.ui.theme
 
 import android.app.UiModeManager
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
+import androidx.appcompat.app.AppCompatDelegate
 import breezyweather.domain.location.model.Location
 import org.breezyweather.common.extensions.uiModeManager
 import org.breezyweather.common.options.DarkMode
@@ -84,27 +86,34 @@ class ThemeManager private constructor(
         }
 
         private fun isSystemInDarkMode(context: Context): Boolean {
-            if (context.uiModeManager == null) return false
-            return when (context.uiModeManager!!.nightMode) {
+            // When following the system night mode, the application configuration accurately
+            // reflects the effective system state (including manual overrides during custom
+            // schedules and battery saver dark mode) across API 24–37.
+            val defaultNightMode = AppCompatDelegate.getDefaultNightMode()
+            if (defaultNightMode == AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM ||
+                defaultNightMode == AppCompatDelegate.MODE_NIGHT_UNSPECIFIED
+            ) {
+                val appUiMode = context.applicationContext.resources.configuration.uiMode
+                val masked = appUiMode and Configuration.UI_MODE_NIGHT_MASK
+                if (masked == Configuration.UI_MODE_NIGHT_YES) return true
+                if (masked == Configuration.UI_MODE_NIGHT_NO) return false
+            }
+
+            val uiModeManager = context.uiModeManager ?: return false
+            return when (uiModeManager.nightMode) {
                 UiModeManager.MODE_NIGHT_NO -> false
                 UiModeManager.MODE_NIGHT_YES -> true
                 UiModeManager.MODE_NIGHT_AUTO -> false // Makes the app follows location sunrise/sunset instead
                 UiModeManager.MODE_NIGHT_CUSTOM -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    // Note: This will not work if user manually disabled dark mode and manually enabled it,
-                    //  as Android still says it's "custom"
-
-                    val startTime = context.uiModeManager!!.customNightModeStart
-                    val endTime = context.uiModeManager!!.customNightModeEnd
+                    val startTime = uiModeManager.customNightModeStart
+                    val endTime = uiModeManager.customNightModeEnd
                     val now = LocalTime.now()
 
                     if (startTime.isBefore(endTime)) {
-                        // 21:00 to 23:00
                         now.isAfter(startTime) && now.isBefore(endTime)
                     } else if (startTime.isAfter(endTime)) {
-                        // 22:00 to 06:00
                         now.isBefore(endTime) || now.isAfter(startTime)
                     } else {
-                        // Means the two values are equal or something weird happened
                         false
                     }
                 } else {

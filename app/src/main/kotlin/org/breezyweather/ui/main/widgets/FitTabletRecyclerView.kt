@@ -27,10 +27,28 @@ class FitTabletRecyclerView @JvmOverloads constructor(
     defStyleAttr: Int = 0,
 ) : RecyclerView(context, attrs, defStyleAttr) {
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    private var horizontalInsetLeft = 0
+    private var horizontalInsetRight = 0
 
-        val paddingHorizontal = resources.getDimensionPixelSize(R.dimen.normal_margin).div(2)
-        setPadding(paddingHorizontal, paddingTop, paddingHorizontal, paddingBottom)
+    init {
+        applyHorizontalPadding()
+    }
+
+    fun updateSafeHorizontalInsets(left: Int, right: Int) {
+        if (horizontalInsetLeft != left || horizontalInsetRight != right) {
+            horizontalInsetLeft = left
+            horizontalInsetRight = right
+            applyHorizontalPadding()
+        }
+    }
+
+    private fun applyHorizontalPadding() {
+        val baseMargin = resources.getDimensionPixelSize(R.dimen.normal_margin) / 2
+        setPadding(
+            baseMargin + horizontalInsetLeft,
+            paddingTop,
+            baseMargin + horizontalInsetRight,
+            paddingBottom
+        )
     }
 }

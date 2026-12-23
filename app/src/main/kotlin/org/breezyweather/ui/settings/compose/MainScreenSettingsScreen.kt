@@ -136,6 +136,7 @@ fun MainScreenSettingsScreen(
                     }
                 )
             }
+            smallSeparatorItem()
             switchPreferenceItem(R.string.settings_main_threshold_lines_on_charts) { id ->
                 SwitchPreferenceView(
                     titleId = id,

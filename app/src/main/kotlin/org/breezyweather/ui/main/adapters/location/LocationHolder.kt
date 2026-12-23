@@ -25,7 +25,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.widget.ImageViewCompat
 import androidx.recyclerview.widget.RecyclerView
 import org.breezyweather.R
-import org.breezyweather.common.extensions.DEFAULT_CARD_LIST_ITEM_ELEVATION_DP
 import org.breezyweather.common.extensions.getThemeColor
 import org.breezyweather.databinding.ItemLocationCardBinding
 import org.breezyweather.domain.location.model.isDaylight
@@ -38,11 +37,7 @@ class LocationHolder(
 ) : RecyclerView.ViewHolder(mBinding.root) {
     @SuppressLint("SetTextI18n", "ClickableViewAccessibility")
     fun onBindView(context: Context, model: LocationModel, resourceProvider: ResourceProvider) {
-        val elevatedSurfaceColor = org.breezyweather.common.utils.ColorUtils.getWidgetSurfaceColor(
-            DEFAULT_CARD_LIST_ITEM_ELEVATION_DP,
-            context.getThemeColor(androidx.appcompat.R.attr.colorPrimary),
-            context.getThemeColor(com.google.android.material.R.attr.colorSurface)
-        )
+        val cardSurfaceColor = context.getThemeColor(com.google.android.material.R.attr.colorSurfaceVariant)
         val talkBackBuilder = StringBuilder()
         if (model.currentPosition) {
             talkBackBuilder.append(context.getString(R.string.location_current))
@@ -77,7 +72,7 @@ class LocationHolder(
             } else if (model.alerts > 0) {
                 ContextCompat.getColor(context, R.color.alert_background)
             } else {
-                elevatedSurfaceColor
+                cardSurfaceColor
             }
         )
         ImageViewCompat.setImageTintList(
