@@ -282,6 +282,7 @@ fun MultiModelChart(
     use24Hour: Boolean,
     modifier: Modifier = Modifier,
     chartHeight: Dp = 204.dp,
+    focusedModel: WeatherModel? = null,
 ) {
     val colors = LocalSkysplitColors.current
     val haptic = LocalHapticFeedback.current
@@ -568,15 +569,58 @@ fun MultiModelChart(
             }
             flushBand(n)
 
-            // 6. Thin per-model lines
+            val focusedModelIdx = focusedModel?.let { chartData.models.indexOf(it) }?.takeIf { it >= 0 }
+
+            // 5b. Focused-model vs consensus delta shaded ribbon
+            if (focusedModelIdx != null) {
+                val focusSeries = chartData.modelSeries[focusedModelIdx]
+                val focusColor = colors.modelColor(chartData.models[focusedModelIdx])
+                val ribbonColor = focusColor.copy(alpha = if (colors.isDark) 0.18f else 0.13f)
+                var deltaStart = -1
+                fun flushDeltaRibbon(endExclusive: Int) {
+                    if (deltaStart < 0 || endExclusive - deltaStart < 2) {
+                        deltaStart = -1
+                        return
+                    }
+                    bandPath.reset()
+                    bandPath.moveTo(xFor(deltaStart), yFor(focusSeries[deltaStart]))
+                    for (k in (deltaStart + 1) until endExclusive) {
+                        bandPath.lineTo(xFor(k), yFor(focusSeries[k]))
+                    }
+                    for (k in (endExclusive - 1) downTo deltaStart) {
+                        bandPath.lineTo(xFor(k), yFor(chartData.consensusMedian[k]))
+                    }
+                    bandPath.close()
+                    drawPath(bandPath, color = ribbonColor)
+                    deltaStart = -1
+                }
+                for (i in 0 until n) {
+                    if (!focusSeries[i].isNaN() && !chartData.consensusMedian[i].isNaN()) {
+                        if (deltaStart < 0) deltaStart = i
+                    } else {
+                        flushDeltaRibbon(i)
+                    }
+                }
+                flushDeltaRibbon(n)
+            }
+
+            // 6. Thin per-model lines (emphasize focused model & dim peers when comparing against consensus)
             val modelStroke = Stroke(
                 width = 1.5.dp.toPx(),
                 cap = StrokeCap.Round,
                 join = StrokeJoin.Round,
             )
+            val focusedModelStroke = Stroke(
+                width = 2.4.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            )
             chartData.models.forEachIndexed { mIdx, model ->
+                if (mIdx == focusedModelIdx) return@forEachIndexed
                 val series = chartData.modelSeries[mIdx]
-                val mColor = colors.modelColor(model)
+                val mColor = colors.modelColor(model).copy(
+                    alpha = if (focusedModelIdx != null) 0.24f else 1f,
+                )
                 linePath.reset()
                 var drawing = false
                 for (i in 0 until n) {
@@ -622,6 +666,30 @@ fun MultiModelChart(
             }
             drawPath(linePath, color = colors.ink, style = consensusStroke)
 
+            // 7b. Draw focused model on top of consensus so the delta comparison stays razor-sharp
+            if (focusedModelIdx != null) {
+                val series = chartData.modelSeries[focusedModelIdx]
+                val focusColor = colors.modelColor(chartData.models[focusedModelIdx])
+                linePath.reset()
+                var drawing = false
+                for (i in 0 until n) {
+                    val v = series[i]
+                    if (v.isNaN()) {
+                        drawing = false
+                        continue
+                    }
+                    val px = xFor(i)
+                    val py = yFor(v)
+                    if (!drawing) {
+                        linePath.moveTo(px, py)
+                        drawing = true
+                    } else {
+                        linePath.lineTo(px, py)
+                    }
+                }
+                drawPath(linePath, color = focusColor, style = focusedModelStroke)
+            }
+
             // 8. Gentle fade-out scrim for hours AFTER the scrubbed finger + scrub hairline & dots
             val scrubIdx = activeLocalIndex?.takeIf { it in 0 until n }
             if (scrubIdx != null) {
@@ -642,20 +710,38 @@ fun MultiModelChart(
                     strokeWidth = 1.25.dp.toPx(),
                 )
 
+                // Focused model vs consensus vertical delta connector at the scrubbed hour
+                val cVal = chartData.consensusMedian[scrubIdx]
+                if (focusedModelIdx != null && !cVal.isNaN()) {
+                    val fVal = chartData.modelSeries[focusedModelIdx][scrubIdx]
+                    if (!fVal.isNaN()) {
+                        val focusColor = colors.modelColor(chartData.models[focusedModelIdx])
+                        drawLine(
+                            color = focusColor,
+                            start = Offset(sx, yFor(cVal)),
+                            end = Offset(sx, yFor(fVal)),
+                            strokeWidth = 2.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+
                 // Model dots
                 val dotR = 3.5.dp.toPx()
                 val ringStroke = Stroke(width = 1.25.dp.toPx())
                 chartData.models.forEachIndexed { mIdx, model ->
                     val v = chartData.modelSeries[mIdx][scrubIdx]
                     if (!v.isNaN()) {
+                        val isFocused = mIdx == focusedModelIdx
+                        val alpha = if (focusedModelIdx != null && !isFocused) 0.30f else 1f
+                        val r = if (isFocused) 4.5.dp.toPx() else dotR
                         val center = Offset(sx, yFor(v))
-                        drawCircle(color = colors.modelColor(model), radius = dotR, center = center)
-                        drawCircle(color = colors.paper, radius = dotR, center = center, style = ringStroke)
+                        drawCircle(color = colors.modelColor(model).copy(alpha = alpha), radius = r, center = center)
+                        drawCircle(color = colors.paper, radius = r, center = center, style = ringStroke)
                     }
                 }
 
                 // Consensus marker
-                val cVal = chartData.consensusMedian[scrubIdx]
                 if (!cVal.isNaN()) {
                     val center = Offset(sx, yFor(cVal))
                     drawCircle(color = colors.paper, radius = 4.75.dp.toPx(), center = center)

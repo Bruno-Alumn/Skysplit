@@ -27,18 +27,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
 import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
 
@@ -57,6 +63,8 @@ fun ConsensusHero(
     use24Hour: Boolean,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    focusedModel: WeatherModel? = null,
+    onToggleFocusedModel: (WeatherModel) -> Unit = {},
 ) {
     AnimatedContent(
         targetState = scrubbedHour != null,
@@ -78,6 +86,8 @@ fun ConsensusHero(
                 settings = settings,
                 use24Hour = use24Hour,
                 compact = compact,
+                focusedModel = focusedModel,
+                onToggleFocusedModel = onToggleFocusedModel,
             )
         } else {
             IdleConsensusHero(
@@ -86,6 +96,8 @@ fun ConsensusHero(
                 settings = settings,
                 use24Hour = use24Hour,
                 compact = compact,
+                focusedModel = focusedModel,
+                onToggleFocusedModel = onToggleFocusedModel,
             )
         }
     }
@@ -98,6 +110,8 @@ private fun IdleConsensusHero(
     settings: AppSettings,
     use24Hour: Boolean,
     compact: Boolean,
+    focusedModel: WeatherModel?,
+    onToggleFocusedModel: (WeatherModel) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
     val current = comparison.current
@@ -215,13 +229,24 @@ private fun IdleConsensusHero(
             )
         }
 
-        // Compact per-model value row for active metric
+        // Compact per-model value row for active metric (tap any model to compare against consensus)
         if (current != null && comparison.models.isNotEmpty()) {
+            if (focusedModel != null && focusedModel in comparison.models) {
+                FocusedModelDeltaStrip(
+                    model = focusedModel,
+                    hour = current,
+                    metric = metric,
+                    settings = settings,
+                    onClear = { onToggleFocusedModel(focusedModel) },
+                )
+            }
             ModelValuesStrip(
                 comparison = comparison,
                 hour = current,
                 metric = metric,
                 settings = settings,
+                focusedModel = focusedModel,
+                onToggleFocusedModel = onToggleFocusedModel,
             )
         }
     }
@@ -237,6 +262,8 @@ private fun PinnedScrubReadout(
     settings: AppSettings,
     use24Hour: Boolean,
     compact: Boolean,
+    focusedModel: WeatherModel?,
+    onToggleFocusedModel: (WeatherModel) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
     val tzId = comparison.city.timeZoneId
@@ -345,13 +372,83 @@ private fun PinnedScrubReadout(
             }
         }
 
-        // Every active model's value & color dot
+        // Focused single-model vs consensus delta readout when a model is selected
+        if (focusedModel != null && focusedModel in comparison.models) {
+            FocusedModelDeltaStrip(
+                model = focusedModel,
+                hour = hour,
+                metric = metric,
+                settings = settings,
+                onClear = { onToggleFocusedModel(focusedModel) },
+            )
+        }
+
+        // Every active model's value & color dot (tap any model to compare against consensus)
         ModelValuesStrip(
             comparison = comparison,
             hour = hour,
             metric = metric,
             settings = settings,
+            focusedModel = focusedModel,
+            onToggleFocusedModel = onToggleFocusedModel,
         )
+    }
+}
+
+@Composable
+private fun FocusedModelDeltaStrip(
+    model: WeatherModel,
+    hour: HourlyConsensus,
+    metric: MetricKind,
+    settings: AppSettings,
+    onClear: () -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    val modelColor = colors.modelColor(model)
+    val modelVal = hour.modelValues[model]?.valueFor(metric)
+    val consensusVal = hour.envelopeFor(metric)?.median
+    val delta = ConsensusEngine.modelDeltaAgainstConsensus(hour, model, metric)
+
+    val valueSummary = if (modelVal != null && consensusVal != null && delta != null) {
+        val mStr = formatMetricValue(modelVal, metric, settings)
+        val cStr = formatMetricValue(consensusVal, metric, settings)
+        val dStr = formatSignedDelta(delta, metric, settings)
+        "${model.shortName} $mStr · $dStr ${stringResource(R.string.vs_consensus)} ($cStr)"
+    } else {
+        "${model.shortName} · No data at this hour"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(modelColor.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+            .border(0.75.dp, modelColor.copy(alpha = if (colors.isDark) 0.42f else 0.28f), CircleShape)
+            .clickable(role = Role.Button, onClick = onClear)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(modelColor),
+            )
+            Text(
+                text = valueSummary,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        CloseGlyph(color = colors.softInk, size = 11.dp)
     }
 }
 
@@ -361,11 +458,14 @@ private fun ModelValuesStrip(
     hour: HourlyConsensus,
     metric: MetricKind,
     settings: AppSettings,
+    focusedModel: WeatherModel?,
+    onToggleFocusedModel: (WeatherModel) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val hasFocus = focusedModel != null && focusedModel in comparison.models
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         comparison.models.forEach { model ->
@@ -373,7 +473,39 @@ private fun ModelValuesStrip(
             val valueStr = point?.valueFor(metric)
                 ?.let { formatMetricValue(it, metric, settings) }
                 ?: "–"
+            val isFocused = focusedModel == model
+            val deltaStr = if (isFocused) {
+                ConsensusEngine.modelDeltaAgainstConsensus(hour, model, metric)
+                    ?.let { formatSignedDelta(it, metric, settings) }
+            } else {
+                null
+            }
+            val modelColor = colors.modelColor(model)
+            val contentAlpha = if (hasFocus && !isFocused) 0.48f else 1f
+            val bgColor = when {
+                isFocused -> modelColor.copy(alpha = if (colors.isDark) 0.18f else 0.11f)
+                else -> Color.Transparent
+            }
+            val borderColor = when {
+                isFocused -> modelColor.copy(alpha = if (colors.isDark) 0.50f else 0.35f)
+                else -> colors.hairline
+            }
+
             Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(bgColor)
+                    .border(0.75.dp, borderColor, CircleShape)
+                    .clickable(role = Role.Button, onClick = { onToggleFocusedModel(model) })
+                    .semantics {
+                        selected = isFocused
+                        contentDescription = buildString {
+                            append("${model.displayName} $valueStr")
+                            if (deltaStr != null) append(", $deltaStr versus consensus")
+                            else append(". Tap to compare against consensus")
+                        }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
@@ -381,20 +513,28 @@ private fun ModelValuesStrip(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(colors.modelColor(model)),
+                        .background(modelColor.copy(alpha = contentAlpha)),
                 )
                 Text(
                     text = model.shortName,
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.softInk,
+                    color = (if (isFocused) colors.ink else colors.softInk).copy(alpha = contentAlpha),
                     maxLines = 1,
                 )
                 Text(
                     text = valueStr,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
+                    color = colors.ink.copy(alpha = contentAlpha),
                     maxLines = 1,
                 )
+                if (deltaStr != null) {
+                    Text(
+                        text = deltaStr,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = modelColor,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

@@ -57,6 +57,7 @@ import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.model.ActiveSheet
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.shell.FoldPostureState
 import io.github.brunoalumn.skysplit.ui.shell.LayoutPosture
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
@@ -87,8 +88,13 @@ fun ModelsTab(
     }
 
     var isScrubbingActively by remember { mutableStateOf(false) }
+    var focusedModel by remember { mutableStateOf<WeatherModel?>(null) }
 
     val comparison = state.comparisonData
+    val activeFocusedModel = focusedModel?.takeIf { comparison != null && it in comparison.models }
+    val onToggleFocusedModel: (WeatherModel) -> Unit = remember {
+        { model -> focusedModel = if (focusedModel == model) null else model }
+    }
     val window = remember(comparison, state.selectedDayIndex) {
         comparison?.let { hourlyWindowForSelection(it, state.selectedDayIndex) }
     }
@@ -191,6 +197,8 @@ fun ModelsTab(
                         activeLocalIndex = activeLocalIndex,
                         scrubbedHour = scrubbedHour,
                         isScrubbingActively = isScrubbingActively,
+                        focusedModel = activeFocusedModel,
+                        onToggleFocusedModel = onToggleFocusedModel,
                         onScrubLocalIndex = onScrubLocalIndex,
                         onScrubActiveChange = { isScrubbingActively = it },
                         onShareClick = onShareClick,
@@ -206,6 +214,8 @@ fun ModelsTab(
                         activeLocalIndex = activeLocalIndex,
                         scrubbedHour = scrubbedHour,
                         isScrubbingActively = isScrubbingActively,
+                        focusedModel = activeFocusedModel,
+                        onToggleFocusedModel = onToggleFocusedModel,
                         onScrubLocalIndex = onScrubLocalIndex,
                         onScrubActiveChange = { isScrubbingActively = it },
                         onShareClick = onShareClick,
@@ -222,6 +232,8 @@ fun ModelsTab(
                         activeLocalIndex = activeLocalIndex,
                         scrubbedHour = scrubbedHour,
                         isScrubbingActively = isScrubbingActively,
+                        focusedModel = activeFocusedModel,
+                        onToggleFocusedModel = onToggleFocusedModel,
                         onScrubLocalIndex = onScrubLocalIndex,
                         onScrubActiveChange = { isScrubbingActively = it },
                         onShareClick = onShareClick,
@@ -243,6 +255,8 @@ private fun CompactModelsContent(
     activeLocalIndex: Int?,
     scrubbedHour: io.github.brunoalumn.skysplit.core.model.HourlyConsensus?,
     isScrubbingActively: Boolean,
+    focusedModel: WeatherModel?,
+    onToggleFocusedModel: (WeatherModel) -> Unit,
     onScrubLocalIndex: (Int?) -> Unit,
     onScrubActiveChange: (Boolean) -> Unit,
     onShareClick: () -> Unit,
@@ -284,6 +298,8 @@ private fun CompactModelsContent(
                     onClearPinnedHour = { actions.selectHour(null) },
                     settings = state.settings,
                     use24Hour = use24Hour,
+                    focusedModel = focusedModel,
+                    onToggleFocusedModel = onToggleFocusedModel,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
             }
@@ -309,6 +325,7 @@ private fun CompactModelsContent(
                     onScrubActiveChange = onScrubActiveChange,
                     settings = state.settings,
                     use24Hour = use24Hour,
+                    focusedModel = focusedModel,
                 )
 
                 Spacer(modifier = Modifier.height(4.dp))
@@ -335,6 +352,16 @@ private fun CompactModelsContent(
                         actions.selectHour(if (state.selectedHourIndex == globalIdx) null else globalIdx)
                     },
                     onSelectOutdoorPreset = actions::selectOutdoorPreset,
+                )
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            }
+
+            item(key = "atmosphere_solar") {
+                AtmosphereSolarSection(
+                    comparison = comparison,
+                    activeGlobalHourIndex = state.selectedHourIndex,
+                    settings = state.settings,
+                    use24Hour = use24Hour,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -401,6 +428,8 @@ private fun WideSplitModelsContent(
     activeLocalIndex: Int?,
     scrubbedHour: io.github.brunoalumn.skysplit.core.model.HourlyConsensus?,
     isScrubbingActively: Boolean,
+    focusedModel: WeatherModel?,
+    onToggleFocusedModel: (WeatherModel) -> Unit,
     onScrubLocalIndex: (Int?) -> Unit,
     onScrubActiveChange: (Boolean) -> Unit,
     onShareClick: () -> Unit,
@@ -439,6 +468,8 @@ private fun WideSplitModelsContent(
                 onClearPinnedHour = { actions.selectHour(null) },
                 settings = state.settings,
                 use24Hour = use24Hour,
+                focusedModel = focusedModel,
+                onToggleFocusedModel = onToggleFocusedModel,
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -464,6 +495,7 @@ private fun WideSplitModelsContent(
                 settings = state.settings,
                 use24Hour = use24Hour,
                 chartHeight = 224.dp,
+                focusedModel = focusedModel,
             )
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -513,6 +545,16 @@ private fun WideSplitModelsContent(
                         actions.selectHour(if (state.selectedHourIndex == globalIdx) null else globalIdx)
                     },
                     onSelectOutdoorPreset = actions::selectOutdoorPreset,
+                )
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            }
+
+            item(key = "wide_atmosphere_solar") {
+                AtmosphereSolarSection(
+                    comparison = comparison,
+                    activeGlobalHourIndex = state.selectedHourIndex,
+                    settings = state.settings,
+                    use24Hour = use24Hour,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -575,6 +617,8 @@ private fun TabletopModelsContent(
     activeLocalIndex: Int?,
     scrubbedHour: io.github.brunoalumn.skysplit.core.model.HourlyConsensus?,
     isScrubbingActively: Boolean,
+    focusedModel: WeatherModel?,
+    onToggleFocusedModel: (WeatherModel) -> Unit,
     onScrubLocalIndex: (Int?) -> Unit,
     onScrubActiveChange: (Boolean) -> Unit,
     onShareClick: () -> Unit,
@@ -613,6 +657,8 @@ private fun TabletopModelsContent(
                     settings = state.settings,
                     use24Hour = use24Hour,
                     compact = true,
+                    focusedModel = focusedModel,
+                    onToggleFocusedModel = onToggleFocusedModel,
                 )
             }
 
@@ -637,6 +683,7 @@ private fun TabletopModelsContent(
                     settings = state.settings,
                     use24Hour = use24Hour,
                     chartHeight = 164.dp,
+                    focusedModel = focusedModel,
                 )
             }
         }
@@ -684,6 +731,16 @@ private fun TabletopModelsContent(
                         actions.selectHour(if (state.selectedHourIndex == globalIdx) null else globalIdx)
                     },
                     onSelectOutdoorPreset = actions::selectOutdoorPreset,
+                )
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            }
+
+            item(key = "tabletop_atmosphere_solar") {
+                AtmosphereSolarSection(
+                    comparison = comparison,
+                    activeGlobalHourIndex = state.selectedHourIndex,
+                    settings = state.settings,
+                    use24Hour = use24Hour,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }

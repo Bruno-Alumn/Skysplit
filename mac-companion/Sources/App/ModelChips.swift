@@ -5,20 +5,40 @@ import SwiftUI
 /// consensus, the chart and the matrix. Chips are also the legend of the chart.
 struct ModelChips: View {
     @ObservedObject var store: WeatherStore
+    @ObservedObject var scrubber: Scrubber
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
+
+    init(store: WeatherStore) {
+        self.store = store
+        self.scrubber = store.scrubber
+    }
 
     var body: some View {
         LazyVGrid(columns: columns, spacing: 6) {
             ForEach(WeatherModel.catalog) { model in
+                let isOn = store.isEnabled(model)
                 ModelChip(
                     model: model,
-                    isOn: store.isEnabled(model),
+                    isOn: isOn,
+                    isFocused: isOn && scrubber.focusedModelID == model.id,
                     status: store.status(of: model),
-                    value: value(of: model)
-                ) {
-                    store.toggle(model)
-                }
+                    value: value(of: model),
+                    onHoverModel: { hovering in
+                        if hovering && isOn {
+                            scrubber.hoveredModelID = model.id
+                        } else if !hovering && scrubber.hoveredModelID == model.id {
+                            scrubber.hoveredModelID = nil
+                        }
+                    },
+                    onAction: {
+                        if isOn && NSEvent.modifierFlags.contains(.option) {
+                            scrubber.toggleModelFocus(model.id)
+                        } else {
+                            store.toggle(model)
+                        }
+                    }
+                )
             }
         }
     }
@@ -37,10 +57,12 @@ struct ModelChips: View {
 private struct ModelChip: View {
     let model: WeatherModel
     let isOn: Bool
+    let isFocused: Bool
     let status: ModelStatus
     /// For the current hour. Nil when the model is off or has no data.
     let value: String?
-    let action: () -> Void
+    let onHoverModel: (Bool) -> Void
+    let onAction: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -57,14 +79,14 @@ private struct ModelChip: View {
     }
 
     var body: some View {
-        Button(action: action) {
+        Button(action: onAction) {
             HStack(spacing: 0) {
                 Circle()
                     .strokeBorder(model.color(scheme), lineWidth: 1.5)
                     .background(Circle().fill(model.color(scheme).opacity(isOn ? 1 : 0)))
                     .frame(width: 8, height: 8)
                 Text(model.shortName)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11.5, weight: isFocused ? .semibold : .medium))
                     .foregroundStyle(isOn ? .primary : .secondary)
                     .padding(.leading, 6)
                 Spacer(minLength: 4)
@@ -80,17 +102,22 @@ private struct ModelChip: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
-                        isOn
-                            ? Theme.border(scheme, contrast: effectiveContrast)
-                            : Color.primary.opacity(effectiveContrast == .increased ? 0.16 : 0.05),
-                        lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                        isFocused
+                            ? model.color(scheme).opacity(scheme == .dark ? 0.72 : 0.60)
+                            : isOn
+                                ? Theme.border(scheme, contrast: effectiveContrast)
+                                : Color.primary.opacity(effectiveContrast == .increased ? 0.16 : 0.05),
+                        lineWidth: isFocused ? 1 : (effectiveContrast == .increased ? 1 : 0.5)
                     )
             )
             .opacity(isOn ? 1 : 0.72)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .onHover { hovering in
+            isHovered = hovering
+            onHoverModel(hovering)
+        }
         .help(tooltip)
         .accessibilityLabel(model.name)
         .accessibilityValue(isOn ? (value ?? "No data") : "Hidden")
@@ -138,7 +165,7 @@ private struct ModelChip: View {
         case let .loaded(fetchedAt, isStale):
             let time = TimeLabels(timeZone: .current).time(fetchedAt)
             let state = isStale ? "couldn't be updated, showing the forecast of \(time)" : "updated at \(time)"
-            return "\(model.name): \(state). Click to \(isOn ? "hide" : "show")."
+            return "\(model.name): \(state). Click to \(isOn ? "hide" : "show"); Option-click to compare vs consensus."
         }
     }
 }

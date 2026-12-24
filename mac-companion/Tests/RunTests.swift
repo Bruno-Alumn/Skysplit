@@ -514,6 +514,8 @@ enum RunTests {
         chartTests()
         print("Time and sun")
         timeTests()
+        print("Atmosphere and solar")
+        atmosphereAndSolarTests()
         print("Storage")
         await storageTests()
         print("Radar map")
@@ -4299,6 +4301,173 @@ enum RunTests {
             } catch {
                 expect(false, "got \(error)")
             }
+        }
+    }
+
+    // MARK: Atmosphere and Solar
+
+    static func atmosphereAndSolarTests() {
+        test("Solar.day computes sunrise, solar noon, sunset, and remaining daylight at equinox") {
+            let paris = TimeZone(identifier: "Europe/Paris")!
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = utc
+            let ref = cal.date(from: DateComponents(year: 2026, month: 3, day: 21, hour: 10, minute: 0))!
+            let day = Solar.day(at: ref, latitude: 48.8566, longitude: 2.3522, timeZone: paris)
+
+            expect(!day.isPolarDay)
+            expect(!day.isPolarNight)
+            expect(day.sunrise != nil)
+            expect(day.solarNoon != nil)
+            expect(day.sunset != nil)
+            if let rise = day.sunrise, let noonTime = day.solarNoon, let set = day.sunset {
+                expect(rise < noonTime)
+                expect(noonTime < set)
+            }
+            expect(day.daylightMinutes >= 715 && day.daylightMinutes <= 745)
+            expect(day.isDaylight)
+            expect(day.remainingDaylightMinutes >= 390 && day.remainingDaylightMinutes <= 510)
+            expectEqual(day.minutesUntilSunrise, nil)
+
+            let curve = Solar.elevationCurve(start: day.dayStart, end: day.dayEnd, latitude: 48.8566, longitude: 2.3522, count: 49)
+            expectEqual(curve.count, 49)
+            expect((curve.max() ?? 0) > 35)
+            expect((curve.min() ?? 0) < -30)
+        }
+
+        test("Solar.day handles polar day and polar night") {
+            let oslo = TimeZone(identifier: "Europe/Oslo")!
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = utc
+            let summerRef = cal.date(from: DateComponents(year: 2026, month: 6, day: 21, hour: 12))!
+            let summer = Solar.day(at: summerRef, latitude: 69.65, longitude: 18.96, timeZone: oslo)
+            expect(summer.isPolarDay)
+            expect(!summer.isPolarNight)
+            expectEqual(summer.sunrise, nil)
+            expectEqual(summer.sunset, nil)
+            expectEqual(summer.daylightMinutes, 1440)
+
+            let winterRef = cal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 12))!
+            let winter = Solar.day(at: winterRef, latitude: 69.65, longitude: 18.96, timeZone: oslo)
+            expect(winter.isPolarNight)
+            expect(!winter.isPolarDay)
+            expectEqual(winter.daylightMinutes, 0)
+            expectEqual(winter.remainingDaylightMinutes, 0)
+        }
+
+        test("Magnus dew point and UV fallback behave physically") {
+            expectClose(Solar.dewPoint(temperature: 20, humidity: 50), 9.3, accuracy: 0.3)
+            expectClose(Solar.dewPoint(temperature: 15, humidity: 100), 15.0, accuracy: 0.05)
+            expectClose(Solar.estimateUVIndex(elevation: -5, cloudCover: 0), 0.0, accuracy: 1e-6)
+            let clear = Solar.estimateUVIndex(elevation: 60, cloudCover: 0)
+            let overcast = Solar.estimateUVIndex(elevation: 60, cloudCover: 100)
+            expect(clear > 8.0)
+            expect(overcast < clear * 0.4)
+        }
+
+        test("Open-Meteo and MET Norway parse feels-like, dew point, pressure, and UV") {
+            let omJSON = """
+            {"hourly":{
+              "time":[1797940800,1797944400],
+              "temperature_2m":[12.0,13.0],
+              "apparent_temperature":[9.5,10.8],
+              "dew_point_2m":[7.2,7.6],
+              "relative_humidity_2m":[72,70],
+              "pressure_msl":[1018.4,1019.2],
+              "uv_index":[2.4,3.1],
+              "precipitation":[0.0,0.0],
+              "wind_speed_10m":[4.0,4.5],
+              "cloud_cover":[30,40]
+            }}
+            """
+            let omPoints = try ForecastParser.openMeteo(Data(omJSON.utf8))
+            expectClose(omPoints[0].apparentTemperature, 9.5)
+            expectClose(omPoints[0].dewPoint, 7.2)
+            expectClose(omPoints[0].humidity, 72)
+            expectClose(omPoints[0].surfacePressure, 1018.4)
+            expectClose(omPoints[0].uvIndex, 2.4)
+
+            let metJSON = """
+            {"properties":{"timeseries":[{
+              "time":"2026-06-15T12:00:00Z",
+              "data":{"instant":{"details":{
+                "air_temperature":20.0,
+                "air_pressure_at_sea_level":1021.5,
+                "relative_humidity":50.0,
+                "cloud_area_fraction":20.0,
+                "wind_speed":3.0
+              }}}
+            }]}}
+            """
+            let metPoints = try ForecastParser.metNorway(Data(metJSON.utf8))
+            expectClose(metPoints[0].surfacePressure, 1021.5)
+            expectClose(metPoints[0].humidity, 50.0)
+            expectClose(metPoints[0].dewPoint, 9.3, accuracy: 0.3)
+        }
+
+        test("ConsensusEngine computes atmosphere medians, 3h pressure trends, and model deltas") {
+            let pressures = [1010.0, 1010.6, 1011.2, 1011.8, 1011.9, 1012.0, 1012.1, 1011.4, 1010.7, 1010.0]
+            func makeForecast(_ id: String, tempOffset: Double, pOffset: Double, uv: Double?) -> ModelForecast {
+                ModelForecast(
+                    modelID: id,
+                    fetchedAt: noon,
+                    points: pressures.enumerated().map { idx, p in
+                        ForecastPoint(
+                            time: hour(Double(idx)),
+                            temperature: 20 + tempOffset,
+                            apparentTemperature: 19 + tempOffset,
+                            dewPoint: 10 + tempOffset * 0.5,
+                            humidity: 55,
+                            surfacePressure: p + pOffset,
+                            uvIndex: uv,
+                            windSpeed: 3,
+                            precipitation: 0,
+                            cloudCover: 25
+                        )
+                    }
+                )
+            }
+            let grid = TimeGrid(start: noon, size: pressures.count)
+            let comp = Comparison(
+                forecasts: [
+                    makeForecast("ecmwf_ifs025", tempOffset: -1.0, pOffset: 0.0, uv: nil),
+                    makeForecast("gfs_seamless", tempOffset: +2.0, pOffset: +0.4, uv: 5.4),
+                    makeForecast("icon_seamless", tempOffset: 0.0, pOffset: -0.2, uv: nil),
+                ],
+                grid: grid
+            )
+            expectClose(comp.consensus[0].apparentTemperature, 19.0)
+            expectClose(comp.consensus[0].dewPoint, 10.0)
+            expectClose(comp.consensus[0].surfacePressure, 1010.0)
+            expectClose(comp.consensus[0].uvIndex, 5.4)
+
+            let rising = ConsensusEngine.pressureTrend(in: comp, at: 0)
+            expectEqual(rising?.direction, .rising)
+            expectClose(rising?.deltaHpa, 1.8, accuracy: 0.05)
+
+            let steady = ConsensusEngine.pressureTrend(in: comp, at: 3)
+            expectEqual(steady?.direction, .steady)
+
+            let falling = ConsensusEngine.pressureTrend(in: comp, at: 6)
+            expectEqual(falling?.direction, .falling)
+            expectClose(falling?.deltaHpa, -2.1, accuracy: 0.05)
+
+            let trailing = ConsensusEngine.pressureTrend(in: comp, at: 9)
+            expectEqual(trailing?.direction, .falling)
+
+            expectClose(ConsensusEngine.modelDelta(in: comp, modelID: "gfs_seamless", metric: .temperature, at: 0), 2.0)
+            expectClose(ConsensusEngine.modelDelta(in: comp, modelID: "ecmwf_ifs025", metric: .temperature, at: 0), -1.0)
+            expectClose(ConsensusEngine.modelDelta(in: comp, modelID: "icon_seamless", metric: .temperature, at: 0), 0.0)
+
+            let fmt = UnitFormatter(temperature: .celsius, wind: .kmh)
+            expectEqual(fmt.signedDelta(2.0, metric: .temperature), "+2.0°")
+            expectEqual(fmt.signedDelta(-1.2, metric: .temperature), "−1.2°")
+            expectEqual(fmt.signedDelta(0.0, metric: .temperature), "0.0°")
+            expectEqual(UnitFormatter.pressure(1026.7), "1027 hPa")
+            expectEqual(UnitFormatter.pressureDelta(1.8), "+1.8")
+            expectEqual(UnitFormatter.pressureDelta(-2.1), "−2.1")
+            expectEqual(UnitFormatter.duration(minutes: 496), "8h 16m")
+            expectEqual(UnitFormatter.uvCategory(1.5), "Low")
+            expectEqual(UnitFormatter.uvCategory(6.5), "High")
         }
     }
 }

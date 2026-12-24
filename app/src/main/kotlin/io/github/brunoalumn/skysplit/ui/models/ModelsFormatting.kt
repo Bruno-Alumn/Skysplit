@@ -340,3 +340,86 @@ internal fun formatRelativeAge(lastUpdatedMillis: Long, nowMillis: Long): String
         else -> "${diffMin / 1440L}d ago"
     }
 }
+
+/** Formats a signed difference against consensus, e.g. `+1.4°`, `−0.8°`, `+6 km/h`, `−0.4 mm`, `+12%`. */
+internal fun formatSignedDelta(
+    siDelta: Double,
+    metric: MetricKind,
+    settings: AppSettings,
+): String {
+    val d = convertMetricDelta(siDelta, metric, settings)
+    val locale = Locale.getDefault()
+    val signThreshold = when (metric) {
+        MetricKind.TEMP -> 0.05
+        MetricKind.RAIN -> if (settings.precipUnit == PrecipUnit.INCHES) 0.005 else 0.05
+        MetricKind.WIND, MetricKind.CLOUDS, MetricKind.HUMIDITY -> 0.5
+    }
+    val prefix = when {
+        d >= signThreshold -> "+"
+        d <= -signThreshold -> "\u2212"
+        else -> ""
+    }
+    val mag = abs(d)
+    return when (metric) {
+        MetricKind.TEMP -> "$prefix${String.format(locale, "%.1f°", if (mag < 0.05) 0.0 else mag)}"
+        MetricKind.WIND -> "$prefix${mag.roundToInt()} ${settings.windUnit.symbol}"
+        MetricKind.RAIN -> if (settings.precipUnit == PrecipUnit.INCHES) {
+            "$prefix${String.format(locale, "%.2f in", if (mag < 0.005) 0.0 else mag)}"
+        } else {
+            "$prefix${String.format(locale, "%.1f mm", if (mag < 0.05) 0.0 else mag)}"
+        }
+        MetricKind.CLOUDS, MetricKind.HUMIDITY -> "$prefix${mag.roundToInt()}%"
+    }
+}
+
+internal fun formatPressureHpa(pressureHpa: Double): String {
+    return "${pressureHpa.roundToInt()} hPa"
+}
+
+internal fun formatPressureDelta(deltaHpa: Double): String {
+    val locale = Locale.getDefault()
+    val mag = abs(deltaHpa)
+    val prefix = when {
+        deltaHpa >= 0.05 -> "+"
+        deltaHpa <= -0.05 -> "\u2212"
+        else -> ""
+    }
+    return "$prefix${String.format(locale, "%.1f", if (mag < 0.05) 0.0 else mag)}"
+}
+
+internal fun formatDurationMinutes(totalMinutes: Int): String {
+    val safe = totalMinutes.coerceAtLeast(0)
+    val hours = safe / 60
+    val minutes = safe % 60
+    return when {
+        hours == 0 -> "${minutes}m"
+        minutes == 0 -> "${hours}h"
+        else -> "${hours}h ${minutes}m"
+    }
+}
+
+internal fun dewPointComfortLabel(dewPointC: Double): String = when {
+    dewPointC < 10.0 -> "Dry"
+    dewPointC < 16.0 -> "Comfortable"
+    dewPointC < 21.0 -> "Humid"
+    else -> "Muggy"
+}
+
+internal fun uvCategoryLabel(uv: Double): String = when {
+    uv < 3.0 -> "Low"
+    uv < 6.0 -> "Moderate"
+    uv < 8.0 -> "High"
+    uv < 11.0 -> "Very high"
+    else -> "Extreme"
+}
+
+internal fun formatUvValue(uv: Double): String {
+    val safe = uv.coerceAtLeast(0.0)
+    return if (safe < 0.05) {
+        "0"
+    } else if (safe < 10.0) {
+        String.format(Locale.getDefault(), "%.1f", safe)
+    } else {
+        "${safe.roundToInt()}"
+    }
+}

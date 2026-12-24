@@ -134,6 +134,8 @@ data class City(
 data class ForecastPoint(
     val epochMillis: Long,
     val temperatureC: Double? = null,
+    val apparentTemperatureC: Double? = null,
+    val dewPointC: Double? = null,
     val windSpeedMs: Double? = null,
     val windGustsMs: Double? = null,
     val windDirectionDeg: Double? = null,
@@ -141,6 +143,8 @@ data class ForecastPoint(
     val precipitationProbabilityPct: Double? = null,
     val cloudCoverPct: Double? = null,
     val humidityPct: Double? = null,
+    val pressureHpa: Double? = null,
+    val uvIndex: Double? = null,
     val weatherCode: Int? = null,
     val precipitationStepHours: Int = 1,
     val precipitationStepTotalMm: Double? = null,
@@ -184,10 +188,52 @@ data class MetricEnvelope(
 )
 
 @Immutable
+enum class PressureTrendDirection(val label: String) {
+    RISING("Rising"),
+    STEADY("Steady"),
+    FALLING("Falling"),
+}
+
+@Immutable
+data class PressureTrend(
+    val direction: PressureTrendDirection,
+    val deltaHpa: Double,
+)
+
+@Immutable
+data class SolarDay(
+    val dayStartMillis: Long,
+    val dayEndMillis: Long,
+    val referenceMillis: Long,
+    val sunriseMillis: Long?,
+    val solarNoonMillis: Long?,
+    val sunsetMillis: Long?,
+    val daylightDurationMinutes: Int,
+    val remainingDaylightMinutes: Int,
+    val minutesUntilSunrise: Int?,
+    val currentElevationDeg: Double,
+    val maxElevationDeg: Double,
+    val isPolarDay: Boolean = false,
+    val isPolarNight: Boolean = false,
+) {
+    val isDaylight: Boolean
+        get() = currentElevationDeg > -0.833
+
+    /** Fractional position across the local calendar day in `[0.0, 1.0]`. */
+    val dayFraction: Double
+        get() {
+            val span = (dayEndMillis - dayStartMillis).coerceAtLeast(1L)
+            return ((referenceMillis - dayStartMillis).toDouble() / span.toDouble()).coerceIn(0.0, 1.0)
+        }
+}
+
+@Immutable
 data class HourlyConsensus(
     val epochMillis: Long,
     val isDaylight: Boolean = true,
     val temperatureC: MetricEnvelope? = null,
+    val apparentTemperatureC: Double? = null,
+    val dewPointC: Double? = null,
     val windSpeedMs: MetricEnvelope? = null,
     val windGustsMs: MetricEnvelope? = null,
     val windDirectionDeg: Double? = null,
@@ -195,6 +241,8 @@ data class HourlyConsensus(
     val precipitationProbabilityPct: Double? = null,
     val cloudCoverPct: MetricEnvelope? = null,
     val humidityPct: MetricEnvelope? = null,
+    val pressureHpa: Double? = null,
+    val uvIndex: Double? = null,
     val rainyModelCount: Int = 0,
     val rainReportingModelCount: Int = 0,
     val agreement: AgreementLevel = AgreementLevel.HIGH,

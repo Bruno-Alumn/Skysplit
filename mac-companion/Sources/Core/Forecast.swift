@@ -24,6 +24,11 @@ struct PrecipitationStep: Codable, Equatable, Sendable {
 struct ForecastPoint: Codable, Equatable, Sendable {
     var time: Date
     var temperature: Double?
+    var apparentTemperature: Double? = nil
+    var dewPoint: Double? = nil
+    var humidity: Double? = nil
+    var surfacePressure: Double? = nil
+    var uvIndex: Double? = nil
     var windSpeed: Double?
     var windGusts: Double?
     /// Direction the wind is coming from, in degrees.
@@ -49,6 +54,11 @@ struct ModelForecast: Codable, Equatable, Sendable {
 /// Values of a model for one hour of the grid, or for a longer block when hours are grouped.
 struct HourlySample: Equatable, Sendable {
     var temperature: Double?
+    var apparentTemperature: Double? = nil
+    var dewPoint: Double? = nil
+    var humidity: Double? = nil
+    var surfacePressure: Double? = nil
+    var uvIndex: Double? = nil
     var windSpeed: Double?
     var windGusts: Double?
     var windDirection: Double?

@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import SwiftUI
+
+/// Minimalist Atmosphere & Solar card: astronomical solar daylight arc (sunrise, solar noon, sunset,
+/// remaining daylight) plus a hairline-separated 2x2 grid for Feels Like, Dew Point, Pressure & 3h trend,
+/// and UV Index. Live-syncs with the scrubbed/pinned hour or current conditions.
+struct AtmosphereSolarSection: View {
+    @ObservedObject var store: WeatherStore
+    @ObservedObject var scrubber: Scrubber
+    let comparison: Comparison
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    var body: some View {
+        let count = comparison.consensus.count
+        if count > 0, let city = store.city {
+            let activeHour = scrubber.hour.flatMap { $0 < count ? $0 : nil }
+            let index = activeHour ?? 0
+            let consensus = comparison.consensus[index]
+            let isInspecting = activeHour != nil
+            let hourDate = comparison.grid.time(at: index)
+            let referenceDate: Date = {
+                if isInspecting { return hourDate }
+                let now = Date()
+                return abs(now.timeIntervalSince(hourDate)) < 2 * secondsPerHour ? now : hourDate
+            }()
+            let solarDay = Solar.day(
+                at: referenceDate,
+                latitude: city.latitude,
+                longitude: city.longitude,
+                timeZone: city.timeZone
+            )
+            let elevationCurve = Solar.elevationCurve(
+                start: solarDay.dayStart,
+                end: solarDay.dayEnd,
+                latitude: city.latitude,
+                longitude: city.longitude,
+                count: 49
+            )
+            let trend = ConsensusEngine.pressureTrend(in: comparison, at: index)
+            let actualTemp = consensus[.temperature]?.median
+            let feelsLike = consensus.apparentTemperature ?? actualTemp
+            let dewPoint = consensus.dewPoint
+            let humidity = consensus.humidity
+            let pressure = consensus.surfacePressure
+            let modelUV = consensus.uvIndex
+            let resolvedUV = modelUV ?? Solar.estimateUVIndex(
+                elevation: solarDay.currentElevation,
+                cloudCover: consensus[.clouds]?.median
+            )
+            let peakUV = peakUVForDay(solarDay: solarDay, city: city)
+            let hairlineColor = Theme.border(scheme, contrast: effectiveContrast)
+            let hairlineSize: CGFloat = effectiveContrast == .increased ? 1 : 0.5
+
+            VStack(alignment: .leading, spacing: 10) {
+                // Header
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Atmosphere & solar")
+                        .textCase(.uppercase)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .tracking(0.8)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 6)
+                    Text(contextLabel(isInspecting: isInspecting, hourDate: hourDate, solarDay: solarDay))
+                        .font(.system(size: 10, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+
+                // Solar Daylight Arc Canvas + Sunrise / Daylight / Sunset footer
+                SolarDaylightArcView(
+                    solarDay: solarDay,
+                    elevationCurve: elevationCurve,
+                    labels: store.timeLabels
+                )
+
+                Rectangle()
+                    .fill(hairlineColor)
+                    .frame(height: hairlineSize)
+
+                // 2x2 Minimalist Atmosphere Grid
+                VStack(spacing: 0) {
+                    HStack(alignment: .top, spacing: 0) {
+                        feelsLikeCell(feelsLike: feelsLike, actualTemp: actualTemp)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.trailing, 10)
+                            .padding(.bottom, 8)
+
+                        Rectangle()
+                            .fill(hairlineColor)
+                            .frame(width: hairlineSize)
+
+                        dewPointCell(dewPoint: dewPoint, humidity: humidity)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 10)
+                            .padding(.bottom, 8)
+                    }
+
+                    Rectangle()
+                        .fill(hairlineColor)
+                        .frame(height: hairlineSize)
+
+                    HStack(alignment: .top, spacing: 0) {
+                        pressureCell(pressure: pressure, trend: trend)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.trailing, 10)
+                            .padding(.top, 8)
+
+                        Rectangle()
+                            .fill(hairlineColor)
+                            .frame(width: hairlineSize)
+
+                        uvCell(uv: resolvedUV, peakUV: peakUV, isEstimated: modelUV == nil)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 10)
+                            .padding(.top, 8)
+                    }
+                }
+            }
+            .padding(11)
+            .card()
+        }
+    }
+
+    private func contextLabel(isInspecting: Bool, hourDate: Date, solarDay: SolarDay) -> String {
+        if isInspecting {
+            return store.timeLabels.dayTime(hourDate)
+        }
+        if let noon = solarDay.solarNoon {
+            return "Solar noon \(store.timeLabels.time(noon))"
+        }
+        return ""
+    }
+
+    private func peakUVForDay(solarDay: SolarDay, city: City) -> Double? {
+        let source = store.extendedComparison ?? comparison
+        var peak: Double?
+        for i in source.grid.indices {
+            let t = source.grid.time(at: i)
+            guard t >= solarDay.dayStart, t < solarDay.dayEnd else { continue }
+            let c = source.consensus[i]
+            let u = c.uvIndex ?? Solar.estimateUVIndex(
+                elevation: Solar.elevation(at: t, latitude: city.latitude, longitude: city.longitude),
+                cloudCover: c[.clouds]?.median
+            )
+            if peak == nil || u > peak! { peak = u }
+        }
+        return peak
+    }
+
+    // MARK: - Cells
+
+    private func feelsLikeCell(feelsLike: Double?, actualTemp: Double?) -> some View {
+        let value = feelsLike.map { store.formatter.temperature($0) } ?? "–"
+        let subtitle: String = {
+            guard let feelsLike, let actualTemp else { return "Apparent temp" }
+            let diff = store.formatter.temperature.convertDelta(feelsLike - actualTemp)
+            if abs(diff) < 0.6 { return "Matches actual" }
+            let mag = Int(abs(diff).rounded())
+            return diff < 0 ? "\(mag)° colder than actual" : "\(mag)° warmer than actual"
+        }()
+
+        return VStack(alignment: .leading, spacing: 2) {
+            cellEyebrow("Feels like")
+            HStack(spacing: 6) {
+                Text(value)
+                    .font(.system(size: 16, weight: .semibold))
+                    .monospacedDigit()
+                if let feelsLike {
+                    Capsule()
+                        .fill(thermalSwatch(feelsLike))
+                        .frame(width: 16, height: 4)
+                }
+            }
+            Text(subtitle)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Feels like \(value), \(subtitle)")
+    }
+
+    private func dewPointCell(dewPoint: Double?, humidity: Double?) -> some View {
+        let value = dewPoint.map { store.formatter.temperature($0) } ?? "–"
+        let subtitle: String = {
+            var parts: [String] = []
+            if let dewPoint { parts.append(UnitFormatter.dewPointComfort(dewPoint)) }
+            if let humidity { parts.append("\(Int(humidity.rounded()))% RH") }
+            return parts.isEmpty ? "Moisture point" : parts.joined(separator: " · ")
+        }()
+        let level: Int = {
+            guard let dewPoint else { return 0 }
+            if dewPoint < 10 { return 1 }
+            if dewPoint < 16 { return 2 }
+            if dewPoint < 21 { return 3 }
+            return 4
+        }()
+        let dotColor = scheme == .dark ? Color(hex: 0x47C5D6) : Color(hex: 0x1A8C9C)
+
+        return VStack(alignment: .leading, spacing: 2) {
+            cellEyebrow("Dew point")
+            HStack(spacing: 6) {
+                Text(value)
+                    .font(.system(size: 16, weight: .semibold))
+                    .monospacedDigit()
+                if dewPoint != nil {
+                    HStack(spacing: 2.5) {
+                        ForEach(0..<4, id: \.self) { idx in
+                            Circle()
+                                .fill(idx < level ? dotColor : Color.primary.opacity(0.14))
+                                .frame(width: 4.5, height: 4.5)
+                        }
+                    }
+                }
+            }
+            Text(subtitle)
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Dew point \(value), \(subtitle)")
+    }
+
+    private func pressureCell(pressure: Double?, trend: PressureTrend?) -> some View {
+        let value = pressure.map(UnitFormatter.pressure) ?? "–"
+        let subtitle = trend.map { "\($0.direction.label) · \(UnitFormatter.pressureDelta($0.deltaHpa)) / 3h" }
+            ?? "Sea-level pressure"
+        let arrowColor: Color = {
+            switch trend?.direction {
+            case .rising: return Theme.color(for: .high, scheme: scheme)
+            case .falling: return Theme.color(for: .medium, scheme: scheme)
+            default: return .secondary
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 2) {
+            cellEyebrow("Pressure")
+            HStack(spacing: 5) {
+                Text(value)
+                    .font(.system(size: 16, weight: .semibold))
+                    .monospacedDigit()
+                if let trend {
+                    PressureTrendArrowCanvas(direction: trend.direction, color: arrowColor)
+                        .frame(width: 13, height: 13)
+                }
+            }
+            Text(subtitle)
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Pressure \(value), \(subtitle)")
+    }
+
+    private func uvCell(uv: Double, peakUV: Double?, isEstimated: Bool) -> some View {
+        let value = UnitFormatter.uvValue(uv)
+        var parts = [UnitFormatter.uvCategory(uv)]
+        if let peakUV, peakUV >= 0.5 {
+            parts.append("Peak \(UnitFormatter.uvValue(peakUV))")
+        }
+        if isEstimated {
+            parts.append("Est.")
+        }
+        let subtitle = parts.joined(separator: " · ")
+
+        return VStack(alignment: .leading, spacing: 2) {
+            cellEyebrow("UV index")
+            HStack(spacing: 7) {
+                Text(value)
+                    .font(.system(size: 16, weight: .semibold))
+                    .monospacedDigit()
+                UVScaleBarCanvas(uv: uv, scheme: scheme)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 10)
+            }
+            Text(subtitle)
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("UV index \(value), \(subtitle)")
+    }
+
+    private func cellEyebrow(_ title: String) -> some View {
+        Text(title)
+            .textCase(.uppercase)
+            .font(.system(size: 9, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(.secondary)
+    }
+
+    private func thermalSwatch(_ celsius: Double) -> Color {
+        if celsius <= 2 { return scheme == .dark ? Color(hex: 0x4F9DFF) : Color(hex: 0x2F7DE1) }
+        if celsius <= 11 { return scheme == .dark ? Color(hex: 0x3CC6CF) : Color(hex: 0x22A6B3) }
+        if celsius <= 20 { return scheme == .dark ? Color(hex: 0xF5BE41) : Color(hex: 0xE0A21B) }
+        if celsius <= 28 { return scheme == .dark ? Color(hex: 0xFF8148) : Color(hex: 0xEC6A2C) }
+        return scheme == .dark ? Color(hex: 0xFF5068) : Color(hex: 0xC9243F)
+    }
+}
+
+// MARK: - Custom Canvas Solar Daylight Arc
+
+private struct SolarDaylightArcView: View {
+    let solarDay: SolarDay
+    let elevationCurve: [Double]
+    let labels: TimeLabels
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var sunColor: Color {
+        scheme == .dark ? Color(hex: 0xF5BE41) : Color(hex: 0xD98B00)
+    }
+
+    var body: some View {
+        let sunriseText = solarDay.sunrise.map(labels.time) ?? (solarDay.isPolarDay ? "00:00" : "–")
+        let sunsetText = solarDay.sunset.map(labels.time) ?? (solarDay.isPolarDay ? "24:00" : "–")
+        let daylightTitle: String = {
+            if solarDay.isPolarDay { return "Midnight sun" }
+            if solarDay.isPolarNight { return "Polar night" }
+            return UnitFormatter.duration(minutes: solarDay.daylightMinutes)
+        }()
+        let daylightSub: String = {
+            if solarDay.isPolarDay { return "24h daylight" }
+            if solarDay.isPolarNight { return "Sun below horizon" }
+            if solarDay.remainingDaylightMinutes > 0 {
+                return "\(UnitFormatter.duration(minutes: solarDay.remainingDaylightMinutes)) left"
+            }
+            if let mins = solarDay.minutesUntilSunrise {
+                return "Rise in \(UnitFormatter.duration(minutes: mins))"
+            }
+            return "After sunset"
+        }()
+
+        VStack(spacing: 6) {
+            Canvas { context, size in
+                drawSolarArc(&context, size: size)
+            }
+            .frame(height: 62)
+
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Sunrise")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                    Text(sunriseText)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .monospacedDigit()
+                }
+                Spacer(minLength: 4)
+                VStack(alignment: .center, spacing: 1) {
+                    Text(daylightTitle)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .monospacedDigit()
+                    Text(daylightSub)
+                        .font(.system(size: 9.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text("Sunset")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                    Text(sunsetText)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .monospacedDigit()
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Solar daylight arc. Sunrise \(sunriseText), sunset \(sunsetText), \(daylightTitle), \(daylightSub)")
+    }
+
+    private func drawSolarArc(_ context: inout GraphicsContext, size: CGSize) {
+        guard size.width > 4, size.height > 4, elevationCurve.count >= 2 else { return }
+
+        let padX: CGFloat = 6
+        let padTop: CGFloat = 8
+        let padBottom: CGFloat = 8
+        let plotW = max(size.width - padX * 2, 1)
+        let plotH = max(size.height - padTop - padBottom, 1)
+
+        let minElev = min(elevationCurve.min() ?? -12, -12)
+        let maxElev = max(elevationCurve.max() ?? 12, 12)
+        let horizonFrac: CGFloat = solarDay.isPolarDay ? 0.84 : (solarDay.isPolarNight ? 0.22 : 0.62)
+        let horizonY = padTop + plotH * horizonFrac
+        let aboveSpan = max(maxElev - Solar.daylightHorizonDegrees, 8)
+        let belowSpan = max(Solar.daylightHorizonDegrees - minElev, 8)
+
+        func xFor(_ frac: Double) -> CGFloat {
+            padX + plotW * CGFloat(min(max(frac, 0), 1))
+        }
+        func yFor(_ elev: Double) -> CGFloat {
+            if elev >= Solar.daylightHorizonDegrees {
+                let t = CGFloat(min(max((elev - Solar.daylightHorizonDegrees) / aboveSpan, 0), 1))
+                return horizonY - (horizonY - padTop) * t
+            } else {
+                let t = CGFloat(min(max((Solar.daylightHorizonDegrees - elev) / belowSpan, 0), 1))
+                return horizonY + (padTop + plotH - horizonY) * t
+            }
+        }
+
+        // Horizon hairline
+        var horizon = Path()
+        horizon.move(to: CGPoint(x: padX, y: horizonY))
+        horizon.addLine(to: CGPoint(x: size.width - padX, y: horizonY))
+        context.stroke(horizon, with: .color(.primary.opacity(0.22)), lineWidth: 0.75)
+
+        var dayPath = Path()
+        var dayFill = Path()
+        var nightPath = Path()
+        var inDay = false
+        var inNight = false
+        var dayStartX: CGFloat = 0
+        var lastDayX: CGFloat = 0
+        let denom = Double(elevationCurve.count - 1)
+
+        for (i, elev) in elevationCurve.enumerated() {
+            let x = xFor(Double(i) / denom)
+            let y = yFor(elev)
+            if elev >= Solar.daylightHorizonDegrees {
+                if !inDay {
+                    dayPath.move(to: CGPoint(x: x, y: y))
+                    dayFill.move(to: CGPoint(x: x, y: horizonY))
+                    dayFill.addLine(to: CGPoint(x: x, y: y))
+                    dayStartX = x
+                    inDay = true
+                } else {
+                    dayPath.addLine(to: CGPoint(x: x, y: y))
+                    dayFill.addLine(to: CGPoint(x: x, y: y))
+                }
+                lastDayX = x
+                inNight = false
+            } else {
+                if inDay {
+                    dayFill.addLine(to: CGPoint(x: x, y: horizonY))
+                    dayFill.addLine(to: CGPoint(x: dayStartX, y: horizonY))
+                    dayFill.closeSubpath()
+                    inDay = false
+                }
+                if !inNight {
+                    nightPath.move(to: CGPoint(x: x, y: y))
+                    inNight = true
+                } else {
+                    nightPath.addLine(to: CGPoint(x: x, y: y))
+                }
+            }
+        }
+        if inDay {
+            dayFill.addLine(to: CGPoint(x: lastDayX, y: horizonY))
+            dayFill.addLine(to: CGPoint(x: dayStartX, y: horizonY))
+            dayFill.closeSubpath()
+        }
+
+        if !solarDay.isPolarNight {
+            context.fill(
+                dayFill,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        sunColor.opacity(scheme == .dark ? 0.26 : 0.20),
+                        sunColor.opacity(0.02),
+                    ]),
+                    startPoint: CGPoint(x: 0, y: padTop),
+                    endPoint: CGPoint(x: 0, y: horizonY)
+                )
+            )
+        }
+
+        context.stroke(
+            nightPath,
+            with: .color(.primary.opacity(0.24)),
+            style: StrokeStyle(lineWidth: 1.1, lineCap: .round, dash: [3.5, 3.5])
+        )
+        context.stroke(
+            dayPath,
+            with: .color(sunColor),
+            style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+        )
+
+        let daySpan = max(solarDay.dayEnd.timeIntervalSince(solarDay.dayStart), 1)
+        if let noon = solarDay.solarNoon {
+            let nx = xFor(noon.timeIntervalSince(solarDay.dayStart) / daySpan)
+            let ny = yFor(solarDay.maxElevation)
+            var noonLine = Path()
+            noonLine.move(to: CGPoint(x: nx, y: ny + 4))
+            noonLine.addLine(to: CGPoint(x: nx, y: horizonY))
+            context.stroke(noonLine, with: .color(.primary.opacity(0.12)), lineWidth: 0.75)
+        }
+
+        for event in [solarDay.sunrise, solarDay.sunset].compactMap({ $0 }) {
+            let ex = xFor(event.timeIntervalSince(solarDay.dayStart) / daySpan)
+            var tick = Path()
+            tick.move(to: CGPoint(x: ex, y: horizonY - 2.5))
+            tick.addLine(to: CGPoint(x: ex, y: horizonY + 2.5))
+            context.stroke(tick, with: .color(sunColor), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+        }
+
+        // Active sun marker
+        let cx = xFor(solarDay.dayFraction)
+        let cy = yFor(solarDay.currentElevation)
+        if solarDay.isDaylight {
+            let glow = Path(ellipseIn: CGRect(x: cx - 7.5, y: cy - 7.5, width: 15, height: 15))
+            context.fill(glow, with: .color(sunColor.opacity(scheme == .dark ? 0.30 : 0.24)))
+        }
+        let halo = Path(ellipseIn: CGRect(x: cx - 4.5, y: cy - 4.5, width: 9, height: 9))
+        context.fill(halo, with: .color(Theme.canvasHalo(scheme)))
+        let dot = Path(ellipseIn: CGRect(x: cx - 3, y: cy - 3, width: 6, height: 6))
+        context.fill(dot, with: .color(solarDay.isDaylight ? sunColor : .secondary))
+    }
+}
+
+// MARK: - Custom Canvas Pressure Trend Arrow & UV Bar
+
+private struct PressureTrendArrowCanvas: View {
+    let direction: PressureTrendDirection
+    let color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            let stroke = StrokeStyle(lineWidth: max(w * 0.14, 1.4), lineCap: .round, lineJoin: .round)
+            var shaft = Path()
+            var head = Path()
+            switch direction {
+            case .rising:
+                shaft.move(to: CGPoint(x: w * 0.18, y: h * 0.78))
+                shaft.addLine(to: CGPoint(x: w * 0.80, y: h * 0.22))
+                head.move(to: CGPoint(x: w * 0.44, y: h * 0.22))
+                head.addLine(to: CGPoint(x: w * 0.80, y: h * 0.22))
+                head.addLine(to: CGPoint(x: w * 0.80, y: h * 0.58))
+            case .falling:
+                shaft.move(to: CGPoint(x: w * 0.18, y: h * 0.22))
+                shaft.addLine(to: CGPoint(x: w * 0.80, y: h * 0.78))
+                head.move(to: CGPoint(x: w * 0.44, y: h * 0.78))
+                head.addLine(to: CGPoint(x: w * 0.80, y: h * 0.78))
+                head.addLine(to: CGPoint(x: w * 0.80, y: h * 0.42))
+            case .steady:
+                shaft.move(to: CGPoint(x: w * 0.16, y: h * 0.50))
+                shaft.addLine(to: CGPoint(x: w * 0.82, y: h * 0.50))
+                head.move(to: CGPoint(x: w * 0.58, y: h * 0.26))
+                head.addLine(to: CGPoint(x: w * 0.82, y: h * 0.50))
+                head.addLine(to: CGPoint(x: w * 0.58, y: h * 0.74))
+            }
+            context.stroke(shaft, with: .color(color), style: stroke)
+            context.stroke(head, with: .color(color), style: stroke)
+        }
+    }
+}
+
+private struct UVScaleBarCanvas: View {
+    let uv: Double
+    let scheme: ColorScheme
+
+    var body: some View {
+        Canvas { context, size in
+            guard size.width > 4 else { return }
+            let barH: CGFloat = 3.5
+            let barY = (size.height - barH) / 2
+            let rect = CGRect(x: 0, y: barY, width: size.width, height: barH)
+            let barPath = Path(roundedRect: rect, cornerRadius: barH / 2)
+
+            let low = Theme.color(for: .high, scheme: scheme)
+            let mod = Theme.color(for: .medium, scheme: scheme)
+            let high = scheme == .dark ? Color(hex: 0xFF8148) : Color(hex: 0xEC6A2C)
+            let extreme = Theme.color(for: .low, scheme: scheme)
+
+            context.fill(
+                barPath,
+                with: .linearGradient(
+                    Gradient(colors: [low, mod, high, extreme]),
+                    startPoint: CGPoint(x: 0, y: barY),
+                    endPoint: CGPoint(x: size.width, y: barY)
+                )
+            )
+
+            let frac = CGFloat(min(max(uv / 11.0, 0), 1))
+            let dotX = min(max(size.width * frac, 4), max(size.width - 4, 4))
+            let cy = size.height / 2
+            let halo = Path(ellipseIn: CGRect(x: dotX - 4, y: cy - 4, width: 8, height: 8))
+            context.fill(halo, with: .color(Theme.canvasHalo(scheme)))
+            let dot = Path(ellipseIn: CGRect(x: dotX - 2.6, y: cy - 2.6, width: 5.2, height: 5.2))
+            let dotColor: Color = uv < 3 ? .primary : (uv < 6 ? mod : (uv < 8 ? high : extreme))
+            context.fill(dot, with: .color(dotColor))
+        }
+    }
+}

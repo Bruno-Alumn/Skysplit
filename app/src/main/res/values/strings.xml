@@ -17,6 +17,16 @@
     <string name="rain_timeline">Rain timeline</string>
     <string name="days_ahead">Days ahead</string>
     <string name="hourly_matrix">Hourly matrix</string>
+    <string name="atmosphere_solar">Atmosphere &amp; solar</string>
+    <string name="feels_like">Feels like</string>
+    <string name="dew_point">Dew point</string>
+    <string name="surface_pressure">Pressure</string>
+    <string name="uv_index">UV index</string>
+    <string name="sunrise_label">Sunrise</string>
+    <string name="sunset_label">Sunset</string>
+    <string name="solar_noon_label">Solar noon</string>
+    <string name="daylight_label">Daylight</string>
+    <string name="vs_consensus">vs consensus</string>
     <string name="back_to_48h">Back to 48 h</string>
     <string name="inspecting_day">Inspecting %1$s</string>
     <string name="models_agree">Models agree</string>
