@@ -3,13 +3,11 @@
 Living roadmap guiding Skysplit's iterative releases across **Android** (`app/`, API 24–37) and **macOS** (`mac-companion/`, macOS 13–26). Each release should deliver one cohesive, high-value improvement while preserving Skysplit's minimalist ink-on-paper / true OLED `#000000` design language, fast startup, low battery footprint, and zero bloat.
 
 ## Shipped
+- **v2.1.0** — Minimalist Android home-screen consensus widget (pure RemoteViews, light/OLED dark, cache-backed) & macOS customizable menu-bar styles + live appearance/accessibility reactivity.
 - **v2.0.0** — Ground-up single-module Android rewrite (`-87%` to `-90%` APK size), 3-tab Liquid Glass navigation + 3 unified sheets, battery-smart native location/caching/WorkManager, Tailscale Sync parity, 1-button GitHub OTA updates.
 
 ## Up Next (Prioritized Queue)
-1. **v2.1.0 — Minimalist Home-Screen Consensus Widget (Android) & Menu-Bar Polish (macOS)**
-   - Lightweight minimalist Android `AppWidgetProvider` (no Glance bloat, pure RemoteViews) showing current city, consensus temp, spread (`±X°`), agreement dot, and next-12h rain count with true light/dark adaptation and battery-friendly updates tied to existing cache/WorkManager.
-   - macOS menu-bar display customization (toggle compact/detailed menu-bar readout, optional rain/spread badge, smoother live appearance transitions).
-2. **v2.2.0 — Richer Weather Details & Solar/Atmosphere Insights (Android + macOS)**
+1. **v2.2.0 — Richer Weather Details & Solar/Atmosphere Insights (Android + macOS)**
    - Dew point, apparent/feels-like, surface pressure & 3h pressure trend arrow, UV / solar daylight arc (sunrise, solar noon, sunset, remaining daylight) rendered cleanly as minimalist custom Canvas graphics in both Android Models tab and macOS popover without cluttering the hero.
    - Interactive hourly scrubbing enhancements (compare any single model against consensus delta on tap/hover).
 3. **v2.3.0 — Next-Gen Radar & Rain Nowcast (Android + macOS)**
