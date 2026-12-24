@@ -14,6 +14,8 @@ struct Preferences {
         static let metric = "metric"
         static let stepHours = "stepHours"
         static let tab = "tab"
+        static let menuBarStyle = "menuBarStyle"
+        static let showMenuBarSymbol = "showMenuBarSymbol"
         static let lastUpdateCheck = "lastUpdateCheck"
         static let latestRelease = "latestRelease"
         static let syncEnabled = "syncEnabled"
@@ -94,6 +96,18 @@ struct Preferences {
     var tab: PopoverTab {
         get { defaults.string(forKey: Key.tab).flatMap(PopoverTab.init(rawValue:)) ?? .models }
         nonmutating set { defaults.set(newValue.rawValue, forKey: Key.tab) }
+    }
+
+    /// How much text the menu-bar item shows. Defaults to `.detailed` so upgrades from 2.0.0 stay unchanged.
+    var menuBarStyle: MenuBarStyle {
+        get { defaults.string(forKey: Key.menuBarStyle).flatMap(MenuBarStyle.init(rawValue:)) ?? .detailed }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Key.menuBarStyle) }
+    }
+
+    /// Whether the weather SF Symbol appears in the menu bar. On by default.
+    var showMenuBarSymbol: Bool {
+        get { defaults.object(forKey: Key.showMenuBarSymbol) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Key.showMenuBarSymbol) }
     }
 
     /// When GitHub was last asked for a newer version, whatever the answer was.

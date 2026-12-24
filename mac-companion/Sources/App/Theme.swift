@@ -26,6 +26,139 @@ enum AppActivation {
     }
 }
 
+/// Live display accessibility flags read directly from AppKit so an open popover refreshes immediately
+/// when Reduce Transparency or Increase Contrast is toggled in System Settings.
+struct DisplayAccessibility: Equatable, Sendable {
+    var reduceTransparency: Bool
+    var increaseContrast: Bool
+
+    @MainActor
+    static var current: DisplayAccessibility {
+        DisplayAccessibility(
+            reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
+            increaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        )
+    }
+
+    func resolvedContrast(_ fallback: ColorSchemeContrast) -> ColorSchemeContrast {
+        increaseContrast ? .increased : .standard
+    }
+}
+
+private struct DisplayAccessibilityKey: EnvironmentKey {
+    static let defaultValue: DisplayAccessibility? = nil
+}
+
+extension EnvironmentValues {
+    var displayAccessibility: DisplayAccessibility? {
+        get { self[DisplayAccessibilityKey.self] }
+        set { self[DisplayAccessibilityKey.self] = newValue }
+    }
+}
+
+/// Observes system appearance (Light/Dark) and display accessibility (Reduce Transparency / Increase Contrast)
+/// across macOS 13–26 so the menu-bar item and an open popover refresh live without closing and reopening.
+@MainActor
+final class AppearanceMonitor: ObservableObject {
+    /// Non-observing default used by offline snapshots so renders stay deterministic.
+    static let `static` = AppearanceMonitor()
+
+    @Published private(set) var accessibility: DisplayAccessibility?
+    @Published private(set) var revision = 0
+
+    var onChange: (() -> Void)?
+
+    private var appAppearanceObservation: NSKeyValueObservation?
+    private var buttonAppearanceObservation: NSKeyValueObservation?
+    private var workspaceObserver: NSObjectProtocol?
+    private var themeObserver: NSObjectProtocol?
+    private var pendingNotify: DispatchWorkItem?
+    private var isStarted = false
+
+    deinit {
+        pendingNotify?.cancel()
+        appAppearanceObservation?.invalidate()
+        buttonAppearanceObservation?.invalidate()
+        if let workspaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
+        }
+        if let themeObserver {
+            DistributedNotificationCenter.default().removeObserver(themeObserver)
+        }
+    }
+
+    /// Starts observing system appearance, display accessibility options, and optionally the status bar button.
+    func start(observing button: NSStatusBarButton? = nil) {
+        accessibility = .current
+        if let button {
+            observeStatusButton(button)
+        }
+        guard !isStarted else { return }
+        isStarted = true
+
+        appAppearanceObservation = NSApplication.shared.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleNotify()
+            }
+        }
+        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleNotify()
+            }
+        }
+        themeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleNotify()
+            }
+        }
+    }
+
+    /// Re-reads display accessibility immediately (for example, when reopening the popover).
+    func refresh() {
+        guard isStarted else { return }
+        let current = DisplayAccessibility.current
+        if accessibility != current {
+            accessibility = current
+        }
+    }
+
+    private func observeStatusButton(_ button: NSStatusBarButton) {
+        buttonAppearanceObservation?.invalidate()
+        buttonAppearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleNotify()
+            }
+        }
+    }
+
+    /// Coalesces simultaneous KVO and distributed theme notifications onto the next run-loop turn.
+    private func scheduleNotify() {
+        pendingNotify?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.applyChange()
+            }
+        }
+        pendingNotify = work
+        DispatchQueue.main.async(execute: work)
+    }
+
+    private func applyChange() {
+        pendingNotify = nil
+        accessibility = .current
+        revision &+= 1
+        onChange?()
+    }
+}
+
 enum Theme {
     /// The split sky of the Skysplit icon.
     static let brandStart = Color(hex: 0x155FE6)
@@ -200,16 +333,22 @@ struct Card: ViewModifier {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayAccessibility) private var displayAccessibility
 
     func body(content: Content) -> some View {
+        let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         content
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Theme.cardFill(scheme, reduceTransparency: reduceTransparency))
+                    .fill(Theme.cardFill(scheme, reduceTransparency: effectiveReduceTransparency))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(Theme.border(scheme, contrast: contrast), lineWidth: contrast == .increased ? 1 : 0.5)
+                    .strokeBorder(
+                        Theme.border(scheme, contrast: effectiveContrast),
+                        lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                    )
             )
     }
 }
@@ -254,7 +393,12 @@ struct UnderlineTabBar<Item: Hashable>: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var hovered: Item?
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -287,8 +431,8 @@ struct UnderlineTabBar<Item: Hashable>: View {
         .padding(.horizontal, Theme.margin)
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(Theme.border(scheme, contrast: contrast))
-                .frame(height: 0.5)
+                .fill(Theme.border(scheme, contrast: effectiveContrast))
+                .frame(height: effectiveContrast == .increased ? 1 : 0.5)
         }
     }
 
@@ -308,7 +452,12 @@ struct SegmentedBar<Item: Hashable>: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var hovered: Item?
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
         let radius: CGFloat = compact ? 6 : 7
@@ -326,8 +475,8 @@ struct SegmentedBar<Item: Hashable>: View {
         .overlay(
             RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
                 .strokeBorder(
-                    contrast == .increased ? Theme.border(scheme, contrast: contrast) : Color.clear,
-                    lineWidth: 0.5
+                    effectiveContrast == .increased ? Theme.border(scheme, contrast: effectiveContrast) : Color.clear,
+                    lineWidth: effectiveContrast == .increased ? 1 : 0.5
                 )
         )
     }
@@ -336,7 +485,7 @@ struct SegmentedBar<Item: Hashable>: View {
         let isSelected = selection == item
         let isHovered = hovered == item
         let textColor: Color = isSelected ? .primary : (isHovered ? .primary.opacity(0.85) : .secondary)
-        let borderColor: Color = isSelected ? Theme.border(scheme, contrast: contrast) : .clear
+        let borderColor: Color = isSelected ? Theme.border(scheme, contrast: effectiveContrast) : .clear
         let shadowColor: Color = isSelected && scheme == .light ? Color.black.opacity(0.06) : .clear
         return Button {
             selection = item

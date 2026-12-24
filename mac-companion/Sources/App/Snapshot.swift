@@ -118,7 +118,7 @@ enum Snapshot {
             }
             if failure == nil {
                 if let summary = store.summary {
-                    print("Menu bar: \(summary.symbolName) \(summary.menuBarTitle(store.formatter))")
+                    print("Menu bar: \(summary.symbolName) \(summary.menuBarTitle(store.formatter, style: store.menuBarStyle))")
                 }
                 failure = await render(store, options)
             }

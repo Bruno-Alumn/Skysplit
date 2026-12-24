@@ -1,6 +1,24 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import Foundation
 
+/// How much detail the menu-bar title displays alongside (or instead of) the weather symbol.
+enum MenuBarStyle: String, Codable, CaseIterable, Sendable {
+    /// Temperature plus spread ("18° ±0.8°"), or rain agreement when wet ("18° · 4/5 rain").
+    case detailed
+    /// Rain agreement when wet ("18° · 4/5 rain"), otherwise clean temperature ("18°").
+    case tempAndRain
+    /// Temperature only ("18°").
+    case compact
+
+    var title: String {
+        switch self {
+        case .detailed: return "Temperature & Spread"
+        case .tempAndRain: return "Temperature & Rain"
+        case .compact: return "Temperature Only"
+        }
+    }
+}
+
 /// The comparison in a few words, for the menu bar and the top of the popover.
 struct ConsensusSummary: Equatable, Sendable {
     /// Same outlook as the Skysplit widget on Android.
@@ -32,14 +50,27 @@ struct ConsensusSummary: Equatable, Sendable {
         return rainOutlook.rainyModels > 0 && rainOutlook.rainyModels * 2 >= rainOutlook.totalModels
     }
 
-    /// "18° · 4/5 rain" when most models see rain coming, "18° ±0.8°" otherwise.
-    func menuBarTitle(_ formatter: UnitFormatter) -> String {
+    /// Formats the consensus for the menu bar according to the chosen style.
+    /// - `.detailed`: "18° · 4/5 rain" when most models see rain coming, "18° ±0.8°" otherwise.
+    /// - `.tempAndRain`: "18° · 4/5 rain" when most models see rain coming, "18°" otherwise.
+    /// - `.compact`: "18°" only.
+    func menuBarTitle(_ formatter: UnitFormatter, style: MenuBarStyle = .detailed) -> String {
         guard let temperature else { return "--°" }
         let value = formatter.temperature(temperature.median)
-        if isRainExpected, let rainOutlook {
-            return "\(value) · \(rainOutlook.rainyModels)/\(rainOutlook.totalModels) rain"
+        switch style {
+        case .detailed:
+            if isRainExpected, let rainOutlook {
+                return "\(value) · \(rainOutlook.rainyModels)/\(rainOutlook.totalModels) rain"
+            }
+            return temperature.count >= 2 ? "\(value) \(formatter.halfSpread(temperature))" : value
+        case .tempAndRain:
+            if isRainExpected, let rainOutlook {
+                return "\(value) · \(rainOutlook.rainyModels)/\(rainOutlook.totalModels) rain"
+            }
+            return value
+        case .compact:
+            return value
         }
-        return temperature.count >= 2 ? "\(value) \(formatter.halfSpread(temperature))" : value
     }
 
     private static func rainStart(in comparison: Comparison, outlook: RainAgreement?) -> Date? {

@@ -421,6 +421,15 @@ private struct ChartTooltip: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    private var effectiveReduceTransparency: Bool {
+        displayAccessibility?.reduceTransparency ?? reduceTransparency
+    }
 
     var body: some View {
         let consensus = data.comparison.consensus[hour]
@@ -461,7 +470,10 @@ private struct ChartTooltip: View {
         .background(tooltipBackground)
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Theme.border(scheme, contrast: contrast), lineWidth: contrast == .increased ? 1 : 0.5)
+                .strokeBorder(
+                    Theme.border(scheme, contrast: effectiveContrast),
+                    lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                )
         )
         .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.14), radius: 8, y: 2)
         .allowsHitTesting(false)
@@ -469,7 +481,7 @@ private struct ChartTooltip: View {
 
     @ViewBuilder
     private var tooltipBackground: some View {
-        if reduceTransparency {
+        if effectiveReduceTransparency {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Theme.cardFill(scheme, reduceTransparency: true))
         } else {

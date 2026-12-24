@@ -67,6 +67,12 @@ final class WeatherStore: ObservableObject {
     @Published var tab: PopoverTab {
         didSet { preferences.tab = tab }
     }
+    @Published var menuBarStyle: MenuBarStyle {
+        didSet { preferences.menuBarStyle = menuBarStyle }
+    }
+    @Published var showMenuBarSymbol: Bool {
+        didSet { preferences.showMenuBarSymbol = showMenuBarSymbol }
+    }
     @Published var isSearching = false
     /// The radar only works while the popover is open.
     @Published var isPopoverOpen = false
@@ -126,6 +132,8 @@ final class WeatherStore: ObservableObject {
         }
         radar = RadarStore(loader: RadarTileLoader(disk: radarTiles))
         tab = preferences.tab
+        menuBarStyle = preferences.menuBarStyle
+        showMenuBarSymbol = preferences.showMenuBarSymbol
         cities = preferences.cities
         let followsLocation = location != nil && preferences.followsLocation == true
         self.followsLocation = followsLocation
