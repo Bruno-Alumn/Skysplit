@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Crisp ink-on-paper Light palette matching LightSkysplitColors -->
+    <color name="widget_paper">#FFFFFF</color>
+    <color name="widget_ink">#0D1014</color>
+    <color name="widget_soft_ink">#666B73</color>
+    <color name="widget_hairline">#E7E8EA</color>
+    <color name="widget_agreement_high">#1A8F5C</color>
+    <color name="widget_agreement_medium">#C98500</color>
+    <color name="widget_agreement_low">#D6453A</color>
+    <color name="widget_agreement_neutral">#666B73</color>
+    <color name="widget_rain">#1C64D1</color>
+</resources>

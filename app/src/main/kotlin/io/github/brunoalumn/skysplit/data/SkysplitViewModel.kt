@@ -44,6 +44,7 @@ import io.github.brunoalumn.skysplit.data.store.PersistedAppState
 import io.github.brunoalumn.skysplit.data.sync.TailscaleSyncManager
 import io.github.brunoalumn.skysplit.data.updater.AppUpdater
 import io.github.brunoalumn.skysplit.data.work.SkysplitWorkScheduler
+import io.github.brunoalumn.skysplit.widget.ConsensusWidgetProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -333,6 +334,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                     isUsingCurrentLocation = city.isCurrentLocation,
                 )
             }
+            ConsensusWidgetProvider.requestUpdate(appContext)
             switchCityAndLoad(city)
         }
     }
@@ -370,6 +372,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             updateBackgroundSchedule(persisted.savedCities, cleanCity, persisted.settings)
+            ConsensusWidgetProvider.requestUpdate(appContext)
             switchCityAndLoad(cleanCity)
         }
     }
@@ -405,8 +408,11 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             updateBackgroundSchedule(persisted.savedCities, nextCity, persisted.settings)
-            if (wasActive && nextCity != null) {
-                switchCityAndLoad(nextCity)
+            if (wasActive) {
+                ConsensusWidgetProvider.requestUpdate(appContext)
+                if (nextCity != null) {
+                    switchCityAndLoad(nextCity)
+                }
             }
         }
     }
@@ -748,6 +754,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
 
                 rawForecastsByModel = merged
                 appStore.writeForecastCache(city.id, merged.values, nowMillis)
+                ConsensusWidgetProvider.requestUpdate(appContext)
 
                 val comparison = computeComparison(city, merged, _uiState.value.settings, nowMillis)
 
@@ -812,6 +819,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 }
                 rawForecastsByModel = combined
                 appStore.writeForecastCache(city.id, combined.values, nowMillis)
+                ConsensusWidgetProvider.requestUpdate(appContext)
                 val comparison = computeComparison(city, combined, _uiState.value.settings, nowMillis)
                 _uiState.update { it.copy(isRefreshing = false, comparisonData = comparison) }
             } catch (ce: CancellationException) {
@@ -849,6 +857,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                     isUsingCurrentLocation = true,
                 )
             }
+            ConsensusWidgetProvider.requestUpdate(appContext)
             _uiState.update { state ->
                 state.copy(
                     activeCity = resolved,
@@ -881,19 +890,30 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             recomputeFromMemory()
             refreshAccuracySummaryFormatting()
             updateBackgroundSchedule(persisted.savedCities, nextActive, persisted.settings)
+            ConsensusWidgetProvider.requestUpdate(appContext)
         }
     }
 
     private fun updateSettingsState(transform: (AppSettings) -> AppSettings) {
+        var previousSettings: AppSettings? = null
         var nextSettings: AppSettings? = null
         _uiState.update { state ->
+            previousSettings = state.settings
             val updated = transform(state.settings)
             nextSettings = updated
             state.copy(settings = updated)
         }
         val persistedSettings = nextSettings ?: return
+        val prev = previousSettings
+        val shouldRefreshWidget = prev == null ||
+            prev.tempUnit != persistedSettings.tempUnit ||
+            prev.themeMode != persistedSettings.themeMode ||
+            prev.enabledModels != persistedSettings.enabledModels
         viewModelScope.launch {
             appStore.updateSettings { it.copy(settings = persistedSettings) }
+            if (shouldRefreshWidget) {
+                ConsensusWidgetProvider.requestUpdate(appContext)
+            }
         }
     }
 

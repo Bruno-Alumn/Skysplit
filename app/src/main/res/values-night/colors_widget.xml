@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- True OLED #000000 Dark palette matching DarkSkysplitColors -->
+    <color name="widget_paper">#000000</color>
+    <color name="widget_ink">#F4F5F6</color>
+    <color name="widget_soft_ink">#8F949C</color>
+    <color name="widget_hairline">#1F2226</color>
+    <color name="widget_agreement_high">#28C48B</color>
+    <color name="widget_agreement_medium">#E8A825</color>
+    <color name="widget_agreement_low">#F06A5E</color>
+    <color name="widget_agreement_neutral">#8F949C</color>
+    <color name="widget_rain">#52A8FF</color>
+</resources>

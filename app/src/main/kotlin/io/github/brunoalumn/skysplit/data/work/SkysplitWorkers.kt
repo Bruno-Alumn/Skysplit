@@ -26,6 +26,7 @@ import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
 import io.github.brunoalumn.skysplit.data.store.AppStore
+import io.github.brunoalumn.skysplit.widget.ConsensusWidgetProvider
 import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
@@ -114,6 +115,7 @@ class SkysplitBackgroundWorker(
             }
         }
 
+        ConsensusWidgetProvider.requestUpdate(applicationContext)
         return Result.success()
     }
 
