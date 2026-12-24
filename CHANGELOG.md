@@ -4,6 +4,13 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.2.0
+
+**Android & Mac app — Atmosphere, Solar & Single-Model Delta Compare**
+- **Atmosphere & solar insights (Android + macOS):** new minimalist custom Canvas **Atmosphere & solar** section (keeping the consensus hero uncluttered) showing an offline astronomical **solar daylight arc** (sunrise, solar noon, sunset, total & remaining daylight, polar day/night handling), **Feels like** apparent temperature with actual-temp delta, **Dew point** with comfort level & humidity dot gauge (including Magnus-Tetens fallback for MET Norway), sea-level **Pressure** with a custom Canvas **3-hour pressure trend arrow** (`Rising` / `Steady` / `Falling`), and **UV index** with a Canvas `0–11+` scale bar and daily peak — live-synced with the scrubbed hour and using zero extra network requests
+- **Interactive single-model vs consensus delta scrubbing:** tap any model pill in the Android hero/scrub readout, or hover a model chip / Option-click a chip on macOS, to emphasize that model against consensus with a translucent delta ribbon, vertical scrub connector, and signed delta readout (`+X°` / `−X°`, wind, rain, clouds, humidity); macOS chart tooltips also display aligned per-model signed deltas against consensus at every scrubbed hour
+
+
 # Skysplit 2.1.0
 
 **Android**

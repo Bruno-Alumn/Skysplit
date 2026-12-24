@@ -22,6 +22,11 @@ enum ForecastAligner {
             let overlapping = overlappingPoints(points, cursor: cursor, time: time)
             let sample = HourlySample(
                 temperature: interpolate(time, previous, next, \.temperature),
+                apparentTemperature: interpolate(time, previous, next, \.apparentTemperature),
+                dewPoint: interpolate(time, previous, next, \.dewPoint),
+                humidity: interpolate(time, previous, next, \.humidity),
+                surfacePressure: interpolate(time, previous, next, \.surfacePressure),
+                uvIndex: interpolate(time, previous, next, \.uvIndex),
                 windSpeed: interpolate(time, previous, next, \.windSpeed),
                 windGusts: interpolate(time, previous, next, \.windGusts),
                 windDirection: interpolateDirection(time, previous, next),

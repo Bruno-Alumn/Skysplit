@@ -215,9 +215,9 @@ object ForecastEndpoints {
     const val RAINVIEWER_MANIFEST_URL: String = "https://api.rainviewer.com/public/weather-maps.json"
 
     private const val OPEN_METEO_HOURLY_FIELDS =
-        "temperature_2m,apparent_temperature,precipitation,precipitation_probability," +
+        "temperature_2m,apparent_temperature,dew_point_2m,precipitation,precipitation_probability," +
             "wind_speed_10m,wind_gusts_10m,wind_direction_10m,cloud_cover," +
-            "relative_humidity_2m,surface_pressure,weather_code"
+            "relative_humidity_2m,pressure_msl,uv_index,weather_code"
 
     private const val OBSERVATION_HOURLY_FIELDS =
         "temperature_2m,precipitation,wind_speed_10m"
@@ -309,6 +309,8 @@ object ForecastParsers {
     private data class OpenMeteoHourlyDto(
         val time: List<Long> = emptyList(),
         @SerialName("temperature_2m") val temperature2m: List<Double?>? = null,
+        @SerialName("apparent_temperature") val apparentTemperature: List<Double?>? = null,
+        @SerialName("dew_point_2m") val dewPoint2m: List<Double?>? = null,
         @SerialName("precipitation") val precipitation: List<Double?>? = null,
         @SerialName("precipitation_probability") val precipitationProbability: List<Double?>? = null,
         @SerialName("wind_speed_10m") val windSpeed10m: List<Double?>? = null,
@@ -316,6 +318,9 @@ object ForecastParsers {
         @SerialName("wind_direction_10m") val windDirection10m: List<Double?>? = null,
         @SerialName("cloud_cover") val cloudCover: List<Double?>? = null,
         @SerialName("relative_humidity_2m") val relativeHumidity2m: List<Double?>? = null,
+        @SerialName("pressure_msl") val pressureMsl: List<Double?>? = null,
+        @SerialName("surface_pressure") val surfacePressure: List<Double?>? = null,
+        @SerialName("uv_index") val uvIndex: List<Double?>? = null,
         @SerialName("weather_code") val weatherCode: List<Int?>? = null,
     )
 
@@ -358,17 +363,29 @@ object ForecastParsers {
             // Open-Meteo reports precipitation for the preceding hour; index + 1 is rain falling during [t, t + 1h).
             val precip = hourly.precipitation.at(i + 1)
             val prob = hourly.precipitationProbability.at(i + 1)
+            val tempC = hourly.temperature2m.at(i)
+            val humidityPct = hourly.relativeHumidity2m.at(i)
+            val dewPointC = hourly.dewPoint2m.at(i)
+                ?: if (tempC != null && humidityPct != null) {
+                    io.github.brunoalumn.skysplit.core.engine.SolarCalculator.dewPointFromHumidity(tempC, humidityPct)
+                } else {
+                    null
+                }
             rawPoints.add(
                 ForecastPoint(
                     epochMillis = epochMillis,
-                    temperatureC = hourly.temperature2m.at(i),
+                    temperatureC = tempC,
+                    apparentTemperatureC = hourly.apparentTemperature.at(i),
+                    dewPointC = dewPointC,
                     windSpeedMs = hourly.windSpeed10m.at(i),
                     windGustsMs = hourly.windGusts10m.at(i),
                     windDirectionDeg = hourly.windDirection10m.at(i),
                     precipitationMm = precip,
                     precipitationProbabilityPct = prob,
                     cloudCoverPct = hourly.cloudCover.at(i),
-                    humidityPct = hourly.relativeHumidity2m.at(i),
+                    humidityPct = humidityPct,
+                    pressureHpa = hourly.pressureMsl.at(i) ?: hourly.surfacePressure.at(i),
+                    uvIndex = hourly.uvIndex.at(i),
                     weatherCode = hourly.weatherCode.atInt(i),
                 ),
             )
@@ -520,6 +537,7 @@ object ForecastParsers {
     @Serializable
     private data class MetNorwayDetailsDto(
         @SerialName("air_temperature") val airTemperature: Double? = null,
+        @SerialName("air_pressure_at_sea_level") val airPressureAtSeaLevel: Double? = null,
         @SerialName("cloud_area_fraction") val cloudAreaFraction: Double? = null,
         @SerialName("relative_humidity") val relativeHumidity: Double? = null,
         @SerialName("wind_speed") val windSpeed: Double? = null,
@@ -564,17 +582,27 @@ object ForecastParsers {
             val precip = period?.details?.precipitationAmount
             val symbolCode = period?.summary?.symbolCode
 
+            val tempC = instant?.airTemperature
+            val humidityPct = instant?.relativeHumidity
+            val dewPointC = if (tempC != null && humidityPct != null) {
+                io.github.brunoalumn.skysplit.core.engine.SolarCalculator.dewPointFromHumidity(tempC, humidityPct)
+            } else {
+                null
+            }
+
             points.add(
                 ForecastPoint(
                     epochMillis = epochMillis,
-                    temperatureC = instant?.airTemperature,
+                    temperatureC = tempC,
+                    dewPointC = dewPointC,
                     windSpeedMs = instant?.windSpeed,
                     windGustsMs = instant?.windSpeedOfGust,
                     windDirectionDeg = instant?.windFromDirection,
                     precipitationMm = precip,
                     precipitationProbabilityPct = period?.details?.probabilityOfPrecipitation,
                     cloudCoverPct = instant?.cloudAreaFraction,
-                    humidityPct = instant?.relativeHumidity,
+                    humidityPct = humidityPct,
+                    pressureHpa = instant?.airPressureAtSeaLevel,
                     weatherCode = mapMetNorwaySymbolToWmo(symbolCode),
                     precipitationStepHours = stepHours,
                     precipitationStepTotalMm = if (stepHours > 1) precip else null,

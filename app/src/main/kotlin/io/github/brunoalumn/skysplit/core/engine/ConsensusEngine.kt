@@ -13,6 +13,8 @@ import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.OutdoorWindow
+import io.github.brunoalumn.skysplit.core.model.PressureTrend
+import io.github.brunoalumn.skysplit.core.model.PressureTrendDirection
 import io.github.brunoalumn.skysplit.core.model.RainTimeline
 import io.github.brunoalumn.skysplit.core.model.RainTimelineRow
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
@@ -161,6 +163,8 @@ object ConsensusEngine {
         val modelCount = activeModels.size
         // Scratch buffers reused across hours to avoid per-hour list churn.
         val tempBuf = DoubleArray(modelCount)
+        val apparentBuf = DoubleArray(modelCount)
+        val dewPointBuf = DoubleArray(modelCount)
         val windBuf = DoubleArray(modelCount)
         val gustBuf = DoubleArray(modelCount)
         val dirBuf = DoubleArray(modelCount)
@@ -169,6 +173,8 @@ object ConsensusEngine {
         val probBuf = DoubleArray(modelCount)
         val cloudBuf = DoubleArray(modelCount)
         val humidityBuf = DoubleArray(modelCount)
+        val pressureBuf = DoubleArray(modelCount)
+        val uvBuf = DoubleArray(modelCount)
 
         for (i in 0 until effectiveSize) {
             val epochMillis = fullGrid[i]
@@ -176,6 +182,8 @@ object ConsensusEngine {
             val modelValues = LinkedHashMap<WeatherModel, ForecastPoint>(modelCount)
 
             var tempN = 0
+            var apparentN = 0
+            var dewPointN = 0
             var windN = 0
             var gustN = 0
             var dirN = 0
@@ -183,6 +191,8 @@ object ConsensusEngine {
             var probN = 0
             var cloudN = 0
             var humidityN = 0
+            var pressureN = 0
+            var uvN = 0
             var rainyCount = 0
             var rainReportingCount = 0
 
@@ -192,6 +202,8 @@ object ConsensusEngine {
                 modelValues[model] = pt
 
                 pt.temperatureC?.let { tempBuf[tempN++] = it }
+                pt.apparentTemperatureC?.let { apparentBuf[apparentN++] = it }
+                pt.dewPointC?.let { dewPointBuf[dewPointN++] = it }
                 pt.windSpeedMs?.let { windBuf[windN++] = it }
                 pt.windGustsMs?.let { gustBuf[gustN++] = it }
                 pt.windDirectionDeg?.let {
@@ -203,6 +215,8 @@ object ConsensusEngine {
                 pt.precipitationProbabilityPct?.let { probBuf[probN++] = it }
                 pt.cloudCoverPct?.let { cloudBuf[cloudN++] = it }
                 pt.humidityPct?.let { humidityBuf[humidityN++] = it }
+                pt.pressureHpa?.let { pressureBuf[pressureN++] = it }
+                pt.uvIndex?.let { uvBuf[uvN++] = it }
 
                 pt.effectiveRainMm?.let { rainMm ->
                     rainReportingCount++
@@ -211,6 +225,13 @@ object ConsensusEngine {
             }
 
             val tempEnv = envelopeFromBuffer(tempBuf, tempN)
+            val humidityEnv = envelopeFromBuffer(humidityBuf, humidityN)
+            val consensusDewPoint = medianFromBuffer(dewPointBuf, dewPointN)
+                ?: if (tempEnv != null && humidityEnv != null) {
+                    SolarCalculator.dewPointFromHumidity(tempEnv.median, humidityEnv.median)
+                } else {
+                    null
+                }
             val agreement = agreementLevel(tempEnv, rainyCount, rainReportingCount) ?: AgreementLevel.LOW
 
             hourly.add(
@@ -218,13 +239,17 @@ object ConsensusEngine {
                     epochMillis = epochMillis,
                     isDaylight = isDaylight,
                     temperatureC = tempEnv,
+                    apparentTemperatureC = medianFromBuffer(apparentBuf, apparentN),
+                    dewPointC = consensusDewPoint,
                     windSpeedMs = envelopeFromBuffer(windBuf, windN),
                     windGustsMs = envelopeFromBuffer(gustBuf, gustN),
                     windDirectionDeg = averageWindDirection(dirBuf, dirSpeedBuf, dirN),
                     precipitationMm = envelopeFromBuffer(precipBuf, precipN),
                     precipitationProbabilityPct = medianFromBuffer(probBuf, probN),
                     cloudCoverPct = envelopeFromBuffer(cloudBuf, cloudN),
-                    humidityPct = envelopeFromBuffer(humidityBuf, humidityN),
+                    humidityPct = humidityEnv,
+                    pressureHpa = medianFromBuffer(pressureBuf, pressureN),
+                    uvIndex = medianFromBuffer(uvBuf, uvN),
                     rainyModelCount = rainyCount,
                     rainReportingModelCount = rainReportingCount,
                     agreement = agreement,
@@ -313,6 +338,46 @@ object ConsensusEngine {
         val dirs = DoubleArray(winds.size) { winds[it].first }
         val speeds = DoubleArray(winds.size) { winds[it].second }
         return averageWindDirection(dirs, speeds, winds.size)
+    }
+
+    /** 3-hour barometric tendency threshold in hPa (±1.0 hPa marks rising or falling). */
+    const val PRESSURE_TREND_THRESHOLD_HPA = 1.0
+
+    /**
+     * Computes the 3-hour surface/MSL barometric pressure trend at [hourIndex] in [hourly].
+     * Uses the upcoming 3-hour change `p(i+3) - p(i)` when available, falling back to the trailing
+     * 3-hour change `p(i) - p(i-3)` near the end of the forecast window.
+     */
+    fun pressureTrend(hourly: List<HourlyConsensus>, hourIndex: Int): PressureTrend? {
+        if (hourIndex !in hourly.indices) return null
+        val current = hourly[hourIndex].pressureHpa ?: return null
+        val delta = when {
+            hourIndex + 3 < hourly.size && hourly[hourIndex + 3].pressureHpa != null ->
+                hourly[hourIndex + 3].pressureHpa!! - current
+            hourIndex - 3 >= 0 && hourly[hourIndex - 3].pressureHpa != null ->
+                current - hourly[hourIndex - 3].pressureHpa!!
+            else -> return null
+        }
+        val direction = when {
+            delta >= PRESSURE_TREND_THRESHOLD_HPA - EPSILON -> PressureTrendDirection.RISING
+            delta <= -PRESSURE_TREND_THRESHOLD_HPA + EPSILON -> PressureTrendDirection.FALLING
+            else -> PressureTrendDirection.STEADY
+        }
+        return PressureTrend(direction = direction, deltaHpa = delta)
+    }
+
+    /**
+     * Signed difference between [model]'s value and the consensus median at [hour] for [metric]
+     * in canonical SI units (`modelValue - consensusMedian`).
+     */
+    fun modelDeltaAgainstConsensus(
+        hour: HourlyConsensus,
+        model: WeatherModel,
+        metric: MetricKind,
+    ): Double? {
+        val modelValue = hour.modelValues[model]?.valueFor(metric) ?: return null
+        val consensusMedian = hour.envelopeFor(metric)?.median ?: return null
+        return modelValue - consensusMedian
     }
 
     // MARK: - Biggest split (next 48h)

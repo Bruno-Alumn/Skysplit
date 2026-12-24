@@ -38,9 +38,33 @@ enum Confidence: Int, Comparable, CaseIterable, Sendable {
     }
 }
 
+enum PressureTrendDirection: String, Equatable, Sendable {
+    case rising
+    case steady
+    case falling
+
+    var label: String {
+        switch self {
+        case .rising: return "Rising"
+        case .steady: return "Steady"
+        case .falling: return "Falling"
+        }
+    }
+}
+
+struct PressureTrend: Equatable, Sendable {
+    let direction: PressureTrendDirection
+    let deltaHpa: Double
+}
+
 /// What models agree on for a given hour.
 struct Consensus: Equatable, Sendable {
     var envelopes: [Metric: Envelope] = [:]
+    var apparentTemperature: Double?
+    var dewPoint: Double?
+    var humidity: Double?
+    var surfacePressure: Double?
+    var uvIndex: Double?
     var windGusts: Envelope?
     /// In degrees.
     var windDirection: Double?
@@ -176,6 +200,9 @@ enum ConsensusEngine {
     static let maxOutdoorRainyModelsRatio = 0.2
     static let minOutdoorWindowHours = 2
 
+    /// 3-hour barometric tendency threshold in hPa (±1.0 hPa marks rising or falling).
+    static let pressureTrendThresholdHpa = 1.0
+
     /// A spread of 3.0000000000000004 is still a spread of 3.
     private static let epsilon = 1e-6
 
@@ -189,9 +216,21 @@ enum ConsensusEngine {
         for metric in Metric.allCases {
             envelopes[metric] = envelope(of: available.compactMap { $0[metric] })
         }
+        let humidityMedian = median(available.compactMap(\.humidity))
+        let dewPointMedian = median(available.compactMap(\.dewPoint)) ?? {
+            if let temp = envelopes[.temperature]?.median, let humidityMedian {
+                return Solar.dewPoint(temperature: temp, humidity: humidityMedian)
+            }
+            return nil
+        }()
         let rain = rainAgreement(of: available.compactMap(\.rainAmount))
         return Consensus(
             envelopes: envelopes,
+            apparentTemperature: median(available.compactMap(\.apparentTemperature)),
+            dewPoint: dewPointMedian,
+            humidity: humidityMedian,
+            surfacePressure: median(available.compactMap(\.surfacePressure)),
+            uvIndex: median(available.compactMap(\.uvIndex)),
             windGusts: envelope(of: available.compactMap(\.windGusts)),
             windDirection: averageDirection(
                 available.compactMap { sample in
@@ -202,6 +241,39 @@ enum ConsensusEngine {
             rainAgreement: rain,
             confidence: confidence(temperature: envelopes[.temperature], rain: rain)
         )
+    }
+
+    /// 3-hour barometric tendency at `hour` in `comparison` (forward 3h change, falling back to trailing 3h near end).
+    static func pressureTrend(in comparison: Comparison, at hour: Int) -> PressureTrend? {
+        guard comparison.consensus.indices.contains(hour),
+              let current = comparison.consensus[hour].surfacePressure
+        else { return nil }
+        let delta: Double
+        if hour + 3 < comparison.consensus.count, let future = comparison.consensus[hour + 3].surfacePressure {
+            delta = future - current
+        } else if hour - 3 >= 0, let past = comparison.consensus[hour - 3].surfacePressure {
+            delta = current - past
+        } else {
+            return nil
+        }
+        let direction: PressureTrendDirection
+        if delta >= pressureTrendThresholdHpa - epsilon {
+            direction = .rising
+        } else if delta <= -pressureTrendThresholdHpa + epsilon {
+            direction = .falling
+        } else {
+            direction = .steady
+        }
+        return PressureTrend(direction: direction, deltaHpa: delta)
+    }
+
+    /// Signed difference between `modelID`'s value and consensus median at `hour` (`modelValue - consensusMedian`).
+    static func modelDelta(in comparison: Comparison, modelID: String, metric: Metric, at hour: Int) -> Double? {
+        guard comparison.consensus.indices.contains(hour),
+              let modelValue = comparison.sample(modelID, at: hour)?[metric],
+              let medianValue = comparison.consensus[hour][metric]?.median
+        else { return nil }
+        return modelValue - medianValue
     }
 
     static func median(_ values: [Double]) -> Double? {

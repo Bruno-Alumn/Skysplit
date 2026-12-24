@@ -4,17 +4,30 @@ import SwiftUI
 /// Metric switcher, chart and its legend.
 struct ChartSection: View {
     @ObservedObject var store: WeatherStore
+    @ObservedObject var scrubber: Scrubber
     let comparison: Comparison
 
     @Environment(\.colorScheme) private var scheme
 
+    init(store: WeatherStore, comparison: Comparison) {
+        self.store = store
+        self.scrubber = store.scrubber
+        self.comparison = comparison
+    }
+
     var body: some View {
+        let focusedID = scrubber.focusedModelID.flatMap { id in
+            store.comparedModels.contains(where: { $0.id == id }) ? id : nil
+        }
         VStack(spacing: 8) {
             SegmentedBar(items: Metric.allCases, selection: $store.metric, title: \.title)
 
             VStack(spacing: 4) {
                 if let selectedDay = store.selectedDay {
                     dayBanner(selectedDay)
+                }
+                if let focusedID, let model = store.comparedModels.first(where: { $0.id == focusedID }) {
+                    focusedModelBanner(model)
                 }
                 let data = ChartData(
                     comparison: comparison,
@@ -23,7 +36,8 @@ struct ChartSection: View {
                     formatter: store.formatter,
                     daylight: store.activeDaylight,
                     labels: store.timeLabels,
-                    scheme: scheme
+                    scheme: scheme,
+                    focusedModelID: focusedID
                 )
                 ZStack {
                     ChartCanvas(data: data).equatable()
@@ -37,6 +51,56 @@ struct ChartSection: View {
             .padding(.horizontal, 6)
             .card()
         }
+    }
+
+    private func focusedModelBanner(_ model: WeatherModel) -> some View {
+        let hour = min(scrubber.hour ?? 0, max(comparison.grid.size - 1, 0))
+        let modelVal = comparison.sample(model.id, at: hour)?[store.metric]
+        let consensusVal = comparison.consensus.indices.contains(hour) ? comparison.consensus[hour][store.metric]?.median : nil
+        let delta = ConsensusEngine.modelDelta(in: comparison, modelID: model.id, metric: store.metric, at: hour)
+        let color = model.color(scheme)
+        let isPinned = scrubber.pinnedModelID == model.id
+
+        let summaryText: String = {
+            if let modelVal, let consensusVal, let delta {
+                let m = store.formatter.detailed(modelVal, metric: store.metric)
+                let c = store.formatter.detailed(consensusVal, metric: store.metric)
+                let d = store.formatter.signedDelta(delta, metric: store.metric)
+                return "\(model.shortName) \(m) · \(d) vs consensus (\(c))"
+            }
+            return "\(model.shortName) · No data at this hour"
+        }()
+
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(color)
+                .frame(width: 6.5, height: 6.5)
+            Text(summaryText)
+                .font(.system(size: 10.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if isPinned {
+                Button {
+                    scrubber.pinnedModelID = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Clear model comparison")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(Capsule().fill(color.opacity(scheme == .dark ? 0.18 : 0.11)))
+        .overlay(Capsule().strokeBorder(color.opacity(scheme == .dark ? 0.42 : 0.28), lineWidth: 0.5))
+        .padding(.horizontal, 4)
+        .padding(.top, 1)
     }
 
     private func dayBanner(_ day: DailyOutlook) -> some View {
@@ -120,6 +184,7 @@ struct ChartData: Equatable {
     let daylight: [Bool]
     let labels: TimeLabels
     let scheme: ColorScheme
+    let focusedModelID: String?
 
     var hours: Int { comparison.grid.size }
 
@@ -186,11 +251,15 @@ struct ChartCanvas: View, Equatable {
             drawNights(&context, geometry)
             drawAxes(&context, geometry)
             drawBand(&context, geometry)
-            for model in data.models {
+            if let focusedModel = data.focusedModelID.flatMap({ id in data.models.first(where: { $0.id == id }) }) {
+                drawDeltaRibbon(for: focusedModel, &context, geometry)
+            }
+            for model in data.models where model.id != data.focusedModelID {
                 let values = (0..<data.hours).map { data.value(of: model, at: $0) }
+                let alpha = data.focusedModelID == nil ? 1.0 : 0.24
                 stroke(
                     values, &context, geometry,
-                    color: model.color(data.scheme),
+                    color: model.color(data.scheme).opacity(alpha),
                     style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
                 )
             }
@@ -199,8 +268,44 @@ struct ChartCanvas: View, Equatable {
                 color: .primary.opacity(0.85),
                 style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round, dash: [4, 3])
             )
+            if let focusedModel = data.focusedModelID.flatMap({ id in data.models.first(where: { $0.id == id }) }) {
+                let values = (0..<data.hours).map { data.value(of: focusedModel, at: $0) }
+                stroke(
+                    values, &context, geometry,
+                    color: focusedModel.color(data.scheme),
+                    style: StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round)
+                )
+            }
         }
         .accessibilityLabel("Forecast of each model hour by hour. The table below has the same data.")
+    }
+
+    /// Translucent shaded area between the focused model curve and consensus median.
+    private func drawDeltaRibbon(for model: WeatherModel, _ context: inout GraphicsContext, _ geometry: ChartGeometry) {
+        var run: [(hour: Int, model: Double, consensus: Double)] = []
+        let fillColor = model.color(data.scheme).opacity(data.scheme == .dark ? 0.20 : 0.14)
+        func flush() {
+            defer { run = [] }
+            guard run.count >= 2 else { return }
+            var path = Path()
+            path.move(to: CGPoint(x: geometry.x(Double(run[0].hour)), y: geometry.y(run[0].model)))
+            for pt in run.dropFirst() {
+                path.addLine(to: CGPoint(x: geometry.x(Double(pt.hour)), y: geometry.y(pt.model)))
+            }
+            for pt in run.reversed() {
+                path.addLine(to: CGPoint(x: geometry.x(Double(pt.hour)), y: geometry.y(pt.consensus)))
+            }
+            path.closeSubpath()
+            context.fill(path, with: .color(fillColor))
+        }
+        for hour in 0..<data.hours {
+            if let m = data.value(of: model, at: hour), let c = data.envelope(at: hour)?.median {
+                run.append((hour, m, c))
+            } else {
+                flush()
+            }
+        }
+        flush()
     }
 
     /// One band per night rather than one per hour, which would leave seams.
@@ -346,7 +451,7 @@ struct ChartScrubLayer: View {
     @ObservedObject var scrubber: Scrubber
     let data: ChartData
 
-    private static let tooltipWidth: CGFloat = 152
+    private static let tooltipWidth: CGFloat = 186
 
     var body: some View {
         GeometryReader { proxy in
@@ -399,10 +504,27 @@ struct ChartScrubLayer: View {
         context.stroke(rule, with: .color(.primary.opacity(0.5)), lineWidth: 1)
 
         let halo = Theme.canvasHalo(data.scheme)
+        if let focusedID = data.focusedModelID,
+           let focusedModel = data.models.first(where: { $0.id == focusedID }),
+           let mVal = data.value(of: focusedModel, at: hour),
+           let cVal = data.envelope(at: hour)?.median
+        {
+            var connector = Path()
+            connector.move(to: CGPoint(x: x, y: geometry.y(cVal)))
+            connector.addLine(to: CGPoint(x: x, y: geometry.y(mVal)))
+            context.stroke(
+                connector,
+                with: .color(focusedModel.color(data.scheme)),
+                style: StrokeStyle(lineWidth: 2.25, lineCap: .round)
+            )
+        }
         for model in data.models {
             guard let value = data.value(of: model, at: hour) else { continue }
-            let dot = Path(ellipseIn: CGRect(x: x - 3.5, y: geometry.y(value) - 3.5, width: 7, height: 7))
-            context.fill(dot, with: .color(model.color(data.scheme)))
+            let isFocused = model.id == data.focusedModelID
+            let alpha = data.focusedModelID == nil || isFocused ? 1.0 : 0.28
+            let radius: CGFloat = isFocused ? 4.2 : 3.5
+            let dot = Path(ellipseIn: CGRect(x: x - radius, y: geometry.y(value) - radius, width: radius * 2, height: radius * 2))
+            context.fill(dot, with: .color(model.color(data.scheme).opacity(alpha)))
             context.stroke(dot, with: .color(halo), lineWidth: 1)
         }
         if let envelope = data.envelope(at: hour) {
@@ -449,16 +571,36 @@ private struct ChartTooltip: View {
             }
             .padding(.bottom, 1)
             ForEach(data.models) { model in
-                row(model.shortName, value(of: model)) {
+                let isFocused = data.focusedModelID == model.id
+                let deltaText = ConsensusEngine.modelDelta(
+                    in: data.comparison, modelID: model.id, metric: data.metric, at: hour
+                ).map { data.formatter.signedDelta($0, metric: data.metric) }
+                row(
+                    model.shortName,
+                    value(of: model),
+                    delta: data.models.count >= 2 ? deltaText : nil,
+                    deltaTint: isFocused ? model.color(data.scheme) : .secondary,
+                    isStrong: isFocused
+                ) {
                     Circle().fill(model.color(data.scheme))
                 }
             }
             Divider().padding(.vertical, 1)
-            row("Consensus", consensus[data.metric].map { detailed($0.median) }, isStrong: true) {
+            let hasDeltaColumn = data.models.count >= 2
+            row(
+                "Consensus",
+                consensus[data.metric].map { detailed($0.median) },
+                reserveDeltaColumn: hasDeltaColumn,
+                isStrong: true
+            ) {
                 Circle().strokeBorder(Color.primary, lineWidth: 1.5)
             }
             if let envelope = consensus[data.metric], envelope.count >= 2 {
-                row("Spread", data.formatter.delta(envelope.spread, metric: data.metric)) {
+                row(
+                    "Spread",
+                    data.formatter.delta(envelope.spread, metric: data.metric),
+                    reserveDeltaColumn: hasDeltaColumn
+                ) {
                     RoundedRectangle(cornerRadius: 1.5).fill(ChartCanvas.bandColor(data.scheme))
                 }
             }
@@ -501,14 +643,26 @@ private struct ChartTooltip: View {
     private func row<Marker: View>(
         _ name: String,
         _ value: String?,
+        delta: String? = nil,
+        deltaTint: Color = .secondary,
+        reserveDeltaColumn: Bool = false,
         isStrong: Bool = false,
         @ViewBuilder marker: () -> Marker
     ) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             marker().frame(width: 7, height: 7)
             Text(name).foregroundStyle(isStrong ? .primary : .secondary)
             Spacer(minLength: 4)
             Text(value ?? "–").fontWeight(isStrong ? .semibold : .regular)
+            if let delta {
+                Text(delta)
+                    .font(.system(size: 9, weight: isStrong ? .semibold : .regular))
+                    .foregroundStyle(deltaTint)
+                    .frame(minWidth: 34, alignment: .trailing)
+            } else if reserveDeltaColumn {
+                Color.clear
+                    .frame(width: 34, height: 1)
+            }
         }
         .lineLimit(1)
     }

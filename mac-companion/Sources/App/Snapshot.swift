@@ -10,6 +10,8 @@ struct SnapshotOptions {
     var metric: Metric?
     var stepHours: Int?
     var pinnedHour: Int?
+    /// Focuses a single model against consensus on the chart (e.g. `ecmwf_ifs025`, `gfs_seamless`).
+    var focusedModelID: String?
     /// Focuses a day in Days Ahead (0 = Today, 1 = Tomorrow, ..., 5 = Day 5).
     var selectedDay: Int?
     var tab: PopoverTab?
@@ -35,6 +37,7 @@ struct SnapshotOptions {
         metric = value(of: "--metric").flatMap(Metric.init(rawValue:))
         stepHours = value(of: "--step").flatMap { Int($0) }
         pinnedHour = value(of: "--pin").flatMap { Int($0) }
+        focusedModelID = value(of: "--focus-model")
         selectedDay = value(of: "--day").flatMap { Int($0) }
         tab = value(of: "--tab").flatMap(PopoverTab.init(rawValue:))
         hasAccuracyDemo = arguments.contains("--accuracy-demo")
@@ -236,6 +239,7 @@ enum Snapshot {
         try? await Task.sleep(nanoseconds: 500_000_000)
         if let day = options.selectedDay { store.toggleDaySelection(at: day) }
         store.scrubber.pinned = options.pinnedHour
+        store.scrubber.pinnedModelID = options.focusedModelID
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         if store.tab == .radar, options.searchQuery == nil {
             await waitForRadar(store.radar)

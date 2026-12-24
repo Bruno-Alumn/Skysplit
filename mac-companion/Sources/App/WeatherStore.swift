@@ -24,18 +24,28 @@ final class Scrubber: ObservableObject {
     @Published var hovered: Int?
     /// Hour that stays selected when the pointer leaves, after a click or a jump from an insight.
     @Published var pinned: Int?
+    /// Model transiently highlighted by hovering a chip or compare pill.
+    @Published var hoveredModelID: String?
+    /// Model pinned for single-model vs consensus delta comparison across the chart.
+    @Published var pinnedModelID: String?
     /// The matrix only scrolls by itself when something else leads.
     var isHoveringMatrix = false
 
     var hour: Int? { hovered ?? pinned }
+    var focusedModelID: String? { hoveredModelID ?? pinnedModelID }
 
     func togglePin(_ hour: Int) {
         pinned = pinned == hour ? nil : hour
     }
 
+    func toggleModelFocus(_ modelID: String) {
+        pinnedModelID = pinnedModelID == modelID ? nil : modelID
+    }
+
     func reset() {
         hovered = nil
         pinned = nil
+        hoveredModelID = nil
         isHoveringMatrix = false
     }
 }
@@ -384,6 +394,8 @@ final class WeatherStore: ObservableObject {
         if isEnabled(model) {
             guard WeatherModel.catalog.filter(isEnabled).count > 1 else { return }
             disabledModelIDs.insert(model.id)
+            if scrubber.pinnedModelID == model.id { scrubber.pinnedModelID = nil }
+            if scrubber.hoveredModelID == model.id { scrubber.hoveredModelID = nil }
         } else {
             disabledModelIDs.remove(model.id)
         }

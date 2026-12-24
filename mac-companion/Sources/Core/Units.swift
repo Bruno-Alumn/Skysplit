@@ -121,6 +121,79 @@ struct UnitFormatter: Equatable, Sendable {
         }
     }
 
+    /// Signed difference against consensus, such as "+1.4°", "−0.8°", "+6 km/h", "−0.5 mm", "+10%".
+    func signedDelta(_ value: Double, metric: Metric) -> String {
+        let converted = convertDelta(value, metric: metric)
+        let threshold: Double = (metric == .temperature || metric == .rain) ? 0.05 : 0.5
+        let prefix: String
+        if converted >= threshold {
+            prefix = "+"
+        } else if converted <= -threshold {
+            prefix = "−"
+        } else {
+            prefix = ""
+        }
+        let magnitude = abs(converted)
+        switch metric {
+        case .temperature:
+            return prefix + Self.fixed(magnitude < 0.05 ? 0 : magnitude, 1) + "°"
+        case .wind:
+            return prefix + Self.fixed(magnitude, 0) + " " + wind.symbol
+        case .rain:
+            return prefix + Self.fixed(magnitude < 0.05 ? 0 : magnitude, 1) + " mm"
+        case .clouds:
+            return prefix + Self.fixed(magnitude, 0) + "%"
+        }
+    }
+
+    static func pressure(_ hpa: Double) -> String {
+        "\(Int(hpa.rounded())) hPa"
+    }
+
+    static func pressureDelta(_ deltaHpa: Double) -> String {
+        let prefix: String
+        if deltaHpa >= 0.05 {
+            prefix = "+"
+        } else if deltaHpa <= -0.05 {
+            prefix = "−"
+        } else {
+            prefix = ""
+        }
+        let mag = abs(deltaHpa)
+        return prefix + Self.fixed(mag < 0.05 ? 0 : mag, 1)
+    }
+
+    static func duration(minutes: Int) -> String {
+        let safe = max(minutes, 0)
+        let hours = safe / 60
+        let mins = safe % 60
+        if hours == 0 { return "\(mins)m" }
+        if mins == 0 { return "\(hours)h" }
+        return "\(hours)h \(mins)m"
+    }
+
+    static func dewPointComfort(_ celsius: Double) -> String {
+        if celsius < 10 { return "Dry" }
+        if celsius < 16 { return "Comfortable" }
+        if celsius < 21 { return "Humid" }
+        return "Muggy"
+    }
+
+    static func uvValue(_ value: Double) -> String {
+        let safe = max(value, 0)
+        if safe < 0.05 { return "0" }
+        if safe < 10 { return Self.fixed(safe, 1) }
+        return Self.fixed(safe, 0)
+    }
+
+    static func uvCategory(_ value: Double) -> String {
+        if value < 3 { return "Low" }
+        if value < 6 { return "Moderate" }
+        if value < 8 { return "High" }
+        if value < 11 { return "Very high" }
+        return "Extreme"
+    }
+
     /// Fixed number of decimals, with a real minus sign and never "-0".
     static func fixed(_ value: Double, _ decimals: Int) -> String {
         let scale = pow(10, Double(decimals))

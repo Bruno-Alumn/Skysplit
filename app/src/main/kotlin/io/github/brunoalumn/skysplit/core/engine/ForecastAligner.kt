@@ -109,11 +109,15 @@ object ForecastAligner {
             val next = if (cursor + 1 < pointCount) ordered[cursor + 1] else null
 
             val temp = interpolateScalar(time, prev, next, prev?.temperatureC, next?.temperatureC)
+            val apparent = interpolateScalar(time, prev, next, prev?.apparentTemperatureC, next?.apparentTemperatureC)
+            val dewPoint = interpolateScalar(time, prev, next, prev?.dewPointC, next?.dewPointC)
             val wind = interpolateScalar(time, prev, next, prev?.windSpeedMs, next?.windSpeedMs)
             val gusts = interpolateScalar(time, prev, next, prev?.windGustsMs, next?.windGustsMs)
             val windDir = interpolateDirection(time, prev, next)
             val clouds = interpolateScalar(time, prev, next, prev?.cloudCoverPct, next?.cloudCoverPct)
             val humidity = interpolateScalar(time, prev, next, prev?.humidityPct, next?.humidityPct)
+            val pressure = interpolateScalar(time, prev, next, prev?.pressureHpa, next?.pressureHpa)
+            val uv = interpolateScalar(time, prev, next, prev?.uvIndex, next?.uvIndex)
 
             val hourEnd = time + HOUR_MILLIS
             var precipAccum = 0.0
@@ -163,6 +167,8 @@ object ForecastAligner {
 
             if (
                 temp != null ||
+                apparent != null ||
+                dewPoint != null ||
                 wind != null ||
                 gusts != null ||
                 windDir != null ||
@@ -170,11 +176,15 @@ object ForecastAligner {
                 maxProb != null ||
                 clouds != null ||
                 humidity != null ||
+                pressure != null ||
+                uv != null ||
                 weatherCode != null
             ) {
                 result[i] = ForecastPoint(
                     epochMillis = time,
                     temperatureC = temp,
+                    apparentTemperatureC = apparent,
+                    dewPointC = dewPoint,
                     windSpeedMs = wind,
                     windGustsMs = gusts,
                     windDirectionDeg = windDir,
@@ -182,6 +192,8 @@ object ForecastAligner {
                     precipitationProbabilityPct = maxProb,
                     cloudCoverPct = clouds,
                     humidityPct = humidity,
+                    pressureHpa = pressure,
+                    uvIndex = uv,
                     weatherCode = weatherCode,
                     precipitationStepHours = if (precip != null) bestStepHours else 1,
                     precipitationStepTotalMm = if (precip != null) bestStepTotal else null,

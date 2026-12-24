@@ -1,0 +1,928 @@
+package io.github.brunoalumn.skysplit.ui.models
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
+import io.github.brunoalumn.skysplit.core.engine.SolarCalculator
+import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.PressureTrend
+import io.github.brunoalumn.skysplit.core.model.PressureTrendDirection
+import io.github.brunoalumn.skysplit.core.model.SolarDay
+import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.SkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.humidityColor
+import io.github.brunoalumn.skysplit.ui.theme.thermalColor
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Minimalist editorial Atmosphere & Solar section rendered with pure custom Canvas graphics
+ * and 1.dp hairlines (zero Material cards). Reflects either the current hour or the scrubbed hour.
+ */
+@Composable
+fun AtmosphereSolarSection(
+    comparison: ComparisonData,
+    activeGlobalHourIndex: Int?,
+    settings: AppSettings,
+    use24Hour: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val hourIndex = (activeGlobalHourIndex ?: 0).coerceIn(0, (comparison.hourly.size - 1).coerceAtLeast(0))
+    val hour = comparison.hourly.getOrNull(hourIndex) ?: return
+    val isInspecting = activeGlobalHourIndex != null && activeGlobalHourIndex in comparison.hourly.indices
+    val tzId = comparison.city.timeZoneId
+    val timeZone = remember(tzId) { ForecastAligner.resolveTimeZone(tzId) }
+
+    val referenceMillis = remember(hour.epochMillis, isInspecting) {
+        if (isInspecting) {
+            hour.epochMillis
+        } else {
+            // Keep the live sun marker aligned with the actual minute when viewing "Now".
+            val now = System.currentTimeMillis()
+            if (abs(now - hour.epochMillis) < 2L * ForecastAligner.HOUR_MILLIS) now else hour.epochMillis
+        }
+    }
+
+    val solarDay = remember(referenceMillis, comparison.city.latitude, comparison.city.longitude, tzId) {
+        SolarCalculator.computeSolarDay(
+            referenceMillis = referenceMillis,
+            latitude = comparison.city.latitude,
+            longitude = comparison.city.longitude,
+            timeZone = timeZone,
+        )
+    }
+
+    val elevationSamples = remember(
+        solarDay.dayStartMillis,
+        solarDay.dayEndMillis,
+        comparison.city.latitude,
+        comparison.city.longitude,
+    ) {
+        SolarCalculator.elevationCurve(
+            dayStartMillis = solarDay.dayStartMillis,
+            dayEndMillis = solarDay.dayEndMillis,
+            latitude = comparison.city.latitude,
+            longitude = comparison.city.longitude,
+            sampleCount = 49,
+        )
+    }
+
+    val pressureTrend = remember(comparison.hourly, hourIndex) {
+        ConsensusEngine.pressureTrend(comparison.hourly, hourIndex)
+    }
+
+    // Resolve UV from models first; fall back to astronomical clear-sky + cloud attenuation if no model supplies UV.
+    val modelUv = hour.uvIndex
+    val resolvedUv = remember(modelUv, solarDay.currentElevationDeg, hour.cloudCoverPct?.median) {
+        modelUv ?: SolarCalculator.estimateUvIndex(solarDay.currentElevationDeg, hour.cloudCoverPct?.median)
+    }
+    val uvIsEstimated = modelUv == null
+
+    val todayPeakUv = remember(comparison.hourly, solarDay.dayStartMillis, solarDay.dayEndMillis, comparison.city) {
+        var peak: Double? = null
+        for (h in comparison.hourly) {
+            if (h.epochMillis in solarDay.dayStartMillis until solarDay.dayEndMillis) {
+                val u = h.uvIndex ?: SolarCalculator.estimateUvIndex(
+                    SolarCalculator.elevationDegrees(h.epochMillis, comparison.city.latitude, comparison.city.longitude),
+                    h.cloudCoverPct?.median,
+                )
+                if (peak == null || u > peak) peak = u
+            }
+        }
+        peak
+    }
+
+    val actualTempC = hour.temperatureC?.median
+    val feelsLikeC = hour.apparentTemperatureC ?: actualTempC
+    val dewPointC = hour.dewPointC
+    val pressureHpa = hour.pressureHpa
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Section Eyebrow + context timestamp
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stringResource(R.string.atmosphere_solar).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                ),
+                color = colors.softInk,
+                maxLines = 1,
+            )
+            val contextLabel = if (isInspecting) {
+                formatDayAndTime(hour.epochMillis, tzId, use24Hour)
+            } else {
+                solarDay.solarNoonMillis?.let {
+                    "${stringResource(R.string.solar_noon_label)} ${formatClockTime(it, tzId, use24Hour)}"
+                } ?: ""
+            }
+            if (contextLabel.isNotEmpty()) {
+                Text(
+                    text = contextLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        // Custom Canvas Solar Daylight Arc
+        SolarDaylightArcBlock(
+            solarDay = solarDay,
+            elevationSamples = elevationSamples,
+            timeZoneId = tzId,
+            use24Hour = use24Hour,
+        )
+
+        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+        // 2x2 Minimalist Atmosphere Grid (Feels Like, Dew Point, Pressure + 3h Trend, UV Index)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Row 1: Feels Like | Dew Point
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+            ) {
+                FeelsLikeCell(
+                    feelsLikeC = feelsLikeC,
+                    actualTempC = actualTempC,
+                    settings = settings,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp, top = 4.dp, bottom = 10.dp),
+                )
+
+                VerticalHairline(colors.hairline)
+
+                DewPointCell(
+                    dewPointC = dewPointC,
+                    humidityPct = hour.humidityPct?.median,
+                    settings = settings,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 12.dp, top = 4.dp, bottom = 10.dp),
+                )
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+            // Row 2: Surface Pressure + 3h Trend | UV Index + Scale Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+            ) {
+                PressureCell(
+                    pressureHpa = pressureHpa,
+                    trend = pressureTrend,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp, top = 10.dp, bottom = 2.dp),
+                )
+
+                VerticalHairline(colors.hairline)
+
+                UvIndexCell(
+                    uvIndex = resolvedUv,
+                    peakUvToday = todayPeakUv,
+                    isEstimated = uvIsEstimated,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerticalHairline(color: Color) {
+    Canvas(
+        modifier = Modifier
+            .width(1.dp)
+            .fillMaxHeight(),
+    ) {
+        drawLine(
+            color = color,
+            start = Offset(size.width / 2f, 0f),
+            end = Offset(size.width / 2f, size.height),
+            strokeWidth = size.width,
+        )
+    }
+}
+
+@Composable
+private fun SolarDaylightArcBlock(
+    solarDay: SolarDay,
+    elevationSamples: DoubleArray,
+    timeZoneId: String,
+    use24Hour: Boolean,
+) {
+    val colors = LocalSkysplitColors.current
+    val sunColor = if (colors.isDark) Color(0xFFF5BE41) else Color(0xFFD98B00)
+    val nightDotColor = colors.softInk
+
+    val sunriseText = solarDay.sunriseMillis?.let { formatClockTime(it, timeZoneId, use24Hour) }
+        ?: if (solarDay.isPolarDay) "00:00" else "–"
+    val sunsetText = solarDay.sunsetMillis?.let { formatClockTime(it, timeZoneId, use24Hour) }
+        ?: if (solarDay.isPolarDay) "24:00" else "–"
+
+    val daylightHeadline = when {
+        solarDay.isPolarDay -> "Midnight sun"
+        solarDay.isPolarNight -> "Polar night"
+        else -> formatDurationMinutes(solarDay.daylightDurationMinutes)
+    }
+    val daylightSubtitle = when {
+        solarDay.isPolarDay -> "24h daylight"
+        solarDay.isPolarNight -> "Sun below horizon"
+        solarDay.remainingDaylightMinutes > 0 -> "${formatDurationMinutes(solarDay.remainingDaylightMinutes)} left"
+        solarDay.minutesUntilSunrise != null -> "Rise in ${formatDurationMinutes(solarDay.minutesUntilSunrise)}"
+        else -> "After sunset"
+    }
+
+    val arcDescription = buildString {
+        append("Solar daylight arc. ")
+        if (solarDay.isPolarDay) {
+            append("Midnight sun, 24 hours of daylight.")
+        } else if (solarDay.isPolarNight) {
+            append("Polar night, sun stays below the horizon.")
+        } else {
+            append("Sunrise $sunriseText, sunset $sunsetText, daylight $daylightHeadline, $daylightSubtitle.")
+        }
+    }
+
+    val dayPath = remember { Path() }
+    val dayFillPath = remember { Path() }
+    val nightPath = remember { Path() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) { contentDescription = arcDescription },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(72.dp),
+        ) {
+            val w = size.width
+            val h = size.height
+            if (w <= 2f || h <= 2f || elevationSamples.size < 2) return@Canvas
+
+            val padX = 8.dp.toPx()
+            val padTop = 10.dp.toPx()
+            val padBottom = 10.dp.toPx()
+            val plotW = (w - padX * 2f).coerceAtLeast(1f)
+            val plotH = (h - padTop - padBottom).coerceAtLeast(1f)
+
+            var minElev = -12.0
+            var maxElev = 12.0
+            for (e in elevationSamples) {
+                if (e < minElev) minElev = e
+                if (e > maxElev) maxElev = e
+            }
+            val horizonFrac = when {
+                solarDay.isPolarDay -> 0.84f
+                solarDay.isPolarNight -> 0.22f
+                else -> 0.62f
+            }
+            val horizonY = padTop + plotH * horizonFrac
+            val aboveSpan = (maxElev - SolarCalculator.DAYLIGHT_HORIZON_DEG).coerceAtLeast(8.0)
+            val belowSpan = (SolarCalculator.DAYLIGHT_HORIZON_DEG - minElev).coerceAtLeast(8.0)
+
+            fun xForFrac(frac: Double): Float = padX + plotW * frac.coerceIn(0.0, 1.0).toFloat()
+            fun yForElev(elev: Double): Float {
+                return if (elev >= SolarCalculator.DAYLIGHT_HORIZON_DEG) {
+                    val t = ((elev - SolarCalculator.DAYLIGHT_HORIZON_DEG) / aboveSpan).coerceIn(0.0, 1.0).toFloat()
+                    horizonY - (horizonY - padTop) * t
+                } else {
+                    val t = ((SolarCalculator.DAYLIGHT_HORIZON_DEG - elev) / belowSpan).coerceIn(0.0, 1.0).toFloat()
+                    horizonY + (padTop + plotH - horizonY) * t
+                }
+            }
+
+            // Horizon hairline
+            drawLine(
+                color = colors.strongLine.copy(alpha = 0.7f),
+                start = Offset(padX, horizonY),
+                end = Offset(w - padX, horizonY),
+                strokeWidth = 1.dp.toPx(),
+            )
+
+            val n = elevationSamples.size
+            val denom = (n - 1).toDouble()
+
+            // Night curve (dashed muted line) + Daylight curve + warm daylight fill
+            nightPath.reset()
+            dayPath.reset()
+            dayFillPath.reset()
+
+            var inNight = false
+            var inDay = false
+            var dayStartX = 0f
+            var lastDayX = 0f
+
+            for (i in 0 until n) {
+                val frac = i / denom
+                val x = xForFrac(frac)
+                val elev = elevationSamples[i]
+                val y = yForElev(elev)
+                val isAbove = elev >= SolarCalculator.DAYLIGHT_HORIZON_DEG
+
+                if (isAbove) {
+                    if (!inDay) {
+                        dayPath.moveTo(x, y)
+                        dayFillPath.moveTo(x, horizonY)
+                        dayFillPath.lineTo(x, y)
+                        dayStartX = x
+                        inDay = true
+                    } else {
+                        dayPath.lineTo(x, y)
+                        dayFillPath.lineTo(x, y)
+                    }
+                    lastDayX = x
+                    inNight = false
+                } else {
+                    if (inDay) {
+                        dayFillPath.lineTo(x, horizonY)
+                        dayFillPath.lineTo(dayStartX, horizonY)
+                        dayFillPath.close()
+                        inDay = false
+                    }
+                    if (!inNight) {
+                        nightPath.moveTo(x, y)
+                        inNight = true
+                    } else {
+                        nightPath.lineTo(x, y)
+                    }
+                }
+            }
+            if (inDay) {
+                dayFillPath.lineTo(lastDayX, horizonY)
+                dayFillPath.lineTo(dayStartX, horizonY)
+                dayFillPath.close()
+            }
+
+            // Soft daylight wash above horizon
+            if (!solarDay.isPolarNight) {
+                drawPath(
+                    path = dayFillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            sunColor.copy(alpha = if (colors.isDark) 0.24f else 0.18f),
+                            sunColor.copy(alpha = 0.02f),
+                        ),
+                        startY = padTop,
+                        endY = horizonY,
+                    ),
+                )
+            }
+
+            // Dashed below-horizon arc
+            drawPath(
+                path = nightPath,
+                color = colors.strongLine,
+                style = Stroke(
+                    width = 1.25.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())),
+                ),
+            )
+
+            // Crisp daylight arc
+            drawPath(
+                path = dayPath,
+                color = sunColor,
+                style = Stroke(
+                    width = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                ),
+            )
+
+            val daySpan = (solarDay.dayEndMillis - solarDay.dayStartMillis).coerceAtLeast(1L).toDouble()
+
+            // Solar noon subtle tick
+            solarDay.solarNoonMillis?.let { noon ->
+                val noonFrac = ((noon - solarDay.dayStartMillis) / daySpan).coerceIn(0.0, 1.0)
+                val nx = xForFrac(noonFrac)
+                val ny = yForElev(solarDay.maxElevationDeg)
+                drawLine(
+                    color = colors.hairline,
+                    start = Offset(nx, ny + 4.dp.toPx()),
+                    end = Offset(nx, horizonY),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
+
+            // Horizon anchor ticks at Sunrise and Sunset
+            val tickHalf = 3.dp.toPx()
+            listOfNotNull(solarDay.sunriseMillis, solarDay.sunsetMillis).forEach { eventMillis ->
+                val frac = ((eventMillis - solarDay.dayStartMillis) / daySpan).coerceIn(0.0, 1.0)
+                val ex = xForFrac(frac)
+                drawLine(
+                    color = sunColor,
+                    start = Offset(ex, horizonY - tickHalf),
+                    end = Offset(ex, horizonY + tickHalf),
+                    strokeWidth = 1.5.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            // Active Sun Marker
+            val curX = xForFrac(solarDay.dayFraction)
+            val curY = yForElev(solarDay.currentElevationDeg)
+            val activeColor = if (solarDay.isDaylight) sunColor else nightDotColor
+            if (solarDay.isDaylight) {
+                drawCircle(
+                    color = sunColor.copy(alpha = if (colors.isDark) 0.28f else 0.22f),
+                    radius = 9.dp.toPx(),
+                    center = Offset(curX, curY),
+                )
+            }
+            drawCircle(
+                color = colors.paper,
+                radius = 5.dp.toPx(),
+                center = Offset(curX, curY),
+            )
+            drawCircle(
+                color = activeColor,
+                radius = 3.5.dp.toPx(),
+                center = Offset(curX, curY),
+            )
+        }
+
+        // Sunrise · Daylight · Sunset footer
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(horizontalAlignment = Alignment.Start) {
+                Text(
+                    text = stringResource(R.string.sunrise_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                    maxLines = 1,
+                )
+                Text(
+                    text = sunriseText,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 1,
+                )
+            }
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = daylightHeadline,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 1,
+                )
+                Text(
+                    text = daylightSubtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                    maxLines = 1,
+                )
+            }
+
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = stringResource(R.string.sunset_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                    maxLines = 1,
+                )
+                Text(
+                    text = sunsetText,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeelsLikeCell(
+    feelsLikeC: Double?,
+    actualTempC: Double?,
+    settings: AppSettings,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val valueText = feelsLikeC?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
+    val diffC = if (feelsLikeC != null && actualTempC != null) feelsLikeC - actualTempC else null
+    val subtitle = when {
+        diffC == null -> "Apparent temperature"
+        abs(convertTemperatureDelta(diffC, settings.tempUnit)) < 0.6 -> "Matches actual"
+        diffC < 0 -> "${abs(convertTemperatureDelta(diffC, settings.tempUnit)).roundToInt()}° colder than actual"
+        else -> "${abs(convertTemperatureDelta(diffC, settings.tempUnit)).roundToInt()}° warmer than actual"
+    }
+
+    Column(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "Feels like $valueText. $subtitle"
+        },
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.feels_like).uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.6.sp,
+            ),
+            color = colors.softInk,
+            maxLines = 1,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+            )
+            if (feelsLikeC != null) {
+                val thermal = colors.thermalColor(feelsLikeC)
+                Canvas(modifier = Modifier.size(width = 18.dp, height = 5.dp)) {
+                    drawRoundRect(
+                        color = thermal,
+                        cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+                        size = size,
+                    )
+                }
+            }
+        }
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.softInk,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DewPointCell(
+    dewPointC: Double?,
+    humidityPct: Double?,
+    settings: AppSettings,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val valueText = dewPointC?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
+    val comfort = dewPointC?.let(::dewPointComfortLabel)
+    val subtitle = buildString {
+        if (comfort != null) append(comfort)
+        if (humidityPct != null) {
+            if (isNotEmpty()) append(" · ")
+            append("${humidityPct.roundToInt()}% RH")
+        }
+        if (isEmpty()) append("Moisture threshold")
+    }
+
+    Column(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "Dew point $valueText. $subtitle"
+        },
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.dew_point).uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.6.sp,
+            ),
+            color = colors.softInk,
+            maxLines = 1,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+            )
+            if (dewPointC != null) {
+                DewPointDotGauge(
+                    dewPointC = dewPointC,
+                    activeColor = colors.humidityColor,
+                    trackColor = colors.hairline,
+                )
+            }
+        }
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.softInk,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DewPointDotGauge(
+    dewPointC: Double,
+    activeColor: Color,
+    trackColor: Color,
+) {
+    val level = when {
+        dewPointC < 10.0 -> 1
+        dewPointC < 16.0 -> 2
+        dewPointC < 21.0 -> 3
+        else -> 4
+    }
+    Canvas(modifier = Modifier.size(width = 24.dp, height = 6.dp)) {
+        val r = size.height / 2f
+        val step = (size.width - r * 2f) / 3f
+        for (i in 0 until 4) {
+            drawCircle(
+                color = if (i < level) activeColor else trackColor,
+                radius = r * 0.78f,
+                center = Offset(r + i * step, size.height / 2f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PressureCell(
+    pressureHpa: Double?,
+    trend: PressureTrend?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val valueText = pressureHpa?.let(::formatPressureHpa) ?: "–"
+    val subtitle = if (trend != null) {
+        "${trend.direction.label} · ${formatPressureDelta(trend.deltaHpa)} / 3h"
+    } else {
+        "Sea-level pressure"
+    }
+    val arrowColor = when (trend?.direction) {
+        PressureTrendDirection.RISING -> colors.positive
+        PressureTrendDirection.FALLING -> colors.caution
+        else -> colors.softInk
+    }
+
+    Column(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "Pressure $valueText. $subtitle"
+        },
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.surface_pressure).uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.6.sp,
+            ),
+            color = colors.softInk,
+            maxLines = 1,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+            )
+            if (trend != null) {
+                PressureTrendArrowGlyph(
+                    direction = trend.direction,
+                    color = arrowColor,
+                    size = 15.dp,
+                )
+            }
+        }
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.softInk,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Custom Canvas 3-hour barometric tendency vector arrow (`↗`, `→`, `↘`). */
+@Composable
+fun PressureTrendArrowGlyph(
+    direction: PressureTrendDirection,
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 15.dp,
+) {
+    val path = remember { Path() }
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokePx = (w * 0.13f).coerceAtLeast(1.6f)
+        val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        path.reset()
+        when (direction) {
+            PressureTrendDirection.RISING -> {
+                drawLine(color, Offset(w * 0.18f, h * 0.78f), Offset(w * 0.80f, h * 0.22f), strokePx, StrokeCap.Round)
+                path.moveTo(w * 0.44f, h * 0.22f)
+                path.lineTo(w * 0.80f, h * 0.22f)
+                path.lineTo(w * 0.80f, h * 0.58f)
+                drawPath(path, color, style = stroke)
+            }
+            PressureTrendDirection.FALLING -> {
+                drawLine(color, Offset(w * 0.18f, h * 0.22f), Offset(w * 0.80f, h * 0.78f), strokePx, StrokeCap.Round)
+                path.moveTo(w * 0.44f, h * 0.78f)
+                path.lineTo(w * 0.80f, h * 0.78f)
+                path.lineTo(w * 0.80f, h * 0.42f)
+                drawPath(path, color, style = stroke)
+            }
+            PressureTrendDirection.STEADY -> {
+                drawLine(color, Offset(w * 0.16f, h * 0.50f), Offset(w * 0.82f, h * 0.50f), strokePx, StrokeCap.Round)
+                path.moveTo(w * 0.58f, h * 0.26f)
+                path.lineTo(w * 0.82f, h * 0.50f)
+                path.lineTo(w * 0.58f, h * 0.74f)
+                drawPath(path, color, style = stroke)
+            }
+        }
+    }
+}
+
+@Composable
+private fun UvIndexCell(
+    uvIndex: Double,
+    peakUvToday: Double?,
+    isEstimated: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val valueText = formatUvValue(uvIndex)
+    val category = uvCategoryLabel(uvIndex)
+    val accent = uvAccentColor(uvIndex, colors)
+    val subtitle = buildString {
+        append(category)
+        if (peakUvToday != null && peakUvToday >= 0.5) {
+            append(" · Peak ${formatUvValue(peakUvToday)}")
+        }
+        if (isEstimated) {
+            append(" · Est.")
+        }
+    }
+
+    Column(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "UV index $valueText, $subtitle"
+        },
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.uv_index).uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.6.sp,
+            ),
+            color = colors.softInk,
+            maxLines = 1,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+            )
+            UvScaleBar(
+                uvIndex = uvIndex,
+                markerColor = colors.ink,
+                haloColor = colors.paper,
+                accentColor = accent,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(10.dp),
+            )
+        }
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.softInk,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun UvScaleBar(
+    uvIndex: Double,
+    markerColor: Color,
+    haloColor: Color,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val lowColor = colors.positive
+    val modColor = colors.caution
+    val highColor = if (colors.isDark) Color(0xFFFF8148) else Color(0xFFEC6A2C)
+    val extremeColor = colors.danger
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 4f) return@Canvas
+        val barH = 3.5.dp.toPx()
+        val barY = (h - barH) / 2f
+        val r = CornerRadius(barH / 2f, barH / 2f)
+
+        drawRoundRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(lowColor, modColor, highColor, extremeColor),
+            ),
+            topLeft = Offset(0f, barY),
+            size = Size(w, barH),
+            cornerRadius = r,
+            alpha = if (colors.isDark) 0.72f else 0.65f,
+        )
+
+        val frac = (uvIndex / 11.0).coerceIn(0.0, 1.0).toFloat()
+        val dotX = (w * frac).coerceIn(4.dp.toPx(), (w - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+        val cy = h / 2f
+        drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = Offset(dotX, cy))
+        drawCircle(
+            color = if (uvIndex >= 3.0) accentColor else markerColor,
+            radius = 2.8.dp.toPx(),
+            center = Offset(dotX, cy),
+        )
+    }
+}
+
+private fun uvAccentColor(uv: Double, colors: SkysplitColors): Color = when {
+    uv < 3.0 -> colors.positive
+    uv < 6.0 -> colors.caution
+    uv < 8.0 -> if (colors.isDark) Color(0xFFFF8148) else Color(0xFFEC6A2C)
+    else -> colors.danger
+}

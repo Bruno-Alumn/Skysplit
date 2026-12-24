@@ -10,8 +10,10 @@ enum ForecastAPI {
     static let forecastDays = DailyOutlook.daysAfterToday + 2
 
     private static let openMeteoHourly = [
-        "temperature_2m", "precipitation", "precipitation_probability", "cloud_cover",
-        "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m",
+        "temperature_2m", "apparent_temperature", "dew_point_2m",
+        "precipitation", "precipitation_probability", "cloud_cover",
+        "relative_humidity_2m", "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m",
+        "pressure_msl", "uv_index",
     ]
 
     /// Truncating avoids being throttled, and gives more privacy. That's about 10 m.
@@ -108,22 +110,34 @@ enum ForecastParser {
         struct Hourly: Decodable {
             let time: [Double]
             let temperature: [Double?]?
+            let apparentTemperature: [Double?]?
+            let dewPoint: [Double?]?
             let precipitation: [Double?]?
             let precipitationProbability: [Double?]?
             let cloudCover: [Double?]?
+            let humidity: [Double?]?
             let windSpeed: [Double?]?
             let windDirection: [Double?]?
             let windGusts: [Double?]?
+            let pressureMsl: [Double?]?
+            let surfacePressure: [Double?]?
+            let uvIndex: [Double?]?
 
             enum CodingKeys: String, CodingKey {
                 case time
                 case temperature = "temperature_2m"
+                case apparentTemperature = "apparent_temperature"
+                case dewPoint = "dew_point_2m"
                 case precipitation
                 case precipitationProbability = "precipitation_probability"
                 case cloudCover = "cloud_cover"
+                case humidity = "relative_humidity_2m"
                 case windSpeed = "wind_speed_10m"
                 case windDirection = "wind_direction_10m"
                 case windGusts = "wind_gusts_10m"
+                case pressureMsl = "pressure_msl"
+                case surfacePressure = "surface_pressure"
+                case uvIndex = "uv_index"
             }
         }
 
@@ -146,9 +160,20 @@ enum ForecastParser {
         }
 
         let points = hourly.time.enumerated().map { index, time in
-            ForecastPoint(
+            let temp = value(hourly.temperature, index)
+            let hum = value(hourly.humidity, index)
+            let dp = value(hourly.dewPoint, index) ?? {
+                if let temp, let hum { return Solar.dewPoint(temperature: temp, humidity: hum) }
+                return nil
+            }()
+            return ForecastPoint(
                 time: Date(timeIntervalSince1970: time),
-                temperature: value(hourly.temperature, index),
+                temperature: temp,
+                apparentTemperature: value(hourly.apparentTemperature, index),
+                dewPoint: dp,
+                humidity: hum,
+                surfacePressure: value(hourly.pressureMsl, index) ?? value(hourly.surfacePressure, index),
+                uvIndex: value(hourly.uvIndex, index),
                 windSpeed: value(hourly.windSpeed, index),
                 windGusts: value(hourly.windGusts, index),
                 windDirection: value(hourly.windDirection, index),
@@ -213,6 +238,8 @@ enum ForecastParser {
 
         struct Details: Decodable {
             let temperature: Double?
+            let pressure: Double?
+            let humidity: Double?
             let cloudCover: Double?
             let windSpeed: Double?
             let windGusts: Double?
@@ -222,6 +249,8 @@ enum ForecastParser {
 
             enum CodingKeys: String, CodingKey {
                 case temperature = "air_temperature"
+                case pressure = "air_pressure_at_sea_level"
+                case humidity = "relative_humidity"
                 case cloudCover = "cloud_area_fraction"
                 case windSpeed = "wind_speed"
                 case windGusts = "wind_speed_of_gust"
@@ -243,9 +272,19 @@ enum ForecastParser {
             let instant = step.data?.instant?.details
             let nextHour = step.data?.next1Hours?.details
             let nextHours = nextHour ?? step.data?.next6Hours?.details
+            let temp = instant?.temperature
+            let hum = instant?.humidity
+            let dp: Double? = if let temp, let hum {
+                Solar.dewPoint(temperature: temp, humidity: hum)
+            } else {
+                nil
+            }
             return ForecastPoint(
                 time: time,
-                temperature: instant?.temperature,
+                temperature: temp,
+                dewPoint: dp,
+                humidity: hum,
+                surfacePressure: instant?.pressure,
                 windSpeed: instant?.windSpeed,
                 windGusts: instant?.windGusts,
                 windDirection: instant?.windDirection,
