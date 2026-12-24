@@ -4,6 +4,19 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.0.0
+
+**Android — ground-up rewrite**
+- **Single lean app (~90% smaller):** rebuilt from scratch as a pure single-module Jetpack Compose app, removing ~253,000 lines of legacy Breezy Weather modules, XML/RecyclerView screens, Hilt/KSP overhead, and convoluted nested settings menus. APK size drops from 16.4 MB to 2.13 MB (`arm64-v8a`) and 22.4 MB to 2.18 MB (`universal`), keeping the same package ID and signing key for seamless in-place upgrades
+- **Zero-clutter navigation:** three primary tabs (**Models**, **Radar**, **Accuracy**) in a draggable floating **AndroidLiquidGlass** bar (with vertical rail on landscape/cover screens and API 24–37 tiered fallbacks) plus three calm bottom sheets (**City**, **Models**, and one unified **Settings** sheet)
+- **Custom minimalist UI & foldables:** ink on pure white or true OLED `#000000`, bundled Geist typography, custom geometric Canvas weather glyphs, interactive multi-model chart with values pinned above the chart, thumb-zone controls below, Rain Timeline drops, tappable 7-day Days Ahead bars, Hourly Matrix, PNG share card, full-bleed dark-adapted OSM + RainViewer radar with slim scrubber and animated wind streaks, and book/tabletop foldable layouts
+- **Battery & speed:** 0 ms disk-cache startup render, one-shot native `LocationManager` with 15-minute cached-fix fast-path, HTTP/2-pooled parallel model fetches with 15-minute cooldown, visible-first tile loading, `RESUMED`-gated radar animations, on-demand NSD peer discovery, and battery-aware WorkManager accuracy & divergence alerts
+- **Cross-device sync & 1-button updates:** byte-for-byte compatible Tailscale Sync (`SKS1:` AES-256-GCM on port `47835`) with Skysplit for Mac, plus one-button GitHub Releases OTA updates
+
+**Mac app**
+- Version bump to `2.0.0` (universal `arm64` + `x86_64`, signed and notarized by Apple)
+
+
 # Skysplit 1.9.0
 
 **Android (API 24–37)**
