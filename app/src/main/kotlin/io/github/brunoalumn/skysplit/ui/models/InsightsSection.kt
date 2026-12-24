@@ -101,9 +101,10 @@ fun InsightsSection(
             stringResource(R.string.no_outdoor_window)
         }
         val windowDetail = if (window != null) {
-            val hours = (((window.endMillis - window.startMillis) / 3_600_000L).toInt() + 1).coerceAtLeast(1)
+            val hours = ((window.endMillis - window.startMillis) / 3_600_000L).toInt().coerceAtLeast(1)
             val agr = "${agreementLabel(window.agreement)} ${stringResource(R.string.agreement_suffix)}"
-            if (window.summary.isNotBlank()) "${hours} h · $agr · ${window.summary}" else "${hours} h · $agr"
+            val presetSuffix = if (window.preset != OutdoorPreset.GENERAL) " · ${window.preset.label}" else ""
+            "$hours h · $agr$presetSuffix"
         } else {
             "Too wet, windy, or uncertain for ${settings.outdoorPreset.label.lowercase()}"
         }

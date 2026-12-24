@@ -41,7 +41,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -696,14 +695,37 @@ private fun RadarScrubberControls(
                 }
             },
             enabled = canScrub,
-            colors = SliderDefaults.colors(
-                thumbColor = colors.ink,
-                activeTrackColor = colors.ink,
-                inactiveTrackColor = colors.strongLine.copy(alpha = 0.45f),
-                disabledThumbColor = colors.softInk.copy(alpha = 0.4f),
-                disabledActiveTrackColor = colors.hairline,
-                disabledInactiveTrackColor = colors.hairline,
-            ),
+            thumb = {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(if (canScrub) colors.ink else colors.softInk.copy(alpha = 0.4f))
+                        .border(1.5.dp, colors.paper.copy(alpha = 0.9f), CircleShape),
+                )
+            },
+            track = { slider ->
+                val activeFraction = slider.coercedValueAsFraction.coerceIn(0f, 1f)
+                val activeColor = if (canScrub) colors.ink else colors.hairline
+                val inactiveColor = if (canScrub) colors.strongLine.copy(alpha = 0.45f) else colors.hairline
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(inactiveColor),
+                ) {
+                    if (activeFraction > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(activeFraction)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(activeColor),
+                        )
+                    }
+                }
+            },
             modifier = Modifier.weight(1f),
         )
 

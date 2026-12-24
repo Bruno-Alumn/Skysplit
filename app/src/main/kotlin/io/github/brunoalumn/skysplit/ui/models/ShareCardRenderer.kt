@@ -44,8 +44,8 @@ object ShareCardRenderer {
         settings: AppSettings,
         isDark: Boolean,
         use24Hour: Boolean,
-    ): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Boolean = runCatching {
+        val uri = withContext(Dispatchers.IO) {
             val bitmap = renderBitmap(
                 context = context,
                 comparison = comparison,
@@ -62,15 +62,19 @@ object ShareCardRenderer {
             }
             bitmap.recycle()
 
-            val uri = FileProvider.getUriForFile(
+            FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
                 outFile,
             )
+        }
+
+        withContext(Dispatchers.Main.immediate) {
+            val clip = ClipData.newRawUri("Skysplit forecast", uri)
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "image/png"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                clipData = ClipData.newRawUri("Skysplit forecast", uri)
+                clipData = clip
                 putExtra(
                     Intent.EXTRA_TEXT,
                     "${comparison.city.name} · ${comparison.summaryHeadline.ifBlank { "Skysplit forecast" }}",
@@ -81,12 +85,14 @@ object ShareCardRenderer {
                 sendIntent,
                 context.getString(R.string.share_chooser_title),
             ).apply {
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
-            true
-        }.getOrDefault(false)
-    }
+        }
+        true
+    }.getOrDefault(false)
 
     fun renderBitmap(
         context: Context,

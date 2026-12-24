@@ -386,7 +386,8 @@ class TailscaleSyncManager(
     private val nsdManager: NsdManager? by lazy {
         context.getSystemService(Context.NSD_SERVICE) as? NsdManager
     }
-    private val nsdExecutor by lazy { Executors.newSingleThreadExecutor() }
+    private val nsdExecutorLazy = lazy { Executors.newSingleThreadExecutor() }
+    private val nsdExecutor by nsdExecutorLazy
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var activeServiceInfoCallbacks: MutableList<Any> = ArrayList()
@@ -678,6 +679,9 @@ class TailscaleSyncManager(
     fun close() {
         stopPeerDiscovery()
         stopListener()
+        if (nsdExecutorLazy.isInitialized()) {
+            nsdExecutorLazy.value.shutdownNow()
+        }
     }
 
     // MARK: - Internal helpers

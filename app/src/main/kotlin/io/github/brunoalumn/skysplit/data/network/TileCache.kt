@@ -10,8 +10,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -27,6 +31,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Pure bounded disk LRU cache for map and radar tiles with per-entry expiry timestamps
@@ -156,14 +161,26 @@ class TileDiskStore(
  * - Deduplicated in-flight requests so the same tile URL is never fetched twice simultaneously
  * - 1×1 transparent sentinel bitmap for empty radar tiles (skipped by `RadarMapCanvas`)
  */
-class TileCache(
-    context: Context,
+class TileCache internal constructor(
+    cacheDir: File,
     private val httpClient: OkHttpClient = SkysplitHttp.client,
     memoryLimitBytes: Int = DEFAULT_MEMORY_BYTES,
     diskLimitBytes: Long = TileDiskStore.DEFAULT_MAX_BYTES,
 ) {
+    constructor(
+        context: Context,
+        httpClient: OkHttpClient = SkysplitHttp.client,
+        memoryLimitBytes: Int = DEFAULT_MEMORY_BYTES,
+        diskLimitBytes: Long = TileDiskStore.DEFAULT_MAX_BYTES,
+    ) : this(
+        cacheDir = context.cacheDir,
+        httpClient = httpClient,
+        memoryLimitBytes = memoryLimitBytes,
+        diskLimitBytes = diskLimitBytes,
+    )
+
     private val disk = TileDiskStore(
-        directory = File(context.cacheDir, "radar_tiles"),
+        directory = File(cacheDir, "radar_tiles"),
         maxBytes = diskLimitBytes,
     )
 
@@ -181,6 +198,9 @@ class TileCache(
     private val inFlight = HashMap<String, Deferred<Bitmap?>>()
     private val failures = ConcurrentHashMap<String, Long>()
     private val concurrencyLimit = Semaphore(MAX_CONCURRENT_REQUESTS)
+    private val prefetchLimit = Semaphore(MAX_CONCURRENT_PREFETCH)
+    private val activeVisibleLoads = MutableStateFlow(0)
+    private val prefetchJob = AtomicReference<Job?>(null)
 
     // Sliding-window rate limiter for RainViewer (90 req / 60s keeps safely under their 100/min limit).
     private val rateLimitMutex = Mutex()
@@ -190,8 +210,9 @@ class TileCache(
     fun getCached(url: String): Bitmap? = memory.get(url)
 
     /**
-     * Fetches missing [visibleUrls] first, then [optionalUrls] (prefetch ring / next animation frame).
-     * Deduplicates in-flight requests and invokes [onTileLoaded] whenever a tile becomes available.
+     * Fetches missing [visibleUrls] with strict priority ahead of [optionalUrls] (prefetch ring /
+     * next animation frame). Stale prefetch batches are cancelled on each request so prefetch
+     * tiles never starve visible viewport tiles.
      */
     fun requestTiles(
         scope: CoroutineScope,
@@ -199,20 +220,49 @@ class TileCache(
         optionalUrls: List<String> = emptyList(),
         onTileLoaded: () -> Unit,
     ) {
+        // Cancel any previous prefetch batch immediately so stale prefetch cannot compete with new viewport tiles.
+        prefetchJob.getAndSet(null)?.cancel()
+
         val now = System.currentTimeMillis()
-        for (url in visibleUrls) {
-            if (shouldSkip(url, now)) continue
-            scope.launch(Dispatchers.IO) {
-                val loaded = loadTile(scope, url)
-                if (loaded != null) onTileLoaded()
+        val pendingVisible = visibleUrls
+            .distinct()
+            .filterNot { shouldSkip(it, now) }
+        val visibleSet = pendingVisible.toHashSet()
+        val pendingOptional = optionalUrls
+            .distinct()
+            .filterNot { it in visibleSet || shouldSkip(it, now) }
+
+        if (pendingVisible.isNotEmpty()) {
+            // Increment activeVisibleLoads synchronously before launching optional prefetch so
+            // optional coroutines cannot acquire permits ahead of visible tiles.
+            activeVisibleLoads.update { it + pendingVisible.size }
+            for (url in pendingVisible) {
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        val loaded = loadTile(scope, url)
+                        if (loaded != null) onTileLoaded()
+                    } finally {
+                        activeVisibleLoads.update { (it - 1).coerceAtLeast(0) }
+                    }
+                }
             }
         }
-        for (url in optionalUrls) {
-            if (shouldSkip(url, now)) continue
-            scope.launch(Dispatchers.IO) {
-                val loaded = loadTile(scope, url)
-                if (loaded != null) onTileLoaded()
+
+        if (pendingOptional.isNotEmpty()) {
+            val job = scope.launch(Dispatchers.IO) {
+                activeVisibleLoads.first { it == 0 }
+                for (url in pendingOptional) {
+                    launch {
+                        prefetchLimit.withPermit {
+                            activeVisibleLoads.first { it == 0 }
+                            if (shouldSkip(url, System.currentTimeMillis())) return@withPermit
+                            val loaded = loadTile(scope, url)
+                            if (loaded != null) onTileLoaded()
+                        }
+                    }
+                }
             }
+            prefetchJob.getAndSet(job)?.cancel()
         }
     }
 
@@ -360,6 +410,7 @@ class TileCache(
     companion object {
         const val DEFAULT_MEMORY_BYTES: Int = 16 * 1024 * 1024
         private const val MAX_CONCURRENT_REQUESTS: Int = 6
+        private const val MAX_CONCURRENT_PREFETCH: Int = 2
         private const val FAILURE_BACKOFF_MILLIS: Long = 30_000L
         private const val RAINVIEWER_MAX_PER_MIN: Int = 90
         private const val RATE_WINDOW_MILLIS: Long = 60_000L
