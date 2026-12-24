@@ -1,28 +1,1000 @@
 package io.github.brunoalumn.skysplit.ui.models
 
+import android.text.format.DateFormat
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.model.ActiveSheet
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.ui.shell.FoldPostureState
+import io.github.brunoalumn.skysplit.ui.shell.LayoutPosture
+import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import kotlinx.coroutines.launch
 
+private const val STALE_CACHE_MILLIS = 90L * 60L * 1000L
+
+/**
+ * Signature Skysplit 2.0 Models / Forecast home experience.
+ * Adapts seamlessly across compact portrait phones, landscape side-rail layouts,
+ * unfolded/book-posture split screens, and tabletop foldables.
+ */
 @Composable
 fun ModelsTab(
     state: SkysplitUiState,
     actions: SkysplitActions,
     modifier: Modifier = Modifier,
+    posture: FoldPostureState = FoldPostureState(),
 ) {
+    val colors = LocalSkysplitColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pullState = rememberPullToRefreshState()
+
+    val is24HourSystem = remember(context) { DateFormat.is24HourFormat(context) }
+    val use24Hour = remember(state.settings.clockFormat, is24HourSystem) {
+        resolve24Hour(state.settings.clockFormat, is24HourSystem)
+    }
+
+    var isScrubbingActively by remember { mutableStateOf(false) }
+
+    val comparison = state.comparisonData
+    val window = remember(comparison, state.selectedDayIndex) {
+        comparison?.let { hourlyWindowForSelection(it, state.selectedDayIndex) }
+    }
+
+    val activeLocalIndex by remember(window, state.selectedHourIndex) {
+        derivedStateOf {
+            val globalIdx = state.selectedHourIndex ?: return@derivedStateOf null
+            val w = window ?: return@derivedStateOf null
+            val local = globalIdx - w.startGlobalIndex
+            if (local in w.points.indices) local else null
+        }
+    }
+
+    val scrubbedHour by remember(window, activeLocalIndex) {
+        derivedStateOf {
+            val idx = activeLocalIndex ?: return@derivedStateOf null
+            window?.points?.getOrNull(idx)
+        }
+    }
+
+    val onScrubLocalIndex: (Int?) -> Unit = remember(window, actions) {
+        { localIdx ->
+            val w = window
+            if (localIdx == null || w == null) {
+                actions.selectHour(null)
+            } else {
+                actions.selectHour(w.startGlobalIndex + localIdx)
+            }
+        }
+    }
+
+    val onShareClick: () -> Unit = remember(comparison, state.selectedMetric, state.selectedDayIndex, state.settings, colors.isDark, use24Hour, actions) {
+        {
+            if (comparison != null) {
+                scope.launch {
+                    val shared = ShareCardRenderer.shareComparisonCard(
+                        context = context,
+                        comparison = comparison,
+                        metric = state.selectedMetric,
+                        selectedDayIndex = state.selectedDayIndex,
+                        settings = state.settings,
+                        isDark = colors.isDark,
+                        use24Hour = use24Hour,
+                    )
+                    if (!shared) actions.shareComparison()
+                }
+            } else {
+                actions.shareComparison()
+            }
+        }
+    }
+
+    PullToRefreshBox(
+        isRefreshing = state.isRefreshing && comparison != null,
+        onRefresh = actions::refresh,
+        state = pullState,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = pullState,
+                isRefreshing = state.isRefreshing && comparison != null,
+                containerColor = colors.wash,
+                color = colors.ink,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        },
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.paper),
+    ) {
+        when {
+            comparison == null && state.isRefreshing -> {
+                ModelsSkeletonLoading(
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            comparison == null && state.errorMessage != null -> {
+                ModelsErrorState(
+                    message = state.errorMessage,
+                    onRetry = actions::refresh,
+                    onChooseCity = { actions.openSheet(ActiveSheet.CITY) },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            comparison == null -> {
+                ModelsEmptyState(
+                    onChooseCity = { actions.openSheet(ActiveSheet.CITY) },
+                    onUseCurrentLocation = actions::useCurrentLocation,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            else -> {
+                val activeWindow = window ?: HourlyWindow(emptyList(), 0, isSingleDay = false)
+                val bottomChromeClearance = if (posture.usesSideRail) 24.dp else 96.dp
+
+                when (posture.posture) {
+                    LayoutPosture.WIDE_SPLIT -> WideSplitModelsContent(
+                        state = state,
+                        comparison = comparison,
+                        window = activeWindow,
+                        activeLocalIndex = activeLocalIndex,
+                        scrubbedHour = scrubbedHour,
+                        isScrubbingActively = isScrubbingActively,
+                        onScrubLocalIndex = onScrubLocalIndex,
+                        onScrubActiveChange = { isScrubbingActively = it },
+                        onShareClick = onShareClick,
+                        use24Hour = use24Hour,
+                        posture = posture,
+                        actions = actions,
+                    )
+
+                    LayoutPosture.TABLETOP -> TabletopModelsContent(
+                        state = state,
+                        comparison = comparison,
+                        window = activeWindow,
+                        activeLocalIndex = activeLocalIndex,
+                        scrubbedHour = scrubbedHour,
+                        isScrubbingActively = isScrubbingActively,
+                        onScrubLocalIndex = onScrubLocalIndex,
+                        onScrubActiveChange = { isScrubbingActively = it },
+                        onShareClick = onShareClick,
+                        use24Hour = use24Hour,
+                        posture = posture,
+                        actions = actions,
+                    )
+
+                    LayoutPosture.COMPACT,
+                    LayoutPosture.COMPACT_LANDSCAPE -> CompactModelsContent(
+                        state = state,
+                        comparison = comparison,
+                        window = activeWindow,
+                        activeLocalIndex = activeLocalIndex,
+                        scrubbedHour = scrubbedHour,
+                        isScrubbingActively = isScrubbingActively,
+                        onScrubLocalIndex = onScrubLocalIndex,
+                        onScrubActiveChange = { isScrubbingActively = it },
+                        onShareClick = onShareClick,
+                        use24Hour = use24Hour,
+                        bottomClearance = bottomChromeClearance,
+                        actions = actions,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactModelsContent(
+    state: SkysplitUiState,
+    comparison: ComparisonData,
+    window: HourlyWindow,
+    activeLocalIndex: Int?,
+    scrubbedHour: io.github.brunoalumn.skysplit.core.model.HourlyConsensus?,
+    isScrubbingActively: Boolean,
+    onScrubLocalIndex: (Int?) -> Unit,
+    onScrubActiveChange: (Boolean) -> Unit,
+    onShareClick: () -> Unit,
+    use24Hour: Boolean,
+    bottomClearance: androidx.compose.ui.unit.Dp,
+    actions: SkysplitActions,
+) {
+    val colors = LocalSkysplitColors.current
+
     Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 640.dp),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 18.dp,
+                top = 14.dp,
+                bottom = bottomClearance,
+            ),
+        ) {
+            item(key = "status_banner") {
+                OfflineOrPartialBanner(
+                    comparison = comparison,
+                    errorMessage = state.errorMessage,
+                    onRetry = actions::refresh,
+                )
+            }
+
+            item(key = "hero") {
+                ConsensusHero(
+                    comparison = comparison,
+                    metric = state.selectedMetric,
+                    scrubbedHour = scrubbedHour,
+                    isScrubbingActively = isScrubbingActively,
+                    onClearPinnedHour = { actions.selectHour(null) },
+                    settings = state.settings,
+                    use24Hour = use24Hour,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            item(key = "chart") {
+                if (state.selectedDayIndex > 0) {
+                    val selectedDay = comparison.days.getOrNull(state.selectedDayIndex)
+                    val label = selectedDay?.let {
+                        formatWeekday(it.startMillis, comparison.city.timeZoneId, short = true)
+                    } ?: "Day ${state.selectedDayIndex + 1}"
+                    SelectedDayBanner(
+                        dayLabel = label,
+                        onBackTo48h = { actions.selectDay(0) },
+                    )
+                }
+
+                MultiModelChart(
+                    comparison = comparison,
+                    window = window,
+                    metric = state.selectedMetric,
+                    activeLocalIndex = activeLocalIndex,
+                    onScrubIndexChange = onScrubLocalIndex,
+                    onScrubActiveChange = onScrubActiveChange,
+                    settings = state.settings,
+                    use24Hour = use24Hour,
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                ChartThumbControls(
+                    selectedMetric = state.selectedMetric,
+                    enabledModelCount = state.settings.enabledModels.size,
+                    onSelectMetric = actions::selectMetric,
+                    onOpenModels = { actions.openSheet(ActiveSheet.MODELS) },
+                    onShare = onShareClick,
+                )
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            }
+
+            item(key = "insights") {
+                InsightsSection(
+                    comparison = comparison,
+                    metric = state.selectedMetric,
+                    settings = state.settings,
+                    use24Hour = use24Hour,
+                    selectedGlobalHourIndex = state.selectedHourIndex,
+                    onJumpToHour = { globalIdx ->
+                        if (state.selectedDayIndex != 0) actions.selectDay(0)
+                        actions.selectHour(if (state.selectedHourIndex == globalIdx) null else globalIdx)
+                    },
+                    onSelectOutdoorPreset = actions::selectOutdoorPreset,
+                )
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            }
+
+            if (comparison.rainTimeline != null && comparison.rainTimeline.rows.isNotEmpty()) {
+                item(key = "rain_timeline") {
+                    RainTimelineSection(
+                        comparison = comparison,
+                        activeGlobalHourIndex = state.selectedHourIndex,
+                        use24Hour = use24Hour,
+                        onSelectHour = { hour ->
+                            if (state.selectedDayIndex != 0) actions.selectDay(0)
+                            actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
+                        },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                }
+            }
+
+            if (comparison.days.isNotEmpty()) {
+                item(key = "days_ahead") {
+                    DaysAheadSection(
+                        comparison = comparison,
+                        selectedDayIndex = state.selectedDayIndex,
+                        settings = state.settings,
+                        onSelectDay = actions::selectDay,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                }
+            }
+
+            item(key = "hourly_matrix") {
+                HourlyMatrixSection(
+                    comparison = comparison,
+                    window = window,
+                    metric = state.selectedMetric,
+                    stepHours = state.matrixStepHours,
+                    activeLocalIndex = activeLocalIndex,
+                    settings = state.settings,
+                    use24Hour = use24Hour,
+                    onStepHoursChange = actions::setMatrixStepHours,
+                    onSelectLocalIndex = onScrubLocalIndex,
+                )
+            }
+
+            item(key = "nav_spacer") {
+                Spacer(modifier = Modifier.navigationBarsPadding())
+            }
+        }
+    }
+}
+
+/**
+ * Unfolded / tablet / vertical-hinge book posture:
+ * Left pane = Hero + scrubbable Chart + Metric Switcher (pinned, independently scrollable if short).
+ * Right pane = Insights + Rain Timeline + Days Ahead + Hourly Matrix (independent LazyColumn).
+ * Respects exact vertical hinge width so content never crosses the fold!
+ */
+@Composable
+private fun WideSplitModelsContent(
+    state: SkysplitUiState,
+    comparison: ComparisonData,
+    window: HourlyWindow,
+    activeLocalIndex: Int?,
+    scrubbedHour: io.github.brunoalumn.skysplit.core.model.HourlyConsensus?,
+    isScrubbingActively: Boolean,
+    onScrubLocalIndex: (Int?) -> Unit,
+    onScrubActiveChange: (Boolean) -> Unit,
+    onShareClick: () -> Unit,
+    use24Hour: Boolean,
+    posture: FoldPostureState,
+    actions: SkysplitActions,
+) {
+    val colors = LocalSkysplitColors.current
+    val hingeGap = posture.hingeBoundsDp
+        ?.let { (it.right - it.left).coerceAtLeast(16.dp) }
+        ?: 1.dp
+    val leftWeight = posture.splitRatio.coerceIn(0.40f, 0.56f)
+    val rightWeight = (1f - leftWeight).coerceAtLeast(0.40f)
+
+    Row(modifier = Modifier.fillMaxSize()) {
+        // Left pane: Hero + Chart + Thumb Controls
+        Column(
+            modifier = Modifier
+                .weight(leftWeight)
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 22.dp, end = 18.dp, top = 16.dp, bottom = 96.dp)
+                .navigationBarsPadding(),
+        ) {
+            OfflineOrPartialBanner(
+                comparison = comparison,
+                errorMessage = state.errorMessage,
+                onRetry = actions::refresh,
+            )
+
+            ConsensusHero(
+                comparison = comparison,
+                metric = state.selectedMetric,
+                scrubbedHour = scrubbedHour,
+                isScrubbingActively = isScrubbingActively,
+                onClearPinnedHour = { actions.selectHour(null) },
+                settings = state.settings,
+                use24Hour = use24Hour,
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (state.selectedDayIndex > 0) {
+                val selectedDay = comparison.days.getOrNull(state.selectedDayIndex)
+                val label = selectedDay?.let {
+                    formatWeekday(it.startMillis, comparison.city.timeZoneId, short = true)
+                } ?: "Day ${state.selectedDayIndex + 1}"
+                SelectedDayBanner(
+                    dayLabel = label,
+                    onBackTo48h = { actions.selectDay(0) },
+                )
+            }
+
+            MultiModelChart(
+                comparison = comparison,
+                window = window,
+                metric = state.selectedMetric,
+                activeLocalIndex = activeLocalIndex,
+                onScrubIndexChange = onScrubLocalIndex,
+                onScrubActiveChange = onScrubActiveChange,
+                settings = state.settings,
+                use24Hour = use24Hour,
+                chartHeight = 224.dp,
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            ChartThumbControls(
+                selectedMetric = state.selectedMetric,
+                enabledModelCount = state.settings.enabledModels.size,
+                onSelectMetric = actions::selectMetric,
+                onOpenModels = { actions.openSheet(ActiveSheet.MODELS) },
+                onShare = onShareClick,
+            )
+        }
+
+        // Hinge clearance or crisp vertical hairline
+        if (posture.isBookPosture) {
+            Spacer(modifier = Modifier.width(hingeGap))
+        } else {
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(colors.hairline),
+            )
+        }
+
+        // Right pane: Insights + Rain Timeline + Days Ahead + Hourly Matrix
+        LazyColumn(
+            modifier = Modifier
+                .weight(rightWeight)
+                .fillMaxHeight(),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 22.dp,
+                top = 12.dp,
+                bottom = 96.dp,
+            ),
+        ) {
+            item(key = "wide_insights") {
+                InsightsSection(
+                    comparison = comparison,
+                    metric = state.selectedMetric,
+                    settings = state.settings,
+                    use24Hour = use24Hour,
+                    selectedGlobalHourIndex = state.selectedHourIndex,
+                    onJumpToHour = { globalIdx ->
+                        if (state.selectedDayIndex != 0) actions.selectDay(0)
+                        actions.selectHour(if (state.selectedHourIndex == globalIdx) null else globalIdx)
+                    },
+                    onSelectOutdoorPreset = actions::selectOutdoorPreset,
+                )
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            }
+
+            if (comparison.rainTimeline != null && comparison.rainTimeline.rows.isNotEmpty()) {
+                item(key = "wide_rain") {
+                    RainTimelineSection(
+                        comparison = comparison,
+                        activeGlobalHourIndex = state.selectedHourIndex,
+                        use24Hour = use24Hour,
+                        onSelectHour = { hour ->
+                            if (state.selectedDayIndex != 0) actions.selectDay(0)
+                            actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
+                        },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                }
+            }
+
+            if (comparison.days.isNotEmpty()) {
+                item(key = "wide_days") {
+                    DaysAheadSection(
+                        comparison = comparison,
+                        selectedDayIndex = state.selectedDayIndex,
+                        settings = state.settings,
+                        onSelectDay = actions::selectDay,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                }
+            }
+
+            item(key = "wide_matrix") {
+                HourlyMatrixSection(
+                    comparison = comparison,
+                    window = window,
+                    metric = state.selectedMetric,
+                    stepHours = state.matrixStepHours,
+                    activeLocalIndex = activeLocalIndex,
+                    settings = state.settings,
+                    use24Hour = use24Hour,
+                    onStepHoursChange = actions::setMatrixStepHours,
+                    onSelectLocalIndex = onScrubLocalIndex,
+                )
+                Spacer(modifier = Modifier.navigationBarsPadding())
+            }
+        }
+    }
+}
+
+/**
+ * Tabletop posture (horizontal hinge half-open):
+ * Top pane above hinge = Hero + Chart side-by-side ambient display.
+ * Bottom pane below hinge = Metric Switcher + Insights + Rain Timeline + Days Ahead + Hourly Matrix.
+ */
+@Composable
+private fun TabletopModelsContent(
+    state: SkysplitUiState,
+    comparison: ComparisonData,
+    window: HourlyWindow,
+    activeLocalIndex: Int?,
+    scrubbedHour: io.github.brunoalumn.skysplit.core.model.HourlyConsensus?,
+    isScrubbingActively: Boolean,
+    onScrubLocalIndex: (Int?) -> Unit,
+    onScrubActiveChange: (Boolean) -> Unit,
+    onShareClick: () -> Unit,
+    use24Hour: Boolean,
+    posture: FoldPostureState,
+    actions: SkysplitActions,
+) {
+    val colors = LocalSkysplitColors.current
+    val topWeight = posture.splitRatio.coerceIn(0.36f, 0.56f)
+    val bottomWeight = (1f - topWeight).coerceAtLeast(0.40f)
+    val hingeGap = posture.hingeBoundsDp
+        ?.let { (it.bottom - it.top).coerceAtLeast(12.dp) }
+        ?: 1.dp
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Top half above hinge: Hero + Chart side-by-side
+        Row(
+            modifier = Modifier
+                .weight(topWeight)
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(0.42f)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                ConsensusHero(
+                    comparison = comparison,
+                    metric = state.selectedMetric,
+                    scrubbedHour = scrubbedHour,
+                    isScrubbingActively = isScrubbingActively,
+                    onClearPinnedHour = { actions.selectHour(null) },
+                    settings = state.settings,
+                    use24Hour = use24Hour,
+                    compact = true,
+                )
+            }
+
+            Column(modifier = Modifier.weight(0.58f)) {
+                if (state.selectedDayIndex > 0) {
+                    val selectedDay = comparison.days.getOrNull(state.selectedDayIndex)
+                    val label = selectedDay?.let {
+                        formatWeekday(it.startMillis, comparison.city.timeZoneId, short = true)
+                    } ?: "Day ${state.selectedDayIndex + 1}"
+                    SelectedDayBanner(
+                        dayLabel = label,
+                        onBackTo48h = { actions.selectDay(0) },
+                    )
+                }
+                MultiModelChart(
+                    comparison = comparison,
+                    window = window,
+                    metric = state.selectedMetric,
+                    activeLocalIndex = activeLocalIndex,
+                    onScrubIndexChange = onScrubLocalIndex,
+                    onScrubActiveChange = onScrubActiveChange,
+                    settings = state.settings,
+                    use24Hour = use24Hour,
+                    chartHeight = 164.dp,
+                )
+            }
+        }
+
+        // Hinge clearance
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(hingeGap)
+                .background(if (hingeGap <= 2.dp) colors.hairline else colors.paper),
+        )
+
+        // Bottom half below hinge: Thumb controls + Insights + Days Ahead + Matrix
+        LazyColumn(
+            modifier = Modifier
+                .weight(bottomWeight)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 18.dp,
+                top = 8.dp,
+                bottom = 96.dp,
+            ),
+        ) {
+            item(key = "tabletop_controls") {
+                ChartThumbControls(
+                    selectedMetric = state.selectedMetric,
+                    enabledModelCount = state.settings.enabledModels.size,
+                    onSelectMetric = actions::selectMetric,
+                    onOpenModels = { actions.openSheet(ActiveSheet.MODELS) },
+                    onShare = onShareClick,
+                )
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            }
+
+            item(key = "tabletop_insights") {
+                InsightsSection(
+                    comparison = comparison,
+                    metric = state.selectedMetric,
+                    settings = state.settings,
+                    use24Hour = use24Hour,
+                    selectedGlobalHourIndex = state.selectedHourIndex,
+                    onJumpToHour = { globalIdx ->
+                        if (state.selectedDayIndex != 0) actions.selectDay(0)
+                        actions.selectHour(if (state.selectedHourIndex == globalIdx) null else globalIdx)
+                    },
+                    onSelectOutdoorPreset = actions::selectOutdoorPreset,
+                )
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            }
+
+            if (comparison.rainTimeline != null && comparison.rainTimeline.rows.isNotEmpty()) {
+                item(key = "tabletop_rain") {
+                    RainTimelineSection(
+                        comparison = comparison,
+                        activeGlobalHourIndex = state.selectedHourIndex,
+                        use24Hour = use24Hour,
+                        onSelectHour = { hour ->
+                            if (state.selectedDayIndex != 0) actions.selectDay(0)
+                            actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
+                        },
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                }
+            }
+
+            if (comparison.days.isNotEmpty()) {
+                item(key = "tabletop_days") {
+                    DaysAheadSection(
+                        comparison = comparison,
+                        selectedDayIndex = state.selectedDayIndex,
+                        settings = state.settings,
+                        onSelectDay = actions::selectDay,
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                }
+            }
+
+            item(key = "tabletop_matrix") {
+                HourlyMatrixSection(
+                    comparison = comparison,
+                    window = window,
+                    metric = state.selectedMetric,
+                    stepHours = state.matrixStepHours,
+                    activeLocalIndex = activeLocalIndex,
+                    settings = state.settings,
+                    use24Hour = use24Hour,
+                    onStepHoursChange = actions::setMatrixStepHours,
+                    onSelectLocalIndex = onScrubLocalIndex,
+                )
+                Spacer(modifier = Modifier.navigationBarsPadding())
+            }
+        }
+    }
+}
+
+@Composable
+private fun OfflineOrPartialBanner(
+    comparison: ComparisonData,
+    errorMessage: String?,
+    onRetry: () -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    val nowMillis = remember(comparison.lastUpdatedMillis, errorMessage) { System.currentTimeMillis() }
+    val isStale = comparison.lastUpdatedMillis > 0L && (nowMillis - comparison.lastUpdatedMillis) > STALE_CACHE_MILLIS
+    val failed = comparison.failedModels
+
+    val bannerText = when {
+        errorMessage != null -> {
+            val age = formatRelativeAge(comparison.lastUpdatedMillis, nowMillis)
+            if (age.isNotEmpty()) "${stringResource(R.string.offline_cached, age)} · $errorMessage" else errorMessage
+        }
+        isStale -> stringResource(R.string.offline_cached, formatRelativeAge(comparison.lastUpdatedMillis, nowMillis))
+        failed.isNotEmpty() -> "${failed.joinToString(", ") { it.shortName }} unavailable"
+        else -> null
+    } ?: return
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 12.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.wash)
+            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
-            text = state.activeCity?.name ?: "Skysplit",
-            style = MaterialTheme.typography.headlineMedium,
+            text = bannerText,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.softInk,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(
+            text = stringResource(R.string.action_retry),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.ink,
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onRetry)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun ModelsSkeletonLoading(modifier: Modifier = Modifier) {
+    val colors = LocalSkysplitColors.current
+    val transition = rememberInfiniteTransition(label = "SkeletonPulse")
+    val pulse by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "SkeletonAlpha",
+    )
+    val shimmer = colors.wash.copy(alpha = pulse)
+
+    Column(
+        modifier = modifier
+            .widthIn(max = 640.dp)
+            .padding(horizontal = 18.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(110.dp)
+                .height(12.dp)
+                .clip(CircleShape)
+                .background(shimmer),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(124.dp)
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(shimmer),
+            )
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(116.dp)
+                        .height(22.dp)
+                        .clip(CircleShape)
+                        .background(shimmer),
+                )
+                Box(
+                    modifier = Modifier
+                        .width(92.dp)
+                        .height(20.dp)
+                        .clip(CircleShape)
+                        .background(shimmer),
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(196.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(shimmer),
+        )
+        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+        repeat(4) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(shimmer),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelsEmptyState(
+    onChooseCity: () -> Unit,
+    onUseCurrentLocation: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    Box(
+        modifier = modifier.padding(horizontal = 28.dp, vertical = 32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = 360.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            WeatherConditionGlyph(weatherCode = 2, isDaylight = true, size = 44.dp)
+            Text(
+                text = stringResource(R.string.choose_city_title),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = stringResource(R.string.choose_city_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.softInk,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .background(colors.ink)
+                    .clickable(role = Role.Button, onClick = onChooseCity),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.choose_city_cta),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.paper,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, colors.strongLine, CircleShape)
+                    .clickable(role = Role.Button, onClick = onUseCurrentLocation),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.current_location),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelsErrorState(
+    message: String,
+    onRetry: () -> Unit,
+    onChooseCity: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    Box(
+        modifier = modifier.padding(horizontal = 28.dp, vertical = 32.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = 360.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Forecast unavailable",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.softInk,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(CircleShape)
+                        .background(colors.ink)
+                        .clickable(role = Role.Button, onClick = onRetry)
+                        .padding(horizontal = 24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_retry),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.paper,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(CircleShape)
+                        .border(1.dp, colors.strongLine, CircleShape)
+                        .clickable(role = Role.Button, onClick = onChooseCity)
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cities),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                    )
+                }
+            }
+        }
     }
 }

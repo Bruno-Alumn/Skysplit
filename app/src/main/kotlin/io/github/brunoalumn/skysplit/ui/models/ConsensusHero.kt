@@ -1,0 +1,504 @@
+package io.github.brunoalumn.skysplit.ui.models
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.model.AgreementLevel
+import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
+import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.rainColor
+
+/**
+ * Ergonomic hero & pinned scrub readout positioned ALWAYS ABOVE the multi-model chart so your
+ * finger never obscures a single number while scrubbing.
+ */
+@Composable
+fun ConsensusHero(
+    comparison: ComparisonData,
+    metric: MetricKind,
+    scrubbedHour: HourlyConsensus?,
+    isScrubbingActively: Boolean,
+    onClearPinnedHour: () -> Unit,
+    settings: AppSettings,
+    use24Hour: Boolean,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+) {
+    AnimatedContent(
+        targetState = scrubbedHour != null,
+        transitionSpec = {
+            fadeIn(animationSpec = tween(120)) togetherWith fadeOut(animationSpec = tween(90))
+        },
+        label = "ConsensusHeroReadout",
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = if (compact) 112.dp else 132.dp),
+    ) { isInspecting ->
+        if (isInspecting && scrubbedHour != null) {
+            PinnedScrubReadout(
+                comparison = comparison,
+                hour = scrubbedHour,
+                metric = metric,
+                showClearChip = !isScrubbingActively,
+                onClear = onClearPinnedHour,
+                settings = settings,
+                use24Hour = use24Hour,
+                compact = compact,
+            )
+        } else {
+            IdleConsensusHero(
+                comparison = comparison,
+                metric = metric,
+                settings = settings,
+                use24Hour = use24Hour,
+                compact = compact,
+            )
+        }
+    }
+}
+
+@Composable
+private fun IdleConsensusHero(
+    comparison: ComparisonData,
+    metric: MetricKind,
+    settings: AppSettings,
+    use24Hour: Boolean,
+    compact: Boolean,
+) {
+    val colors = LocalSkysplitColors.current
+    val current = comparison.current
+    val today = comparison.days.firstOrNull()
+    val weatherCode = remember(current) { current?.let(::dominantWeatherCode) }
+    val rainOutlook12h = remember(comparison.hourly) { compute12hRainOutlook(comparison.hourly) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
+    ) {
+        // Eyebrow label
+        Text(
+            text = stringResource(R.string.consensus_now).uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.9.sp,
+            ),
+            color = colors.softInk,
+            maxLines = 1,
+        )
+
+        // Primary temperature + glyph + high/low + semantic badges (wraps cleanly at 2x font)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val tempText = current?.temperatureC?.median
+                    ?.let { formatTemperature(it, settings.tempUnit) }
+                    ?: "--°"
+                Text(
+                    text = tempText,
+                    style = MaterialTheme.typography.displayLarge.copy(
+                        fontSize = if (compact) 46.sp else 56.sp,
+                        lineHeight = if (compact) 50.sp else 60.sp,
+                        fontWeight = FontWeight.Light,
+                    ),
+                    color = colors.ink,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    WeatherConditionGlyph(
+                        weatherCode = weatherCode,
+                        isDaylight = current?.isDaylight ?: true,
+                        size = if (compact) 26.dp else 30.dp,
+                    )
+                    val condText = weatherCodeLabel(weatherCode)
+                    if (condText.isNotEmpty()) {
+                        Text(
+                            text = condText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.softInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (current != null) {
+                    val tempEnv = current.temperatureC
+                    val spreadPart = tempEnv?.takeIf { it.count >= 2 }
+                        ?.let { formatHalfSpread(it, MetricKind.TEMP, settings) }
+                    AgreementBadge(
+                        level = current.agreement,
+                        prefix = spreadPart,
+                    )
+                }
+
+                if (rainOutlook12h != null) {
+                    RainOutlookBadge(
+                        outlook = rainOutlook12h,
+                        timeZoneId = comparison.city.timeZoneId,
+                        use24Hour = use24Hour,
+                    )
+                }
+            }
+        }
+
+        // Today H / L and model range subtitle
+        val highLowLine = buildString {
+            val hi = today?.highTempC?.median?.let { formatTemperature(it, settings.tempUnit) }
+            val lo = today?.lowTempC?.median?.let { formatTemperature(it, settings.tempUnit) }
+            if (hi != null && lo != null) {
+                append("H $hi · L $lo")
+            }
+            val tempEnv = current?.temperatureC
+            if (tempEnv != null && tempEnv.count >= 2) {
+                if (isNotEmpty()) append("  ·  ")
+                append(
+                    "${tempEnv.count} models: " +
+                        "${formatTemperature(tempEnv.min, settings.tempUnit, 1)}–" +
+                        formatTemperature(tempEnv.max, settings.tempUnit, 1),
+                )
+            }
+        }
+        if (highLowLine.isNotEmpty()) {
+            Text(
+                text = highLowLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.softInk,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        // Compact per-model value row for active metric
+        if (current != null && comparison.models.isNotEmpty()) {
+            ModelValuesStrip(
+                comparison = comparison,
+                hour = current,
+                metric = metric,
+                settings = settings,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PinnedScrubReadout(
+    comparison: ComparisonData,
+    hour: HourlyConsensus,
+    metric: MetricKind,
+    showClearChip: Boolean,
+    onClear: () -> Unit,
+    settings: AppSettings,
+    use24Hour: Boolean,
+    compact: Boolean,
+) {
+    val colors = LocalSkysplitColors.current
+    val tzId = comparison.city.timeZoneId
+    val timeLabel = formatDayAndTime(hour.epochMillis, tzId, use24Hour)
+    val envelope = hour.envelopeFor(metric)
+    val consensusText = envelope?.median?.let { formatMetricValue(it, metric, settings) } ?: "–"
+    val spreadText = envelope?.takeIf { it.count >= 2 }?.let {
+        "${formatHalfSpread(it, metric, settings)} (${formatSpread(it.spread, metric, settings)} spread)"
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = timeLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                AgreementBadge(level = hour.agreement, prefix = null)
+            }
+
+            if (showClearChip) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 32.dp)
+                        .clip(CircleShape)
+                        .background(colors.wash)
+                        .clickable(role = Role.Button, onClick = onClear)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_close),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.softInk,
+                    )
+                    CloseGlyph(color = colors.softInk, size = 11.dp)
+                }
+            }
+        }
+
+        // Large consensus figure + spread + extra context (wind direction / rain model count)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = consensusText,
+                style = MaterialTheme.typography.headlineLarge.copy(
+                    fontSize = if (compact) 30.sp else 36.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = colors.ink,
+                maxLines = 1,
+            )
+
+            Column(
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
+                if (spreadText != null) {
+                    Text(
+                        text = spreadText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.softInk,
+                        maxLines = 1,
+                    )
+                }
+                val contextNote = when (metric) {
+                    MetricKind.WIND -> hour.windDirectionDeg?.let { deg ->
+                        "From ${compassDirection(deg)} (${deg.toInt()}°)"
+                    }
+                    MetricKind.RAIN -> if (hour.rainReportingModelCount > 0) {
+                        "${hour.rainyModelCount}/${hour.rainReportingModelCount} models see rain"
+                    } else {
+                        null
+                    }
+                    else -> null
+                }
+                if (contextNote != null) {
+                    Text(
+                        text = contextNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (metric == MetricKind.RAIN && hour.rainyModelCount > 0) {
+                            colors.rainColor
+                        } else {
+                            colors.softInk
+                        },
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        // Every active model's value & color dot
+        ModelValuesStrip(
+            comparison = comparison,
+            hour = hour,
+            metric = metric,
+            settings = settings,
+        )
+    }
+}
+
+@Composable
+private fun ModelValuesStrip(
+    comparison: ComparisonData,
+    hour: HourlyConsensus,
+    metric: MetricKind,
+    settings: AppSettings,
+) {
+    val colors = LocalSkysplitColors.current
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        comparison.models.forEach { model ->
+            val point = hour.modelValues[model]
+            val valueStr = point?.valueFor(metric)
+                ?.let { formatMetricValue(it, metric, settings) }
+                ?: "–"
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(colors.modelColor(model)),
+                )
+                Text(
+                    text = model.shortName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                    maxLines = 1,
+                )
+                Text(
+                    text = valueStr,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgreementBadge(
+    level: AgreementLevel,
+    prefix: String?,
+) {
+    val colors = LocalSkysplitColors.current
+    val tint = colors.agreementColor(level)
+    val label = agreementLabel(level)
+    val text = if (prefix != null) "$prefix · $label" else "$label ${stringResource(R.string.agreement_suffix)}"
+
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(tint.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+            .border(0.75.dp, tint.copy(alpha = if (colors.isDark) 0.36f else 0.24f), CircleShape)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(tint),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.ink,
+            maxLines = 1,
+        )
+    }
+}
+
+private data class RainOutlook12h(
+    val rainyModels: Int,
+    val totalModels: Int,
+    val firstRainMillis: Long?,
+    val isRainNow: Boolean,
+)
+
+private fun compute12hRainOutlook(hourly: List<HourlyConsensus>): RainOutlook12h? {
+    val slice = hourly.take(12)
+    if (slice.isEmpty()) return null
+    val reportingModels = slice.flatMap { it.modelValues.keys }.distinct()
+    if (reportingModels.isEmpty()) return null
+
+    var rainyModels = 0
+    for (model in reportingModels) {
+        val seesRain = slice.any { h -> (h.modelValues[model]?.effectiveRainMm ?: 0.0) >= 0.1 }
+        if (seesRain) rainyModels++
+    }
+    val firstWetHour = slice.firstOrNull { h ->
+        h.rainReportingModelCount > 0 && h.rainyModelCount * 2 >= h.rainReportingModelCount
+    } ?: slice.firstOrNull { it.rainyModelCount > 0 }
+
+    return RainOutlook12h(
+        rainyModels = rainyModels,
+        totalModels = reportingModels.size,
+        firstRainMillis = firstWetHour?.epochMillis,
+        isRainNow = firstWetHour != null && firstWetHour.epochMillis == slice.first().epochMillis,
+    )
+}
+
+@Composable
+private fun RainOutlookBadge(
+    outlook: RainOutlook12h,
+    timeZoneId: String,
+    use24Hour: Boolean,
+) {
+    val colors = LocalSkysplitColors.current
+    val isWet = outlook.rainyModels > 0 && outlook.rainyModels * 2 >= outlook.totalModels
+    val accent = if (isWet) colors.rainColor else colors.softInk
+    val label = if (!isWet) {
+        val dryCount = outlook.totalModels - outlook.rainyModels
+        "$dryCount/${outlook.totalModels} dry · 12 h"
+    } else if (outlook.isRainNow || outlook.firstRainMillis == null) {
+        "${outlook.rainyModels}/${outlook.totalModels} rain now"
+    } else {
+        "${outlook.rainyModels}/${outlook.totalModels} rain · ${formatClockTime(outlook.firstRainMillis, timeZoneId, use24Hour)}"
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(
+                if (isWet) colors.rainColor.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
+                else colors.wash,
+            )
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        RainDropGlyph(color = accent, filled = isWet, size = 10.dp)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = if (isWet) accent else colors.softInk,
+            maxLines = 1,
+        )
+    }
+}
