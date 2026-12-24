@@ -259,7 +259,7 @@ fun SettingsSheet(
 
                 SettingsToggleRow(
                     title = "Peer-to-peer sync",
-                    subtitle = "Sync cities, models, and accuracy over your tailnet",
+                    subtitle = "Sync cities, models, units, and preferences over your tailnet",
                     checked = syncState.isEnabled,
                     onCheckedChange = actions::setSyncEnabled,
                 )

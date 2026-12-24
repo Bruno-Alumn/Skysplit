@@ -11,8 +11,18 @@ import io.github.brunoalumn.skysplit.core.model.SyncPeer
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.sync.SyncSectionState
+import io.github.brunoalumn.skysplit.data.network.TileCache
 import io.github.brunoalumn.skysplit.data.network.TileDiskStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -22,6 +32,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class AppStoreAndTileDiskTest {
 
@@ -133,5 +146,56 @@ class AppStoreAndTileDiskTest {
             )
         }
         assertTrue(disk.totalBytes() <= 2_000L)
+    }
+
+    @Test
+    fun `tile cache strictly prioritizes visible tiles ahead of optional prefetch tiles`() {
+        val visibleUrls = (0 until 8).map { "https://tile.openstreetmap.org/7/60/$it.png" }
+        val optionalUrls = (0 until 6).map { "https://tile.openstreetmap.org/7/61/$it.png" }
+        val startedOrder = CopyOnWriteArrayList<String>()
+        val completedVisible = CopyOnWriteArrayList<String>()
+        val allDone = CountDownLatch(visibleUrls.size + optionalUrls.size)
+
+        val fakeHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                startedOrder.add(url)
+                Thread.sleep(15L)
+                if (url in visibleUrls) {
+                    completedVisible.add(url)
+                }
+                allDone.countDown()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(ByteArray(4).toResponseBody("image/png".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val tileCache = TileCache(cacheDir = tempDir, httpClient = fakeHttp)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            tileCache.requestTiles(
+                scope = scope,
+                visibleUrls = visibleUrls,
+                optionalUrls = optionalUrls,
+                onTileLoaded = {},
+            )
+            assertTrue(allDone.await(10L, TimeUnit.SECONDS), "All tiles should finish downloading")
+            assertEquals(visibleUrls.size + optionalUrls.size, startedOrder.size)
+
+            val lastVisibleIdx = startedOrder.indexOfLast { it in visibleUrls }
+            val firstOptionalIdx = startedOrder.indexOfFirst { it in optionalUrls }
+            assertTrue(
+                lastVisibleIdx < firstOptionalIdx,
+                "All visible tiles must start before any optional prefetch tile (order=$startedOrder)",
+            )
+            assertEquals(visibleUrls.size, completedVisible.size)
+        } finally {
+            scope.cancel()
+        }
     }
 }

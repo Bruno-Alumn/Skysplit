@@ -155,7 +155,7 @@ internal fun RadarMapCanvas(
     }
 
     val canvasBackground = if (colors.isDark) Color(0xFF0A0D12) else Color(0xFFECEEF1)
-    val tileVersion = radarState.tileVersion
+    val tileVersionState = rememberUpdatedState(radarState.tileVersion)
 
     Canvas(
         modifier = modifier
@@ -236,9 +236,9 @@ internal fun RadarMapCanvas(
                 }
             },
     ) {
-        // Observe tileVersion so Compose redraws as soon as newly fetched bitmaps arrive in cache.
-        @Suppress("UNUSED_EXPRESSION")
-        tileVersion
+        // Read tileVersion snapshot state in DrawScope (non-eliminable under R8) so Compose
+        // invalidates and redraws immediately as newly fetched bitmaps arrive in cache.
+        if (tileVersionState.value < 0L) return@Canvas
 
         val osmFilter = if (colors.isDark) darkOsmColorFilter else lightOsmColorFilter
 

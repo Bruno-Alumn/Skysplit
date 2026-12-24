@@ -1,9 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">Skysplit</string>
-    <string name="tab_models">Models</string>
-    <string name="tab_radar">Radar</string>
-    <string name="tab_accuracy">Accuracy</string>
     <string name="action_cities">Cities</string>
     <string name="action_models">Models</string>
     <string name="action_settings">Settings</string>
@@ -12,7 +9,6 @@
     <string name="action_share">Share</string>
     <string name="action_close">Close</string>
     <string name="current_location">Current location</string>
-    <string name="search_cities_hint">Search cities…</string>
     <string name="consensus_now">Consensus now</string>
     <string name="consensus_label">Consensus</string>
     <string name="agreement_suffix">agreement</string>

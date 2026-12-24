@@ -231,38 +231,40 @@ private fun SkysplitTopBar(
                 .padding(horizontal = 12.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left: tappable City selector (>= 48dp height)
-            Row(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .heightIn(min = 48.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onOpenCities)
-                    .semantics { contentDescription = "$citiesCd: $cityTitle" }
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // Left: tappable City selector (>= 48dp height), fills remaining width so right actions sit flush
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
             ) {
-                LocationPinGlyph(
-                    color = if (state.isUsingCurrentLocation) colors.ink else colors.softInk,
-                    filled = state.isUsingCurrentLocation,
-                    size = 15.dp,
-                )
-                Text(
-                    text = cityTitle,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                ChevronDownGlyph(
-                    color = colors.softInk,
-                    size = 13.dp,
-                )
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onOpenCities)
+                        .semantics { contentDescription = "$citiesCd: $cityTitle" }
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    LocationPinGlyph(
+                        color = if (state.isUsingCurrentLocation) colors.ink else colors.softInk,
+                        filled = state.isUsingCurrentLocation,
+                        size = 15.dp,
+                    )
+                    Text(
+                        text = cityTitle,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    ChevronDownGlyph(
+                        color = colors.softInk,
+                        size = 13.dp,
+                    )
+                }
             }
-
-            Spacer(modifier = Modifier.weight(1f))
 
             // Right: subtle refresh indicator/button + Settings gear with update dot badge
             Box(
