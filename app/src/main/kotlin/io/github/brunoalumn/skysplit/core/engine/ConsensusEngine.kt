@@ -1,0 +1,1121 @@
+package io.github.brunoalumn.skysplit.core.engine
+
+import io.github.brunoalumn.skysplit.core.model.AgreementLevel
+import io.github.brunoalumn.skysplit.core.model.BiggestSplit
+import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.DailyOutlookDay
+import io.github.brunoalumn.skysplit.core.model.ForecastPoint
+import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
+import io.github.brunoalumn.skysplit.core.model.MetricEnvelope
+import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
+import io.github.brunoalumn.skysplit.core.model.OutdoorWindow
+import io.github.brunoalumn.skysplit.core.model.RainTimeline
+import io.github.brunoalumn.skysplit.core.model.RainTimelineRow
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.core.model.WindUnit
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Pure, deterministic multi-model consensus engine for Skysplit 2.0.
+ *
+ * Parity-aligned with `mac-companion/Sources/Core/ConsensusEngine.swift` and Skysplit v1.9.0
+ * outdoor presets and divergence alerts.
+ */
+object ConsensusEngine {
+    /** Minimum precipitation in mm for a model to be counted as forecasting rain. */
+    const val RAIN_THRESHOLD_MM = 0.1
+
+    /** Temperature spread thresholds (°C) for High / Medium agreement. */
+    const val HIGH_AGREEMENT_MAX_TEMP_SPREAD_C = 3.0
+    const val MEDIUM_AGREEMENT_MAX_TEMP_SPREAD_C = 6.0
+
+    /** Rain majority agreement ratios for High / Medium agreement. */
+    const val HIGH_AGREEMENT_MIN_RAIN_RATIO = 0.8
+    const val MEDIUM_AGREEMENT_MIN_RAIN_RATIO = 0.6
+
+    /** Insights (biggest split, outdoor window) inspect the next 48 hours. */
+    const val INSIGHTS_LOOKAHEAD_HOURS = 48
+
+    /** Rain timeline covers the next 24 hours. */
+    const val RAIN_TIMELINE_HOURS = 24
+
+    /** Summary headline checks rain outlook over the next 12 hours. */
+    const val SUMMARY_RAIN_OUTLOOK_HOURS = 12
+
+    /** Maximum fraction of models forecasting rain in an outdoor window (1 in 5). */
+    const val MAX_OUTDOOR_RAINY_MODEL_RATIO = 0.2
+    const val MIN_OUTDOOR_WINDOW_HOURS = 2
+
+    /** Minimum daily hour coverage for a model to contribute to a day's outlook. */
+    const val DAILY_MIN_COVERAGE = 0.75
+    const val DAILY_OUTLOOK_MAX_DAYS = 7
+
+    /** Divergence detection window and thresholds (matching Skysplit v1.9.0). */
+    const val DIVERGENCE_LOOKAHEAD_HOURS = 36
+    const val DIVERGENCE_RAIN_WINDOW_HOURS = 3
+    const val DIVERGENCE_DRY_THRESHOLD_MM = 0.2
+    const val DIVERGENCE_GUST_TOLERANCE_HOURS = 2
+    const val DIVERGENCE_CALM_GUSTS_MS = 25.0 / 3.6
+
+    private const val EPSILON = 1e-6
+    private const val DEG_TO_RAD = PI / 180.0
+    private const val KMH_PER_MS = 3.6
+    private const val IDEAL_HOUR_WEIGHT = 1.0
+    private const val SUITABLE_HOUR_WEIGHT = 0.5
+
+    /**
+     * Computes the full [ComparisonData] snapshot for [city] from raw [modelForecasts].
+     */
+    fun compute(
+        city: City,
+        modelForecasts: Map<WeatherModel, ModelForecast>,
+        enabledModels: Set<WeatherModel> = WeatherModel.defaultEnabled,
+        outdoorPreset: OutdoorPreset = OutdoorPreset.GENERAL,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): ComparisonData {
+        val timeZone = ForecastAligner.resolveTimeZone(city.timeZoneId)
+        val orderedEnabled = WeatherModel.entries.filter { it in enabledModels }
+        val failedModels = LinkedHashSet<WeatherModel>()
+        val activeModels = ArrayList<WeatherModel>(orderedEnabled.size)
+        val includedForecasts = LinkedHashMap<WeatherModel, ModelForecast>(orderedEnabled.size)
+
+        var latestFetchMillis = 0L
+        for (model in orderedEnabled) {
+            val forecast = modelForecasts[model]
+            if (forecast != null) {
+                includedForecasts[model] = forecast
+                if (forecast.error != null) {
+                    failedModels.add(model)
+                } else if (forecast.points.isNotEmpty()) {
+                    activeModels.add(model)
+                    if (forecast.fetchedAtMillis > latestFetchMillis) {
+                        latestFetchMillis = forecast.fetchedAtMillis
+                    }
+                }
+            }
+        }
+
+        val lastUpdated = if (latestFetchMillis > 0L) latestFetchMillis else nowMillis
+        if (activeModels.isEmpty()) {
+            return ComparisonData(
+                city = city,
+                models = emptyList(),
+                forecasts = includedForecasts,
+                hourly = emptyList(),
+                days = emptyList(),
+                rainTimeline = null,
+                biggestSplit = null,
+                outdoorWindow = null,
+                summaryHeadline = "No forecast data",
+                lastUpdatedMillis = lastUpdated,
+                failedModels = failedModels,
+            )
+        }
+
+        val fullGrid = ForecastAligner.buildLocalDaysGrid(
+            nowMillis = nowMillis,
+            daysAfterToday = DAILY_OUTLOOK_MAX_DAYS - 1,
+            timeZone = timeZone,
+        )
+        val alignedByModel = HashMap<WeatherModel, Array<ForecastPoint?>>(activeModels.size)
+        var lastNonEmptyIndex = -1
+        for (model in activeModels) {
+            val aligned = ForecastAligner.align(includedForecasts.getValue(model), fullGrid)
+            alignedByModel[model] = aligned
+            for (idx in aligned.lastIndex downTo (lastNonEmptyIndex + 1)) {
+                if (aligned[idx] != null) {
+                    lastNonEmptyIndex = idx
+                    break
+                }
+            }
+        }
+
+        val effectiveSize = (lastNonEmptyIndex + 1).coerceAtLeast(0)
+        if (effectiveSize == 0) {
+            return ComparisonData(
+                city = city,
+                models = activeModels,
+                forecasts = includedForecasts,
+                hourly = emptyList(),
+                days = emptyList(),
+                rainTimeline = null,
+                biggestSplit = null,
+                outdoorWindow = null,
+                summaryHeadline = "No forecast data",
+                lastUpdatedMillis = lastUpdated,
+                failedModels = failedModels,
+            )
+        }
+
+        val hourly = ArrayList<HourlyConsensus>(effectiveSize)
+        val modelCount = activeModels.size
+        // Scratch buffers reused across hours to avoid per-hour list churn.
+        val tempBuf = DoubleArray(modelCount)
+        val windBuf = DoubleArray(modelCount)
+        val gustBuf = DoubleArray(modelCount)
+        val dirBuf = DoubleArray(modelCount)
+        val dirSpeedBuf = DoubleArray(modelCount)
+        val precipBuf = DoubleArray(modelCount)
+        val probBuf = DoubleArray(modelCount)
+        val cloudBuf = DoubleArray(modelCount)
+        val humidityBuf = DoubleArray(modelCount)
+
+        for (i in 0 until effectiveSize) {
+            val epochMillis = fullGrid[i]
+            val isDaylight = SolarCalculator.isDaylight(epochMillis, city.latitude, city.longitude)
+            val modelValues = LinkedHashMap<WeatherModel, ForecastPoint>(modelCount)
+
+            var tempN = 0
+            var windN = 0
+            var gustN = 0
+            var dirN = 0
+            var precipN = 0
+            var probN = 0
+            var cloudN = 0
+            var humidityN = 0
+            var rainyCount = 0
+            var rainReportingCount = 0
+
+            for (m in 0 until modelCount) {
+                val model = activeModels[m]
+                val pt = alignedByModel.getValue(model)[i] ?: continue
+                modelValues[model] = pt
+
+                pt.temperatureC?.let { tempBuf[tempN++] = it }
+                pt.windSpeedMs?.let { windBuf[windN++] = it }
+                pt.windGustsMs?.let { gustBuf[gustN++] = it }
+                pt.windDirectionDeg?.let {
+                    dirBuf[dirN] = it
+                    dirSpeedBuf[dirN] = pt.windSpeedMs ?: 0.0
+                    dirN++
+                }
+                pt.precipitationMm?.let { precipBuf[precipN++] = it }
+                pt.precipitationProbabilityPct?.let { probBuf[probN++] = it }
+                pt.cloudCoverPct?.let { cloudBuf[cloudN++] = it }
+                pt.humidityPct?.let { humidityBuf[humidityN++] = it }
+
+                pt.effectiveRainMm?.let { rainMm ->
+                    rainReportingCount++
+                    if (isRain(rainMm)) rainyCount++
+                }
+            }
+
+            val tempEnv = envelopeFromBuffer(tempBuf, tempN)
+            val agreement = agreementLevel(tempEnv, rainyCount, rainReportingCount) ?: AgreementLevel.LOW
+
+            hourly.add(
+                HourlyConsensus(
+                    epochMillis = epochMillis,
+                    isDaylight = isDaylight,
+                    temperatureC = tempEnv,
+                    windSpeedMs = envelopeFromBuffer(windBuf, windN),
+                    windGustsMs = envelopeFromBuffer(gustBuf, gustN),
+                    windDirectionDeg = averageWindDirection(dirBuf, dirSpeedBuf, dirN),
+                    precipitationMm = envelopeFromBuffer(precipBuf, precipN),
+                    precipitationProbabilityPct = medianFromBuffer(probBuf, probN),
+                    cloudCoverPct = envelopeFromBuffer(cloudBuf, cloudN),
+                    humidityPct = envelopeFromBuffer(humidityBuf, humidityN),
+                    rainyModelCount = rainyCount,
+                    rainReportingModelCount = rainReportingCount,
+                    agreement = agreement,
+                    modelValues = modelValues,
+                )
+            )
+        }
+
+        val trimmedGrid = if (effectiveSize == fullGrid.size) fullGrid else fullGrid.copyOf(effectiveSize)
+        val days = buildDailyOutlook(trimmedGrid, hourly, activeModels, timeZone)
+        val rainTimeline = buildRainTimeline(hourly, activeModels, timeZone)
+        val split = biggestSplit(hourly, activeModels, MetricKind.TEMP)
+        val outdoorWindow = findOutdoorWindow(hourly, outdoorPreset, timeZone)
+        val headline = buildSummaryHeadline(hourly, activeModels, timeZone)
+
+        return ComparisonData(
+            city = city,
+            models = activeModels,
+            forecasts = includedForecasts,
+            hourly = hourly,
+            days = days,
+            rainTimeline = rainTimeline,
+            biggestSplit = split,
+            outdoorWindow = outdoorWindow,
+            summaryHeadline = headline,
+            lastUpdatedMillis = lastUpdated,
+            failedModels = failedModels,
+        )
+    }
+
+    // MARK: - Core statistics
+
+    /** Exact median (mean of middle two for even counts), or null if empty. */
+    fun median(values: List<Double>): Double? {
+        if (values.isEmpty()) return null
+        val buf = DoubleArray(values.size) { values[it] }
+        return medianFromBuffer(buf, buf.size)
+    }
+
+    /** Median, min, max, spread, and sample count of [values], or null if empty. */
+    fun envelope(values: List<Double>): MetricEnvelope? {
+        if (values.isEmpty()) return null
+        val buf = DoubleArray(values.size) { values[it] }
+        return envelopeFromBuffer(buf, buf.size)
+    }
+
+    /** True when [amountMm] meets or exceeds the 0.1 mm rain threshold (with floating-point tolerance). */
+    fun isRain(amountMm: Double): Boolean = amountMm >= RAIN_THRESHOLD_MM - EPSILON
+
+    /**
+     * Computes consensus agreement level from temperature spread and rain majority share.
+     * The weaker criterion decides. Returns null when fewer than 2 models contribute.
+     */
+    fun agreementLevel(
+        temperature: MetricEnvelope?,
+        rainyModels: Int,
+        rainTotalModels: Int,
+    ): AgreementLevel? {
+        var weakest: AgreementLevel? = null
+        if (temperature != null && temperature.count >= 2) {
+            val tempLevel = when {
+                temperature.spread <= HIGH_AGREEMENT_MAX_TEMP_SPREAD_C + EPSILON -> AgreementLevel.HIGH
+                temperature.spread <= MEDIUM_AGREEMENT_MAX_TEMP_SPREAD_C + EPSILON -> AgreementLevel.MEDIUM
+                else -> AgreementLevel.LOW
+            }
+            weakest = weaker(weakest, tempLevel)
+        }
+        if (rainTotalModels >= 2) {
+            val majorityShare = maxOf(rainyModels, rainTotalModels - rainyModels).toDouble() / rainTotalModels.toDouble()
+            val rainLevel = when {
+                majorityShare >= HIGH_AGREEMENT_MIN_RAIN_RATIO - EPSILON -> AgreementLevel.HIGH
+                majorityShare >= MEDIUM_AGREEMENT_MIN_RAIN_RATIO - EPSILON -> AgreementLevel.MEDIUM
+                else -> AgreementLevel.LOW
+            }
+            weakest = weaker(weakest, rainLevel)
+        }
+        return weakest
+    }
+
+    /**
+     * Speed-weighted circular mean wind direction in `[0.0, 360.0)`.
+     * Falls back to equal weights when all speeds are zero; returns null when opposing vectors cancel out.
+     */
+    fun averageWindDirection(winds: List<Pair<Double, Double>>): Double? {
+        if (winds.isEmpty()) return null
+        val dirs = DoubleArray(winds.size) { winds[it].first }
+        val speeds = DoubleArray(winds.size) { winds[it].second }
+        return averageWindDirection(dirs, speeds, winds.size)
+    }
+
+    // MARK: - Biggest split (next 48h)
+
+    /** Minimum spread below which model disagreement is treated as noise. */
+    fun minSplitThreshold(metric: MetricKind): Double = when (metric) {
+        MetricKind.TEMP -> 1.5
+        MetricKind.WIND -> 2.0
+        MetricKind.RAIN -> 0.5
+        MetricKind.CLOUDS -> 25.0
+        MetricKind.HUMIDITY -> 15.0
+    }
+
+    /** Finds the peak disagreement in [comparison] over the next 48 hours for [metric]. */
+    fun biggestSplit(comparison: ComparisonData, metric: MetricKind = MetricKind.TEMP): BiggestSplit? {
+        return biggestSplit(comparison.hourly, comparison.models, metric)
+    }
+
+    /** Finds the peak disagreement in [hourly] over the next 48 hours for [metric]. */
+    fun biggestSplit(
+        hourly: List<HourlyConsensus>,
+        models: List<WeatherModel>,
+        metric: MetricKind = MetricKind.TEMP,
+    ): BiggestSplit? {
+        val limit = minOf(hourly.size, INSIGHTS_LOOKAHEAD_HOURS)
+        var peakIndex = -1
+        var peakSpread = -1.0
+
+        for (i in 0 until limit) {
+            val env = hourly[i].envelopeFor(metric) ?: continue
+            if (env.count < 2) continue
+            // First hour wins on exact ties.
+            if (env.spread > peakSpread) {
+                peakSpread = env.spread
+                peakIndex = i
+            }
+        }
+
+        if (peakIndex < 0 || peakSpread < minSplitThreshold(metric) - EPSILON) return null
+
+        val hour = hourly[peakIndex]
+        var highestModel: WeatherModel? = null
+        var highestValue = Double.NEGATIVE_INFINITY
+        var lowestModel: WeatherModel? = null
+        var lowestValue = Double.POSITIVE_INFINITY
+
+        for (model in models) {
+            val value = hour.modelValues[model]?.valueFor(metric) ?: continue
+            if (value > highestValue) {
+                highestValue = value
+                highestModel = model
+            }
+            if (value < lowestValue) {
+                lowestValue = value
+                lowestModel = model
+            }
+        }
+        if (highestModel == null || lowestModel == null) return null
+
+        return BiggestSplit(
+            epochMillis = hour.epochMillis,
+            metric = metric,
+            highestModel = highestModel,
+            highestValue = highestValue,
+            lowestModel = lowestModel,
+            lowestValue = lowestValue,
+            spread = highestValue - lowestValue,
+        )
+    }
+
+    // MARK: - Outdoor window (next 48h)
+
+    /**
+     * Finds the best consecutive daylight outdoor window (>=2 hours) within the next 48 hours
+     * honoring [preset]'s wind, gust, and cloud preferences.
+     */
+    fun findOutdoorWindow(
+        hourly: List<HourlyConsensus>,
+        preset: OutdoorPreset = OutdoorPreset.GENERAL,
+        timeZone: TimeZone = TimeZone.getTimeZone("UTC"),
+        clockFormat: ClockFormat = ClockFormat.H24,
+    ): OutdoorWindow? {
+        val limit = minOf(hourly.size, INSIGHTS_LOOKAHEAD_HOURS)
+        if (limit < MIN_OUTDOOR_WINDOW_HOURS) return null
+
+        var bestStart = -1
+        var bestEndExclusive = -1
+        var bestScore = 0.0
+
+        var runStart = -1
+        var runScore = 0.0
+
+        for (i in 0..limit) {
+            val weight = if (i < limit) outdoorHourWeight(hourly[i], preset) else 0.0
+            if (weight > 0.0) {
+                if (runStart < 0) {
+                    runStart = i
+                    runScore = weight
+                } else {
+                    runScore += weight
+                }
+            } else if (runStart >= 0) {
+                val length = i - runStart
+                if (length >= MIN_OUTDOOR_WINDOW_HOURS && runScore > bestScore + EPSILON) {
+                    bestStart = runStart
+                    bestEndExclusive = i
+                    bestScore = runScore
+                }
+                runStart = -1
+                runScore = 0.0
+            }
+        }
+
+        if (bestStart < 0) return null
+
+        val length = bestEndExclusive - bestStart
+        var highAgreementHours = 0
+        for (i in bestStart until bestEndExclusive) {
+            if (hourly[i].agreement == AgreementLevel.HIGH) highAgreementHours++
+        }
+        val windowAgreement = if (highAgreementHours * 2 > length) AgreementLevel.HIGH else AgreementLevel.MEDIUM
+        val startMillis = hourly[bestStart].epochMillis
+        val endMillis = hourly[bestEndExclusive - 1].epochMillis + ForecastAligner.HOUR_MILLIS
+        val rangeText = Formatters.formatTimeRange(startMillis, endMillis, timeZone, clockFormat, Locale.US)
+        val title = outdoorWindowTitle(preset)
+
+        return OutdoorWindow(
+            startMillis = startMillis,
+            endMillis = endMillis,
+            agreement = windowAgreement,
+            preset = preset,
+            summary = "$title · $rangeText",
+        )
+    }
+
+    /** Returns true if a single hour satisfies all baseline and [preset] outdoor conditions. */
+    fun isSuitableForOutdoor(hour: HourlyConsensus, preset: OutdoorPreset = OutdoorPreset.GENERAL): Boolean {
+        return outdoorHourWeight(hour, preset) > 0.0
+    }
+
+    private fun outdoorHourWeight(hour: HourlyConsensus, preset: OutdoorPreset): Double {
+        if (!hour.isDaylight) return 0.0
+        val resolvedAgreement = agreementLevel(hour.temperatureC, hour.rainyModelCount, hour.rainReportingModelCount)
+            ?: return 0.0
+        if (resolvedAgreement == AgreementLevel.LOW) return 0.0
+        if (hour.rainReportingModelCount <= 0) return 0.0
+        val rainyRatio = hour.rainyModelCount.toDouble() / hour.rainReportingModelCount.toDouble()
+        if (rainyRatio > MAX_OUTDOOR_RAINY_MODEL_RATIO + EPSILON) return 0.0
+        val precip = hour.precipitationMm ?: return 0.0
+        if (precip.median >= RAIN_THRESHOLD_MM - EPSILON) return 0.0
+        val wind = hour.windSpeedMs?.median ?: return 0.0
+        val gusts = hour.windGustsMs?.median
+        val clouds = hour.cloudCoverPct?.median
+
+        val profile = presetProfile(preset)
+        if (!profile.accepts(wind, gusts)) return 0.0
+        return if (profile.isIdeal(wind, gusts, clouds)) IDEAL_HOUR_WEIGHT else SUITABLE_HOUR_WEIGHT
+    }
+
+    private data class PresetProfile(
+        val maxWindMs: Double,
+        val maxGustsMs: Double,
+        val minWindMs: Double? = null,
+        val maxGustRatio: Double? = null,
+        val idealMaxCloudPct: Double? = null,
+        val idealMaxGustRatio: Double? = null,
+    ) {
+        fun accepts(windMs: Double, gustsMs: Double?): Boolean {
+            if (windMs > maxWindMs + EPSILON) return false
+            if (minWindMs != null && windMs < minWindMs - EPSILON) return false
+            if (gustsMs != null) {
+                if (gustsMs > maxGustsMs + EPSILON) return false
+                if (maxGustRatio != null && gustsMs > windMs * maxGustRatio + EPSILON) return false
+            }
+            return true
+        }
+
+        fun isIdeal(windMs: Double, gustsMs: Double?, cloudPct: Double?): Boolean {
+            if (idealMaxCloudPct != null && (cloudPct == null || cloudPct > idealMaxCloudPct + EPSILON)) {
+                return false
+            }
+            if (idealMaxGustRatio != null && (gustsMs == null || gustsMs > windMs * idealMaxGustRatio + EPSILON)) {
+                return false
+            }
+            return true
+        }
+    }
+
+    private fun presetProfile(preset: OutdoorPreset): PresetProfile = when (preset) {
+        OutdoorPreset.GENERAL -> PresetProfile(
+            maxWindMs = 25.0 / KMH_PER_MS,
+            maxGustsMs = 45.0 / KMH_PER_MS,
+        )
+        OutdoorPreset.CYCLING -> PresetProfile(
+            maxWindMs = 18.0 / KMH_PER_MS,
+            maxGustsMs = 32.0 / KMH_PER_MS,
+        )
+        OutdoorPreset.HIKING -> PresetProfile(
+            maxWindMs = 30.0 / KMH_PER_MS,
+            maxGustsMs = 50.0 / KMH_PER_MS,
+            idealMaxCloudPct = 60.0,
+        )
+        OutdoorPreset.WATER_WIND -> PresetProfile(
+            maxWindMs = 50.0 / KMH_PER_MS,
+            maxGustsMs = 70.0 / KMH_PER_MS,
+            minWindMs = 18.0 / KMH_PER_MS,
+            maxGustRatio = 2.0,
+            idealMaxGustRatio = 1.5,
+        )
+    }
+
+    private fun outdoorWindowTitle(preset: OutdoorPreset): String = when (preset) {
+        OutdoorPreset.GENERAL -> "Best outdoor window"
+        OutdoorPreset.CYCLING -> "Best cycling window"
+        OutdoorPreset.HIKING -> "Best hiking window"
+        OutdoorPreset.WATER_WIND -> "Best water / wind window"
+    }
+
+    // MARK: - 7-day Daily Outlook & dayHourRange
+
+    private fun buildDailyOutlook(
+        gridMillis: LongArray,
+        hourly: List<HourlyConsensus>,
+        models: List<WeatherModel>,
+        timeZone: TimeZone,
+    ): List<DailyOutlookDay> {
+        val dayBlocks = ForecastAligner.localBlocks(gridMillis, stepHours = 24, timeZone = timeZone)
+        val result = ArrayList<DailyOutlookDay>(minOf(dayBlocks.size, DAILY_OUTLOOK_MAX_DAYS))
+
+        val highBuf = DoubleArray(models.size)
+        val lowBuf = DoubleArray(models.size)
+        val precipTotalBuf = DoubleArray(models.size)
+
+        for (block in dayBlocks) {
+            if (result.size >= DAILY_OUTLOOK_MAX_DAYS) break
+            val dayHours = block.last - block.first + 1
+            if (dayHours <= 0) continue
+
+            var highN = 0
+            var lowN = 0
+            var rainTotalModels = 0
+            var rainyModels = 0
+            var precipN = 0
+
+            for (model in models) {
+                var tempCount = 0
+                var modelMax = Double.NEGATIVE_INFINITY
+                var modelMin = Double.POSITIVE_INFINITY
+                var rainCount = 0
+                var rainPeak = Double.NEGATIVE_INFINITY
+                var precipSum = 0.0
+
+                for (h in block) {
+                    val pt = hourly[h].modelValues[model] ?: continue
+                    pt.temperatureC?.let { t ->
+                        tempCount++
+                        if (t > modelMax) modelMax = t
+                        if (t < modelMin) modelMin = t
+                    }
+                    pt.effectiveRainMm?.let { r ->
+                        rainCount++
+                        if (r > rainPeak) rainPeak = r
+                    }
+                    pt.precipitationMm?.let { p -> precipSum += p }
+                }
+
+                if (coversDay(tempCount, dayHours)) {
+                    highBuf[highN++] = modelMax
+                    lowBuf[lowN++] = modelMin
+                }
+                if (coversDay(rainCount, dayHours)) {
+                    rainTotalModels++
+                    if (isRain(rainPeak)) rainyModels++
+                    precipTotalBuf[precipN++] = precipSum
+                }
+            }
+
+            if (highN == 0 && rainTotalModels == 0) continue
+
+            val highEnv = envelopeFromBuffer(highBuf, highN)
+            val lowEnv = envelopeFromBuffer(lowBuf, lowN)
+            val highAgreement = agreementLevel(highEnv, rainyModels, rainTotalModels)
+            val lowAgreement = agreementLevel(lowEnv, rainyModels, rainTotalModels)
+            val dayAgreement = weaker(highAgreement, lowAgreement) ?: AgreementLevel.LOW
+            val dominantCode = dominantWeatherCode(hourly, block)
+
+            result.add(
+                DailyOutlookDay(
+                    dayIndex = result.size,
+                    startMillis = hourly[block.first].epochMillis,
+                    endMillis = hourly[block.last].epochMillis + ForecastAligner.HOUR_MILLIS,
+                    firstHourIndex = block.first,
+                    lastHourIndex = block.last,
+                    highTempC = highEnv,
+                    lowTempC = lowEnv,
+                    precipitationMedianMm = medianFromBuffer(precipTotalBuf, precipN),
+                    rainyModelCount = rainyModels,
+                    totalModelCount = maxOf(rainTotalModels, highEnv?.count ?: 0),
+                    agreement = dayAgreement,
+                    dominantWeatherCode = dominantCode,
+                )
+            )
+        }
+        return result
+    }
+
+    /**
+     * Exact hour index range in [ComparisonData.hourly] for inspecting [dayIndex] in charts/tables.
+     *
+     * Late-evening "Today" with fewer than 6 hours left expands to the next 24 hours so the chart
+     * stays readable; full days include the next midnight hour when available.
+     */
+    fun dayHourRange(comparison: ComparisonData, dayIndex: Int): IntRange {
+        val total = comparison.hourly.size
+        if (total == 0) return IntRange.EMPTY
+        val day = comparison.days.firstOrNull { it.dayIndex == dayIndex }
+            ?: comparison.days.getOrNull(dayIndex)
+            ?: return 0 until minOf(24, total)
+
+        val lower = day.firstHourIndex.coerceIn(0, total - 1)
+        val span = (day.lastHourIndex - day.firstHourIndex + 1).coerceAtLeast(1)
+        if (lower == 0 && span < 6) {
+            return 0 until minOf(24, total)
+        }
+        val upper = (day.lastHourIndex + 1).coerceIn(lower, total - 1)
+        return lower..upper
+    }
+
+    // MARK: - 24h Rain Timeline
+
+    /** Builds the 24-hour per-model rain timeline and headline in [timeZone]. */
+    fun buildRainTimeline(
+        hourly: List<HourlyConsensus>,
+        models: List<WeatherModel>,
+        timeZone: TimeZone,
+        clockFormat: ClockFormat = ClockFormat.H24,
+    ): RainTimeline? {
+        val hourCount = minOf(hourly.size, RAIN_TIMELINE_HOURS)
+        if (hourCount == 0 || models.isEmpty()) return null
+
+        val rows = ArrayList<RainTimelineRow>(models.size)
+        for (model in models) {
+            var hasAny = false
+            var isRainy = false
+            val amounts = ArrayList<Double?>(hourCount)
+            for (h in 0 until hourCount) {
+                val amount = hourly[h].modelValues[model]?.effectiveRainMm
+                if (amount != null) {
+                    hasAny = true
+                    if (isRain(amount)) isRainy = true
+                }
+                amounts.add(amount)
+            }
+            if (hasAny) {
+                rows.add(RainTimelineRow(model = model, hourlyAmountsMm = amounts, isRainy = isRainy))
+            }
+        }
+        if (rows.isEmpty()) return null
+
+        val isDry = rows.none { it.isRainy }
+        val headline = buildRainTimelineHeadline(rows, hourly, hourCount, timeZone, clockFormat)
+
+        return RainTimeline(
+            startMillis = hourly[0].epochMillis,
+            hourCount = hourCount,
+            rows = rows,
+            headline = headline,
+            isDry = isDry,
+        )
+    }
+
+    /**
+     * Groups consecutive rainy hour indices (`>= 0.1 mm`) in [row] into inclusive [IntRange] periods.
+     */
+    fun rainyPeriods(row: RainTimelineRow): List<IntRange> {
+        val periods = ArrayList<IntRange>()
+        var start = -1
+        for (i in row.hourlyAmountsMm.indices) {
+            val amount = row.hourlyAmountsMm[i]
+            if (amount != null && isRain(amount)) {
+                if (start < 0) start = i
+            } else if (start >= 0) {
+                periods.add(start until i)
+                start = -1
+            }
+        }
+        if (start >= 0) {
+            periods.add(start until row.hourlyAmountsMm.size)
+        }
+        return periods
+    }
+
+    private fun buildRainTimelineHeadline(
+        rows: List<RainTimelineRow>,
+        hourly: List<HourlyConsensus>,
+        hourCount: Int,
+        timeZone: TimeZone,
+        clockFormat: ClockFormat,
+    ): String {
+        val totalRows = rows.size
+        val rainyRows = rows.count { it.isRainy }
+        if (totalRows == 1) {
+            if (rainyRows == 0) return "No rain expected in the next $hourCount h"
+            val firstRainHour = rows[0].hourlyAmountsMm.indexOfFirst { it != null && isRain(it) }
+            return if (firstRainHour <= 0) {
+                "Rain expected now"
+            } else {
+                val timeText = Formatters.formatClockTime(hourly[firstRainHour].epochMillis, timeZone, clockFormat, Locale.US)
+                "Rain expected from $timeText"
+            }
+        }
+
+        if (rainyRows == 0) return "No model sees rain in the next $hourCount h"
+
+        var firstMajorityHour = -1
+        for (h in 0 until hourCount) {
+            var reporting = 0
+            var rainy = 0
+            for (row in rows) {
+                val amt = row.hourlyAmountsMm[h] ?: continue
+                reporting++
+                if (isRain(amt)) rainy++
+            }
+            if (reporting > 0 && rainy * 2 >= reporting) {
+                firstMajorityHour = h
+                break
+            }
+        }
+
+        if (firstMajorityHour == 0) {
+            return "At least half of models see rain now"
+        }
+        if (firstMajorityHour > 0) {
+            val timeText = Formatters.formatClockTime(hourly[firstMajorityHour].epochMillis, timeZone, clockFormat, Locale.US)
+            return "At least half of models see rain from $timeText"
+        }
+        return if (rainyRows * 2 >= totalRows) {
+            "$rainyRows of $totalRows models see rain, not at the same time"
+        } else {
+            "$rainyRows of $totalRows models see rain"
+        }
+    }
+
+    private fun buildSummaryHeadline(
+        hourly: List<HourlyConsensus>,
+        models: List<WeatherModel>,
+        timeZone: TimeZone,
+    ): String {
+        val current = hourly.firstOrNull() ?: return "No forecast data"
+        if (models.size < 2) {
+            return if (models.size == 1) "Single model (${models[0].shortName})" else "No forecast data"
+        }
+
+        val lookahead = minOf(hourly.size, SUMMARY_RAIN_OUTLOOK_HOURS)
+        var rainModels = 0
+        var totalRainReporting = 0
+        val firstRainHours = ArrayList<Int>(models.size)
+
+        for (model in models) {
+            var hasRainData = false
+            var firstRain = -1
+            for (h in 0 until lookahead) {
+                val amt = hourly[h].modelValues[model]?.effectiveRainMm ?: continue
+                hasRainData = true
+                if (firstRain < 0 && isRain(amt)) {
+                    firstRain = h
+                }
+            }
+            if (hasRainData) {
+                totalRainReporting++
+                if (firstRain >= 0) {
+                    rainModels++
+                    firstRainHours.add(firstRain)
+                }
+            }
+        }
+
+        if (totalRainReporting > 0 && rainModels > 0 && rainModels * 2 >= totalRainReporting) {
+            firstRainHours.sort()
+            val medianStartHour = firstRainHours[(firstRainHours.size - 1) / 2]
+            return if (medianStartHour == 0) {
+                "$rainModels/$totalRainReporting models see rain now"
+            } else {
+                val timeText = Formatters.formatClockTime(
+                    hourly[medianStartHour].epochMillis,
+                    timeZone,
+                    ClockFormat.H24,
+                    Locale.US,
+                )
+                "$rainModels/$totalRainReporting models see rain from $timeText"
+            }
+        }
+
+        return when (current.agreement) {
+            AgreementLevel.HIGH -> "Models agree"
+            AgreementLevel.MEDIUM -> "Moderate model spread"
+            AgreementLevel.LOW -> "Models disagree"
+        }
+    }
+
+    // MARK: - Background divergence alert detection
+
+    /**
+     * Detects significant model divergence over the next 36 hours for background notifications.
+     * Priority: rain splits (3 h window) -> gust splits (±2 h tolerance) -> daytime temperature splits.
+     *
+     * Returns a concise notification message or null if models do not cross the alert thresholds.
+     */
+    fun detectDivergenceAlert(comparison: ComparisonData, strict: Boolean = false): String? {
+        if (comparison.models.size < 2 || comparison.hourly.isEmpty()) return null
+        val timeZone = ForecastAligner.resolveTimeZone(comparison.city.timeZoneId)
+
+        val rainThresholdMm = if (strict) 6.0 else 3.0
+        val quietShare = if (strict) 0.5 else 0.4
+        val gustThresholdMs = (if (strict) 75.0 else 55.0) / KMH_PER_MS
+        val tempThresholdC = if (strict) 7.0 else 5.0
+
+        val lookahead = minOf(comparison.hourly.size, DIVERGENCE_LOOKAHEAD_HOURS)
+
+        // 1. Rain split (3-hour rolling total)
+        detectRainAlert(comparison, lookahead, rainThresholdMm, quietShare, timeZone)?.let { return it }
+
+        // 2. Wind gust split (±2h tolerance window)
+        detectGustAlert(comparison, lookahead, gustThresholdMs, quietShare, timeZone)?.let { return it }
+
+        // 3. Daytime (07:00..22:00 local) temperature split
+        return detectTemperatureAlert(comparison, lookahead, tempThresholdC, timeZone)
+    }
+
+    private fun detectRainAlert(
+        comparison: ComparisonData,
+        lookahead: Int,
+        rainThresholdMm: Double,
+        quietShare: Double,
+        timeZone: TimeZone,
+    ): String? {
+        val lastStart = lookahead - DIVERGENCE_RAIN_WINDOW_HOURS
+        if (lastStart < 0) return null
+
+        var bestPeakMm = -1.0
+        var bestMessage: String? = null
+
+        for (start in 0..lastStart) {
+            var wettestModel: WeatherModel? = null
+            var wettestTotal = -1.0
+            var reporting = 0
+            val dryModels = ArrayList<WeatherModel>()
+
+            for (model in comparison.models) {
+                var sum = 0.0
+                var complete = true
+                for (h in start until start + DIVERGENCE_RAIN_WINDOW_HOURS) {
+                    val amt = comparison.hourly[h].modelValues[model]?.precipitationMm
+                    if (amt == null) {
+                        complete = false
+                        break
+                    }
+                    sum += amt
+                }
+                if (!complete) continue
+                reporting++
+                if (sum > wettestTotal) {
+                    wettestTotal = sum
+                    wettestModel = model
+                }
+                if (sum < DIVERGENCE_DRY_THRESHOLD_MM - EPSILON) {
+                    dryModels.add(model)
+                }
+            }
+
+            if (reporting < 2 || wettestModel == null) continue
+            if (wettestTotal < rainThresholdMm - EPSILON) continue
+            if (dryModels.size < reporting * quietShare - EPSILON) continue
+
+            if (wettestTotal > bestPeakMm) {
+                bestPeakMm = wettestTotal
+                var peakHourIdx = start
+                var peakHourAmt = -1.0
+                for (h in start until start + DIVERGENCE_RAIN_WINDOW_HOURS) {
+                    val amt = comparison.hourly[h].modelValues[wettestModel]?.precipitationMm ?: 0.0
+                    if (amt > peakHourAmt) {
+                        peakHourAmt = amt
+                        peakHourIdx = h
+                    }
+                }
+                val whenText = formatAlertTime(comparison.hourly[peakHourIdx].epochMillis, timeZone)
+                val rainText = Formatters.formatPrecipitation(wettestTotal, locale = Locale.US)
+                val dryText = formatModelList(dryModels, reporting)
+                bestMessage = "$whenText · ${wettestModel.shortName} sees $rainText rain vs $dryText dry"
+            }
+        }
+        return bestMessage
+    }
+
+    private fun detectGustAlert(
+        comparison: ComparisonData,
+        lookahead: Int,
+        gustThresholdMs: Double,
+        quietShare: Double,
+        timeZone: TimeZone,
+    ): String? {
+        var bestGustMs = -1.0
+        var bestMessage: String? = null
+        val totalHours = comparison.hourly.size
+
+        for (i in 0 until lookahead) {
+            val winStart = (i - DIVERGENCE_GUST_TOLERANCE_HOURS).coerceAtLeast(0)
+            val winEnd = (i + DIVERGENCE_GUST_TOLERANCE_HOURS).coerceAtMost(totalHours - 1)
+            val winSize = winEnd - winStart + 1
+
+            var strongestModel: WeatherModel? = null
+            var strongestAtHour = -1.0
+            var reporting = 0
+            val calmModels = ArrayList<WeatherModel>()
+
+            for (model in comparison.models) {
+                var maxInWin = -1.0
+                var count = 0
+                for (h in winStart..winEnd) {
+                    val g = comparison.hourly[h].modelValues[model]?.windGustsMs ?: continue
+                    count++
+                    if (g > maxInWin) maxInWin = g
+                }
+                if (count < winSize) continue
+                reporting++
+                val atHour = comparison.hourly[i].modelValues[model]?.windGustsMs
+                if (atHour != null && atHour > strongestAtHour) {
+                    strongestAtHour = atHour
+                    strongestModel = model
+                }
+                if (maxInWin <= DIVERGENCE_CALM_GUSTS_MS + EPSILON) {
+                    calmModels.add(model)
+                }
+            }
+
+            if (reporting < 2 || strongestModel == null) continue
+            if (strongestAtHour < gustThresholdMs - EPSILON) continue
+            if (calmModels.size < reporting * quietShare - EPSILON) continue
+
+            if (strongestAtHour > bestGustMs) {
+                bestGustMs = strongestAtHour
+                val whenText = formatAlertTime(comparison.hourly[i].epochMillis, timeZone)
+                val gustText = Formatters.formatWindSpeed(strongestAtHour, WindUnit.KMH, locale = Locale.US)
+                val calmText = formatModelList(calmModels, reporting)
+                bestMessage = "$whenText · ${strongestModel.shortName} sees $gustText gusts vs $calmText calm"
+            }
+        }
+        return bestMessage
+    }
+
+    private fun detectTemperatureAlert(
+        comparison: ComparisonData,
+        lookahead: Int,
+        tempThresholdC: Double,
+        timeZone: TimeZone,
+    ): String? {
+        val calendar = Calendar.getInstance(timeZone)
+        var bestSpread = -1.0
+        var bestMessage: String? = null
+
+        for (i in 0 until lookahead) {
+            val hour = comparison.hourly[i]
+            calendar.timeInMillis = hour.epochMillis
+            val minuteOfDay = calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
+            if (minuteOfDay !in (7 * 60)..(22 * 60)) continue
+
+            var highModel: WeatherModel? = null
+            var highVal = Double.NEGATIVE_INFINITY
+            var lowModel: WeatherModel? = null
+            var lowVal = Double.POSITIVE_INFINITY
+            var count = 0
+
+            for (model in comparison.models) {
+                val t = hour.modelValues[model]?.temperatureC ?: continue
+                count++
+                if (t > highVal) {
+                    highVal = t
+                    highModel = model
+                }
+                if (t < lowVal) {
+                    lowVal = t
+                    lowModel = model
+                }
+            }
+
+            if (count < 2 || highModel == null || lowModel == null) continue
+            val spread = highVal - lowVal
+            if (spread < tempThresholdC - EPSILON) continue
+
+            if (spread > bestSpread) {
+                bestSpread = spread
+                val whenText = formatAlertTime(hour.epochMillis, timeZone)
+                val highText = Formatters.formatTemperature(highVal, locale = Locale.US)
+                val lowText = Formatters.formatTemperature(lowVal, locale = Locale.US)
+                bestMessage = "$whenText · ${highModel.shortName} $highText vs ${lowModel.shortName} $lowText"
+            }
+        }
+        return bestMessage
+    }
+
+    private fun formatAlertTime(epochMillis: Long, timeZone: TimeZone): String {
+        val day = Formatters.formatDayName(epochMillis, timeZone, dayIndex = null, full = false, locale = Locale.US)
+        val clock = Formatters.formatClockTime(epochMillis, timeZone, ClockFormat.H24, Locale.US)
+        return "$day $clock"
+    }
+
+    private fun formatModelList(models: List<WeatherModel>, total: Int): String = when {
+        models.isEmpty() || models.size > 3 -> "${models.size} of $total models"
+        models.size == 1 -> models[0].shortName
+        else -> "${models.dropLast(1).joinToString(", ") { it.shortName }} & ${models.last().shortName}"
+    }
+
+    // MARK: - Low-allocation internal helpers
+
+    private fun medianFromBuffer(buffer: DoubleArray, count: Int): Double? {
+        if (count <= 0) return null
+        if (count == 1) return buffer[0]
+        buffer.sort(0, count)
+        val mid = count / 2
+        return if (count % 2 == 1) buffer[mid] else (buffer[mid - 1] + buffer[mid]) / 2.0
+    }
+
+    private fun envelopeFromBuffer(buffer: DoubleArray, count: Int): MetricEnvelope? {
+        if (count <= 0) return null
+        if (count == 1) {
+            val v = buffer[0]
+            return MetricEnvelope(median = v, min = v, max = v, spread = 0.0, count = 1)
+        }
+        buffer.sort(0, count)
+        val min = buffer[0]
+        val max = buffer[count - 1]
+        val mid = count / 2
+        val median = if (count % 2 == 1) buffer[mid] else (buffer[mid - 1] + buffer[mid]) / 2.0
+        return MetricEnvelope(
+            median = median,
+            min = min,
+            max = max,
+            spread = max - min,
+            count = count,
+        )
+    }
+
+    private fun averageWindDirection(directions: DoubleArray, speeds: DoubleArray, count: Int): Double? {
+        if (count <= 0) return null
+        var anyPositiveSpeed = false
+        for (i in 0 until count) {
+            if (speeds[i] > 0.0) {
+                anyPositiveSpeed = true
+                break
+            }
+        }
+        var x = 0.0
+        var y = 0.0
+        for (i in 0 until count) {
+            val weight = if (anyPositiveSpeed) speeds[i] else 1.0
+            val rad = directions[i] * DEG_TO_RAD
+            x += cos(rad) * weight
+            y += sin(rad) * weight
+        }
+        if (x * x + y * y < 1e-9) return null
+        return ForecastAligner.positiveMod(atan2(y, x) / DEG_TO_RAD, 360.0)
+    }
+
+    private fun weaker(a: AgreementLevel?, b: AgreementLevel?): AgreementLevel? {
+        if (a == null) return b
+        if (b == null) return a
+        return if (agreementRank(a) <= agreementRank(b)) a else b
+    }
+
+    private fun agreementRank(level: AgreementLevel): Int = when (level) {
+        AgreementLevel.LOW -> 0
+        AgreementLevel.MEDIUM -> 1
+        AgreementLevel.HIGH -> 2
+    }
+
+    private fun coversDay(count: Int, dayHours: Int): Boolean {
+        return count > 0 && count.toDouble() >= dayHours.toDouble() * DAILY_MIN_COVERAGE - EPSILON
+    }
+
+    private fun dominantWeatherCode(hourly: List<HourlyConsensus>, range: IntRange): Int? {
+        val counts = HashMap<Int, Int>()
+        var bestCode: Int? = null
+        var bestCount = 0
+        // Prefer daytime weather codes if present; fall back to all hours.
+        for (preferDay in intArrayOf(1, 0)) {
+            counts.clear()
+            bestCode = null
+            bestCount = 0
+            for (h in range) {
+                val hour = hourly[h]
+                if (preferDay == 1 && !hour.isDaylight) continue
+                for (pt in hour.modelValues.values) {
+                    val code = pt.weatherCode ?: continue
+                    val nextCount = (counts[code] ?: 0) + 1
+                    counts[code] = nextCount
+                    if (nextCount > bestCount || (nextCount == bestCount && (bestCode == null || code > bestCode))) {
+                        bestCount = nextCount
+                        bestCode = code
+                    }
+                }
+            }
+            if (bestCode != null) return bestCode
+        }
+        return null
+    }
+}

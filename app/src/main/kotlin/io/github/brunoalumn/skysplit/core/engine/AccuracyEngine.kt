@@ -1,0 +1,858 @@
+package io.github.brunoalumn.skysplit.core.engine
+
+import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
+import io.github.brunoalumn.skysplit.core.model.AccuracySummary
+import io.github.brunoalumn.skysplit.core.model.LeadScore
+import io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore
+import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.TempUnit
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.core.model.WindUnit
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.round
+
+/**
+ * Observed actual weather for a UTC hour, used to verify matured forecast snapshots.
+ */
+data class HourlyObservation(
+    val epochMillis: Long,
+    val temperatureC: Double? = null,
+    val windSpeedMs: Double? = null,
+    val precipitationMm: Double? = null,
+)
+
+/**
+ * Snapshot of what a model predicted at a fixed lead time (6 h, 12 h, or 24 h ahead),
+ * stored with compact JSON keys so per-city history files stay tiny.
+ */
+@Serializable
+data class AccuracySnapshot(
+    @SerialName("m") val modelWireId: String,
+    @SerialName("l") val leadHours: Int,
+    @SerialName("t") val targetEpochMillis: Long,
+    @SerialName("c") val temperatureC: Double? = null,
+    @SerialName("w") val windSpeedMs: Double? = null,
+    @SerialName("p") val precipitationMm: Double? = null,
+    @SerialName("s") val rainStartEpochMillis: Long? = null,
+    @SerialName("h") val rainHours: Int = 1,
+) {
+    val effectiveRainStartMillis: Long
+        get() = rainStartEpochMillis ?: targetEpochMillis
+
+    /** Earliest epoch-millis at which this snapshot's hour and precipitation step have finished. */
+    val maturityEpochMillis: Long
+        get() = maxOf(
+            targetEpochMillis + ForecastAligner.HOUR_MILLIS,
+            effectiveRainStartMillis + rainHours.coerceAtLeast(1) * ForecastAligner.HOUR_MILLIS,
+        )
+
+    fun isSameTarget(other: AccuracySnapshot): Boolean {
+        return modelWireId == other.modelWireId &&
+            leadHours == other.leadHours &&
+            targetEpochMillis == other.targetEpochMillis
+    }
+}
+
+/**
+ * Aggregated verification sums for one model, one UTC day, and one lead time.
+ * Keeps 30 days × 6 models × 3 leads compact on disk.
+ */
+@Serializable
+data class AccuracyBucket(
+    @SerialName("m") val modelWireId: String,
+    @SerialName("d") val utcDay: Int,
+    @SerialName("l") val leadHours: Int,
+    @SerialName("n") val sampleCount: Int = 0,
+    @SerialName("cn") val temperatureCount: Int = 0,
+    @SerialName("ce") val temperatureErrorSum: Double = 0.0,
+    @SerialName("wn") val windCount: Int = 0,
+    @SerialName("we") val windErrorSum: Double = 0.0,
+    @SerialName("rn") val rainCount: Int = 0,
+    @SerialName("rh") val rainHits: Int = 0,
+    @SerialName("vn") val relativeCount: Int = 0,
+    @SerialName("vs") val relativeScoreSum: Double = 0.0,
+    @SerialName("cb") val temperatureBiasSum: Double = 0.0,
+    @SerialName("wb") val windBiasSum: Double = 0.0,
+    @SerialName("rf") val rainFalseAlarms: Int = 0,
+    @SerialName("cv") val temperatureRelativeCount: Int = 0,
+    @SerialName("cs") val temperatureRelativeSum: Double = 0.0,
+    @SerialName("rv") val rainRelativeCount: Int = 0,
+    @SerialName("rs") val rainRelativeSum: Double = 0.0,
+    @SerialName("wv") val windRelativeCount: Int = 0,
+    @SerialName("ws") val windRelativeSum: Double = 0.0,
+) {
+    operator fun plus(other: AccuracyBucket): AccuracyBucket = copy(
+        sampleCount = sampleCount + other.sampleCount,
+        temperatureCount = temperatureCount + other.temperatureCount,
+        temperatureErrorSum = temperatureErrorSum + other.temperatureErrorSum,
+        windCount = windCount + other.windCount,
+        windErrorSum = windErrorSum + other.windErrorSum,
+        rainCount = rainCount + other.rainCount,
+        rainHits = rainHits + other.rainHits,
+        relativeCount = relativeCount + other.relativeCount,
+        relativeScoreSum = relativeScoreSum + other.relativeScoreSum,
+        temperatureBiasSum = temperatureBiasSum + other.temperatureBiasSum,
+        windBiasSum = windBiasSum + other.windBiasSum,
+        rainFalseAlarms = rainFalseAlarms + other.rainFalseAlarms,
+        temperatureRelativeCount = temperatureRelativeCount + other.temperatureRelativeCount,
+        temperatureRelativeSum = temperatureRelativeSum + other.temperatureRelativeSum,
+        rainRelativeCount = rainRelativeCount + other.rainRelativeCount,
+        rainRelativeSum = rainRelativeSum + other.rainRelativeSum,
+        windRelativeCount = windRelativeCount + other.windRelativeCount,
+        windRelativeSum = windRelativeSum + other.windRelativeSum,
+    )
+}
+
+/**
+ * Serializable per-city accuracy history file that `data-services` can persist as a single JSON file.
+ */
+@Serializable
+data class AccuracyHistoryFile(
+    val version: Int = CURRENT_VERSION,
+    val cityId: String = "",
+    val pending: List<AccuracySnapshot> = emptyList(),
+    val buckets: List<AccuracyBucket> = emptyList(),
+) {
+    companion object {
+        const val CURRENT_VERSION = 1
+    }
+}
+
+/**
+ * Clear leaderboard leader meeting minimum sample count and point margin requirements.
+ */
+data class AccuracyLeader(
+    val leader: WeatherModel,
+    val runnerUp: WeatherModel,
+    val marginPoints: Double,
+)
+
+/**
+ * Pure, stateless forecast verification and scoring engine.
+ *
+ * Parity-aligned with `mac-companion/Sources/Core/AccuracyEngine.swift`:
+ * - Captures 6 h, 12 h, and 24 h ahead snapshots per model.
+ * - Verifies matured snapshots against observed actuals with 30-day rolling retention.
+ * - Overall score weights: 50% temperature, 30% rain, 20% wind (adjusted relative to co-verified models).
+ * - Minimum 6 verified checks to rank; clear leader requires >= 12 checks and >= 5 pt lead.
+ * - Systematic bias detection with human-readable tendency notes.
+ */
+object AccuracyEngine {
+    val LEAD_HOURS: IntArray = intArrayOf(6, 12, 24)
+
+    const val WET_THRESHOLD_MM = 0.2
+    const val MIN_RANK_SAMPLES = 6
+    const val WINDOW_DAYS = 30
+
+    const val CLEAR_LEAD_SAMPLES = 12
+    const val CLEAR_LEAD_MARGIN_POINTS = 5.0
+    const val SCORE_PRECISION = 1e-9
+
+    const val MIN_BIAS_SAMPLES = 8
+    const val MIN_TEMP_BIAS_C = 0.5
+    const val MIN_WIND_BIAS_MS = 1.0
+    const val MIN_RAIN_ERRORS = 4
+    const val MIN_RAIN_ERROR_SHARE = 0.75
+
+    const val MAX_PENDING_AGE_MILLIS = 72L * ForecastAligner.HOUR_MILLIS
+    const val RAIN_PATIENCE_MILLIS = 36L * ForecastAligner.HOUR_MILLIS
+    const val MAX_FORECAST_AGE_MILLIS = 3L * ForecastAligner.HOUR_MILLIS
+
+    const val WEIGHT_TEMPERATURE = 0.5
+    const val WEIGHT_RAIN = 0.3
+    const val WEIGHT_WIND = 0.2
+
+    private const val WORST_TEMP_ERROR_C = 5.0
+    private const val WORST_WIND_ERROR_MS = 5.0
+    private const val EPSILON = 1e-6
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+        explicitNulls = false
+    }
+
+    /** Serializes [history] to compact JSON without reflection. */
+    fun encodeHistory(history: AccuracyHistoryFile): String {
+        return json.encodeToString(AccuracyHistoryFile.serializer(), history)
+    }
+
+    /** Deserializes an [AccuracyHistoryFile] from JSON, returning an empty history on failure. */
+    fun decodeHistory(text: String, fallbackCityId: String = ""): AccuracyHistoryFile {
+        return runCatching {
+            json.decodeFromString(AccuracyHistoryFile.serializer(), text)
+        }.getOrElse {
+            AccuracyHistoryFile(cityId = fallbackCityId)
+        }
+    }
+
+    /** Weight of each criterion in the overall accuracy score. */
+    fun weightOf(metric: AccuracyMetric): Double = when (metric) {
+        AccuracyMetric.TEMPERATURE -> WEIGHT_TEMPERATURE
+        AccuracyMetric.RAIN -> WEIGHT_RAIN
+        AccuracyMetric.WIND -> WEIGHT_WIND
+        AccuracyMetric.OVERALL -> 1.0
+    }
+
+    /** True when [precipitationMm] counts as a wet hour (`>= 0.2 mm`). */
+    fun isWet(precipitationMm: Double): Boolean = precipitationMm >= WET_THRESHOLD_MM - EPSILON
+
+    /** UTC day number since Unix epoch. */
+    fun utcDay(epochMillis: Long): Int = epochMillis.floorDiv(ForecastAligner.DAY_MILLIS).toInt()
+
+    // MARK: - Snapshot capture
+
+    /** Captures 6 h, 12 h, and 24 h ahead snapshots from [forecasts] mapped by model. */
+    fun capture(
+        history: AccuracyHistoryFile,
+        forecasts: Map<WeatherModel, ModelForecast>,
+        nowMillis: Long,
+    ): AccuracyHistoryFile = capture(history, forecasts.values.toList(), nowMillis)
+
+    /**
+     * Captures 6 h, 12 h, and 24 h ahead snapshots from fresh [forecasts] (within 3 hours of [nowMillis]).
+     * Safe to invoke repeatedly during the same hour without creating duplicate snapshots.
+     */
+    fun capture(
+        history: AccuracyHistoryFile,
+        forecasts: List<ModelForecast>,
+        nowMillis: Long,
+    ): AccuracyHistoryFile {
+        val baseHour = ForecastAligner.roundToClosestHour(nowMillis)
+        val added = ArrayList<AccuracySnapshot>()
+        val targetGrid = LongArray(1)
+
+        for (forecast in forecasts) {
+            if (forecast.error != null || forecast.points.isEmpty()) continue
+            if (abs(nowMillis - forecast.fetchedAtMillis) > MAX_FORECAST_AGE_MILLIS) continue
+
+            val wireId = forecast.model.wireId
+            for (lead in LEAD_HOURS) {
+                val targetTime = baseHour + lead * ForecastAligner.HOUR_MILLIS
+                targetGrid[0] = targetTime
+                val aligned = ForecastAligner.align(forecast, targetGrid)[0] ?: continue
+
+                val temp = aligned.temperatureC?.let(::roundTwoDecimals)
+                val wind = aligned.windSpeedMs?.let(::roundTwoDecimals)
+                val precip = aligned.effectiveRainMm?.let(::roundTwoDecimals)
+                if (temp == null && wind == null && precip == null) continue
+
+                val stepHours = aligned.precipitationStepHours.coerceAtLeast(1)
+                val rainStart = if (stepHours > 1) {
+                    findStepStart(forecast, targetTime, stepHours)
+                } else {
+                    null
+                }
+                val snapshot = AccuracySnapshot(
+                    modelWireId = wireId,
+                    leadHours = lead,
+                    targetEpochMillis = targetTime,
+                    temperatureC = temp,
+                    windSpeedMs = wind,
+                    precipitationMm = precip,
+                    rainStartEpochMillis = rainStart?.takeIf { it != targetTime },
+                    rainHours = stepHours,
+                )
+
+                val exists = history.pending.any { it.isSameTarget(snapshot) } ||
+                    added.any { it.isSameTarget(snapshot) }
+                if (!exists) {
+                    added.add(snapshot)
+                }
+            }
+        }
+
+        if (added.isEmpty()) return history
+        return history.copy(pending = history.pending + added)
+    }
+
+    /** Returns pending snapshots whose verification group has matured by [nowMillis]. */
+    fun maturedPending(history: AccuracyHistoryFile, nowMillis: Long): List<AccuracySnapshot> {
+        val result = ArrayList<AccuracySnapshot>()
+        for (group in groupPending(history.pending)) {
+            if (isGroupMatured(group, nowMillis)) {
+                result.addAll(group)
+            }
+        }
+        return result
+    }
+
+    // MARK: - Verification
+
+    /**
+     * Verifies matured pending snapshots against [observations], updates rolling daily buckets,
+     * and prunes expired snapshots and buckets outside the 30-day retention window.
+     */
+    fun verify(
+        history: AccuracyHistoryFile,
+        observations: List<HourlyObservation>,
+        nowMillis: Long,
+    ): AccuracyHistoryFile {
+        val obsByHour = HashMap<Long, HourlyObservation>(observations.size * 2)
+        for (obs in observations) {
+            obsByHour[ForecastAligner.floorToHour(obs.epochMillis)] = obs
+        }
+
+        val buckets = history.buckets.toMutableList()
+        val bucketIndices = HashMap<BucketKey, Int>(buckets.size * 2)
+        for (i in buckets.indices) {
+            val b = buckets[i]
+            bucketIndices[BucketKey(b.modelWireId, b.utcDay, b.leadHours)] = i
+        }
+
+        val verifiedSnapshots = HashSet<AccuracySnapshot>()
+        for (group in groupPending(history.pending)) {
+            if (!isGroupMatured(group, nowMillis)) continue
+            val targetTime = group[0].targetEpochMillis
+            val obs = obsByHour[ForecastAligner.floorToHour(targetTime)]
+
+            val errors = ArrayList<SnapshotError>(group.size)
+            var waitingForRain = false
+            for (snapshot in group) {
+                val observedRain = observedRainFor(snapshot, obsByHour)
+                if (snapshot.precipitationMm != null && observedRain == null && (nowMillis - targetTime) < RAIN_PATIENCE_MILLIS) {
+                    waitingForRain = true
+                    break
+                }
+                errors.add(
+                    SnapshotError(
+                        tempBias = bias(snapshot.temperatureC, obs?.temperatureC),
+                        windBias = bias(snapshot.windSpeedMs, obs?.windSpeedMs),
+                        rainForecast = snapshot.precipitationMm?.let(::isWet),
+                        rainObserved = observedRain?.let(::isWet),
+                    )
+                )
+            }
+            if (waitingForRain || errors.all { it.isEmpty }) continue
+
+            for (i in group.indices) {
+                val snapshot = group[i]
+                val error = errors[i]
+                if (error.isEmpty) continue
+
+                val relTemp = relativeScore(error.tempScore, errors) { it.tempScore }
+                val relRain = relativeScore(error.rainScore, errors) { it.rainScore }
+                val relWind = relativeScore(error.windScore, errors) { it.windScore }
+                val relOverall = weightedAverage(
+                    temp = relTemp,
+                    rain = relRain,
+                    wind = relWind,
+                )
+
+                val increment = AccuracyBucket(
+                    modelWireId = snapshot.modelWireId,
+                    utcDay = utcDay(snapshot.targetEpochMillis),
+                    leadHours = snapshot.leadHours,
+                    sampleCount = 1,
+                    temperatureCount = if (error.tempBias != null) 1 else 0,
+                    temperatureErrorSum = error.tempBias?.let(::abs) ?: 0.0,
+                    windCount = if (error.windBias != null) 1 else 0,
+                    windErrorSum = error.windBias?.let(::abs) ?: 0.0,
+                    rainCount = if (error.rainHit != null) 1 else 0,
+                    rainHits = if (error.rainHit == true) 1 else 0,
+                    relativeCount = if (relOverall != null) 1 else 0,
+                    relativeScoreSum = relOverall ?: 0.0,
+                    temperatureBiasSum = error.tempBias ?: 0.0,
+                    windBiasSum = error.windBias ?: 0.0,
+                    rainFalseAlarms = if (error.isRainFalseAlarm) 1 else 0,
+                    temperatureRelativeCount = if (relTemp != null) 1 else 0,
+                    temperatureRelativeSum = relTemp ?: 0.0,
+                    rainRelativeCount = if (relRain != null) 1 else 0,
+                    rainRelativeSum = relRain ?: 0.0,
+                    windRelativeCount = if (relWind != null) 1 else 0,
+                    windRelativeSum = relWind ?: 0.0,
+                )
+
+                val key = BucketKey(increment.modelWireId, increment.utcDay, increment.leadHours)
+                val existingIdx = bucketIndices[key]
+                if (existingIdx != null) {
+                    buckets[existingIdx] = buckets[existingIdx] + increment
+                } else {
+                    bucketIndices[key] = buckets.size
+                    buckets.add(increment)
+                }
+            }
+            verifiedSnapshots.addAll(group)
+        }
+
+        val remainingPending = if (verifiedSnapshots.isEmpty()) {
+            history.pending
+        } else {
+            history.pending.filterNot { it in verifiedSnapshots }
+        }
+        return prune(history.copy(pending = remainingPending, buckets = buckets), nowMillis)
+    }
+
+    /** Drops stale pending snapshots (>72 h old or far future) and buckets older than 30 days. */
+    fun prune(history: AccuracyHistoryFile, nowMillis: Long): AccuracyHistoryFile {
+        val today = utcDay(nowMillis)
+        val firstDay = today - WINDOW_DAYS + 1
+        val oldestPending = nowMillis - MAX_PENDING_AGE_MILLIS
+        val newestPending = nowMillis + (LEAD_HOURS.max() + 1L) * ForecastAligner.HOUR_MILLIS
+
+        val prunedPending = history.pending.filter {
+            it.targetEpochMillis in oldestPending..newestPending
+        }
+        val prunedBuckets = history.buckets.filter {
+            it.utcDay in firstDay..today
+        }
+        return history.copy(pending = prunedPending, buckets = prunedBuckets)
+    }
+
+    // MARK: - Reporting & leaderboard
+
+    /**
+     * Produces the UI-ready [AccuracySummary] ranked for [metric] with localized bias notes.
+     */
+    fun summarize(
+        history: AccuracyHistoryFile,
+        cityName: String,
+        metric: AccuracyMetric = AccuracyMetric.OVERALL,
+        tempUnit: TempUnit = TempUnit.CELSIUS,
+        windUnit: WindUnit = WindUnit.KMH,
+        locale: Locale = Locale.getDefault(),
+    ): AccuracySummary {
+        val allCombined = sumBuckets(history.buckets)
+        val allByLead = history.buckets.groupBy { it.leadHours }.mapValues { (_, list) -> sumBuckets(list) }
+
+        val bucketsByModel = LinkedHashMap<WeatherModel, MutableList<AccuracyBucket>>()
+        for (bucket in history.buckets) {
+            val model = WeatherModel.fromWireId(bucket.modelWireId) ?: continue
+            bucketsByModel.getOrPut(model) { ArrayList() }.add(bucket)
+        }
+
+        data class ScoredEntry(
+            val model: WeatherModel,
+            val total: AccuracyBucket,
+            val overallScore: Double,
+            val tempScore: Double?,
+            val rainScore: Double?,
+            val windScore: Double?,
+            val metricScore: Double?,
+            val metricSampleCount: Int,
+            val leadScores: List<LeadScore>,
+        )
+
+        val entries = ArrayList<ScoredEntry>(bucketsByModel.size)
+        for ((model, modelBuckets) in bucketsByModel) {
+            val total = sumBuckets(modelBuckets) ?: continue
+            val overall = adjustedScore(total, AccuracyMetric.OVERALL, allCombined) ?: continue
+            val tempScore = adjustedScore(total, AccuracyMetric.TEMPERATURE, allCombined)
+            val rainScore = adjustedScore(total, AccuracyMetric.RAIN, allCombined)
+            val windScore = adjustedScore(total, AccuracyMetric.WIND, allCombined)
+
+            val metricScore = when (metric) {
+                AccuracyMetric.OVERALL -> overall
+                AccuracyMetric.TEMPERATURE -> tempScore
+                AccuracyMetric.RAIN -> rainScore
+                AccuracyMetric.WIND -> windScore
+            }
+            val metricSamples = sampleCountFor(total, metric)
+
+            val byLead = modelBuckets.groupBy { it.leadHours }
+            val leads = byLead.keys.sorted().mapNotNull { lead ->
+                val leadBucket = sumBuckets(byLead.getValue(lead)) ?: return@mapNotNull null
+                LeadScore(
+                    leadHours = lead,
+                    sampleCount = leadBucket.sampleCount,
+                    score = adjustedScore(leadBucket, AccuracyMetric.OVERALL, allByLead[lead]),
+                )
+            }
+
+            entries.add(
+                ScoredEntry(
+                    model = model,
+                    total = total,
+                    overallScore = overall,
+                    tempScore = tempScore,
+                    rainScore = rainScore,
+                    windScore = windScore,
+                    metricScore = metricScore,
+                    metricSampleCount = metricSamples,
+                    leadScores = leads,
+                )
+            )
+        }
+
+        fun isRankable(entry: ScoredEntry): Boolean {
+            return entry.metricScore != null && entry.metricSampleCount >= MIN_RANK_SAMPLES
+        }
+
+        entries.sortWith { a, b ->
+            val aRanked = isRankable(a)
+            val bRanked = isRankable(b)
+            if (aRanked != bRanked) return@sortWith if (aRanked) -1 else 1
+            val aScore = a.metricScore ?: Double.NEGATIVE_INFINITY
+            val bScore = b.metricScore ?: Double.NEGATIVE_INFINITY
+            val scoreCmp = bScore.compareTo(aScore)
+            if (scoreCmp != 0) return@sortWith scoreCmp
+            val sampleCmp = b.metricSampleCount.compareTo(a.metricSampleCount)
+            if (sampleCmp != 0) return@sortWith sampleCmp
+            a.model.wireId.compareTo(b.model.wireId)
+        }
+
+        val scores = entries.mapIndexed { idx, entry ->
+            val rank = if (isRankable(entry)) idx + 1 else null
+            val tendency = tendencyNote(entry.total, metric, tempUnit, windUnit, locale)
+            ModelAccuracyScore(
+                model = entry.model,
+                rank = rank,
+                overallScore = entry.overallScore,
+                temperatureScore = entry.tempScore,
+                rainScore = entry.rainScore,
+                windScore = entry.windScore,
+                temperatureMaeC = temperatureMae(entry.total),
+                windMaeMs = windMae(entry.total),
+                rainHitRatePct = rainHitRate(entry.total),
+                temperatureBiasC = temperatureBias(entry.total),
+                windBiasMs = windBias(entry.total),
+                sampleCount = entry.total.sampleCount,
+                tendencyLabel = tendency,
+                leadScores = entry.leadScores,
+            )
+        }
+
+        val pendingGroups = groupPending(history.pending)
+        val nextVerification = pendingGroups.minOfOrNull { group -> group.maxOf { it.maturityEpochMillis } }
+        val hasAnyRanked = scores.any { it.rank != null }
+        val rankingReady = if (hasAnyRanked) null else computeRankingReadyMillis(entries.associate { it.model.wireId to it.metricSampleCount }, pendingGroups)
+
+        val tempSummary = AccuracySummary(
+            cityName = cityName,
+            windowDays = WINDOW_DAYS,
+            scores = scores,
+            pendingCount = history.pending.size,
+            nextVerificationMillis = nextVerification,
+            rankingReadyMillis = rankingReady,
+            headline = "",
+        )
+        val leader = findLeader(tempSummary, metric)
+        val headline = buildHeadline(scores, metric, leader)
+
+        return tempSummary.copy(headline = headline)
+    }
+
+    /**
+     * Returns the clear leader for [metric] only when >= 2 models are ranked, the #1 model has
+     * at least [CLEAR_LEAD_SAMPLES] (12) checks, and leads #2 by at least [CLEAR_LEAD_MARGIN_POINTS] (5) pts.
+     */
+    fun findLeader(
+        summary: AccuracySummary,
+        metric: AccuracyMetric = AccuracyMetric.OVERALL,
+    ): AccuracyLeader? {
+        val ranked = summary.scores
+            .filter { it.rank != null && it.scoreFor(metric) != null }
+            .sortedBy { it.rank }
+        if (ranked.size < 2) return null
+
+        val first = ranked[0]
+        val second = ranked[1]
+        val firstScore = first.scoreFor(metric) ?: return null
+        val secondScore = second.scoreFor(metric) ?: return null
+        val margin = firstScore - secondScore
+
+        if (first.sampleCount < CLEAR_LEAD_SAMPLES) return null
+        if (margin < CLEAR_LEAD_MARGIN_POINTS - SCORE_PRECISION) return null
+
+        return AccuracyLeader(
+            leader = first.model,
+            runnerUp = second.model,
+            marginPoints = margin,
+        )
+    }
+
+    /**
+     * Generates a concise human-readable bias note for a model bucket, or null if no systematic bias exists.
+     *
+     * Examples: `"Runs warm by 0.8°"`, `"Runs cool by 1.2°"`, `"Wind 4.2 km/h too strong"`,
+     * `"Often misses rain"`, `"Over-predicts rain"`.
+     */
+    fun tendencyNote(
+        bucket: AccuracyBucket,
+        metric: AccuracyMetric = AccuracyMetric.OVERALL,
+        tempUnit: TempUnit = TempUnit.CELSIUS,
+        windUnit: WindUnit = WindUnit.KMH,
+        locale: Locale = Locale.getDefault(),
+    ): String? {
+        val notes = ArrayList<String>(3)
+        if (metric == AccuracyMetric.OVERALL || metric == AccuracyMetric.TEMPERATURE) {
+            val tBias = temperatureBias(bucket)
+            if (tBias != null && bucket.temperatureCount >= MIN_BIAS_SAMPLES && abs(tBias) >= MIN_TEMP_BIAS_C - EPSILON) {
+                val gap = "${Formatters.formatNumber(tempUnit.convertDelta(abs(tBias)), 1, locale)}°"
+                notes.add(if (tBias > 0.0) "Runs warm by $gap" else "Runs cool by $gap")
+            }
+        }
+        if (metric == AccuracyMetric.OVERALL || metric == AccuracyMetric.RAIN) {
+            val rainErrors = bucket.rainCount - bucket.rainHits
+            if (bucket.rainCount >= MIN_BIAS_SAMPLES && rainErrors >= MIN_RAIN_ERRORS) {
+                val falseAlarmShare = bucket.rainFalseAlarms.toDouble() / rainErrors.toDouble()
+                if (maxOf(falseAlarmShare, 1.0 - falseAlarmShare) >= MIN_RAIN_ERROR_SHARE - EPSILON) {
+                    notes.add(if (falseAlarmShare >= 0.5) "Over-predicts rain" else "Often misses rain")
+                }
+            }
+        }
+        if (metric == AccuracyMetric.OVERALL || metric == AccuracyMetric.WIND) {
+            val wBias = windBias(bucket)
+            if (wBias != null && bucket.windCount >= MIN_BIAS_SAMPLES && abs(wBias) >= MIN_WIND_BIAS_MS - EPSILON) {
+                val gap = Formatters.formatWindSpeed(abs(wBias), windUnit, decimals = 1, includeUnit = true, locale = locale)
+                notes.add(if (wBias > 0.0) "Wind $gap too strong" else "Wind $gap too weak")
+            }
+        }
+        return notes.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    }
+
+    // MARK: - Internal math
+
+    private data class GroupKey(
+        val targetEpochMillis: Long,
+        val leadHours: Int,
+    ) : Comparable<GroupKey> {
+        override fun compareTo(other: GroupKey): Int {
+            val t = targetEpochMillis.compareTo(other.targetEpochMillis)
+            return if (t != 0) t else leadHours.compareTo(other.leadHours)
+        }
+    }
+
+    private data class BucketKey(
+        val modelWireId: String,
+        val utcDay: Int,
+        val leadHours: Int,
+    )
+
+    private class SnapshotError(
+        val tempBias: Double?,
+        val windBias: Double?,
+        rainForecast: Boolean?,
+        rainObserved: Boolean?,
+    ) {
+        val rainHit: Boolean? = if (rainForecast != null && rainObserved != null) {
+            rainForecast == rainObserved
+        } else {
+            null
+        }
+        val isRainFalseAlarm: Boolean = rainHit == false && rainForecast == true
+        val tempScore: Double? = tempBias?.let { rawTemperatureScore(abs(it)) }
+        val rainScore: Double? = rainHit?.let { if (it) 100.0 else 0.0 }
+        val windScore: Double? = windBias?.let { rawWindScore(abs(it)) }
+        val isEmpty: Boolean = tempScore == null && rainScore == null && windScore == null
+    }
+
+    private fun rawTemperatureScore(absErrorC: Double): Double = 100.0 * (1.0 - absErrorC / WORST_TEMP_ERROR_C)
+    private fun rawWindScore(absErrorMs: Double): Double = 100.0 * (1.0 - absErrorMs / WORST_WIND_ERROR_MS)
+
+    private fun relativeScore(
+        ownScore: Double?,
+        all: List<SnapshotError>,
+        selector: (SnapshotError) -> Double?,
+    ): Double? {
+        if (ownScore == null) return null
+        var sum = 0.0
+        var count = 0
+        for (item in all) {
+            val s = selector(item) ?: continue
+            sum += s
+            count++
+        }
+        return if (count >= 2) ownScore - (sum / count.toDouble()) else null
+    }
+
+    private fun weightedAverage(temp: Double?, rain: Double?, wind: Double?): Double? {
+        var weightedSum = 0.0
+        var weightTotal = 0.0
+        if (temp != null) {
+            weightedSum += WEIGHT_TEMPERATURE * temp
+            weightTotal += WEIGHT_TEMPERATURE
+        }
+        if (rain != null) {
+            weightedSum += WEIGHT_RAIN * rain
+            weightTotal += WEIGHT_RAIN
+        }
+        if (wind != null) {
+            weightedSum += WEIGHT_WIND * wind
+            weightTotal += WEIGHT_WIND
+        }
+        return if (weightTotal > 0.0) weightedSum / weightTotal else null
+    }
+
+    private fun rawBucketScore(bucket: AccuracyBucket, metric: AccuracyMetric): Double? = when (metric) {
+        AccuracyMetric.TEMPERATURE -> temperatureMae(bucket)?.let(::rawTemperatureScore)
+        AccuracyMetric.RAIN -> rainHitRate(bucket)
+        AccuracyMetric.WIND -> windMae(bucket)?.let(::rawWindScore)
+        AccuracyMetric.OVERALL -> weightedAverage(
+            temp = rawBucketScore(bucket, AccuracyMetric.TEMPERATURE),
+            rain = rawBucketScore(bucket, AccuracyMetric.RAIN),
+            wind = rawBucketScore(bucket, AccuracyMetric.WIND),
+        )
+    }
+
+    private fun adjustedScore(
+        bucket: AccuracyBucket,
+        metric: AccuracyMetric,
+        allModelsCombined: AccuracyBucket?,
+    ): Double? {
+        val relCount: Int
+        val relSum: Double
+        when (metric) {
+            AccuracyMetric.OVERALL -> {
+                relCount = bucket.relativeCount
+                relSum = bucket.relativeScoreSum
+            }
+            AccuracyMetric.TEMPERATURE -> {
+                relCount = bucket.temperatureRelativeCount
+                relSum = bucket.temperatureRelativeSum
+            }
+            AccuracyMetric.RAIN -> {
+                relCount = bucket.rainRelativeCount
+                relSum = bucket.rainRelativeSum
+            }
+            AccuracyMetric.WIND -> {
+                relCount = bucket.windRelativeCount
+                relSum = bucket.windRelativeSum
+            }
+        }
+
+        if (relCount > 0 && allModelsCombined != null) {
+            val average = rawBucketScore(allModelsCombined, metric)
+            if (average != null) {
+                return (average + relSum / relCount.toDouble()).coerceIn(0.0, 100.0)
+            }
+        }
+        if (metric == AccuracyMetric.OVERALL) {
+            return weightedAverage(
+                temp = temperatureMae(bucket)?.let { rawTemperatureScore(it).coerceAtLeast(0.0) },
+                rain = rainHitRate(bucket),
+                wind = windMae(bucket)?.let { rawWindScore(it).coerceAtLeast(0.0) },
+            )?.coerceIn(0.0, 100.0)
+        }
+        return rawBucketScore(bucket, metric)?.coerceIn(0.0, 100.0)
+    }
+
+    private fun sampleCountFor(bucket: AccuracyBucket, metric: AccuracyMetric): Int = when (metric) {
+        AccuracyMetric.OVERALL -> bucket.sampleCount
+        AccuracyMetric.TEMPERATURE -> bucket.temperatureCount
+        AccuracyMetric.RAIN -> bucket.rainCount
+        AccuracyMetric.WIND -> bucket.windCount
+    }
+
+    private fun temperatureMae(bucket: AccuracyBucket): Double? =
+        if (bucket.temperatureCount > 0) bucket.temperatureErrorSum / bucket.temperatureCount.toDouble() else null
+
+    private fun windMae(bucket: AccuracyBucket): Double? =
+        if (bucket.windCount > 0) bucket.windErrorSum / bucket.windCount.toDouble() else null
+
+    private fun rainHitRate(bucket: AccuracyBucket): Double? =
+        if (bucket.rainCount > 0) bucket.rainHits.toDouble() * 100.0 / bucket.rainCount.toDouble() else null
+
+    private fun temperatureBias(bucket: AccuracyBucket): Double? =
+        if (bucket.temperatureCount > 0) bucket.temperatureBiasSum / bucket.temperatureCount.toDouble() else null
+
+    private fun windBias(bucket: AccuracyBucket): Double? =
+        if (bucket.windCount > 0) bucket.windBiasSum / bucket.windCount.toDouble() else null
+
+    private fun sumBuckets(buckets: List<AccuracyBucket>): AccuracyBucket? {
+        if (buckets.isEmpty()) return null
+        var acc = buckets[0]
+        for (i in 1 until buckets.size) {
+            acc += buckets[i]
+        }
+        return acc
+    }
+
+    private fun groupPending(pending: List<AccuracySnapshot>): List<List<AccuracySnapshot>> {
+        if (pending.isEmpty()) return emptyList()
+        val map = LinkedHashMap<GroupKey, MutableList<AccuracySnapshot>>()
+        for (snapshot in pending) {
+            val key = GroupKey(snapshot.targetEpochMillis, snapshot.leadHours)
+            map.getOrPut(key) { ArrayList() }.add(snapshot)
+        }
+        return map.keys.sorted().map { map.getValue(it) }
+    }
+
+    private fun isGroupMatured(group: List<AccuracySnapshot>, nowMillis: Long): Boolean {
+        return group.all { it.maturityEpochMillis <= nowMillis }
+    }
+
+    private fun observedRainFor(
+        snapshot: AccuracySnapshot,
+        observationsByHour: Map<Long, HourlyObservation>,
+    ): Double? {
+        val firstHour = ForecastAligner.floorToHour(snapshot.effectiveRainStartMillis)
+        val hours = snapshot.rainHours.coerceAtLeast(1)
+        var total = 0.0
+        for (h in 0 until hours) {
+            val time = firstHour + h * ForecastAligner.HOUR_MILLIS
+            val amount = observationsByHour[time]?.precipitationMm ?: return null
+            total += amount
+        }
+        return total
+    }
+
+    private fun computeRankingReadyMillis(
+        verifiedByModel: Map<String, Int>,
+        pendingGroups: List<List<AccuracySnapshot>>,
+    ): Long? {
+        val maturitiesByModel = HashMap<String, MutableList<Long>>()
+        for (group in pendingGroups) {
+            val groupMaturity = group.maxOf { it.maturityEpochMillis }
+            for (snapshot in group) {
+                maturitiesByModel.getOrPut(snapshot.modelWireId) { ArrayList() }.add(groupMaturity)
+            }
+        }
+        var earliest: Long? = null
+        for ((modelWireId, times) in maturitiesByModel) {
+            val already = verifiedByModel[modelWireId] ?: 0
+            val neededIndex = MIN_RANK_SAMPLES - already - 1
+            if (neededIndex < 0) continue
+            times.sort()
+            if (neededIndex < times.size) {
+                val candidate = times[neededIndex]
+                if (earliest == null || candidate < earliest) {
+                    earliest = candidate
+                }
+            }
+        }
+        return earliest
+    }
+
+    private fun buildHeadline(
+        scores: List<ModelAccuracyScore>,
+        metric: AccuracyMetric,
+        leader: AccuracyLeader?,
+    ): String {
+        if (leader != null) {
+            val pts = round(leader.marginPoints).toInt()
+            return "${leader.leader.displayName} leads by $pts pts"
+        }
+        val rankedCount = scores.count { it.rank != null }
+        if (rankedCount == 0) {
+            val maxChecks = scores.maxOfOrNull { it.sampleCount }?.coerceAtMost(MIN_RANK_SAMPLES) ?: 0
+            return "Learning accuracy · $maxChecks/$MIN_RANK_SAMPLES checks"
+        }
+        if (rankedCount == 1) {
+            val only = scores.first { it.rank != null }
+            return "${only.model.displayName} ranked · waiting for more models"
+        }
+        val metricWord = if (metric == AccuracyMetric.OVERALL) "overall" else metric.label.lowercase(Locale.US)
+        return "Models are closely matched on $metricWord"
+    }
+
+    private fun findStepStart(forecast: ModelForecast, targetTime: Long, stepHours: Int): Long? {
+        val duration = stepHours * ForecastAligner.HOUR_MILLIS
+        for (pt in forecast.points) {
+            if (pt.epochMillis <= targetTime && pt.epochMillis + duration > targetTime) {
+                return pt.epochMillis
+            }
+        }
+        return null
+    }
+
+    private fun bias(predicted: Double?, actual: Double?): Double? {
+        return if (predicted != null && actual != null) predicted - actual else null
+    }
+
+    private fun roundTwoDecimals(value: Double): Double = round(value * 100.0) / 100.0
+}

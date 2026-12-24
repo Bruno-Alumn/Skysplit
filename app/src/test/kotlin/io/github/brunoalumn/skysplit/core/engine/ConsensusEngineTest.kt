@@ -1,0 +1,343 @@
+package io.github.brunoalumn.skysplit.core.engine
+
+import io.github.brunoalumn.skysplit.core.model.AgreementLevel
+import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.ForecastPoint
+import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
+import io.github.brunoalumn.skysplit.core.model.MetricEnvelope
+import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.util.TimeZone
+import kotlin.math.min
+
+class ConsensusEngineTest {
+    // 2026-06-21T10:00:00Z (summer daylight in Lisbon/UTC)
+    private val summerMorningUtc = 1_782_036_000_000L
+    private val hourMs = ForecastAligner.HOUR_MILLIS
+
+    private val lisbon = City(
+        id = "lisbon",
+        name = "Lisbon",
+        country = "Portugal",
+        latitude = 38.72,
+        longitude = -9.15,
+        timeZoneId = "UTC",
+    )
+
+    private fun makeForecast(
+        model: WeatherModel,
+        hours: Int,
+        startMillis: Long = summerMorningUtc,
+        builder: (Int) -> ForecastPoint,
+    ): ModelForecast = ModelForecast(
+        model = model,
+        fetchedAtMillis = startMillis,
+        points = (0 until hours).map(builder),
+    )
+
+    @Test
+    fun `median and envelope ignore outliers and handle even counts`() {
+        assertEquals(2.0, ConsensusEngine.median(listOf(3.0, 1.0, 2.0))!!, 1e-9)
+        assertEquals(2.5, ConsensusEngine.median(listOf(4.0, 1.0, 3.0, 2.0))!!, 1e-9)
+        assertEquals(18.5, ConsensusEngine.median(listOf(17.0, 18.0, 18.5, 19.0, 40.0))!!, 1e-9)
+        assertNull(ConsensusEngine.median(emptyList()))
+
+        val env = ConsensusEngine.envelope(listOf(17.2, 18.8, 18.0))!!
+        assertEquals(18.0, env.median, 1e-9)
+        assertEquals(17.2, env.min, 1e-9)
+        assertEquals(18.8, env.max, 1e-9)
+        assertEquals(1.6, env.spread, 1e-9)
+        assertEquals(3, env.count)
+    }
+
+    @Test
+    fun `rain threshold tolerates floating point noise and agreement chooses weaker criterion`() {
+        assertTrue(ConsensusEngine.isRain(0.1))
+        assertTrue(ConsensusEngine.isRain(0.3 - 0.2))
+        assertFalse(ConsensusEngine.isRain(0.09))
+
+        // 13.1 - 10.1 = 3.0000000000000004 must still be HIGH
+        val borderlineHigh = ConsensusEngine.envelope(listOf(10.1, 13.1))
+        assertEquals(AgreementLevel.HIGH, ConsensusEngine.agreementLevel(borderlineHigh, 0, 0))
+        assertEquals(AgreementLevel.MEDIUM, ConsensusEngine.agreementLevel(ConsensusEngine.envelope(listOf(10.0, 16.0)), 0, 0))
+        assertEquals(AgreementLevel.LOW, ConsensusEngine.agreementLevel(ConsensusEngine.envelope(listOf(10.0, 16.1)), 0, 0))
+
+        // Tight temperature + 50/50 rain split -> LOW (weaker decides)
+        val tightTemp = ConsensusEngine.envelope(listOf(18.0, 18.5, 19.0, 19.2))
+        assertEquals(AgreementLevel.LOW, ConsensusEngine.agreementLevel(tightTemp, rainyModels = 2, rainTotalModels = 4))
+        assertEquals(AgreementLevel.HIGH, ConsensusEngine.agreementLevel(tightTemp, rainyModels = 1, rainTotalModels = 5))
+        assertEquals(AgreementLevel.MEDIUM, ConsensusEngine.agreementLevel(tightTemp, rainyModels = 3, rainTotalModels = 5))
+
+        // Fewer than 2 models -> null
+        assertNull(ConsensusEngine.agreementLevel(ConsensusEngine.envelope(listOf(18.0)), 1, 1))
+    }
+
+    @Test
+    fun `speed-weighted circular mean wind direction wraps north and handles calm or opposing winds`() {
+        val north = ConsensusEngine.averageWindDirection(listOf(350.0 to 5.0, 10.0 to 5.0))!!
+        assertEquals(0.0, min(north, 360.0 - north), 1e-6)
+
+        val weighted = ConsensusEngine.averageWindDirection(listOf(0.0 to 9.0, 90.0 to 1.0))!!
+        assertTrue(weighted > 0.0 && weighted < 10.0)
+
+        assertNull(ConsensusEngine.averageWindDirection(listOf(0.0 to 5.0, 180.0 to 5.0)))
+        assertEquals(270.0, ConsensusEngine.averageWindDirection(listOf(270.0 to 0.0, 270.0 to 0.0))!!, 1e-6)
+    }
+
+    @Test
+    fun `biggestSplit respects per-metric noise thresholds and 48h window`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 52) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = if (h == 50) 0.0 else if (h == 10) 15.0 else 18.0,
+                    windSpeedMs = if (h == 5) 2.0 else 3.0,
+                    precipitationMm = if (h == 6) 0.0 else 0.0,
+                    cloudCoverPct = if (h == 7) 10.0 else 20.0,
+                    humidityPct = if (h == 8) 40.0 else 50.0,
+                )
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 52) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = if (h == 50) 30.0 else if (h == 10) 20.0 else 18.5,
+                    windSpeedMs = if (h == 5) 6.5 else 3.5,
+                    precipitationMm = if (h == 6) 0.4 else 0.0, // below 0.5 mm noise threshold
+                    cloudCoverPct = if (h == 7) 80.0 else 25.0,
+                    humidityPct = if (h == 8) 70.0 else 55.0,
+                )
+            },
+        )
+
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = summerMorningUtc,
+        )
+
+        // Hour 50 (30° split) is outside 48h window -> hour 10 (5° split) wins
+        val tempSplit = comparison.biggestSplit
+        assertNotNull(tempSplit)
+        assertEquals(summerMorningUtc + 10 * hourMs, tempSplit!!.epochMillis)
+        assertEquals(WeatherModel.GFS, tempSplit.highestModel)
+        assertEquals(WeatherModel.ECMWF, tempSplit.lowestModel)
+        assertEquals(5.0, tempSplit.spread, 1e-6)
+
+        assertEquals(4.5, ConsensusEngine.biggestSplit(comparison, MetricKind.WIND)?.spread!!, 1e-6)
+        assertNull(ConsensusEngine.biggestSplit(comparison, MetricKind.RAIN))
+        assertEquals(70.0, ConsensusEngine.biggestSplit(comparison, MetricKind.CLOUDS)?.spread!!, 1e-6)
+        assertEquals(30.0, ConsensusEngine.biggestSplit(comparison, MetricKind.HUMIDITY)?.spread!!, 1e-6)
+    }
+
+    @Test
+    fun `outdoorWindow honors daylight, presets, and agreement rules`() {
+        // Hours 0..5 are daylight (10:00..15:00 UTC in summer Lisbon).
+        // Hours 0..2: calm 3 m/s (10.8 km/h), overcast 90%
+        // Hours 3..5: breezy 6 m/s (21.6 km/h), gusts 7.5 m/s (ratio 1.25), clear 10%
+        val forecasts = listOf(WeatherModel.ECMWF, WeatherModel.GFS, WeatherModel.ICON).associateWith { model ->
+            makeForecast(model, 10) { h ->
+                val isBreezyClear = h in 3..5
+                val isRainy = h >= 6
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = 20.0,
+                    windSpeedMs = if (isBreezyClear) 6.0 else 3.0,
+                    windGustsMs = if (isBreezyClear) 7.5 else 4.0,
+                    precipitationMm = if (isRainy) 2.0 else 0.0,
+                    cloudCoverPct = if (isBreezyClear) 10.0 else 90.0,
+                )
+            }
+        }
+
+        val cycling = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = forecasts.keys,
+            outdoorPreset = OutdoorPreset.CYCLING,
+            nowMillis = summerMorningUtc,
+        )
+        // Cycling rejects 6 m/s (>18 km/h), so only hours 0..2 (3 hours) qualify
+        val cyclingWindow = cycling.outdoorWindow
+        assertNotNull(cyclingWindow)
+        assertEquals(summerMorningUtc, cyclingWindow!!.startMillis)
+        assertEquals(summerMorningUtc + 3 * hourMs, cyclingWindow.endMillis)
+        assertEquals(OutdoorPreset.CYCLING, cyclingWindow.preset)
+
+        val waterWind = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = forecasts.keys,
+            outdoorPreset = OutdoorPreset.WATER_WIND,
+            nowMillis = summerMorningUtc,
+        )
+        // Water/Wind requires >= 18 km/h (5 m/s), so hours 3..5 qualify
+        val waterWindow = waterWind.outdoorWindow
+        assertNotNull(waterWindow)
+        assertEquals(summerMorningUtc + 3 * hourMs, waterWindow!!.startMillis)
+        assertEquals(summerMorningUtc + 6 * hourMs, waterWindow.endMillis)
+
+        // Hiking prefers clear skies (<60% clouds): split into two 2h blocks around a rainy hour
+        val hourlySplit = listOf(
+            // Hours 0..1: overcast (weight 0.5 + 0.5 = 1.0)
+            makeDayHour(0, clouds = 85.0),
+            makeDayHour(1, clouds = 85.0),
+            // Hour 2: rainy break
+            makeDayHour(2, rainMm = 1.5, rainyCount = 3),
+            // Hours 3..4: clear (weight 1.0 + 1.0 = 2.0) -> Hiking picks hours 3..4
+            makeDayHour(3, clouds = 15.0),
+            makeDayHour(4, clouds = 15.0),
+        )
+        val hikingWindow = ConsensusEngine.findOutdoorWindow(hourlySplit, OutdoorPreset.HIKING, TimeZone.getTimeZone("UTC"))
+        assertNotNull(hikingWindow)
+        assertEquals(summerMorningUtc + 3 * hourMs, hikingWindow!!.startMillis)
+        assertEquals(summerMorningUtc + 5 * hourMs, hikingWindow.endMillis)
+    }
+
+    @Test
+    fun `dailyOutlook builds 7 local days and dayHourRange expands late-evening today`() {
+        // Start at 21:00 UTC (only 3 hours left in day 0) with 7 full days of data
+        val lateEveningUtc = 1_782_075_600_000L // 2026-06-21T21:00:00Z
+        val forecasts = listOf(WeatherModel.ECMWF, WeatherModel.GFS).associateWith { model ->
+            makeForecast(model, 170, startMillis = lateEveningUtc) { h ->
+                ForecastPoint(
+                    epochMillis = lateEveningUtc + h * hourMs,
+                    temperatureC = 15.0 + (h % 24) * 0.4,
+                    windSpeedMs = 3.0,
+                    precipitationMm = if (h in 30..32) 1.0 else 0.0,
+                    weatherCode = if (h in 30..32) 61 else 1,
+                )
+            }
+        }
+
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = forecasts.keys,
+            nowMillis = lateEveningUtc,
+        )
+
+        assertEquals(7, comparison.days.size)
+        assertEquals(0..2, comparison.days[0].firstHourIndex..comparison.days[0].lastHourIndex)
+        // Late-evening Today (<6 hours left) expands chart range to 24 hours (0..23)
+        assertEquals(0..23, ConsensusEngine.dayHourRange(comparison, 0))
+        // Day 1 (indices 3..26) includes next midnight (index 27) and is dry
+        assertEquals(3..27, ConsensusEngine.dayHourRange(comparison, 1))
+        assertEquals(0, comparison.days[1].rainyModelCount)
+        // Hours 30..32 fall in Day 2 (indices 27..50)
+        assertEquals(2, comparison.days[2].rainyModelCount)
+        assertEquals(3.0, comparison.days[2].precipitationMedianMm!!, 1e-6)
+    }
+
+    @Test
+    fun `rainTimeline groups consecutive rainy periods and builds majority headline`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 12) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = 18.0,
+                    precipitationMm = if (h in 2..3 || h in 7..8) 1.0 else 0.0,
+                )
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 12) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = 18.0,
+                    precipitationMm = if (h in 3..4) 0.5 else 0.0,
+                )
+            },
+            WeatherModel.ICON to makeForecast(WeatherModel.ICON, 12) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = 18.0,
+                    precipitationMm = 0.0,
+                )
+            },
+        )
+
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = forecasts.keys,
+            nowMillis = summerMorningUtc,
+        )
+
+        val timeline = comparison.rainTimeline
+        assertNotNull(timeline)
+        assertFalse(timeline!!.isDry)
+        assertEquals(3, timeline.rows.size)
+        assertEquals(listOf(2..3, 7..8), ConsensusEngine.rainyPeriods(timeline.rows[0]))
+        // First hour where >=50% (2 of 3) see rain is hour 3 (13:00 UTC)
+        assertEquals("At least half of models see rain from 13:00", timeline.headline)
+    }
+
+    @Test
+    fun `detectDivergenceAlert respects standard vs strict thresholds and failed models`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 12) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = 20.0,
+                    precipitationMm = if (h in 2..4) 1.5 else 0.0, // 4.5 mm in 3h (>3.0 standard, <6.0 strict)
+                )
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 12) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = 20.0,
+                    precipitationMm = 0.0,
+                )
+            },
+            WeatherModel.ICON to ModelForecast(
+                model = WeatherModel.ICON,
+                fetchedAtMillis = summerMorningUtc,
+                points = emptyList(),
+                error = "HTTP 503",
+            ),
+        )
+
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS, WeatherModel.ICON),
+            nowMillis = summerMorningUtc,
+        )
+
+        assertEquals(setOf(WeatherModel.ICON), comparison.failedModels)
+        assertEquals(listOf(WeatherModel.ECMWF, WeatherModel.GFS), comparison.models)
+
+        val standardAlert = ConsensusEngine.detectDivergenceAlert(comparison, strict = false)
+        assertNotNull(standardAlert)
+        assertTrue(standardAlert!!.contains("ECMWF"))
+        assertTrue(standardAlert.contains("rain"))
+
+        // 4.5 mm does not cross strict 6.0 mm threshold
+        assertNull(ConsensusEngine.detectDivergenceAlert(comparison, strict = true))
+    }
+
+    private fun makeDayHour(
+        offset: Int,
+        rainMm: Double = 0.0,
+        rainyCount: Int = 0,
+        clouds: Double = 20.0,
+    ): HourlyConsensus = HourlyConsensus(
+        epochMillis = summerMorningUtc + offset * hourMs,
+        isDaylight = true,
+        temperatureC = MetricEnvelope(20.0, 19.5, 20.5, 1.0, 3),
+        windSpeedMs = MetricEnvelope(3.0, 2.5, 3.5, 1.0, 3),
+        windGustsMs = MetricEnvelope(5.0, 4.5, 5.5, 1.0, 3),
+        precipitationMm = MetricEnvelope(rainMm, rainMm, rainMm, 0.0, 3),
+        cloudCoverPct = MetricEnvelope(clouds, clouds, clouds, 0.0, 3),
+        rainyModelCount = rainyCount,
+        rainReportingModelCount = 3,
+        agreement = AgreementLevel.HIGH,
+    )
+}

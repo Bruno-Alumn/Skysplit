@@ -1,0 +1,227 @@
+package io.github.brunoalumn.skysplit.core.engine
+
+import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
+import io.github.brunoalumn.skysplit.core.model.ForecastPoint
+import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.TempUnit
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.core.model.WindUnit
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.util.Locale
+
+class AccuracyEngineTest {
+    private val baseUtc = 1_797_940_800_000L // 2026-12-22T12:00:00Z
+    private val hourMs = ForecastAligner.HOUR_MILLIS
+
+    @Test
+    fun `captures 6h 12h 24h snapshots without duplicates and ignores stale forecasts`() {
+        val fresh = ModelForecast(
+            model = WeatherModel.ECMWF,
+            fetchedAtMillis = baseUtc,
+            points = (0..30).map { h ->
+                ForecastPoint(
+                    epochMillis = baseUtc + h * hourMs,
+                    temperatureC = 15.0 + h * 0.1,
+                    windSpeedMs = 4.0,
+                    precipitationMm = 0.0,
+                )
+            },
+        )
+        val stale = fresh.copy(
+            model = WeatherModel.GFS,
+            fetchedAtMillis = baseUtc - 4 * hourMs,
+        )
+
+        var history = AccuracyHistoryFile(cityId = "lisbon")
+        history = AccuracyEngine.capture(history, listOf(fresh, stale), nowMillis = baseUtc)
+        assertEquals(3, history.pending.size)
+        assertEquals(listOf(6, 12, 24), history.pending.map { it.leadHours })
+
+        // Re-capturing within the same hour must not create duplicate snapshots
+        history = AccuracyEngine.capture(history, listOf(fresh), nowMillis = baseUtc + 15 * 60_000L)
+        assertEquals(3, history.pending.size)
+    }
+
+    @Test
+    fun `verifies snapshots, enforces 6-check rank minimum and 12-check 5pt leader rule`() {
+        var history = AccuracyHistoryFile(cityId = "lisbon")
+        val totalHours = 20
+
+        // Simulate hourly captures & verifications: ECMWF is spot-on, GFS is 2°C too warm and 2 m/s too windy
+        for (step in 0 until totalHours) {
+            val now = baseUtc + step * hourMs
+            val ecmwf = ModelForecast(
+                model = WeatherModel.ECMWF,
+                fetchedAtMillis = now,
+                points = (0..(totalHours + 30)).map { h ->
+                    ForecastPoint(
+                        epochMillis = baseUtc + h * hourMs,
+                        temperatureC = 15.0,
+                        windSpeedMs = 3.0,
+                        precipitationMm = if (h % 3 == 0) 1.0 else 0.0,
+                    )
+                },
+            )
+            val gfs = ModelForecast(
+                model = WeatherModel.GFS,
+                fetchedAtMillis = now,
+                points = (0..(totalHours + 30)).map { h ->
+                    ForecastPoint(
+                        epochMillis = baseUtc + h * hourMs,
+                        temperatureC = 17.0,
+                        windSpeedMs = 5.0,
+                        precipitationMm = 0.0, // misses every rain event
+                    )
+                },
+            )
+            history = AccuracyEngine.capture(history, listOf(ecmwf, gfs), nowMillis = now)
+            val observations = (0..step).map { h ->
+                HourlyObservation(
+                    epochMillis = baseUtc + h * hourMs,
+                    temperatureC = 15.0,
+                    windSpeedMs = 3.0,
+                    precipitationMm = if (h % 3 == 0) 1.0 else 0.0,
+                )
+            }
+            history = AccuracyEngine.verify(history, observations, nowMillis = now)
+        }
+
+        // Verify enough checks accumulated (>= 12) for ECMWF and GFS
+        val summary = AccuracyEngine.summarize(history, cityName = "Lisbon", locale = Locale.US)
+        assertEquals(2, summary.scores.size)
+        val first = summary.scores[0]
+        val second = summary.scores[1]
+
+        assertEquals(WeatherModel.ECMWF, first.model)
+        assertEquals(1, first.rank)
+        assertEquals(100.0, first.overallScore, 1e-6)
+        assertTrue(first.sampleCount >= AccuracyEngine.CLEAR_LEAD_SAMPLES)
+
+        assertEquals(WeatherModel.GFS, second.model)
+        assertEquals(2, second.rank)
+        assertEquals(2.0, second.temperatureMaeC!!, 1e-6)
+        assertEquals(2.0, second.windMaeMs!!, 1e-6)
+        assertTrue(second.overallScore < 75.0)
+
+        val leader = AccuracyEngine.findLeader(summary)
+        assertNotNull(leader)
+        assertEquals(WeatherModel.ECMWF, leader!!.leader)
+        assertEquals(WeatherModel.GFS, leader.runnerUp)
+        assertTrue(leader.marginPoints >= 5.0)
+        assertTrue(summary.headline.contains("ECMWF IFS leads by"))
+
+        // GFS tendency note should describe warm bias, missed rain, and wind too strong
+        val note = second.tendencyLabel.orEmpty()
+        assertTrue(note.contains("Runs warm by 2.0°"), "Expected warm bias in '$note'")
+        assertTrue(note.contains("Often misses rain"), "Expected missed rain in '$note'")
+        assertTrue(note.contains("Wind 7.2 km/h too strong"), "Expected wind bias in '$note'")
+    }
+
+    @Test
+    fun `models below 6 checks remain unranked and leader requires 12 checks and 5pt margin`() {
+        val today = AccuracyEngine.utcDay(baseUtc)
+        val fiveChecks = AccuracyHistoryFile(
+            cityId = "lisbon",
+            buckets = listOf(
+                AccuracyBucket(
+                    modelWireId = WeatherModel.ECMWF.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 5,
+                    temperatureCount = 5,
+                    temperatureErrorSum = 0.0,
+                ),
+            ),
+        )
+        val warming = AccuracyEngine.summarize(fiveChecks, "Lisbon")
+        assertNull(warming.scores[0].rank)
+        assertEquals("Learning accuracy · 5/6 checks", warming.headline)
+
+        // 10 checks (>=6 ranked, <12 not clear leader)
+        val tenChecks = AccuracyHistoryFile(
+            cityId = "lisbon",
+            buckets = listOf(
+                AccuracyBucket(
+                    modelWireId = WeatherModel.ECMWF.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 10,
+                    temperatureCount = 10,
+                    temperatureErrorSum = 0.0,
+                ),
+                AccuracyBucket(
+                    modelWireId = WeatherModel.GFS.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 10,
+                    temperatureCount = 10,
+                    temperatureErrorSum = 20.0,
+                ),
+            ),
+        )
+        val tenSummary = AccuracyEngine.summarize(tenChecks, "Lisbon")
+        assertEquals(1, tenSummary.scores[0].rank)
+        assertEquals(2, tenSummary.scores[1].rank)
+        assertNull(AccuracyEngine.findLeader(tenSummary))
+    }
+
+    @Test
+    fun `tendencyNote covers cool bias, over-predicts rain, and weak wind`() {
+        val bucket = AccuracyBucket(
+            modelWireId = WeatherModel.ICON.wireId,
+            utcDay = AccuracyEngine.utcDay(baseUtc),
+            leadHours = 6,
+            sampleCount = 10,
+            temperatureCount = 10,
+            temperatureErrorSum = 8.0,
+            temperatureBiasSum = -8.0, // -0.8°C cool bias
+            rainCount = 10,
+            rainHits = 5,
+            rainFalseAlarms = 4, // 4/5 = 80% false alarms -> Over-predicts rain
+            windCount = 10,
+            windErrorSum = 15.0,
+            windBiasSum = -15.0, // -1.5 m/s -> too weak
+        )
+
+        val note = AccuracyEngine.tendencyNote(
+            bucket = bucket,
+            metric = AccuracyMetric.OVERALL,
+            tempUnit = TempUnit.CELSIUS,
+            windUnit = WindUnit.MS,
+            locale = Locale.US,
+        )
+        assertEquals("Runs cool by 0.8° · Over-predicts rain · Wind 1.5 m/s too weak", note)
+    }
+
+    @Test
+    fun `prunes buckets older than 30 days and round-trips history JSON`() {
+        val today = AccuracyEngine.utcDay(baseUtc)
+        val history = AccuracyHistoryFile(
+            cityId = "oslo",
+            pending = listOf(
+                AccuracySnapshot(
+                    modelWireId = WeatherModel.MET_NORWAY.wireId,
+                    leadHours = 6,
+                    targetEpochMillis = baseUtc + 6 * hourMs,
+                    temperatureC = 4.2,
+                ),
+            ),
+            buckets = listOf(
+                AccuracyBucket(modelWireId = WeatherModel.MET_NORWAY.wireId, utcDay = today - 31, leadHours = 6, sampleCount = 5),
+                AccuracyBucket(modelWireId = WeatherModel.MET_NORWAY.wireId, utcDay = today - 29, leadHours = 6, sampleCount = 7),
+            ),
+        )
+
+        val pruned = AccuracyEngine.prune(history, baseUtc)
+        assertEquals(1, pruned.buckets.size)
+        assertEquals(today - 29, pruned.buckets[0].utcDay)
+
+        val encoded = AccuracyEngine.encodeHistory(pruned)
+        val decoded = AccuracyEngine.decodeHistory(encoded)
+        assertEquals(pruned, decoded)
+    }
+}

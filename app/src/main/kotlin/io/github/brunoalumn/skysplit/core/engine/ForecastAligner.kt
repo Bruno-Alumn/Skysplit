@@ -1,0 +1,308 @@
+package io.github.brunoalumn.skysplit.core.engine
+
+import io.github.brunoalumn.skysplit.core.model.ForecastPoint
+import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import java.util.Calendar
+import java.util.TimeZone
+import kotlin.math.ceil
+
+/**
+ * Aligns heterogeneous weather model series (hourly, 3-hourly ECMWF, 6-hourly MET Norway long-range)
+ * onto a unified 1-hour UTC epoch-millis grid.
+ *
+ * Continuous metrics are linearly interpolated across gaps up to [MAX_INTERPOLATION_GAP_MILLIS] (6 h)
+ * and never fabricated across larger gaps. Multi-hour precipitation totals are evenly distributed across
+ * the covered hours while retaining [ForecastPoint.precipitationStepHours] and
+ * [ForecastPoint.precipitationStepTotalMm] for accurate rain detection.
+ */
+object ForecastAligner {
+    const val HOUR_MILLIS: Long = 3_600_000L
+    const val DAY_MILLIS: Long = 86_400_000L
+
+    /** Beyond 6 hours, interpolation would fabricate weather rather than bridge model steps. */
+    const val MAX_INTERPOLATION_GAP_MILLIS: Long = 6L * HOUR_MILLIS
+
+    /**
+     * Floors [epochMillis] to the start of its UTC hour.
+     */
+    fun floorToHour(epochMillis: Long): Long {
+        return epochMillis.floorDiv(HOUR_MILLIS) * HOUR_MILLIS
+    }
+
+    /**
+     * Rounds [epochMillis] to the nearest UTC hour (half-up).
+     */
+    fun roundToClosestHour(epochMillis: Long): Long {
+        return floorToHour(epochMillis + HOUR_MILLIS / 2L)
+    }
+
+    /**
+     * Builds an hourly UTC grid starting at the current hour containing [nowMillis].
+     */
+    fun buildHourlyGrid(nowMillis: Long, hours: Int): LongArray {
+        val count = hours.coerceAtLeast(0)
+        val start = floorToHour(nowMillis)
+        return LongArray(count) { index -> start + index * HOUR_MILLIS }
+    }
+
+    /**
+     * Builds an hourly UTC grid from the current hour through the end of the local day
+     * [daysAfterToday] days after today in [timeZone] (e.g. `daysAfterToday = 6` covers 7 local days).
+     */
+    fun buildLocalDaysGrid(nowMillis: Long, daysAfterToday: Int, timeZone: TimeZone): LongArray {
+        val start = floorToHour(nowMillis)
+        val calendar = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.DAY_OF_YEAR, daysAfterToday.coerceAtLeast(0) + 1)
+        }
+        val endMillis = calendar.timeInMillis
+        val spanHours = ceil((endMillis - start).toDouble() / HOUR_MILLIS.toDouble()).toInt().coerceAtLeast(0)
+        return LongArray(spanHours) { index -> start + index * HOUR_MILLIS }
+    }
+
+    /**
+     * Resolves a city's timezone ID cleanly, falling back to UTC if blank or unrecognized.
+     */
+    fun resolveTimeZone(timeZoneId: String?): TimeZone {
+        val id = timeZoneId?.trim().orEmpty()
+        if (id.isEmpty()) return TimeZone.getTimeZone("UTC")
+        val zone = TimeZone.getTimeZone(id)
+        // Java returns "GMT" for unknown IDs; accept explicit GMT/UTC/offset IDs, otherwise fall back to UTC.
+        return if (zone.id == "GMT" && !id.equals("GMT", ignoreCase = true) && !id.equals("UTC", ignoreCase = true) && !id.startsWith("GMT", ignoreCase = true)) {
+            TimeZone.getTimeZone("UTC")
+        } else {
+            zone
+        }
+    }
+
+    /**
+     * Aligns [forecast] onto [gridMillis]. Hours outside the model's coverage or across >6 h gaps are null.
+     */
+    fun align(forecast: ModelForecast, gridMillis: LongArray): Array<ForecastPoint?> {
+        return align(forecast.points, gridMillis)
+    }
+
+    /**
+     * Aligns raw [points] onto [gridMillis]. Zero-copy when [points] is already ordered by epochMillis.
+     */
+    fun align(points: List<ForecastPoint>, gridMillis: LongArray): Array<ForecastPoint?> {
+        val size = gridMillis.size
+        if (size == 0) return emptyArray()
+        if (points.isEmpty()) return arrayOfNulls(size)
+
+        val ordered = if (isSorted(points)) points else points.sortedBy { it.epochMillis }
+        val pointCount = ordered.size
+        val result = arrayOfNulls<ForecastPoint>(size)
+        var cursor = -1
+
+        for (i in 0 until size) {
+            val time = gridMillis[i]
+            while (cursor + 1 < pointCount && ordered[cursor + 1].epochMillis <= time) {
+                cursor++
+            }
+
+            val prev = if (cursor >= 0) ordered[cursor] else null
+            val next = if (cursor + 1 < pointCount) ordered[cursor + 1] else null
+
+            val temp = interpolateScalar(time, prev, next, prev?.temperatureC, next?.temperatureC)
+            val wind = interpolateScalar(time, prev, next, prev?.windSpeedMs, next?.windSpeedMs)
+            val gusts = interpolateScalar(time, prev, next, prev?.windGustsMs, next?.windGustsMs)
+            val windDir = interpolateDirection(time, prev, next)
+            val clouds = interpolateScalar(time, prev, next, prev?.cloudCoverPct, next?.cloudCoverPct)
+            val humidity = interpolateScalar(time, prev, next, prev?.humidityPct, next?.humidityPct)
+
+            val hourEnd = time + HOUR_MILLIS
+            var precipAccum = 0.0
+            var coveredMillis = 0L
+            var maxProb: Double? = null
+            var bestStepHours = 1
+            var bestStepTotal: Double? = null
+
+            // At most two non-overlapping precipitation intervals can intersect [time, time + 1h).
+            for (offset in 0..1) {
+                val idx = cursor + offset
+                if (idx < 0 || idx >= pointCount) continue
+                val pt = ordered[idx]
+                val nextPt = if (idx + 1 < pointCount) ordered[idx + 1] else null
+                val periodEnd = effectivePrecipitationEnd(pt, nextPt)
+                if (pt.epochMillis >= hourEnd || periodEnd <= time) continue
+
+                val prob = pt.precipitationProbabilityPct
+                if (prob != null && (maxProb == null || prob > maxProb)) {
+                    maxProb = prob
+                }
+
+                val amount = pt.precipitationMm
+                if (amount != null) {
+                    val overlapStart = if (pt.epochMillis > time) pt.epochMillis else time
+                    val overlapEnd = if (periodEnd < hourEnd) periodEnd else hourEnd
+                    val overlap = overlapEnd - overlapStart
+                    val periodDuration = periodEnd - pt.epochMillis
+                    if (overlap > 0L && periodDuration > 0L) {
+                        precipAccum += amount * overlap.toDouble() / periodDuration.toDouble()
+                        coveredMillis += overlap
+                    }
+
+                    val stepHours = pt.precipitationStepHours.coerceAtLeast(1)
+                    val stepTotal = pt.precipitationStepTotalMm ?: if (stepHours > 1) amount else null
+                    if (stepHours > 1 && stepTotal != null) {
+                        if (bestStepTotal == null || stepTotal > bestStepTotal) {
+                            bestStepHours = stepHours
+                            bestStepTotal = stepTotal
+                        }
+                    }
+                }
+            }
+
+            val precip = if (coveredMillis * 2L >= HOUR_MILLIS) precipAccum else null
+            val weatherCode = resolveWeatherCode(time, prev, next)
+
+            if (
+                temp != null ||
+                wind != null ||
+                gusts != null ||
+                windDir != null ||
+                precip != null ||
+                maxProb != null ||
+                clouds != null ||
+                humidity != null ||
+                weatherCode != null
+            ) {
+                result[i] = ForecastPoint(
+                    epochMillis = time,
+                    temperatureC = temp,
+                    windSpeedMs = wind,
+                    windGustsMs = gusts,
+                    windDirectionDeg = windDir,
+                    precipitationMm = precip,
+                    precipitationProbabilityPct = maxProb,
+                    cloudCoverPct = clouds,
+                    humidityPct = humidity,
+                    weatherCode = weatherCode,
+                    precipitationStepHours = if (precip != null) bestStepHours else 1,
+                    precipitationStepTotalMm = if (precip != null) bestStepTotal else null,
+                )
+            }
+        }
+        return result
+    }
+
+    /**
+     * Groups grid indices into local-time blocks of [stepHours] (e.g., 24 for local calendar days,
+     * 3 for 00:00/03:00/06:00... matrix columns), safely handling DST transitions.
+     */
+    fun localBlocks(gridMillis: LongArray, stepHours: Int, timeZone: TimeZone): List<IntRange> {
+        require(stepHours > 0) { "stepHours must be positive" }
+        val size = gridMillis.size
+        if (size == 0) return emptyList()
+
+        val calendar = Calendar.getInstance(timeZone)
+        fun blockKey(index: Int): Long {
+            calendar.timeInMillis = gridMillis[index]
+            val year = calendar.get(Calendar.YEAR).toLong()
+            val dayOfYear = calendar.get(Calendar.DAY_OF_YEAR).toLong()
+            val bucket = (calendar.get(Calendar.HOUR_OF_DAY) / stepHours).toLong()
+            return (year * 400L + dayOfYear) * 32L + bucket
+        }
+
+        val blocks = ArrayList<IntRange>((size / stepHours) + 2)
+        var blockStart = 0
+        var currentKey = blockKey(0)
+        for (i in 1 until size) {
+            val nextKey = blockKey(i)
+            if (stepHours == 1 || nextKey != currentKey) {
+                blocks.add(blockStart until i)
+                blockStart = i
+                currentKey = nextKey
+            }
+        }
+        blocks.add(blockStart until size)
+        return blocks
+    }
+
+    /**
+     * Euclidean modulo for a positive [divisor]: always returns a value in `[0.0, divisor)`.
+     */
+    fun positiveMod(value: Double, divisor: Double): Double {
+        val rem = value % divisor
+        return if (rem < 0.0) rem + divisor else if (rem == 0.0) 0.0 else rem
+    }
+
+    private fun isSorted(points: List<ForecastPoint>): Boolean {
+        for (i in 1 until points.size) {
+            if (points[i].epochMillis < points[i - 1].epochMillis) return false
+        }
+        return true
+    }
+
+    private fun interpolateScalar(
+        time: Long,
+        prev: ForecastPoint?,
+        next: ForecastPoint?,
+        from: Double?,
+        to: Double?,
+    ): Double? {
+        if (prev == null || from == null) return null
+        if (prev.epochMillis == time) return from
+        if (next == null || to == null) return null
+        val gap = next.epochMillis - prev.epochMillis
+        if (gap <= 0L || gap > MAX_INTERPOLATION_GAP_MILLIS) return null
+        val fraction = (time - prev.epochMillis).toDouble() / gap.toDouble()
+        return from + (to - from) * fraction
+    }
+
+    /**
+     * Shortest-arc circular interpolation: halfway between 350° and 10° is 0°, not 180°.
+     */
+    private fun interpolateDirection(
+        time: Long,
+        prev: ForecastPoint?,
+        next: ForecastPoint?,
+    ): Double? {
+        val from = prev?.windDirectionDeg ?: return null
+        if (prev.epochMillis == time) return positiveMod(from, 360.0)
+        val to = next?.windDirectionDeg ?: return null
+        val gap = next.epochMillis - prev.epochMillis
+        if (gap <= 0L || gap > MAX_INTERPOLATION_GAP_MILLIS) return null
+        val delta = positiveMod(positiveMod(to - from, 360.0) + 540.0, 360.0) - 180.0
+        val fraction = (time - prev.epochMillis).toDouble() / gap.toDouble()
+        return positiveMod(from + delta * fraction, 360.0)
+    }
+
+    private fun effectivePrecipitationEnd(point: ForecastPoint, nextPoint: ForecastPoint?): Long {
+        val stepHours = point.precipitationStepHours.coerceAtLeast(1)
+        val naturalEnd = point.epochMillis + stepHours * HOUR_MILLIS
+        // If points are already pre-spread onto hourly timestamps while carrying stepTotal metadata,
+        // clamp to the next point so overlapping hourly points are never double-counted.
+        if (
+            nextPoint != null &&
+            nextPoint.epochMillis > point.epochMillis &&
+            nextPoint.epochMillis < naturalEnd &&
+            point.precipitationStepTotalMm != null
+        ) {
+            return nextPoint.epochMillis
+        }
+        return naturalEnd
+    }
+
+    private fun resolveWeatherCode(time: Long, prev: ForecastPoint?, next: ForecastPoint?): Int? {
+        if (prev != null && prev.epochMillis == time) return prev.weatherCode
+        if (prev?.weatherCode != null && next != null) {
+            val gap = next.epochMillis - prev.epochMillis
+            if (gap in 1L..MAX_INTERPOLATION_GAP_MILLIS) {
+                val distPrev = time - prev.epochMillis
+                val distNext = next.epochMillis - time
+                return if (distNext < distPrev && next.weatherCode != null) next.weatherCode else prev.weatherCode
+            }
+        }
+        if (prev?.weatherCode != null) {
+            val stepEnd = prev.epochMillis + prev.precipitationStepHours.coerceAtLeast(1) * HOUR_MILLIS
+            if (time < stepEnd) return prev.weatherCode
+        }
+        return null
+    }
+}
