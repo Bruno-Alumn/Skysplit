@@ -6,6 +6,7 @@ struct PopoverView: View {
     @ObservedObject var store: WeatherStore
     @ObservedObject var updates: UpdateChecker
     @ObservedObject var loginItem: LoginItem
+    @ObservedObject var appearance: AppearanceMonitor = .static
     /// Explicit height for snapshots; nil lets the popover control the height dynamically.
     var height: CGFloat? = nil
     /// Opens the window of Tailscale Sync.
@@ -13,16 +14,19 @@ struct PopoverView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let _ = appearance.revision
+        let effectiveContrast = appearance.accessibility?.resolvedContrast(contrast) ?? contrast
         VStack(spacing: 0) {
             if store.isSearching || store.city == nil {
                 CitySearchView(store: store, isPresented: $store.isSearching)
             } else {
                 HeaderBar(store: store, updates: updates, loginItem: loginItem, openSync: openSync)
                 Rectangle()
-                    .fill(Theme.border(scheme, contrast: contrast))
-                    .frame(height: 0.5)
+                    .fill(Theme.border(scheme, contrast: effectiveContrast))
+                    .frame(height: effectiveContrast == .increased ? 1 : 0.5)
                 UnderlineTabBar(items: PopoverTab.allCases, selection: $store.tab, title: \.title)
                     .help("Press 1, 2 or 3 to switch")
                 NoticeBar(store: store, updates: updates, loginItem: loginItem)
@@ -58,6 +62,9 @@ struct PopoverView: View {
         .frame(width: Theme.popoverSize.width)
         .frame(height: height)
         .frame(maxHeight: height == nil ? .infinity : nil)
+        .environment(\.displayAccessibility, appearance.accessibility)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: scheme)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: appearance.accessibility)
     }
 }
 
@@ -237,6 +244,19 @@ private struct HeaderBar: View {
                     }
                 }
                 .pickerStyle(.inline)
+                Divider()
+                Menu("Menu Bar") {
+                    Picker(selection: $store.menuBarStyle) {
+                        ForEach(MenuBarStyle.allCases, id: \.self) { style in
+                            Text(style.title).tag(style)
+                        }
+                    } label: {
+                        EmptyView()
+                    }
+                    .pickerStyle(.inline)
+                    Divider()
+                    Toggle("Show Weather Icon", isOn: $store.showMenuBarSymbol)
+                }
                 Divider()
                 Toggle("Launch at Login", isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set($0) }))
                 Button("Tailscale Sync…", action: openSync)

@@ -920,9 +920,52 @@ enum RunTests {
         test("menu bar has no spread with a single model, and a placeholder without data") {
             let single = ConsensusSummary(comparison: temperatures([[-3.4]]), isDaylight: true)
             expectEqual(single.menuBarTitle(celsius), "−3°")
+            expectEqual(single.menuBarTitle(celsius, style: .tempAndRain), "−3°")
+            expectEqual(single.menuBarTitle(celsius, style: .compact), "−3°")
+            let singleRain = ConsensusSummary(comparison: compare([[sample(12, rain: 1.5)]]), isDaylight: true)
+            expectEqual(singleRain.menuBarTitle(celsius, style: .detailed), "12° · 1/1 rain")
+            expectEqual(singleRain.menuBarTitle(celsius, style: .tempAndRain), "12° · 1/1 rain")
+            expectEqual(singleRain.menuBarTitle(celsius, style: .compact), "12°")
             let empty = ConsensusSummary(comparison: compare([]), isDaylight: true)
             expectEqual(empty.menuBarTitle(celsius), "--°")
+            expectEqual(empty.menuBarTitle(celsius, style: .tempAndRain), "--°")
+            expectEqual(empty.menuBarTitle(celsius, style: .compact), "--°")
             expectEqual(empty.rainOutlook, nil)
+        }
+
+        test("menu bar styles switch between spread, rain-only and compact temperature") {
+            let dry = ConsensusSummary(comparison: temperatures([[17.2, 18.0, 18.8], [17, 18, 19]]), isDaylight: true)
+            expectEqual(dry.menuBarTitle(celsius, style: .detailed), "18° ±0.8°")
+            expectEqual(dry.menuBarTitle(celsius, style: .tempAndRain), "18°")
+            expectEqual(dry.menuBarTitle(celsius, style: .compact), "18°")
+            expectEqual(dry.menuBarTitle(fahrenheit, style: .detailed), "64° ±1.4°")
+            expectEqual(dry.menuBarTitle(fahrenheit, style: .tempAndRain), "64°")
+            expectEqual(dry.menuBarTitle(fahrenheit, style: .compact), "64°")
+
+            let d = sample(18)
+            let w = sample(18, rain: 0.8)
+            let wet = ConsensusSummary(
+                comparison: compare([[d, d, d, d, d], [w, w, w, w, d]]),
+                isDaylight: true
+            )
+            expectEqual(wet.menuBarTitle(celsius, style: .detailed), "18° · 4/5 rain")
+            expectEqual(wet.menuBarTitle(celsius, style: .tempAndRain), "18° · 4/5 rain")
+            expectEqual(wet.menuBarTitle(celsius, style: .compact), "18°")
+
+            let tie = ConsensusSummary(comparison: compare([[sample(18, rain: 1.2), sample(18)]]), isDaylight: true)
+            expectEqual(tie.menuBarTitle(celsius, style: .detailed), "18° · 1/2 rain")
+            expectEqual(tie.menuBarTitle(celsius, style: .tempAndRain), "18° · 1/2 rain")
+            expectEqual(tie.menuBarTitle(celsius, style: .compact), "18°")
+
+            expectEqual(MenuBarStyle.allCases, [.detailed, .tempAndRain, .compact])
+            expectEqual(MenuBarStyle.detailed.title, "Temperature & Spread")
+            expectEqual(MenuBarStyle.tempAndRain.title, "Temperature & Rain")
+            expectEqual(MenuBarStyle.compact.title, "Temperature Only")
+            for style in MenuBarStyle.allCases {
+                let encoded = try JSONEncoder().encode(style)
+                let decoded = try JSONDecoder().decode(MenuBarStyle.self, from: encoded)
+                expectEqual(decoded, style)
+            }
         }
 
         test("symbol follows clouds, daylight, rain, snow and wind") {
@@ -1821,6 +1864,30 @@ enum RunTests {
             expectEqual(preferences.disabledModelIDs, [])
             expectEqual(preferences.metric, .temperature)
             expectEqual(preferences.stepHours, 1)
+            expectEqual(preferences.menuBarStyle, .detailed)
+            expectEqual(preferences.showMenuBarSymbol, true)
+        }
+
+        test("preferences remember menu bar style and weather symbol visibility") {
+            let freshDefaults = MemoryDefaults()
+            let preferences = Preferences(defaults: freshDefaults)
+            expectEqual(preferences.menuBarStyle, .detailed)
+            expectEqual(preferences.showMenuBarSymbol, true)
+
+            preferences.menuBarStyle = .tempAndRain
+            preferences.showMenuBarSymbol = false
+            let reopened = Preferences(defaults: freshDefaults)
+            expectEqual(reopened.menuBarStyle, .tempAndRain)
+            expectEqual(reopened.showMenuBarSymbol, false)
+
+            reopened.menuBarStyle = .compact
+            reopened.showMenuBarSymbol = true
+            expectEqual(preferences.menuBarStyle, .compact)
+            expectEqual(preferences.showMenuBarSymbol, true)
+
+            // An unknown stored raw value falls back safely to .detailed.
+            freshDefaults.set("unknown_style", forKey: "menuBarStyle")
+            expectEqual(preferences.menuBarStyle, .detailed)
         }
 
         test("preferences remember cities, units and models") {

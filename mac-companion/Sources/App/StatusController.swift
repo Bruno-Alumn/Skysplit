@@ -11,6 +11,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
     private let loginItem: LoginItem
     private let sync: TailscaleSyncService
     private let syncWindow: SyncWindowController
+    private let appearance = AppearanceMonitor()
     private var keyMonitor: Any?
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
@@ -38,11 +39,16 @@ final class StatusController: NSObject, NSPopoverDelegate {
             button.imagePosition = .imageLeading
         }
 
+        appearance.onChange = { [weak self] in
+            self?.handleAppearanceChange()
+        }
+        appearance.start(observing: statusItem.button)
+
         popover.behavior = .transient
         popover.delegate = self
         popover.contentSize = Theme.popoverSize
         popover.contentViewController = NSHostingController(
-            rootView: PopoverView(store: store, updates: updates, loginItem: loginItem) { [weak self] in
+            rootView: PopoverView(store: store, updates: updates, loginItem: loginItem, appearance: appearance) { [weak self] in
                 self?.showSync()
             }
         )
@@ -71,19 +77,41 @@ final class StatusController: NSObject, NSPopoverDelegate {
     private func updateButton() {
         guard let button = statusItem.button else { return }
         let summary = store.summary
-        let image = NSImage(
-            systemSymbolName: summary?.symbolName ?? "cloud.sun.fill",
-            accessibilityDescription: "Skysplit"
-        )?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: .medium))
-        image?.isTemplate = true
-        button.image = image
+        let title = summary?.menuBarTitle(store.formatter, style: store.menuBarStyle) ?? (store.city == nil ? "" : "--°")
+        let showSymbol = store.showMenuBarSymbol || title.isEmpty
+        let increaseContrast = appearance.accessibility?.increaseContrast
+            ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
 
-        let title = summary?.menuBarTitle(store.formatter) ?? (store.city == nil ? "" : "--°")
+        if showSymbol {
+            let symbolWeight: NSFont.Weight = increaseContrast ? .semibold : .medium
+            let image = NSImage(
+                systemSymbolName: summary?.symbolName ?? "cloud.sun.fill",
+                accessibilityDescription: "Skysplit"
+            )?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: symbolWeight))
+            image?.isTemplate = true
+            button.image = image
+            button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+        } else {
+            button.image = nil
+            button.imagePosition = .noImage
+        }
+
+        let displayTitle = (showSymbol && !title.isEmpty) ? " " + title : title
+        let titleWeight: NSFont.Weight = increaseContrast ? .medium : .regular
         button.attributedTitle = NSAttributedString(
-            string: title.isEmpty ? "" : " " + title,
-            attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)]
+            string: displayTitle,
+            attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: titleWeight)]
         )
         button.toolTip = tooltip(summary)
+    }
+
+    private func handleAppearanceChange() {
+        updateButton()
+        statusItem.button?.needsDisplay = true
+        guard popover.isShown, let view = popover.contentViewController?.view else { return }
+        view.needsLayout = true
+        view.needsDisplay = true
+        view.window?.invalidateShadow()
     }
 
     private func tooltip(_ summary: ConsensusSummary?) -> String {
@@ -111,6 +139,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
         store.tick()
         // A menu-bar app is never active by itself, and the search field needs the keyboard.
         loginItem.refresh()
+        appearance.refresh()
         popover.contentSize = fittedPopoverSize(for: button)
         AppActivation.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -189,6 +218,9 @@ final class StatusController: NSObject, NSPopoverDelegate {
         menu.addItem(refresh)
         menu.addItem(.separator())
 
+        menu.addItem(menuBarSubmenuItem())
+        menu.addItem(.separator())
+
         loginItem.refresh()
         let login = NSMenuItem(title: "Launch at Login", action: #selector(toggleLoginItem), keyEquivalent: "")
         login.target = self
@@ -228,6 +260,38 @@ final class StatusController: NSObject, NSPopoverDelegate {
     }
 
     // MARK: - Keeping up to date
+
+    private func menuBarSubmenuItem() -> NSMenuItem {
+        let submenu = NSMenu(title: "Menu Bar")
+        for style in MenuBarStyle.allCases {
+            let item = NSMenuItem(title: style.title, action: #selector(selectMenuBarStyle(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = style.rawValue
+            item.state = store.menuBarStyle == style ? .on : .off
+            submenu.addItem(item)
+        }
+        submenu.addItem(.separator())
+        let symbolItem = NSMenuItem(title: "Show Weather Icon", action: #selector(toggleMenuBarSymbol), keyEquivalent: "")
+        symbolItem.target = self
+        symbolItem.state = store.showMenuBarSymbol ? .on : .off
+        submenu.addItem(symbolItem)
+
+        let parent = NSMenuItem(title: "Menu Bar", action: nil, keyEquivalent: "")
+        parent.submenu = submenu
+        return parent
+    }
+
+    @objc private func selectMenuBarStyle(_ sender: NSMenuItem) {
+        guard let rawValue = sender.representedObject as? String,
+              let style = MenuBarStyle(rawValue: rawValue) else { return }
+        store.menuBarStyle = style
+        updateButton()
+    }
+
+    @objc private func toggleMenuBarSymbol() {
+        store.showMenuBarSymbol.toggle()
+        updateButton()
+    }
 
     @objc private func refresh() {
         store.refresh(force: true)

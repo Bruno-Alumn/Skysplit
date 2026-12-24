@@ -45,7 +45,16 @@ private struct ModelChip: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var isHovered = false
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    private var effectiveReduceTransparency: Bool {
+        displayAccessibility?.reduceTransparency ?? reduceTransparency
+    }
 
     var body: some View {
         Button(action: action) {
@@ -72,9 +81,9 @@ private struct ModelChip: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
                         isOn
-                            ? Theme.border(scheme, contrast: contrast)
-                            : Color.primary.opacity(contrast == .increased ? 0.16 : 0.05),
-                        lineWidth: contrast == .increased ? 1 : 0.5
+                            ? Theme.border(scheme, contrast: effectiveContrast)
+                            : Color.primary.opacity(effectiveContrast == .increased ? 0.16 : 0.05),
+                        lineWidth: effectiveContrast == .increased ? 1 : 0.5
                     )
             )
             .opacity(isOn ? 1 : 0.72)
@@ -92,7 +101,7 @@ private struct ModelChip: View {
             return scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.065)
         }
         return isOn
-            ? Theme.cardFill(scheme, reduceTransparency: reduceTransparency)
+            ? Theme.cardFill(scheme, reduceTransparency: effectiveReduceTransparency)
             : Color.primary.opacity(scheme == .dark ? 0.03 : 0.02)
     }
 
