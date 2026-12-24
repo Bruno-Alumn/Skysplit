@@ -27,4 +27,9 @@
     <string name="offline_cached">Cached · %1$s</string>
     <string name="update_available_cd">Update available</string>
     <string name="share_chooser_title">Share Skysplit forecast</string>
+    <string name="widget_consensus_name">Consensus weather</string>
+    <string name="widget_consensus_description">Multi-model consensus temperature, spread, and 12-hour rain outlook.</string>
+    <string name="widget_placeholder_temp" translatable="false">--°</string>
+    <string name="widget_tap_to_load">Tap to load</string>
+    <string name="widget_no_cache">No cached forecast</string>
 </resources>
