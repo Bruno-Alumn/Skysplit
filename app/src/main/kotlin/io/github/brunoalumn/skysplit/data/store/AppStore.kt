@@ -1,0 +1,281 @@
+package io.github.brunoalumn.skysplit.data.store
+
+import android.content.Context
+import android.system.Os
+import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
+import io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile
+import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.SyncPeer
+import io.github.brunoalumn.skysplit.core.sync.SyncSectionState
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+
+/**
+ * Persisted application state stored in `filesDir/skysplit/settings.json`.
+ */
+@Serializable
+data class PersistedAppState(
+    val settings: AppSettings = AppSettings(),
+    val savedCities: List<City> = emptyList(),
+    val activeCityId: String? = null,
+    val currentLocationCity: City? = null,
+    val isUsingCurrentLocation: Boolean = true,
+    val lastUpdateCheckMillis: Long? = null,
+    val syncEnabled: Boolean = false,
+    val syncPeers: List<SyncPeer> = emptyList(),
+    val syncSections: Map<String, SyncSectionState> = emptyMap(),
+)
+
+/**
+ * Cached multi-model forecast for one city (`filesDir/skysplit/cache/forecast_<cityId>.json`).
+ */
+@Serializable
+data class CachedCityForecast(
+    val cityId: String,
+    val fetchedAtMillis: Long,
+    val forecasts: List<ModelForecast>,
+)
+
+/**
+ * Private sync credentials stored with 0600 owner-only permissions (`filesDir/skysplit/sync-secrets.json`).
+ */
+@Serializable
+data class SyncSecrets(
+    val passphrase: String = "",
+)
+
+/**
+ * Atomic JSON persistence layer under `filesDir/skysplit/`.
+ *
+ * Uses temp-file + fsync + rename writes on [ioDispatcher] so abrupt process kills never corrupt JSON.
+ */
+class AppStore(
+    private val baseDir: File,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    constructor(context: Context) : this(File(context.filesDir, "skysplit"))
+
+    private val settingsMutex = Mutex()
+    private val secretsMutex = Mutex()
+
+    private val settingsFile: File get() = File(baseDir, "settings.json")
+    private val secretsFile: File get() = File(baseDir, "sync-secrets.json")
+    private val cacheDir: File get() = File(baseDir, "cache")
+    private val accuracyDir: File get() = File(baseDir, "accuracy")
+
+    // MARK: - Settings
+
+    suspend fun readSettings(): PersistedAppState = withContext(ioDispatcher) {
+        settingsMutex.withLock {
+            readJsonOrDefault(settingsFile, PersistedAppState.serializer()) { PersistedAppState() }
+        }
+    }
+
+    suspend fun writeSettings(state: PersistedAppState) = withContext(ioDispatcher) {
+        settingsMutex.withLock {
+            val encoded = JSON.encodeToString(PersistedAppState.serializer(), state)
+            atomicWriteText(settingsFile, encoded, ownerOnly = false)
+        }
+    }
+
+    suspend fun updateSettings(transform: (PersistedAppState) -> PersistedAppState): PersistedAppState =
+        withContext(ioDispatcher) {
+            settingsMutex.withLock {
+                val current = readJsonOrDefault(settingsFile, PersistedAppState.serializer()) { PersistedAppState() }
+                val updated = transform(current)
+                val encoded = JSON.encodeToString(PersistedAppState.serializer(), updated)
+                atomicWriteText(settingsFile, encoded, ownerOnly = false)
+                updated
+            }
+        }
+
+    // MARK: - Forecast Cache (up to 6h offline readability for instant cold start)
+
+    suspend fun readForecastCache(
+        cityId: String,
+        maxAgeMillis: Long = MAX_OFFLINE_CACHE_AGE_MILLIS,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): CachedCityForecast? = withContext(ioDispatcher) {
+        val file = forecastCacheFile(cityId)
+        if (!file.isFile) return@withContext null
+        val cached = runCatching {
+            JSON.decodeFromString(CachedCityForecast.serializer(), file.readText(Charsets.UTF_8))
+        }.getOrNull() ?: return@withContext null
+        val age = nowMillis - cached.fetchedAtMillis
+        if (age < 0L || age > maxAgeMillis) return@withContext null
+        cached
+    }
+
+    suspend fun writeForecastCache(
+        cityId: String,
+        forecasts: Collection<ModelForecast>,
+        fetchedAtMillis: Long = System.currentTimeMillis(),
+    ) = withContext(ioDispatcher) {
+        val payload = CachedCityForecast(
+            cityId = cityId,
+            fetchedAtMillis = fetchedAtMillis,
+            forecasts = forecasts.toList(),
+        )
+        val encoded = JSON.encodeToString(CachedCityForecast.serializer(), payload)
+        atomicWriteText(forecastCacheFile(cityId), encoded, ownerOnly = false)
+    }
+
+    suspend fun deleteForecastCache(cityId: String) = withContext(ioDispatcher) {
+        forecastCacheFile(cityId).delete()
+    }
+
+    // MARK: - Accuracy History
+
+    suspend fun readAccuracyHistory(cityId: String): AccuracyHistoryFile = withContext(ioDispatcher) {
+        val file = accuracyFile(cityId)
+        if (!file.isFile) return@withContext AccuracyHistoryFile(cityId = cityId)
+        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+            ?: return@withContext AccuracyHistoryFile(cityId = cityId)
+        val decoded = AccuracyEngine.decodeHistory(text, fallbackCityId = cityId)
+        if (decoded.cityId.isBlank()) decoded.copy(cityId = cityId) else decoded
+    }
+
+    suspend fun writeAccuracyHistory(history: AccuracyHistoryFile) = withContext(ioDispatcher) {
+        if (history.cityId.isBlank()) return@withContext
+        val encoded = AccuracyEngine.encodeHistory(history)
+        atomicWriteText(accuracyFile(history.cityId), encoded, ownerOnly = false)
+    }
+
+    suspend fun pruneOldAccuracyFiles(nowMillis: Long = System.currentTimeMillis()): Int = withContext(ioDispatcher) {
+        val dir = accuracyDir
+        if (!dir.isDirectory) return@withContext 0
+        val cutoff = nowMillis - ACCURACY_FILE_MAX_AGE_MILLIS
+        var deleted = 0
+        val files = dir.listFiles() ?: return@withContext 0
+        for (file in files) {
+            if (!file.isFile || !file.name.endsWith(".json")) continue
+            if (file.lastModified() in 1L until cutoff) {
+                if (file.delete()) deleted++
+            }
+        }
+        deleted
+    }
+
+    // MARK: - Sync Secrets (0600 owner-only permissions)
+
+    suspend fun readSyncSecrets(): SyncSecrets = withContext(ioDispatcher) {
+        secretsMutex.withLock {
+            readJsonOrDefault(secretsFile, SyncSecrets.serializer()) { SyncSecrets() }
+        }
+    }
+
+    suspend fun writeSyncSecrets(secrets: SyncSecrets) = withContext(ioDispatcher) {
+        secretsMutex.withLock {
+            val encoded = JSON.encodeToString(SyncSecrets.serializer(), secrets)
+            atomicWriteText(secretsFile, encoded, ownerOnly = true)
+        }
+    }
+
+    // MARK: - Helpers
+
+    internal fun forecastCacheFile(cityId: String): File = File(cacheDir, "forecast_${safeKey(cityId)}.json")
+
+    internal fun accuracyFile(cityId: String): File = File(accuracyDir, "accuracy_${safeKey(cityId)}.json")
+
+    internal fun secretsFileRef(): File = secretsFile
+
+    private fun <T> readJsonOrDefault(
+        file: File,
+        serializer: kotlinx.serialization.KSerializer<T>,
+        defaultValue: () -> T,
+    ): T {
+        if (!file.isFile) return defaultValue()
+        return runCatching {
+            JSON.decodeFromString(serializer, file.readText(Charsets.UTF_8))
+        }.getOrElse { defaultValue() }
+    }
+
+    private fun atomicWriteText(target: File, text: String, ownerOnly: Boolean) {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val temp = File(parent, "${target.name}.tmp.${System.nanoTime()}")
+        try {
+            FileOutputStream(temp).use { fos ->
+                fos.write(text.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                try {
+                    fos.fd.sync()
+                } catch (_: Exception) {
+                }
+            }
+            if (ownerOnly) {
+                applyOwnerOnlyPermissions(temp)
+            }
+            if (!temp.renameTo(target)) {
+                target.delete()
+                if (!temp.renameTo(target)) {
+                    temp.delete()
+                    return
+                }
+            }
+            if (ownerOnly) {
+                applyOwnerOnlyPermissions(target)
+            }
+        } catch (e: Exception) {
+            temp.delete()
+            throw e
+        }
+    }
+
+    private fun applyOwnerOnlyPermissions(file: File) {
+        file.setReadable(false, false)
+        file.setWritable(false, false)
+        file.setExecutable(false, false)
+        file.setReadable(true, true)
+        file.setWritable(true, true)
+        try {
+            Os.chmod(file.absolutePath, 0b110_000_000) // 0600
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun safeKey(raw: String): String {
+        val trimmed = raw.trim()
+        val clean = buildString(trimmed.length) {
+            for (ch in trimmed) {
+                if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' || ch == '-') {
+                    append(ch)
+                } else {
+                    append('_')
+                }
+            }
+        }.take(48)
+        val digest = MessageDigest.getInstance("SHA-256").digest(trimmed.toByteArray(Charsets.UTF_8))
+        val suffix = buildString(12) {
+            for (i in 0 until 6) {
+                append(String.format("%02x", digest[i].toInt() and 0xFF))
+            }
+        }
+        return if (clean.isEmpty()) suffix else "${clean}_$suffix"
+    }
+
+    companion object {
+        const val MAX_OFFLINE_CACHE_AGE_MILLIS: Long = 6L * 3_600_000L
+        const val FRESH_CACHE_AGE_MILLIS: Long = 15L * 60_000L
+        const val ACCURACY_FILE_MAX_AGE_MILLIS: Long = 30L * 86_400_000L
+
+        internal val JSON: Json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+            explicitNulls = false
+            coerceInputValues = true
+        }
+    }
+}

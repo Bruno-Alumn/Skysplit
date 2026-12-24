@@ -1,0 +1,1010 @@
+package io.github.brunoalumn.skysplit.data.sync
+
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import android.os.Build
+import android.text.format.DateFormat
+import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.SyncPeer
+import io.github.brunoalumn.skysplit.core.model.SyncState
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.core.sync.SyncBundle
+import io.github.brunoalumn.skysplit.core.sync.SyncCities
+import io.github.brunoalumn.skysplit.core.sync.SyncCity
+import io.github.brunoalumn.skysplit.core.sync.SyncCompareModels
+import io.github.brunoalumn.skysplit.core.sync.SyncCryptoException
+import io.github.brunoalumn.skysplit.core.sync.SyncEnvelope
+import io.github.brunoalumn.skysplit.core.sync.SyncPreferences
+import io.github.brunoalumn.skysplit.core.sync.SyncSection
+import io.github.brunoalumn.skysplit.core.sync.SyncSectionState
+import io.github.brunoalumn.skysplit.core.sync.SyncSession
+import io.github.brunoalumn.skysplit.core.sync.SyncUnits
+import io.github.brunoalumn.skysplit.core.sync.TailscaleNetwork
+import io.github.brunoalumn.skysplit.core.sync.TailscaleSyncCrypto
+import io.github.brunoalumn.skysplit.data.store.AppStore
+import io.github.brunoalumn.skysplit.data.store.PersistedAppState
+import io.github.brunoalumn.skysplit.data.store.SyncSecrets
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.util.Locale
+import java.util.concurrent.Executors
+
+/**
+ * Pure line-delimited TCP transport for `SKS1:` Tailscale Sync frames (wire-compatible with mac-companion).
+ */
+object SyncTcpTransport {
+    const val MAX_FRAME_BYTES: Int = 1 shl 20
+    const val DEFAULT_TIMEOUT_MILLIS: Int = 6_000
+    const val CONNECTION_READ_TIMEOUT_MILLIS: Int = 20_000
+
+    /** Sends one `SKS1:` line and reads the single reply line from [host]:[port]. */
+    suspend fun exchange(
+        host: String,
+        port: Int = TailscaleSyncCrypto.PORT,
+        frame: String,
+        timeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS,
+    ): String = withContext(Dispatchers.IO) {
+        val socket = Socket()
+        try {
+            socket.tcpNoDelay = true
+            socket.soTimeout = timeoutMillis
+            socket.connect(InetSocketAddress(host, port), timeoutMillis)
+
+            val output = socket.getOutputStream()
+            output.write((frame + "\n").toByteArray(Charsets.UTF_8))
+            output.flush()
+
+            readFrameLine(BufferedInputStream(socket.getInputStream()))
+                ?: throw IOException("No reply from peer")
+        } finally {
+            try {
+                socket.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    internal fun readFrameLine(input: BufferedInputStream): String? {
+        val buffer = ByteArrayOutputStream(256)
+        while (true) {
+            val byte = input.read()
+            if (byte == -1) {
+                return if (buffer.size() == 0) null else buffer.toString(Charsets.UTF_8.name()).trimEnd('\r')
+            }
+            if (byte == '\n'.code) {
+                return buffer.toString(Charsets.UTF_8.name()).trimEnd('\r')
+            }
+            if (buffer.size() >= MAX_FRAME_BYTES) {
+                throw IOException("Sync frame exceeded $MAX_FRAME_BYTES bytes")
+            }
+            buffer.write(byte)
+        }
+    }
+}
+
+/**
+ * Bounded coroutine TCP server socket that answers line-delimited `SKS1:` sync frames.
+ * Starts ONLY when explicitly started and closes its listening socket immediately on [stop].
+ */
+class SyncTcpServer(
+    private val port: Int = TailscaleSyncCrypto.PORT,
+    private val scope: CoroutineScope,
+    private val onFrame: suspend (frame: String, remoteHost: String?) -> String?,
+) {
+    private val connectionLimit = Semaphore(MAX_CONCURRENT_CONNECTIONS)
+    private var serverSocket: ServerSocket? = null
+    private var acceptJob: Job? = null
+
+    val boundPort: Int
+        get() = serverSocket?.localPort ?: -1
+
+    val isListening: Boolean
+        get() = serverSocket?.let { !it.isClosed && it.isBound } == true
+
+    @Synchronized
+    fun start(): Result<Int> {
+        if (isListening) return Result.success(boundPort)
+        return runCatching {
+            val socket = ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(port))
+            }
+            serverSocket = socket
+            acceptJob = scope.launch(Dispatchers.IO) {
+                while (isActive && !socket.isClosed) {
+                    val client = try {
+                        socket.accept()
+                    } catch (_: IOException) {
+                        break
+                    }
+                    launch(Dispatchers.IO) {
+                        connectionLimit.withPermit {
+                            handleClient(client)
+                        }
+                    }
+                }
+            }
+            socket.localPort
+        }
+    }
+
+    @Synchronized
+    fun stop() {
+        acceptJob?.cancel()
+        acceptJob = null
+        val socket = serverSocket
+        serverSocket = null
+        try {
+            socket?.close()
+        } catch (_: Exception) {
+        }
+    }
+
+    private suspend fun handleClient(client: Socket) {
+        try {
+            client.tcpNoDelay = true
+            client.soTimeout = SyncTcpTransport.CONNECTION_READ_TIMEOUT_MILLIS
+            val remoteHost = client.inetAddress?.hostAddress
+            val input = BufferedInputStream(client.getInputStream())
+            val output = client.getOutputStream()
+
+            while (!client.isClosed) {
+                val line = try {
+                    SyncTcpTransport.readFrameLine(input)
+                } catch (_: IOException) {
+                    null
+                } ?: break
+                if (line.isBlank()) continue
+
+                val reply = onFrame(line, remoteHost) ?: break
+                output.write((reply + "\n").toByteArray(Charsets.UTF_8))
+                output.flush()
+            }
+        } catch (_: IOException) {
+            // Peer closed or timed out; exit cleanly.
+        } finally {
+            try {
+                client.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    companion object {
+        private const val MAX_CONCURRENT_CONNECTIONS: Int = 16
+    }
+}
+
+/**
+ * Pure conversion & section-timestamp tracking between [PersistedAppState] and [SyncBundle].
+ */
+object SyncBundleBridge {
+    fun buildOutgoing(
+        state: PersistedAppState,
+        resolvedClock24h: Boolean,
+        nowMillis: Long,
+    ): Pair<SyncBundle, Map<String, SyncSectionState>> {
+        val nextSections = LinkedHashMap<String, SyncSectionState>(state.syncSections)
+
+        val syncCityItems = state.savedCities.map { SyncCity.fromCity(it) }
+        val citiesFp = syncCityItems.joinToString("|") {
+            "${it.name}|${it.country}|${String.format(Locale.US, "%.4f,%.4f", it.latitude, it.longitude)}"
+        }
+        val citiesSection = SyncSectionState.resolve(
+            previous = nextSections[SyncSection.CITIES.id],
+            fingerprint = citiesFp,
+            isDefault = syncCityItems.isEmpty(),
+            nowMillis = nowMillis,
+        )
+        nextSections[SyncSection.CITIES.id] = citiesSection
+
+        val modelIds = WeatherModel.entries.filter { it in state.settings.enabledModels }.map { it.wireId }
+        val modelsFp = modelIds.joinToString(",")
+        val modelsSection = SyncSectionState.resolve(
+            previous = nextSections[SyncSection.COMPARE_MODELS.id],
+            fingerprint = modelsFp,
+            isDefault = state.settings.enabledModels == WeatherModel.defaultEnabled,
+            nowMillis = nowMillis,
+        )
+        nextSections[SyncSection.COMPARE_MODELS.id] = modelsSection
+
+        val units = SyncUnits.fromSettings(state.settings, updatedAt = 0L, resolvedClock24h = resolvedClock24h)
+        val unitsFp = "${units.temperature}|${units.speed}|${units.precipitation}|${units.clock24h}"
+        val defaultSettings = AppSettings()
+        val isDefaultUnits = state.settings.tempUnit == defaultSettings.tempUnit &&
+            state.settings.windUnit == defaultSettings.windUnit &&
+            state.settings.precipUnit == defaultSettings.precipUnit &&
+            state.settings.clockFormat == defaultSettings.clockFormat
+        val unitsSection = SyncSectionState.resolve(
+            previous = nextSections[SyncSection.UNITS.id],
+            fingerprint = unitsFp,
+            isDefault = isDefaultUnits,
+            nowMillis = nowMillis,
+        )
+        nextSections[SyncSection.UNITS.id] = unitsSection
+
+        val prefs = SyncPreferences.fromSettings(state.settings, updatedAt = 0L)
+        val prefsFp = "${prefs.outdoorPreset}|${prefs.radarWindOverlay}|${prefs.radarSpeed}|${prefs.divergenceAlerts}|${prefs.divergenceStrict}"
+        val isDefaultPrefs = state.settings.outdoorPreset == defaultSettings.outdoorPreset &&
+            state.settings.radarWindOverlay == defaultSettings.radarWindOverlay &&
+            state.settings.radarPlaybackSpeed == defaultSettings.radarPlaybackSpeed &&
+            state.settings.divergenceAlertsEnabled == defaultSettings.divergenceAlertsEnabled &&
+            state.settings.divergenceStrictMode == defaultSettings.divergenceStrictMode
+        val prefsSection = SyncSectionState.resolve(
+            previous = nextSections[SyncSection.PREFERENCES.id],
+            fingerprint = prefsFp,
+            isDefault = isDefaultPrefs,
+            nowMillis = nowMillis,
+        )
+        nextSections[SyncSection.PREFERENCES.id] = prefsSection
+
+        val bundle = SyncBundle(
+            schemaVersion = SyncBundle.CURRENT_SCHEMA_VERSION,
+            cities = SyncCities(updatedAt = citiesSection.updatedAt, items = syncCityItems),
+            compareModels = SyncCompareModels(updatedAt = modelsSection.updatedAt, selectedIds = modelIds),
+            units = units.copy(updatedAt = unitsSection.updatedAt),
+            preferences = prefs.copy(updatedAt = prefsSection.updatedAt),
+            apiKeys = null,
+        )
+        return bundle to nextSections
+    }
+
+    fun applyMerged(
+        current: PersistedAppState,
+        merged: SyncBundle,
+        adopted: Set<SyncSection>,
+        baseSections: Map<String, SyncSectionState>,
+    ): PersistedAppState {
+        var nextCities = current.savedCities
+        var nextSettings = current.settings
+        val nextSections = LinkedHashMap<String, SyncSectionState>(baseSections)
+
+        if (SyncSection.CITIES in adopted && merged.cities != null) {
+            nextCities = merged.cities.items.map { syncCity ->
+                // Preserve existing city ID if coordinates already match a saved city.
+                val existing = current.savedCities.firstOrNull {
+                    it.name.equals(syncCity.name, ignoreCase = true) &&
+                        kotlin.math.abs(it.latitude - syncCity.latitude) < 0.01 &&
+                        kotlin.math.abs(it.longitude - syncCity.longitude) < 0.01
+                }
+                existing ?: syncCity.toCity()
+            }.distinctBy { it.id }
+            val fp = merged.cities.items.joinToString("|") {
+                "${it.name}|${it.country}|${String.format(Locale.US, "%.4f,%.4f", it.latitude, it.longitude)}"
+            }
+            nextSections[SyncSection.CITIES.id] = SyncSectionState(fp, merged.cities.updatedAt)
+        }
+
+        if (SyncSection.COMPARE_MODELS in adopted && merged.compareModels != null) {
+            val models = merged.compareModels.toWeatherModels()
+            nextSettings = nextSettings.copy(enabledModels = models)
+            val fp = WeatherModel.entries.filter { it in models }.joinToString(",") { it.wireId }
+            nextSections[SyncSection.COMPARE_MODELS.id] = SyncSectionState(fp, merged.compareModels.updatedAt)
+        }
+
+        if (SyncSection.UNITS in adopted && merged.units != null) {
+            val u = merged.units
+            nextSettings = nextSettings.copy(
+                tempUnit = u.toTempUnit() ?: nextSettings.tempUnit,
+                windUnit = u.toWindUnit() ?: nextSettings.windUnit,
+                precipUnit = u.toPrecipUnit() ?: nextSettings.precipUnit,
+                clockFormat = if (u.clock24h) ClockFormat.H24 else ClockFormat.H12,
+            )
+            val fp = "${u.temperature}|${u.speed}|${u.precipitation}|${u.clock24h}"
+            nextSections[SyncSection.UNITS.id] = SyncSectionState(fp, u.updatedAt)
+        }
+
+        if (SyncSection.PREFERENCES in adopted && merged.preferences != null) {
+            val p = merged.preferences
+            nextSettings = nextSettings.copy(
+                outdoorPreset = p.toOutdoorPreset(),
+                radarWindOverlay = p.radarWindOverlay,
+                radarPlaybackSpeed = if (p.radarSpeed >= 2) 2 else 1,
+                divergenceAlertsEnabled = p.divergenceAlerts,
+                divergenceStrictMode = p.divergenceStrict,
+            )
+            val fp = "${p.outdoorPreset}|${p.radarWindOverlay}|${p.radarSpeed}|${p.divergenceAlerts}|${p.divergenceStrict}"
+            nextSections[SyncSection.PREFERENCES.id] = SyncSectionState(fp, p.updatedAt)
+        }
+
+        return current.copy(
+            settings = nextSettings,
+            savedCities = nextCities,
+            syncSections = nextSections,
+        )
+    }
+
+    fun normalizePeerHost(raw: String): String {
+        var host = raw.trim()
+        if (host.startsWith("http://", ignoreCase = true)) host = host.substring(7)
+        if (host.startsWith("https://", ignoreCase = true)) host = host.substring(8)
+        host = host.substringBefore('/')
+        val colonIdx = host.lastIndexOf(':')
+        if (colonIdx > 0 && host.indexOf(':') == colonIdx) {
+            val portPart = host.substring(colonIdx + 1)
+            if (portPart.all(Char::isDigit)) {
+                host = host.substring(0, colonIdx)
+            }
+        }
+        return host.trim()
+    }
+}
+
+/**
+ * Battery-disciplined Tailscale Sync coordinator for Android:
+ * - TCP listener on port 47835 starts ONLY when `syncEnabled == true` and stops immediately when turned off.
+ * - NSD `_skysplit-sync._tcp` peer discovery runs ONLY between [startPeerDiscovery] and [stopPeerDiscovery].
+ * - 100% wire-compatible with `mac-companion` (`SKS1:` encrypted line-delimited envelopes).
+ */
+class TailscaleSyncManager(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val appStore: AppStore,
+    private val onRemoteStateApplied: (PersistedAppState) -> Unit,
+) {
+    private val _syncState = MutableStateFlow(SyncState())
+    val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
+
+    private val deviceName: String = buildDeviceName()
+    private val sessionMutex = Mutex()
+    private val syncOperationMutex = Mutex()
+    private var session: SyncSession? = null
+
+    private val tcpServer = SyncTcpServer(
+        port = TailscaleSyncCrypto.PORT,
+        scope = scope,
+        onFrame = ::handleIncomingFrame,
+    )
+
+    private val nsdManager: NsdManager? by lazy {
+        context.getSystemService(Context.NSD_SERVICE) as? NsdManager
+    }
+    private val nsdExecutor by lazy { Executors.newSingleThreadExecutor() }
+    private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var registrationListener: NsdManager.RegistrationListener? = null
+    private var activeServiceInfoCallbacks: MutableList<Any> = ArrayList()
+    private val nsdLock = Any()
+
+    suspend fun initialize() {
+        val persisted = appStore.readSettings()
+        val secrets = appStore.readSyncSecrets()
+        val localIp = withContext(Dispatchers.IO) { TailscaleNetwork.localTailscaleAddress() }
+
+        _syncState.update {
+            it.copy(
+                isEnabled = persisted.syncEnabled,
+                passphrase = secrets.passphrase,
+                localAddress = localIp,
+                peers = persisted.syncPeers,
+            )
+        }
+
+        if (persisted.syncEnabled) {
+            ensureSession(secrets.passphrase)
+            startListener()
+        }
+    }
+
+    fun setEnabled(enabled: Boolean) {
+        scope.launch {
+            appStore.updateSettings { it.copy(syncEnabled = enabled) }
+            val localIp = withContext(Dispatchers.IO) { TailscaleNetwork.localTailscaleAddress() }
+            if (enabled) {
+                val passphrase = _syncState.value.passphrase
+                _syncState.update {
+                    it.copy(
+                        isEnabled = true,
+                        localAddress = localIp,
+                        lastError = null,
+                    )
+                }
+                ensureSession(passphrase)
+                startListener()
+            } else {
+                stopPeerDiscovery()
+                stopListener()
+                _syncState.update {
+                    it.copy(
+                        isEnabled = false,
+                        isListening = false,
+                        isSyncing = false,
+                        localAddress = localIp,
+                        nearbyPeers = emptyList(),
+                        lastError = null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun setPassphrase(raw: String) {
+        val trimmed = raw.trim()
+        _syncState.update { it.copy(passphrase = trimmed, lastError = null) }
+        scope.launch {
+            appStore.writeSyncSecrets(SyncSecrets(passphrase = trimmed))
+            if (_syncState.value.isEnabled) {
+                recreateSession(trimmed)
+            } else {
+                sessionMutex.withLock { session = null }
+            }
+        }
+    }
+
+    fun generatePassphrase() {
+        setPassphrase(TailscaleSyncCrypto.generatePassphrase())
+    }
+
+    fun addPeer(rawHost: String) {
+        val host = SyncBundleBridge.normalizePeerHost(rawHost)
+        if (host.isEmpty()) return
+        val existingNearby = _syncState.value.nearbyPeers.firstOrNull { it.host.equals(host, ignoreCase = true) }
+        val newPeer = SyncPeer(
+            host = host,
+            deviceName = existingNearby?.deviceName.orEmpty(),
+        )
+        scope.launch {
+            val updated = appStore.updateSettings { state ->
+                if (state.syncPeers.any { it.host.equals(host, ignoreCase = true) }) {
+                    state
+                } else {
+                    state.copy(syncPeers = state.syncPeers + newPeer)
+                }
+            }
+            _syncState.update { it.copy(peers = updated.syncPeers, lastError = null) }
+        }
+    }
+
+    fun removePeer(host: String) {
+        scope.launch {
+            val updated = appStore.updateSettings { state ->
+                state.copy(syncPeers = state.syncPeers.filterNot { it.host.equals(host, ignoreCase = true) })
+            }
+            _syncState.update { it.copy(peers = updated.syncPeers) }
+        }
+    }
+
+    fun pingPeer(host: String) {
+        scope.launch {
+            if (!_syncState.value.isEnabled) return@launch
+            val activeSession = ensureSession(_syncState.value.passphrase)
+            val now = System.currentTimeMillis()
+            val (frame, request) = activeSession.createRequest(
+                type = SyncEnvelope.TYPE_PING,
+                bundle = null,
+                nowMillis = now,
+            )
+            val started = System.nanoTime()
+            try {
+                val replyFrame = SyncTcpTransport.exchange(host = host, frame = frame)
+                val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+                val reply = activeSession.openReply(replyFrame, request, System.currentTimeMillis())
+                updatePeerStatus(host) { peer ->
+                    peer.copy(
+                        deviceName = reply.from.ifBlank { peer.deviceName },
+                        latencyMillis = elapsedMs,
+                        lastError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                updatePeerStatus(host) { peer ->
+                    peer.copy(
+                        latencyMillis = null,
+                        lastError = describeSyncError(e),
+                    )
+                }
+            }
+        }
+    }
+
+    fun syncNow() {
+        scope.launch {
+            syncOperationMutex.withLock {
+                if (!_syncState.value.isEnabled) return@withLock
+                val peers = _syncState.value.peers
+                if (peers.isEmpty()) return@withLock
+
+                val localIp = withContext(Dispatchers.IO) { TailscaleNetwork.localTailscaleAddress() }
+                _syncState.update {
+                    it.copy(
+                        isSyncing = true,
+                        localAddress = localIp,
+                        lastError = null,
+                    )
+                }
+
+                val activeSession = ensureSession(_syncState.value.passphrase)
+                var syncedCount = 0
+                var adoptedSectionsTotal = 0
+                var firstError: String? = null
+
+                try {
+                    val outcomes = coroutineScope {
+                        peers.map { peer ->
+                            async(Dispatchers.IO) {
+                                syncSinglePeer(peer, activeSession)
+                            }
+                        }.awaitAll()
+                    }
+                    for (outcome in outcomes) {
+                        if (outcome.error == null) {
+                            syncedCount++
+                            adoptedSectionsTotal += outcome.adoptedCount
+                        } else if (firstError == null) {
+                            firstError = outcome.error
+                        }
+                    }
+                    val summary = when {
+                        syncedCount == 0 -> null
+                        adoptedSectionsTotal > 0 -> "Synced with $syncedCount ${if (syncedCount == 1) "peer" else "peers"}"
+                        else -> "Up to date ($syncedCount ${if (syncedCount == 1) "peer" else "peers"})"
+                    }
+                    _syncState.update {
+                        it.copy(
+                            isSyncing = false,
+                            lastSummary = summary,
+                            lastError = if (syncedCount == 0) firstError else null,
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    _syncState.update {
+                        it.copy(
+                            isSyncing = false,
+                            lastError = describeSyncError(e),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Starts local NSD discovery (`_skysplit-sync._tcp.`) ONLY while the Settings sheet is open.
+     */
+    fun startPeerDiscovery() {
+        scope.launch(Dispatchers.IO) {
+            val localIp = TailscaleNetwork.localTailscaleAddress()
+            _syncState.update { it.copy(localAddress = localIp) }
+            if (!_syncState.value.isEnabled) return@launch
+
+            val manager = nsdManager ?: return@launch
+            synchronized(nsdLock) {
+                if (discoveryListener != null) return@launch
+                val listener = object : NsdManager.DiscoveryListener {
+                    override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
+                        synchronized(nsdLock) { discoveryListener = null }
+                    }
+
+                    override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {
+                        synchronized(nsdLock) { discoveryListener = null }
+                    }
+
+                    override fun onDiscoveryStarted(serviceType: String?) = Unit
+
+                    override fun onDiscoveryStopped(serviceType: String?) {
+                        synchronized(nsdLock) { discoveryListener = null }
+                    }
+
+                    override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                        val name = serviceInfo.serviceName.orEmpty()
+                        if (name.equals(deviceName, ignoreCase = true)) return
+                        resolveDiscoveredService(manager, serviceInfo)
+                    }
+
+                    override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                        val lostName = serviceInfo.serviceName.orEmpty()
+                        if (lostName.isBlank()) return
+                        _syncState.update { state ->
+                            state.copy(
+                                nearbyPeers = state.nearbyPeers.filterNot {
+                                    it.deviceName.equals(lostName, ignoreCase = true)
+                                },
+                            )
+                        }
+                    }
+                }
+                discoveryListener = listener
+                runCatching {
+                    manager.discoverServices(
+                        TailscaleSyncCrypto.NSD_SERVICE_TYPE,
+                        NsdManager.PROTOCOL_DNS_SD,
+                        listener,
+                    )
+                }.onFailure {
+                    discoveryListener = null
+                }
+            }
+        }
+    }
+
+    /**
+     * Stops NSD discovery immediately when Settings sheet closes — zero background mDNS drain.
+     */
+    fun stopPeerDiscovery() {
+        val manager = nsdManager ?: return
+        synchronized(nsdLock) {
+            val listener = discoveryListener
+            discoveryListener = null
+            if (listener != null) {
+                try {
+                    manager.stopServiceDiscovery(listener)
+                } catch (_: Exception) {
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                for (cb in activeServiceInfoCallbacks) {
+                    (cb as? NsdManager.ServiceInfoCallback)?.let { callback ->
+                        try {
+                            manager.unregisterServiceInfoCallback(callback)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                activeServiceInfoCallbacks.clear()
+            }
+        }
+    }
+
+    fun close() {
+        stopPeerDiscovery()
+        stopListener()
+    }
+
+    // MARK: - Internal helpers
+
+    private data class PeerSyncOutcome(
+        val adoptedCount: Int,
+        val error: String?,
+    )
+
+    private suspend fun syncSinglePeer(peer: SyncPeer, activeSession: SyncSession): PeerSyncOutcome {
+        val now = System.currentTimeMillis()
+        val persisted = appStore.readSettings()
+        val resolved24h = resolveClock24h(persisted.settings.clockFormat)
+        val (outgoingBundle, updatedSections) = SyncBundleBridge.buildOutgoing(persisted, resolved24h, now)
+        if (updatedSections != persisted.syncSections) {
+            appStore.updateSettings { it.copy(syncSections = updatedSections) }
+        }
+
+        val (frame, request) = activeSession.createRequest(
+            type = SyncEnvelope.TYPE_SYNC_EXCHANGE,
+            bundle = outgoingBundle,
+            nowMillis = now,
+        )
+        return try {
+            val replyFrame = SyncTcpTransport.exchange(host = peer.host, frame = frame)
+            val receivedAt = System.currentTimeMillis()
+            val reply = activeSession.openReply(replyFrame, request, receivedAt)
+            if (!_syncState.value.isEnabled) {
+                return PeerSyncOutcome(0, "Sync disabled")
+            }
+            val adoptedCount = mergeRemoteBundle(reply.bundle ?: SyncBundle(), receivedAt)
+            updatePeerStatus(peer.host) { existing ->
+                existing.copy(
+                    deviceName = reply.from.ifBlank { existing.deviceName },
+                    lastSyncMillis = receivedAt,
+                    lastError = null,
+                )
+            }
+            PeerSyncOutcome(adoptedCount, null)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            val message = describeSyncError(e)
+            updatePeerStatus(peer.host) { existing ->
+                existing.copy(lastError = message)
+            }
+            PeerSyncOutcome(0, message)
+        }
+    }
+
+    private suspend fun handleIncomingFrame(frame: String, remoteHost: String?): String? {
+        if (!_syncState.value.isEnabled) return null
+        val activeSession = sessionMutex.withLock { session } ?: return null
+        val now = System.currentTimeMillis()
+        var remoteBundle: SyncBundle? = null
+        var remoteFrom = ""
+        val request = runCatching { activeSession.receiveRequest(frame, now) }.getOrNull() ?: return null
+
+        val replyEnvelope = when (request.type) {
+            SyncEnvelope.TYPE_PING -> request.answer(
+                type = SyncEnvelope.TYPE_PONG,
+                from = deviceName,
+                nowMillis = now,
+            )
+            SyncEnvelope.TYPE_SYNC_EXCHANGE -> {
+                remoteBundle = request.bundle ?: SyncBundle()
+                remoteFrom = request.from
+                val mergedBundle = mergeRemoteAndReturnBundle(remoteBundle, now)
+                request.answer(
+                    type = SyncEnvelope.TYPE_SYNC_ACK,
+                    from = deviceName,
+                    nowMillis = now,
+                    bundle = mergedBundle,
+                )
+            }
+            else -> return null
+        }
+
+        if (remoteBundle != null) {
+            val senderLabel = remoteFrom.ifBlank { remoteHost ?: "Peer" }
+            _syncState.update { it.copy(lastSummary = "Synced from $senderLabel", lastError = null) }
+            if (!remoteHost.isNullOrBlank()) {
+                updatePeerStatus(remoteHost) { existing ->
+                    existing.copy(
+                        deviceName = remoteFrom.ifBlank { existing.deviceName },
+                        lastSyncMillis = now,
+                        lastError = null,
+                    )
+                }
+            }
+        }
+        return runCatching { activeSession.seal(replyEnvelope) }.getOrNull()
+    }
+
+    private suspend fun mergeRemoteBundle(remote: SyncBundle, nowMillis: Long): Int {
+        var adoptedCount = 0
+        var appliedState: PersistedAppState? = null
+        appStore.updateSettings { current ->
+            val resolved24h = resolveClock24h(current.settings.clockFormat)
+            val (localBundle, baseSections) = SyncBundleBridge.buildOutgoing(current, resolved24h, nowMillis)
+            val mergeResult = SyncBundle.merge(local = localBundle, remote = remote, acceptApiKeys = false)
+            adoptedCount = mergeResult.adopted.size
+            val next = SyncBundleBridge.applyMerged(current, mergeResult.bundle, mergeResult.adopted, baseSections)
+            appliedState = next
+            next
+        }
+        if (adoptedCount > 0) {
+            appliedState?.let(onRemoteStateApplied)
+        }
+        return adoptedCount
+    }
+
+    private suspend fun mergeRemoteAndReturnBundle(remote: SyncBundle, nowMillis: Long): SyncBundle {
+        var resultBundle = SyncBundle()
+        var adoptedCount = 0
+        var appliedState: PersistedAppState? = null
+        appStore.updateSettings { current ->
+            val resolved24h = resolveClock24h(current.settings.clockFormat)
+            val (localBundle, baseSections) = SyncBundleBridge.buildOutgoing(current, resolved24h, nowMillis)
+            val mergeResult = SyncBundle.merge(local = localBundle, remote = remote, acceptApiKeys = false)
+            resultBundle = mergeResult.bundle
+            adoptedCount = mergeResult.adopted.size
+            val next = SyncBundleBridge.applyMerged(current, mergeResult.bundle, mergeResult.adopted, baseSections)
+            appliedState = next
+            next
+        }
+        if (adoptedCount > 0) {
+            appliedState?.let(onRemoteStateApplied)
+        }
+        return resultBundle
+    }
+
+    private suspend fun ensureSession(passphrase: String): SyncSession {
+        return sessionMutex.withLock {
+            session ?: withContext(Dispatchers.Default) {
+                SyncSession(passphrase = passphrase, deviceName = deviceName)
+            }.also { session = it }
+        }
+    }
+
+    private suspend fun recreateSession(passphrase: String): SyncSession {
+        val next = withContext(Dispatchers.Default) {
+            SyncSession(passphrase = passphrase, deviceName = deviceName)
+        }
+        return sessionMutex.withLock {
+            session = next
+            next
+        }
+    }
+
+    private fun startListener() {
+        val result = tcpServer.start()
+        if (result.isSuccess) {
+            val boundPort = result.getOrDefault(TailscaleSyncCrypto.PORT)
+            _syncState.update { it.copy(isListening = true, lastError = null) }
+            registerNsdService(boundPort)
+        } else {
+            _syncState.update {
+                it.copy(
+                    isListening = false,
+                    lastError = result.exceptionOrNull()?.message ?: "Could not open sync port",
+                )
+            }
+        }
+    }
+
+    private fun stopListener() {
+        unregisterNsdService()
+        tcpServer.stop()
+        _syncState.update { it.copy(isListening = false) }
+    }
+
+    private fun registerNsdService(port: Int) {
+        val manager = nsdManager ?: return
+        synchronized(nsdLock) {
+            if (registrationListener != null) return
+            val info = NsdServiceInfo().apply {
+                serviceName = deviceName
+                serviceType = TailscaleSyncCrypto.NSD_SERVICE_TYPE
+                setPort(port)
+            }
+            val listener = object : NsdManager.RegistrationListener {
+                override fun onServiceRegistered(serviceInfo: NsdServiceInfo?) = Unit
+                override fun onRegistrationFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {
+                    synchronized(nsdLock) { registrationListener = null }
+                }
+
+                override fun onServiceUnregistered(serviceInfo: NsdServiceInfo?) {
+                    synchronized(nsdLock) { registrationListener = null }
+                }
+
+                override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {
+                    synchronized(nsdLock) { registrationListener = null }
+                }
+            }
+            registrationListener = listener
+            runCatching {
+                manager.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+            }.onFailure {
+                registrationListener = null
+            }
+        }
+    }
+
+    private fun unregisterNsdService() {
+        val manager = nsdManager ?: return
+        synchronized(nsdLock) {
+            val listener = registrationListener
+            registrationListener = null
+            if (listener != null) {
+                try {
+                    manager.unregisterService(listener)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun resolveDiscoveredService(manager: NsdManager, serviceInfo: NsdServiceInfo) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val callback = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
+                override fun onServiceUpdated(info: NsdServiceInfo) {
+                    val hostAddr = info.hostAddresses
+                        .filterIsInstance<Inet4Address>()
+                        .mapNotNull { it.hostAddress }
+                        .firstOrNull { TailscaleNetwork.isTailscaleAddress(it) }
+                        ?: info.hostAddresses.firstOrNull()?.hostAddress
+                    if (!hostAddr.isNullOrBlank()) {
+                        addNearbyPeer(host = hostAddr, name = info.serviceName.orEmpty())
+                    }
+                }
+
+                override fun onServiceLost() = Unit
+                override fun onServiceInfoCallbackUnregistered() = Unit
+            }
+            synchronized(nsdLock) { activeServiceInfoCallbacks.add(callback) }
+            try {
+                manager.registerServiceInfoCallback(serviceInfo, nsdExecutor, callback)
+            } catch (_: Exception) {
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            try {
+                manager.resolveService(
+                    serviceInfo,
+                    object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(info: NsdServiceInfo?, errorCode: Int) = Unit
+                        override fun onServiceResolved(info: NsdServiceInfo) {
+                            @Suppress("DEPRECATION")
+                            val hostAddr = info.host?.hostAddress
+                            if (!hostAddr.isNullOrBlank()) {
+                                addNearbyPeer(host = hostAddr, name = info.serviceName.orEmpty())
+                            }
+                        }
+                    },
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun addNearbyPeer(host: String, name: String) {
+        val normalized = SyncBundleBridge.normalizePeerHost(host)
+        if (normalized.isEmpty()) return
+        val localIp = _syncState.value.localAddress
+        if (localIp != null && normalized.equals(localIp, ignoreCase = true)) return
+
+        _syncState.update { state ->
+            val existingIdx = state.nearbyPeers.indexOfFirst { it.host.equals(normalized, ignoreCase = true) }
+            val peer = SyncPeer(host = normalized, deviceName = name)
+            val next = if (existingIdx >= 0) {
+                state.nearbyPeers.toMutableList().apply { set(existingIdx, peer) }
+            } else {
+                state.nearbyPeers + peer
+            }
+            state.copy(nearbyPeers = next)
+        }
+    }
+
+    private suspend fun updatePeerStatus(host: String, transform: (SyncPeer) -> SyncPeer) {
+        val updated = appStore.updateSettings { state ->
+            val nextPeers = state.syncPeers.map { peer ->
+                if (peer.host.equals(host, ignoreCase = true)) transform(peer) else peer
+            }
+            state.copy(syncPeers = nextPeers)
+        }
+        _syncState.update { it.copy(peers = updated.syncPeers) }
+    }
+
+    private fun resolveClock24h(clockFormat: ClockFormat): Boolean = when (clockFormat) {
+        ClockFormat.H24 -> true
+        ClockFormat.H12 -> false
+        ClockFormat.SYSTEM -> DateFormat.is24HourFormat(context)
+    }
+
+    private fun buildDeviceName(): String {
+        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+        val model = Build.MODEL.orEmpty().trim()
+        val combined = when {
+            model.isEmpty() -> "Android"
+            manufacturer.isNotEmpty() && model.startsWith(manufacturer, ignoreCase = true) -> model
+            manufacturer.isNotEmpty() -> "$manufacturer $model"
+            else -> model
+        }
+        return combined.take(40)
+    }
+
+    private fun describeSyncError(error: Throwable): String = when (error) {
+        is SocketTimeoutException -> "No answer"
+        is SyncCryptoException -> when (error.reason) {
+            SyncCryptoException.Reason.AUTHENTICATION_FAILED,
+            SyncCryptoException.Reason.MALFORMED_FRAME,
+            -> "Passphrase mismatch"
+            SyncCryptoException.Reason.CLOCK_SKEW -> "Clocks over 15 min apart"
+            SyncCryptoException.Reason.REPLAYED -> "Duplicate frame"
+            else -> "Sync error"
+        }
+        is IOException -> {
+            val msg = error.message.orEmpty().lowercase(Locale.ROOT)
+            when {
+                "refused" in msg -> "Not listening"
+                "no reply" in msg -> "Refused (check passphrase)"
+                "unreachable" in msg || "unable to resolve" in msg -> "Unreachable"
+                else -> "Connection failed"
+            }
+        }
+        else -> "Sync failed"
+    }
+}

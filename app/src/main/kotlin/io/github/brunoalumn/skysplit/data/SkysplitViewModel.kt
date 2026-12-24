@@ -1,15 +1,34 @@
 package io.github.brunoalumn.skysplit.data
 
 import android.app.Application
+import android.content.ClipData
+import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.text.format.DateFormat
+import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
+import io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile
+import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
 import io.github.brunoalumn.skysplit.core.model.ActiveSheet
+import io.github.brunoalumn.skysplit.core.model.AgreementLevel
+import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
@@ -17,121 +36,1115 @@ import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
+import io.github.brunoalumn.skysplit.data.location.LocationProvider
+import io.github.brunoalumn.skysplit.data.network.ForecastClient
+import io.github.brunoalumn.skysplit.data.network.TileCache
+import io.github.brunoalumn.skysplit.data.store.AppStore
+import io.github.brunoalumn.skysplit.data.store.PersistedAppState
+import io.github.brunoalumn.skysplit.data.sync.TailscaleSyncManager
+import io.github.brunoalumn.skysplit.data.updater.AppUpdater
+import io.github.brunoalumn.skysplit.data.work.SkysplitWorkScheduler
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
 
 /**
- * Phase 1 compiling stub ViewModel. Phase 2 (`data` worker) replaces this with full repository wiring.
+ * Primary Skysplit 2.0 ViewModel:
+ * - Instant cold start: loads settings and cached forecasts from disk immediately (0 ms network wait)
+ *   and only fetches from network when cache is missing or older than 15 minutes.
+ * - On-demand Radar: fetches RainViewer manifest only when Radar tab is opened or explicitly refreshed.
+ * - Battery-efficient location, Tailscale Sync, WorkManager, and GitHub OTA updater wiring.
  */
-class SkysplitViewModel(application: Application) : AndroidViewModel(application) {
+class SkysplitViewModel(application: Application) : AndroidViewModel(application), SkysplitActions {
+
+    private val appContext = application.applicationContext
+    private val appStore = AppStore(appContext)
+    private val forecastClient = ForecastClient()
+    private val locationProvider = LocationProvider(appContext)
+    private val tileCache = TileCache(appContext)
+    private val appUpdater = AppUpdater(appContext, appStore)
+    private val syncManager = TailscaleSyncManager(
+        context = appContext,
+        scope = viewModelScope,
+        appStore = appStore,
+        onRemoteStateApplied = ::onRemoteSyncApplied,
+    )
 
     private val _uiState = MutableStateFlow(SkysplitUiState())
     val uiState: StateFlow<SkysplitUiState> = _uiState.asStateFlow()
 
-    val actions: SkysplitActions = object : SkysplitActions {
-        override fun selectTab(tab: SkysplitTab) = _uiState.update { it.copy(activeTab = tab) }
-        override fun openSheet(sheet: ActiveSheet) = _uiState.update { it.copy(activeSheet = sheet) }
-        override fun dismissSheet() = _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
-        override fun refresh() = Unit
-        override fun selectDay(dayIndex: Int) = _uiState.update { it.copy(selectedDayIndex = dayIndex, selectedHourIndex = null) }
-        override fun selectHour(hourIndex: Int?) = _uiState.update { it.copy(selectedHourIndex = hourIndex) }
-        override fun selectMetric(metric: MetricKind) = _uiState.update { it.copy(selectedMetric = metric) }
-        override fun setMatrixStepHours(stepHours: Int) = _uiState.update { it.copy(matrixStepHours = stepHours) }
-        override fun selectOutdoorPreset(preset: OutdoorPreset) = _uiState.update {
-            it.copy(settings = it.settings.copy(outdoorPreset = preset))
+    /** Exposed for [io.github.brunoalumn.skysplit.MainActivity]. */
+    val actions: SkysplitActions get() = this
+
+    private var rawForecastsByModel: Map<WeatherModel, ModelForecast> = emptyMap()
+    private var activeAccuracyHistory: AccuracyHistoryFile = AccuracyHistoryFile()
+    private var radarManifestFetchedAtMillis: Long = 0L
+
+    private var forecastRefreshJob: Job? = null
+    private var citySearchJob: Job? = null
+    private var radarRefreshJob: Job? = null
+    private var accuracyVerifyJob: Job? = null
+    private var tileVersionBumpJob: Job? = null
+    private var locationJob: Job? = null
+
+    init {
+        // Bridge SyncState and UpdateState flows into the unified SkysplitUiState.
+        viewModelScope.launch {
+            syncManager.syncState.collect { syncState ->
+                _uiState.update { it.copy(syncState = syncState) }
+            }
         }
-        override fun shareComparison() = Unit
-        override fun selectCity(city: City) = _uiState.update {
-            it.copy(activeCity = city, isUsingCurrentLocation = city.isCurrentLocation, activeSheet = ActiveSheet.NONE)
+        viewModelScope.launch {
+            appUpdater.updateState.collect { updateState ->
+                _uiState.update { it.copy(updateState = updateState) }
+            }
         }
-        override fun useCurrentLocation() = _uiState.update { it.copy(isUsingCurrentLocation = true) }
-        override fun addCity(city: City) = _uiState.update { state ->
-            val updated = (state.savedCities + city).distinctBy { it.id }
-            state.copy(savedCities = updated, activeCity = city, isUsingCurrentLocation = false, activeSheet = ActiveSheet.NONE)
+
+        // Cold-start hydration: render immediately from disk cache before touching the network.
+        viewModelScope.launch {
+            hydrateOnColdStart()
         }
-        override fun removeCity(city: City) = _uiState.update { state ->
-            state.copy(savedCities = state.savedCities.filterNot { it.id == city.id })
+    }
+
+    private suspend fun hydrateOnColdStart() {
+        val persisted = appStore.readSettings()
+        val nowMillis = System.currentTimeMillis()
+        val initialCity = resolveInitialCity(persisted)
+
+        val cachedForecast = appStore.readForecastCache(initialCity.id, nowMillis = nowMillis)
+        val cachedMap = cachedForecast?.forecasts?.associateBy { it.model }.orEmpty()
+        rawForecastsByModel = cachedMap
+
+        val initialComparison = if (cachedMap.isNotEmpty()) {
+            computeComparison(initialCity, cachedMap, persisted.settings, nowMillis)
+        } else {
+            null
         }
-        override fun updateCitySearchQuery(query: String) = _uiState.update { it.copy(citySearchQuery = query) }
-        override fun onLocationPermissionResult(granted: Boolean) = _uiState.update {
-            it.copy(locationPermissionDenied = !granted)
-        }
-        override fun toggleModel(model: WeatherModel) = _uiState.update { state ->
-            val current = state.settings.enabledModels
-            val next = if (model in current && current.size > 1) current - model else current + model
-            state.copy(settings = state.settings.copy(enabledModels = next))
-        }
-        override fun resetModelsToDefault() = _uiState.update {
-            it.copy(settings = it.settings.copy(enabledModels = WeatherModel.defaultEnabled))
-        }
-        override fun refreshRadar() = Unit
-        override fun setRadarPlaying(playing: Boolean) = _uiState.update {
-            it.copy(radarState = it.radarState.copy(isPlaying = playing))
-        }
-        override fun seekRadarFrame(index: Int) = _uiState.update {
-            it.copy(radarState = it.radarState.copy(activeFrameIndex = index))
-        }
-        override fun cycleRadarSpeed() = _uiState.update { state ->
-            val next = if (state.radarState.playbackSpeed == 1) 2 else 1
+
+        val accuracyHistory = appStore.readAccuracyHistory(initialCity.id)
+        activeAccuracyHistory = accuracyHistory
+        val initialAccuracySummary = summarizeAccuracy(
+            history = accuracyHistory,
+            cityName = initialCity.name,
+            metric = _uiState.value.selectedAccuracyMetric,
+            settings = persisted.settings,
+        )
+
+        val currentWind = initialComparison?.current?.windSpeedMs?.median
+        val currentWindDir = initialComparison?.current?.windDirectionDeg
+
+        _uiState.update { state ->
             state.copy(
-                radarState = state.radarState.copy(playbackSpeed = next),
-                settings = state.settings.copy(radarPlaybackSpeed = next),
+                activeCity = initialCity,
+                savedCities = persisted.savedCities,
+                isUsingCurrentLocation = persisted.isUsingCurrentLocation && initialCity.isCurrentLocation,
+                settings = persisted.settings,
+                comparisonData = initialComparison,
+                accuracySummary = initialAccuracySummary,
+                radarState = state.radarState.copy(
+                    playbackSpeed = persisted.settings.radarPlaybackSpeed,
+                    showWindOverlay = persisted.settings.radarWindOverlay,
+                    windSpeedMs = currentWind,
+                    windDirectionDeg = currentWindDir,
+                ),
             )
         }
-        override fun toggleRadarWindOverlay() = _uiState.update { state ->
-            val next = !state.radarState.showWindOverlay
+
+        // Only refresh over the network if disk cache is missing or stale (> 15 min old).
+        val cacheAge = cachedForecast?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
+        if (cachedForecast == null || cacheAge > AppStore.FRESH_CACHE_AGE_MILLIS) {
+            refreshForecasts(city = initialCity, force = false)
+        }
+
+        // If user uses current location and already granted permission, check fast-path location.
+        if (persisted.isUsingCurrentLocation && locationProvider.hasLocationPermission()) {
+            resolveAndApplyCurrentLocation(dismissSheet = false)
+        }
+
+        // Start Tailscale Sync ONLY if previously enabled by the user.
+        syncManager.initialize()
+
+        // Respect 24h auto-check interval for GitHub OTA updates.
+        if (persisted.settings.autoCheckUpdates) {
+            viewModelScope.launch {
+                appUpdater.checkForUpdates(manual = false)
+            }
+        }
+
+        // Schedule or cancel battery-respectful background worker.
+        updateBackgroundSchedule(persisted.savedCities, initialCity, persisted.settings)
+    }
+
+    private fun resolveInitialCity(persisted: PersistedAppState): City {
+        if (persisted.isUsingCurrentLocation && persisted.currentLocationCity != null) {
+            return persisted.currentLocationCity
+        }
+        val activeId = persisted.activeCityId
+        if (!activeId.isNullOrBlank()) {
+            persisted.savedCities.firstOrNull { it.id == activeId }?.let { return it }
+        }
+        return persisted.savedCities.firstOrNull()
+            ?: persisted.currentLocationCity
+            ?: LocationProvider.defaultCityForTimeZone()
+    }
+
+    // MARK: - Navigation & Sheets
+
+    override fun selectTab(tab: SkysplitTab) {
+        val leavingRadar = _uiState.value.activeTab == SkysplitTab.RADAR && tab != SkysplitTab.RADAR
+        _uiState.update { state ->
             state.copy(
-                radarState = state.radarState.copy(showWindOverlay = next),
-                settings = state.settings.copy(radarWindOverlay = next),
+                activeTab = tab,
+                radarState = if (leavingRadar) state.radarState.copy(isPlaying = false) else state.radarState,
             )
         }
-        override fun getCachedRadarTile(url: String): Bitmap? = null
-        override fun requestRadarTiles(urls: List<String>, optionalUrls: List<String>) = Unit
-        override fun selectAccuracyMetric(metric: AccuracyMetric) = _uiState.update {
-            it.copy(selectedAccuracyMetric = metric)
+        if (tab == SkysplitTab.RADAR) {
+            val radar = _uiState.value.radarState
+            val stale = System.currentTimeMillis() - radarManifestFetchedAtMillis > RADAR_MANIFEST_TTL_MILLIS
+            if ((radar.frames.isEmpty() || stale) && !radar.isLoading) {
+                refreshRadar()
+            }
         }
-        override fun verifyAccuracyNow() = Unit
-        override fun setTempUnit(unit: TempUnit) = _uiState.update {
-            it.copy(settings = it.settings.copy(tempUnit = unit))
+    }
+
+    override fun openSheet(sheet: ActiveSheet) {
+        _uiState.update { it.copy(activeSheet = sheet) }
+    }
+
+    override fun dismissSheet() {
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveSheet.NONE,
+                citySearchQuery = "",
+                citySearchResults = emptyList(),
+                isSearchingCities = false,
+            )
         }
-        override fun setWindUnit(unit: WindUnit) = _uiState.update {
-            it.copy(settings = it.settings.copy(windUnit = unit))
+        citySearchJob?.cancel()
+    }
+
+    // MARK: - Forecast & Comparison
+
+    override fun refresh() {
+        val city = _uiState.value.activeCity ?: LocationProvider.defaultCityForTimeZone()
+        refreshForecasts(city = city, force = true)
+    }
+
+    override fun selectDay(dayIndex: Int) {
+        _uiState.update { it.copy(selectedDayIndex = dayIndex, selectedHourIndex = null) }
+    }
+
+    override fun selectHour(hourIndex: Int?) {
+        _uiState.update { it.copy(selectedHourIndex = hourIndex) }
+    }
+
+    override fun selectMetric(metric: MetricKind) {
+        _uiState.update { state ->
+            val updatedComparison = state.comparisonData?.let { comparison ->
+                comparison.copy(biggestSplit = ConsensusEngine.biggestSplit(comparison, metric))
+            }
+            state.copy(
+                selectedMetric = metric,
+                comparisonData = updatedComparison,
+            )
         }
-        override fun setPrecipUnit(unit: PrecipUnit) = _uiState.update {
-            it.copy(settings = it.settings.copy(precipUnit = unit))
+    }
+
+    override fun setMatrixStepHours(stepHours: Int) {
+        _uiState.update { it.copy(matrixStepHours = stepHours.coerceIn(1, 6)) }
+    }
+
+    override fun selectOutdoorPreset(preset: OutdoorPreset) {
+        updateSettingsState { it.copy(outdoorPreset = preset) }
+        recomputeFromMemory()
+    }
+
+    override fun shareComparison() {
+        val state = _uiState.value
+        val comparison = state.comparisonData ?: return
+        viewModelScope.launch {
+            val shareText = buildShareSummaryText(comparison, state.settings)
+            val shareFile = withContext(Dispatchers.IO) {
+                renderShareCardPng(comparison, state.settings)
+            }
+            val sendIntent = if (shareFile != null && shareFile.isFile) {
+                val uri = runCatching {
+                    FileProvider.getUriForFile(
+                        appContext,
+                        "${appContext.packageName}.fileprovider",
+                        shareFile,
+                    )
+                }.getOrNull()
+                if (uri != null) {
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "image/png"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_TEXT, shareText)
+                        clipData = ClipData.newRawUri("Skysplit forecast", uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                } else {
+                    plainTextShareIntent(shareText)
+                }
+            } else {
+                plainTextShareIntent(shareText)
+            }
+
+            val chooser = Intent.createChooser(sendIntent, "Share Skysplit forecast").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (sendIntent.clipData != null) {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            try {
+                appContext.startActivity(chooser)
+            } catch (_: Exception) {
+            }
         }
-        override fun setClockFormat(format: ClockFormat) = _uiState.update {
-            it.copy(settings = it.settings.copy(clockFormat = format))
+    }
+
+    // MARK: - Cities & Location
+
+    override fun selectCity(city: City) {
+        _uiState.update {
+            it.copy(
+                activeCity = city,
+                isUsingCurrentLocation = city.isCurrentLocation,
+                activeSheet = ActiveSheet.NONE,
+                selectedDayIndex = 0,
+                selectedHourIndex = null,
+                errorMessage = null,
+            )
         }
-        override fun setThemeMode(mode: ThemeMode) = _uiState.update {
-            it.copy(settings = it.settings.copy(themeMode = mode))
+        viewModelScope.launch {
+            appStore.updateSettings { persisted ->
+                persisted.copy(
+                    activeCityId = city.id,
+                    isUsingCurrentLocation = city.isCurrentLocation,
+                )
+            }
+            switchCityAndLoad(city)
         }
-        override fun setDivergenceAlerts(enabled: Boolean) = _uiState.update {
-            it.copy(settings = it.settings.copy(divergenceAlertsEnabled = enabled))
+    }
+
+    override fun useCurrentLocation() {
+        _uiState.update { it.copy(isUsingCurrentLocation = true, locationPermissionDenied = false) }
+        resolveAndApplyCurrentLocation(dismissSheet = true)
+    }
+
+    override fun addCity(city: City) {
+        val cleanCity = city.copy(isCurrentLocation = false)
+        _uiState.update { state ->
+            val updated = (state.savedCities + cleanCity).distinctBy { it.id }
+            state.copy(
+                savedCities = updated,
+                activeCity = cleanCity,
+                isUsingCurrentLocation = false,
+                activeSheet = ActiveSheet.NONE,
+                citySearchQuery = "",
+                citySearchResults = emptyList(),
+                isSearchingCities = false,
+                selectedDayIndex = 0,
+                selectedHourIndex = null,
+                errorMessage = null,
+            )
         }
-        override fun setDivergenceStrict(strict: Boolean) = _uiState.update {
-            it.copy(settings = it.settings.copy(divergenceStrictMode = strict))
+        citySearchJob?.cancel()
+        viewModelScope.launch {
+            val persisted = appStore.updateSettings { state ->
+                val updated = (state.savedCities + cleanCity).distinctBy { it.id }
+                state.copy(
+                    savedCities = updated,
+                    activeCityId = cleanCity.id,
+                    isUsingCurrentLocation = false,
+                )
+            }
+            updateBackgroundSchedule(persisted.savedCities, cleanCity, persisted.settings)
+            switchCityAndLoad(cleanCity)
         }
-        override fun setAutoCheckUpdates(enabled: Boolean) = _uiState.update {
-            it.copy(settings = it.settings.copy(autoCheckUpdates = enabled))
+    }
+
+    override fun removeCity(city: City) {
+        viewModelScope.launch {
+            val persisted = appStore.updateSettings { state ->
+                val remaining = state.savedCities.filterNot { it.id == city.id }
+                val nextActiveId = if (state.activeCityId == city.id) {
+                    remaining.firstOrNull()?.id ?: state.currentLocationCity?.id
+                } else {
+                    state.activeCityId
+                }
+                state.copy(savedCities = remaining, activeCityId = nextActiveId)
+            }
+            appStore.deleteForecastCache(city.id)
+
+            val currentActive = _uiState.value.activeCity
+            val wasActive = currentActive?.id == city.id && !_uiState.value.isUsingCurrentLocation
+            val nextCity = if (wasActive) {
+                persisted.savedCities.firstOrNull()
+                    ?: persisted.currentLocationCity
+                    ?: LocationProvider.defaultCityForTimeZone()
+            } else {
+                currentActive
+            }
+            _uiState.update { state ->
+                state.copy(
+                    savedCities = persisted.savedCities,
+                    activeCity = nextCity,
+                    selectedDayIndex = if (wasActive) 0 else state.selectedDayIndex,
+                    selectedHourIndex = if (wasActive) null else state.selectedHourIndex,
+                )
+            }
+            updateBackgroundSchedule(persisted.savedCities, nextCity, persisted.settings)
+            if (wasActive && nextCity != null) {
+                switchCityAndLoad(nextCity)
+            }
         }
-        override fun setSyncEnabled(enabled: Boolean) = _uiState.update {
-            it.copy(syncState = it.syncState.copy(isEnabled = enabled))
+    }
+
+    override fun updateCitySearchQuery(query: String) {
+        _uiState.update { it.copy(citySearchQuery = query) }
+        citySearchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _uiState.update { it.copy(citySearchResults = emptyList(), isSearchingCities = false) }
+            return
         }
-        override fun setSyncPassphrase(passphrase: String) = _uiState.update {
-            it.copy(syncState = it.syncState.copy(passphrase = passphrase))
+        _uiState.update { it.copy(isSearchingCities = true) }
+        citySearchJob = viewModelScope.launch {
+            delay(CITY_SEARCH_DEBOUNCE_MILLIS)
+            try {
+                val results = forecastClient.searchCities(trimmed)
+                _uiState.update { it.copy(citySearchResults = results, isSearchingCities = false) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                _uiState.update { it.copy(citySearchResults = emptyList(), isSearchingCities = false) }
+            }
         }
-        override fun generateSyncPassphrase() = Unit
-        override fun addSyncPeer(host: String) = Unit
-        override fun removeSyncPeer(host: String) = Unit
-        override fun pingSyncPeer(host: String) = Unit
-        override fun syncNow() = Unit
-        override fun startPeerDiscovery() = Unit
-        override fun stopPeerDiscovery() = Unit
-        override fun checkForUpdates() = Unit
-        override fun downloadUpdate() = Unit
-        override fun installReadyUpdate() = Unit
+    }
+
+    override fun onLocationPermissionResult(granted: Boolean) {
+        _uiState.update { it.copy(locationPermissionDenied = !granted) }
+        if (!granted && _uiState.value.activeCity == null) {
+            val fallback = LocationProvider.defaultCityForTimeZone()
+            _uiState.update { it.copy(activeCity = fallback, isUsingCurrentLocation = false) }
+            viewModelScope.launch { switchCityAndLoad(fallback) }
+        }
+    }
+
+    // MARK: - Weather Models
+
+    override fun toggleModel(model: WeatherModel) {
+        val current = _uiState.value.settings.enabledModels
+        val next = if (model in current && current.size > 1) current - model else current + model
+        if (next == current) return
+        updateSettingsState { it.copy(enabledModels = next) }
+        recomputeFromMemory()
+
+        // If a newly enabled model isn't in memory yet, fetch only the missing model(s).
+        val missing = next.filter { it !in rawForecastsByModel }.toSet()
+        val city = _uiState.value.activeCity
+        if (missing.isNotEmpty() && city != null) {
+            fetchMissingModels(city, missing)
+        }
+    }
+
+    override fun resetModelsToDefault() {
+        val defaults = WeatherModel.defaultEnabled
+        updateSettingsState { it.copy(enabledModels = defaults) }
+        recomputeFromMemory()
+        val missing = defaults.filter { it !in rawForecastsByModel }.toSet()
+        val city = _uiState.value.activeCity
+        if (missing.isNotEmpty() && city != null) {
+            fetchMissingModels(city, missing)
+        }
+    }
+
+    // MARK: - Radar (strictly on-demand)
+
+    override fun refreshRadar() {
+        radarRefreshJob?.cancel()
+        radarRefreshJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(radarState = it.radarState.copy(isLoading = true, errorMessage = null))
+            }
+            try {
+                val manifest = forecastClient.fetchRadarManifest()
+                radarManifestFetchedAtMillis = System.currentTimeMillis()
+                val latestPastIndex = manifest.frames.indexOfLast { !it.isForecast }.coerceAtLeast(0)
+                _uiState.update { state ->
+                    state.copy(
+                        radarState = state.radarState.copy(
+                            host = manifest.host,
+                            frames = manifest.frames,
+                            activeFrameIndex = latestPastIndex,
+                            isLoading = false,
+                            errorMessage = null,
+                            windSpeedMs = state.comparisonData?.current?.windSpeedMs?.median,
+                            windDirectionDeg = state.comparisonData?.current?.windDirectionDeg,
+                        ),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        radarState = state.radarState.copy(
+                            isLoading = false,
+                            errorMessage = if (state.radarState.frames.isEmpty()) {
+                                "Could not load radar frames"
+                            } else {
+                                null
+                            },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    override fun setRadarPlaying(playing: Boolean) {
+        _uiState.update { state ->
+            state.copy(radarState = state.radarState.copy(isPlaying = playing))
+        }
+    }
+
+    override fun seekRadarFrame(index: Int) {
+        _uiState.update { state ->
+            val maxIndex = (state.radarState.frames.size - 1).coerceAtLeast(0)
+            state.copy(radarState = state.radarState.copy(activeFrameIndex = index.coerceIn(0, maxIndex)))
+        }
+    }
+
+    override fun cycleRadarSpeed() {
+        val nextSpeed = if (_uiState.value.radarState.playbackSpeed >= 2) 1 else 2
+        _uiState.update { state ->
+            state.copy(radarState = state.radarState.copy(playbackSpeed = nextSpeed))
+        }
+        updateSettingsState { it.copy(radarPlaybackSpeed = nextSpeed) }
+    }
+
+    override fun toggleRadarWindOverlay() {
+        val nextOverlay = !_uiState.value.radarState.showWindOverlay
+        _uiState.update { state ->
+            state.copy(radarState = state.radarState.copy(showWindOverlay = nextOverlay))
+        }
+        updateSettingsState { it.copy(radarWindOverlay = nextOverlay) }
+    }
+
+    override fun getCachedRadarTile(url: String): Bitmap? = tileCache.getCached(url)
+
+    override fun requestRadarTiles(urls: List<String>, optionalUrls: List<String>) {
+        tileCache.requestTiles(
+            scope = viewModelScope,
+            visibleUrls = urls,
+            optionalUrls = optionalUrls,
+            onTileLoaded = ::scheduleTileVersionBump,
+        )
+    }
+
+    // MARK: - Accuracy
+
+    override fun selectAccuracyMetric(metric: AccuracyMetric) {
+        val state = _uiState.value
+        val cityName = state.activeCity?.name.orEmpty()
+        val summary = summarizeAccuracy(activeAccuracyHistory, cityName, metric, state.settings)
+        _uiState.update {
+            it.copy(
+                selectedAccuracyMetric = metric,
+                accuracySummary = summary,
+            )
+        }
+    }
+
+    override fun verifyAccuracyNow() {
+        val city = _uiState.value.activeCity ?: return
+        accuracyVerifyJob?.cancel()
+        accuracyVerifyJob = viewModelScope.launch {
+            try {
+                val nowMillis = System.currentTimeMillis()
+                var history = appStore.readAccuracyHistory(city.id)
+                if (rawForecastsByModel.isNotEmpty()) {
+                    history = AccuracyEngine.capture(history, rawForecastsByModel, nowMillis)
+                }
+                val observations = forecastClient.fetchObservations(city.latitude, city.longitude)
+                val verified = AccuracyEngine.verify(history, observations, nowMillis)
+                appStore.writeAccuracyHistory(verified)
+                activeAccuracyHistory = verified
+
+                val currentState = _uiState.value
+                val summary = summarizeAccuracy(
+                    history = verified,
+                    cityName = city.name,
+                    metric = currentState.selectedAccuracyMetric,
+                    settings = currentState.settings,
+                )
+                _uiState.update { it.copy(accuracySummary = summary) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep existing summary visible on transient network failure.
+            }
+        }
+    }
+
+    // MARK: - Settings
+
+    override fun setTempUnit(unit: TempUnit) {
+        updateSettingsState { it.copy(tempUnit = unit) }
+        refreshAccuracySummaryFormatting()
+    }
+
+    override fun setWindUnit(unit: WindUnit) {
+        updateSettingsState { it.copy(windUnit = unit) }
+        refreshAccuracySummaryFormatting()
+    }
+
+    override fun setPrecipUnit(unit: PrecipUnit) {
+        updateSettingsState { it.copy(precipUnit = unit) }
+    }
+
+    override fun setClockFormat(format: ClockFormat) {
+        updateSettingsState { it.copy(clockFormat = format) }
+    }
+
+    override fun setThemeMode(mode: ThemeMode) {
+        updateSettingsState { it.copy(themeMode = mode) }
+    }
+
+    override fun setDivergenceAlerts(enabled: Boolean) {
+        updateSettingsState { it.copy(divergenceAlertsEnabled = enabled) }
+        val state = _uiState.value
+        updateBackgroundSchedule(state.savedCities, state.activeCity, state.settings.copy(divergenceAlertsEnabled = enabled))
+    }
+
+    override fun setDivergenceStrict(strict: Boolean) {
+        updateSettingsState { it.copy(divergenceStrictMode = strict) }
+    }
+
+    override fun setAutoCheckUpdates(enabled: Boolean) {
+        updateSettingsState { it.copy(autoCheckUpdates = enabled) }
+    }
+
+    // MARK: - Tailscale Peer Sync
+
+    override fun setSyncEnabled(enabled: Boolean) = syncManager.setEnabled(enabled)
+    override fun setSyncPassphrase(passphrase: String) = syncManager.setPassphrase(passphrase)
+    override fun generateSyncPassphrase() = syncManager.generatePassphrase()
+    override fun addSyncPeer(host: String) = syncManager.addPeer(host)
+    override fun removeSyncPeer(host: String) = syncManager.removePeer(host)
+    override fun pingSyncPeer(host: String) = syncManager.pingPeer(host)
+    override fun syncNow() = syncManager.syncNow()
+    override fun startPeerDiscovery() = syncManager.startPeerDiscovery()
+    override fun stopPeerDiscovery() = syncManager.stopPeerDiscovery()
+
+    // MARK: - GitHub OTA Updates
+
+    override fun checkForUpdates() {
+        viewModelScope.launch { appUpdater.checkForUpdates(manual = true) }
+    }
+
+    override fun downloadUpdate() {
+        viewModelScope.launch { appUpdater.downloadUpdate() }
+    }
+
+    override fun installReadyUpdate() {
+        appUpdater.installReadyUpdate()
+    }
+
+    override fun onCleared() {
+        syncManager.close()
+        tileCache.clearMemory()
+    }
+
+    // MARK: - Internal orchestration
+
+    private suspend fun switchCityAndLoad(city: City) {
+        val nowMillis = System.currentTimeMillis()
+        val cached = appStore.readForecastCache(city.id, nowMillis = nowMillis)
+        val cachedMap = cached?.forecasts?.associateBy { it.model }.orEmpty()
+        rawForecastsByModel = cachedMap
+
+        val settings = _uiState.value.settings
+        val comparison = if (cachedMap.isNotEmpty()) {
+            computeComparison(city, cachedMap, settings, nowMillis)
+        } else {
+            null
+        }
+
+        val history = appStore.readAccuracyHistory(city.id)
+        activeAccuracyHistory = history
+        val summary = summarizeAccuracy(history, city.name, _uiState.value.selectedAccuracyMetric, settings)
+
+        _uiState.update { state ->
+            state.copy(
+                comparisonData = comparison,
+                accuracySummary = summary,
+                errorMessage = null,
+                radarState = state.radarState.copy(
+                    windSpeedMs = comparison?.current?.windSpeedMs?.median,
+                    windDirectionDeg = comparison?.current?.windDirectionDeg,
+                ),
+            )
+        }
+
+        val age = cached?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
+        if (cached == null || age > AppStore.FRESH_CACHE_AGE_MILLIS) {
+            refreshForecasts(city = city, force = false)
+        }
+    }
+
+    private fun refreshForecasts(city: City, force: Boolean) {
+        forecastRefreshJob?.cancel()
+        forecastRefreshJob = viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
+            try {
+                val nowMillis = System.currentTimeMillis()
+                val settings = _uiState.value.settings
+                val fetched = forecastClient.fetchForecasts(city, settings.enabledModels, nowMillis)
+
+                // Preserve previous valid forecasts for models that failed transiently on a manual refresh.
+                val merged = LinkedHashMap<WeatherModel, ModelForecast>(rawForecastsByModel)
+                for ((model, forecast) in fetched) {
+                    val existing = merged[model]
+                    if (forecast.error == null && forecast.points.isNotEmpty()) {
+                        merged[model] = forecast
+                    } else if (existing == null || existing.error != null || force) {
+                        merged[model] = forecast
+                    }
+                }
+
+                val hasAnyValid = merged.values.any { it.error == null && it.points.isNotEmpty() }
+                if (!hasAnyValid) {
+                    _uiState.update { state ->
+                        state.copy(
+                            isRefreshing = false,
+                            errorMessage = if (state.comparisonData == null) {
+                                "Could not reach weather providers. Check your connection."
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                    return@launch
+                }
+
+                // Discard if user switched city while this fetch was in flight.
+                if (_uiState.value.activeCity?.id != city.id) {
+                    _uiState.update { it.copy(isRefreshing = false) }
+                    return@launch
+                }
+
+                rawForecastsByModel = merged
+                appStore.writeForecastCache(city.id, merged.values, nowMillis)
+
+                val comparison = computeComparison(city, merged, _uiState.value.settings, nowMillis)
+
+                // Capture 6h / 12h / 24h accuracy snapshots automatically.
+                val existingHistory = appStore.readAccuracyHistory(city.id)
+                val captured = AccuracyEngine.capture(existingHistory, merged, nowMillis)
+                val finalHistory = if (captured != existingHistory) {
+                    appStore.writeAccuracyHistory(captured)
+                    captured
+                } else {
+                    existingHistory
+                }
+                activeAccuracyHistory = finalHistory
+                val accuracySummary = summarizeAccuracy(
+                    history = finalHistory,
+                    cityName = city.name,
+                    metric = _uiState.value.selectedAccuracyMetric,
+                    settings = _uiState.value.settings,
+                )
+
+                _uiState.update { state ->
+                    state.copy(
+                        isRefreshing = false,
+                        errorMessage = null,
+                        comparisonData = comparison,
+                        accuracySummary = accuracySummary,
+                        radarState = state.radarState.copy(
+                            windSpeedMs = comparison.current?.windSpeedMs?.median,
+                            windDirectionDeg = comparison.current?.windDirectionDeg,
+                        ),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        isRefreshing = false,
+                        errorMessage = if (state.comparisonData == null) {
+                            "Could not load forecast data."
+                        } else {
+                            null
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    private fun fetchMissingModels(city: City, missingModels: Set<WeatherModel>) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true) }
+            try {
+                val nowMillis = System.currentTimeMillis()
+                val fetched = forecastClient.fetchForecasts(city, missingModels, nowMillis)
+                if (_uiState.value.activeCity?.id != city.id) {
+                    _uiState.update { it.copy(isRefreshing = false) }
+                    return@launch
+                }
+                val combined = LinkedHashMap<WeatherModel, ModelForecast>(rawForecastsByModel).apply {
+                    putAll(fetched)
+                }
+                rawForecastsByModel = combined
+                appStore.writeForecastCache(city.id, combined.values, nowMillis)
+                val comparison = computeComparison(city, combined, _uiState.value.settings, nowMillis)
+                _uiState.update { it.copy(isRefreshing = false, comparisonData = comparison) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isRefreshing = false) }
+            }
+        }
+    }
+
+    private fun resolveAndApplyCurrentLocation(dismissSheet: Boolean) {
+        locationJob?.cancel()
+        locationJob = viewModelScope.launch {
+            val resolved = locationProvider.resolveCurrentCity()
+            if (resolved == null) {
+                if (dismissSheet) {
+                    _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
+                }
+                return@launch
+            }
+            val previous = _uiState.value.activeCity
+            val movedSignificantly = previous == null ||
+                !previous.isCurrentLocation ||
+                Formatters.distanceMeters(
+                    previous.latitude,
+                    previous.longitude,
+                    resolved.latitude,
+                    resolved.longitude,
+                ) > LOCATION_SIGNIFICANT_MOVE_METERS
+
+            appStore.updateSettings { persisted ->
+                persisted.copy(
+                    currentLocationCity = resolved,
+                    activeCityId = resolved.id,
+                    isUsingCurrentLocation = true,
+                )
+            }
+            _uiState.update { state ->
+                state.copy(
+                    activeCity = resolved,
+                    isUsingCurrentLocation = true,
+                    locationPermissionDenied = false,
+                    activeSheet = if (dismissSheet) ActiveSheet.NONE else state.activeSheet,
+                )
+            }
+            if (movedSignificantly || _uiState.value.comparisonData == null) {
+                switchCityAndLoad(resolved)
+            }
+        }
+    }
+
+    private fun onRemoteSyncApplied(persisted: PersistedAppState) {
+        viewModelScope.launch {
+            val currentActive = _uiState.value.activeCity
+            val nextActive = currentActive ?: resolveInitialCity(persisted)
+            _uiState.update { state ->
+                state.copy(
+                    savedCities = persisted.savedCities,
+                    activeCity = nextActive,
+                    settings = persisted.settings,
+                    radarState = state.radarState.copy(
+                        playbackSpeed = persisted.settings.radarPlaybackSpeed,
+                        showWindOverlay = persisted.settings.radarWindOverlay,
+                    ),
+                )
+            }
+            recomputeFromMemory()
+            refreshAccuracySummaryFormatting()
+            updateBackgroundSchedule(persisted.savedCities, nextActive, persisted.settings)
+        }
+    }
+
+    private fun updateSettingsState(transform: (AppSettings) -> AppSettings) {
+        var nextSettings: AppSettings? = null
+        _uiState.update { state ->
+            val updated = transform(state.settings)
+            nextSettings = updated
+            state.copy(settings = updated)
+        }
+        val persistedSettings = nextSettings ?: return
+        viewModelScope.launch {
+            appStore.updateSettings { it.copy(settings = persistedSettings) }
+        }
+    }
+
+    private fun recomputeFromMemory() {
+        val state = _uiState.value
+        val city = state.activeCity ?: return
+        if (rawForecastsByModel.isEmpty()) return
+        val comparison = computeComparison(city, rawForecastsByModel, state.settings, System.currentTimeMillis())
+        _uiState.update { it.copy(comparisonData = comparison) }
+    }
+
+    private fun refreshAccuracySummaryFormatting() {
+        val state = _uiState.value
+        val cityName = state.activeCity?.name.orEmpty()
+        val summary = summarizeAccuracy(activeAccuracyHistory, cityName, state.selectedAccuracyMetric, state.settings)
+        _uiState.update { it.copy(accuracySummary = summary) }
+    }
+
+    private fun computeComparison(
+        city: City,
+        forecasts: Map<WeatherModel, ModelForecast>,
+        settings: AppSettings,
+        nowMillis: Long,
+    ): ComparisonData {
+        val base = ConsensusEngine.compute(
+            city = city,
+            modelForecasts = forecasts,
+            enabledModels = settings.enabledModels,
+            outdoorPreset = settings.outdoorPreset,
+            nowMillis = nowMillis,
+        )
+        val metric = _uiState.value.selectedMetric
+        return if (metric == MetricKind.TEMP) {
+            base
+        } else {
+            base.copy(biggestSplit = ConsensusEngine.biggestSplit(base, metric))
+        }
+    }
+
+    private fun summarizeAccuracy(
+        history: AccuracyHistoryFile,
+        cityName: String,
+        metric: AccuracyMetric,
+        settings: AppSettings,
+    ) = AccuracyEngine.summarize(
+        history = history,
+        cityName = cityName,
+        metric = metric,
+        tempUnit = settings.tempUnit,
+        windUnit = settings.windUnit,
+    )
+
+    private fun scheduleTileVersionBump() {
+        if (tileVersionBumpJob?.isActive == true) return
+        tileVersionBumpJob = viewModelScope.launch {
+            delay(TILE_REDRAW_COALESCE_MILLIS)
+            _uiState.update { state ->
+                state.copy(radarState = state.radarState.copy(tileVersion = state.radarState.tileVersion + 1))
+            }
+        }
+    }
+
+    private fun updateBackgroundSchedule(
+        savedCities: List<City>,
+        activeCity: City?,
+        settings: AppSettings,
+    ) {
+        val shouldRun = savedCities.isNotEmpty() || activeCity != null || settings.divergenceAlertsEnabled
+        SkysplitWorkScheduler.scheduleOrCancel(appContext, shouldRun)
+    }
+
+    // MARK: - Share Card Renderer & Summary
+
+    private fun plainTextShareIntent(summary: String): Intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, summary)
+    }
+
+    private fun renderShareCardPng(comparison: ComparisonData, settings: AppSettings): File? {
+        return runCatching {
+            val width = 1080
+            val height = 1350
+            val bitmap = createBitmap(width, height)
+            val canvas = Canvas(bitmap)
+
+            val isDark = settings.themeMode == ThemeMode.DARK
+            val bgColor = if (isDark) 0xFF000000.toInt() else 0xFFFAFAF8.toInt()
+            val cardColor = if (isDark) 0xFF111317.toInt() else 0xFFFFFFFF.toInt()
+            val inkColor = if (isDark) 0xFFF5F6F8.toInt() else 0xFF111317.toInt()
+            val softInkColor = if (isDark) 0xFF9BA1AB.toInt() else 0xFF5B616A.toInt()
+            val lineColor = if (isDark) 0xFF23272F.toInt() else 0xFFE6E6E2.toInt()
+
+            canvas.drawColor(bgColor)
+
+            val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cardColor }
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = lineColor
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+            }
+            val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = inkColor
+                textSize = 68f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = softInkColor
+                textSize = 32f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            }
+            val heroTempPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = inkColor
+                textSize = 156f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = inkColor
+                textSize = 36f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            }
+            val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = softInkColor
+                textSize = 28f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+            }
+
+            // Outer editorial frame
+            val outer = RectF(56f, 56f, width - 56f, height - 56f)
+            canvas.drawRoundRect(outer, 44f, 44f, cardPaint)
+            canvas.drawRoundRect(outer, 44f, 44f, borderPaint)
+
+            val padX = 112f
+            var y = 160f
+
+            canvas.drawText("SKYSPLIT", padX, y, labelPaint)
+            y += 80f
+            canvas.drawText(comparison.city.name, padX, y, titlePaint)
+            y += 48f
+            val timeZone = ForecastAligner.resolveTimeZone(comparison.city.timeZoneId)
+            val use24h = Formatters.uses24HourClock(
+                settings.clockFormat,
+                Locale.getDefault(),
+                DateFormat.is24HourFormat(appContext),
+            )
+            val updatedClock = Formatters.formatClockTime(
+                comparison.lastUpdatedMillis,
+                timeZone,
+                if (use24h) ClockFormat.H24 else ClockFormat.H12,
+            )
+            val subtitle = listOf(comparison.city.subtitle, "Updated $updatedClock")
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            canvas.drawText(subtitle, padX, y, subtitlePaint)
+
+            // Current consensus temperature + spread
+            val current = comparison.current
+            y += 180f
+            val tempText = current?.temperatureC?.median?.let {
+                Formatters.formatTemperature(it, settings.tempUnit, decimals = 0, includeUnitSymbol = true)
+            } ?: "--"
+            canvas.drawText(tempText, padX, y, heroTempPaint)
+
+            y += 58f
+            val agreementText = when (current?.agreement) {
+                AgreementLevel.HIGH -> "High model agreement"
+                AgreementLevel.MEDIUM -> "Moderate model spread"
+                AgreementLevel.LOW -> "Models disagree"
+                null -> "Consensus"
+            }
+            val spreadText = current?.temperatureC?.spread?.let {
+                Formatters.formatHalfSpread(it, settings.tempUnit)
+            }.orEmpty()
+            val agreementLine = listOf(agreementText, spreadText).filter { it.isNotBlank() }.joinToString(" · ")
+            canvas.drawText(agreementLine, padX, y, bodyPaint)
+
+            y += 54f
+            canvas.drawText(comparison.summaryHeadline, padX, y, subtitlePaint)
+
+            // Hairline divider
+            y += 56f
+            canvas.drawLine(padX, y, width - padX, y, borderPaint)
+            y += 64f
+
+            canvas.drawText("MODEL BREAKDOWN (NOW)", padX, y, labelPaint)
+            y += 56f
+
+            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            for (model in comparison.models) {
+                val pt = current?.modelValues?.get(model)
+                dotPaint.color = (if (isDark) model.darkColorArgb else model.lightColorArgb).toInt()
+                canvas.drawCircle(padX + 12f, y - 12f, 11f, dotPaint)
+                canvas.drawText(model.displayName, padX + 44f, y, bodyPaint)
+
+                val mTemp = pt?.temperatureC?.let { Formatters.formatTemperature(it, settings.tempUnit) } ?: "—"
+                val mWind = pt?.windSpeedMs?.let { Formatters.formatWindSpeed(it, settings.windUnit) } ?: "—"
+                val mRain = pt?.precipitationMm?.let {
+                    Formatters.formatPrecipitation(it, settings.precipUnit, includeUnit = true, compactZero = true)
+                } ?: "—"
+                val metricsText = "$mTemp   $mWind   $mRain"
+                val metricsWidth = bodyPaint.measureText(metricsText)
+                canvas.drawText(metricsText, width - padX - metricsWidth, y, bodyPaint)
+                y += 68f
+                if (y > height - 160f) break
+            }
+
+            // Footer
+            canvas.drawLine(padX, height - 140f, width - padX, height - 140f, borderPaint)
+            canvas.drawText(
+                "${comparison.models.size} weather models · Open-Meteo & MET Norway",
+                padX,
+                height - 92f,
+                labelPaint,
+            )
+
+            val sharesDir = File(appContext.cacheDir, "shares")
+            if (!sharesDir.exists()) sharesDir.mkdirs()
+            val outFile = File(sharesDir, "skysplit_forecast.png")
+            FileOutputStream(outFile).use { fos ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
+                fos.flush()
+            }
+            bitmap.recycle()
+            outFile
+        }.getOrNull()
+    }
+
+    companion object {
+        private const val CITY_SEARCH_DEBOUNCE_MILLIS: Long = 300L
+        private const val RADAR_MANIFEST_TTL_MILLIS: Long = 5L * 60_000L
+        private const val TILE_REDRAW_COALESCE_MILLIS: Long = 32L
+        private const val LOCATION_SIGNIFICANT_MOVE_METERS: Double = 2_000.0
+
+        internal fun buildShareSummaryText(comparison: ComparisonData, settings: AppSettings): String {
+            val current = comparison.current
+            val temp = current?.temperatureC?.median?.let {
+                Formatters.formatTemperature(it, settings.tempUnit, includeUnitSymbol = true)
+            } ?: "--"
+            val spread = current?.temperatureC?.spread?.let {
+                Formatters.formatHalfSpread(it, settings.tempUnit)
+            }.orEmpty()
+            val wind = current?.windSpeedMs?.median?.let {
+                Formatters.formatWind(it, current.windDirectionDeg, settings.windUnit)
+            }
+            return buildString {
+                append("Skysplit · ${comparison.city.name}\n")
+                append("$temp")
+                if (spread.isNotBlank()) append(" ($spread)")
+                if (!wind.isNullOrBlank()) append(" · Wind $wind")
+                append("\n")
+                append(comparison.summaryHeadline)
+            }
+        }
     }
 }
