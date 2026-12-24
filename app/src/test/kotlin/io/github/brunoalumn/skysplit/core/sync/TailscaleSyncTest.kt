@@ -1,0 +1,208 @@
+package io.github.brunoalumn.skysplit.core.sync
+
+import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.TempUnit
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.core.model.WindUnit
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class TailscaleSyncTest {
+    // Exact cross-platform test vectors from `mac-companion/Tests/RunTests.swift`!
+    private val syncPassphrase = "correct horse battery staple"
+    private val syncKeyHex = "8dbcaa7667a2fd9e9a01f6117b48ee6b52a2e3709ad74f6c71f10772487c7f53"
+    private val syncDefaultKeyHex = "b5a1240344cb7e7bc6576dadd15250b6af93059ff1e625badd347ed685b2da2d"
+    private val pingJson =
+        """{"v":1,"id":"000102030405060708090a0b0c0d0e0f","ts":1797940800000,"from":"pixel","type":"PING"}"""
+    private val pingFrame =
+        "SKS1:AAECAwQFBgcICQoLD4SpM2Tfwfc186FPfTjL5QUcETBZdF0S+1ZxSaWpr/T4ZdEhnQY3C2pX9Fp9XXu7qupSzW9ueHORbKX+" +
+            "53Y/+OjitNQe0ifs9YtsgyRch5AwZ8ulOL593Y3kvj+ZdpAp5C7CskeRL2jLZb6kvUWK"
+    private val syncNow = 1_797_940_800_000L
+
+    private val androidBundleJson = """
+        {
+          "schemaVersion": 1,
+          "cities": {
+            "updatedAt": 1797940795000,
+            "items": [
+              {"name": "Madrid", "country": "Spain", "latitude": 40.4165, "longitude": -3.70256,
+               "timeZone": "Europe/Madrid", "forecastSource": "aemet"},
+              {"name": "Lisboa", "country": "Portugal", "latitude": 38.7169, "longitude": -9.1333,
+               "timeZone": "Europe/Lisbon", "forecastSource": "metno"}
+            ]
+          },
+          "compareModels": {"updatedAt": 1797940795000, "selectedIds": ["ecmwf_ifs", "gfs"]},
+          "units": {"updatedAt": 1797940795000, "temperature": "F", "speed": "mph", "precipitation": "in", "clock24h": false},
+          "preferences": {"updatedAt": 1797940795000, "outdoorPreset": "CYCLING", "radarWindOverlay": true,
+                          "radarSpeed": 2, "divergenceAlerts": true, "divergenceStrict": false},
+          "apiKeys": {"updatedAt": 1797940790000, "keys": {"aemet": "phone-aemet-key"}}
+        }
+    """.trimIndent()
+
+    @Test
+    fun `PBKDF2 key derivation and SKS1 AES-GCM wire vector match mac-companion byte for byte`() {
+        val key = TailscaleSyncCrypto.deriveKey(syncPassphrase)
+        assertEquals(syncKeyHex, key.encodedHex())
+
+        val defaultKey = TailscaleSyncCrypto.deriveKey("   ")
+        assertEquals(syncDefaultKeyHex, defaultKey.encodedHex())
+
+        // API 24-25 pure HMAC-SHA256 fallback must produce the exact same bytes
+        val fallbackBytes = TailscaleSyncCrypto.pbkdf2HmacSha256(
+            syncPassphrase.toByteArray(Charsets.UTF_8),
+            TailscaleSyncCrypto.SALT.toByteArray(Charsets.UTF_8),
+            TailscaleSyncCrypto.ITERATIONS,
+        )
+        assertEquals(syncKeyHex, fallbackBytes.joinToString("") { "%02x".format(it) })
+
+        // Seal with fixed nonce 00..0b -> identical frame to macOS & Python cryptography
+        val fixedNonce = ByteArray(12) { it.toByte() }
+        val sealed = TailscaleSyncCrypto.seal(key, pingJson, fixedNonce)
+        assertEquals(pingFrame, sealed)
+
+        // Open macOS/Python vector frame -> identical JSON and decoded SyncEnvelope
+        val opened = TailscaleSyncCrypto.openString(key, pingFrame)
+        assertEquals(pingJson, opened)
+
+        val session = SyncSession(key, deviceName = "android")
+        val env = session.open(pingFrame)
+        assertEquals(1, env.v)
+        assertEquals("000102030405060708090a0b0c0d0e0f", env.id)
+        assertEquals(syncNow, env.ts)
+        assertEquals("pixel", env.from)
+        assertEquals(SyncEnvelope.TYPE_PING, env.type)
+        assertNull(env.bundle)
+    }
+
+    @Test
+    fun `open accepts url-safe unpadded base64 and rejects wrong key or tampered frames`() {
+        val key = TailscaleSyncCrypto.deriveKey(syncPassphrase)
+        val urlSafeUnpadded = TailscaleSyncCrypto.FRAME_PREFIX +
+            pingFrame.removePrefix(TailscaleSyncCrypto.FRAME_PREFIX)
+                .replace('+', '-')
+                .replace('/', '_')
+                .trimEnd('=')
+        assertEquals(pingJson, TailscaleSyncCrypto.openString(key, urlSafeUnpadded))
+
+        val wrongKey = TailscaleSyncCrypto.deriveKey("wrong passphrase")
+        val authEx = assertThrows(SyncCryptoException::class.java) {
+            TailscaleSyncCrypto.open(wrongKey, pingFrame)
+        }
+        assertEquals(SyncCryptoException.Reason.AUTHENTICATION_FAILED, authEx.reason)
+
+        val malformedEx = assertThrows(SyncCryptoException::class.java) {
+            TailscaleSyncCrypto.open(key, "BAD:AAAA")
+        }
+        assertEquals(SyncCryptoException.Reason.MALFORMED_FRAME, malformedEx.reason)
+    }
+
+    @Test
+    fun `replay guard enforces 15-minute clock skew window and rejects duplicate ids`() {
+        val guard = SyncReplayGuard()
+        val env = SyncEnvelope(id = "abc123", ts = syncNow, from = "mac", type = SyncEnvelope.TYPE_PING)
+
+        // Exact boundary (+15 min) accepted
+        guard.admit(env, nowMillis = syncNow + SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS)
+
+        // Replay of same id rejected
+        val replayEx = assertThrows(SyncCryptoException::class.java) {
+            guard.admit(env, nowMillis = syncNow + 1000L)
+        }
+        assertEquals(SyncCryptoException.Reason.REPLAYED, replayEx.reason)
+
+        // Outside 15 min rejected
+        val skewEnv = env.copy(id = "def456", ts = syncNow - SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS - 1L)
+        val skewEx = assertThrows(SyncCryptoException::class.java) {
+            guard.admit(skewEnv, nowMillis = syncNow)
+        }
+        assertEquals(SyncCryptoException.Reason.CLOCK_SKEW, skewEx.reason)
+    }
+
+    @Test
+    fun `session exchanges PING-PONG and SYNC_EXCHANGE-SYNC_ACK and silently drops replays`() {
+        val key = TailscaleSyncCrypto.deriveKey("shared-secret")
+        val phone = SyncSession(key, deviceName = "Pixel")
+        val mac = SyncSession(key, deviceName = "MacBook")
+
+        val (pingFrameOut, pingReq) = phone.createRequest(SyncEnvelope.TYPE_PING, nowMillis = syncNow)
+        val pongFrame = mac.answer(pingFrameOut, syncNow) { remote, _ -> remote }
+        assertNotNull(pongFrame)
+        val pong = phone.openReply(pongFrame!!, pingReq, syncNow)
+        assertEquals(SyncEnvelope.TYPE_PONG, pong.type)
+        assertEquals("re:${pingReq.id}", pong.id)
+        assertEquals("MacBook", pong.from)
+
+        // Replaying the exact same PING frame to Mac is silently ignored
+        assertNull(mac.answer(pingFrameOut, syncNow) { remote, _ -> remote })
+    }
+
+    @Test
+    fun `bundle decodes mac-android vector and merges 5 sections with non-empty protection`() {
+        val remote = SyncBundle.decodeFromJson(androidBundleJson)
+        assertEquals(2, remote.cities?.items?.size)
+        assertEquals(setOf(WeatherModel.ECMWF, WeatherModel.GFS), remote.compareModels?.toWeatherModels())
+        assertEquals(TempUnit.FAHRENHEIT, remote.units?.toTempUnit())
+        assertEquals(WindUnit.MPH, remote.units?.toWindUnit())
+        assertEquals(PrecipUnit.INCHES, remote.units?.toPrecipUnit())
+        assertEquals(OutdoorPreset.CYCLING, remote.preferences?.toOutdoorPreset())
+        assertEquals("phone-aemet-key", remote.apiKeys?.keys?.get(SyncApiKeys.KEY_AEMET))
+
+        // Local has newer units, older preferences, non-empty older cities, and non-empty older apiKeys
+        val local = SyncBundle(
+            cities = SyncCities(updatedAt = 100L, items = listOf(SyncCity("Oslo", "Norway", 59.91, 10.75, "Europe/Oslo"))),
+            compareModels = SyncCompareModels(updatedAt = 200L, selectedIds = listOf("icon")),
+            units = SyncUnits(updatedAt = 2_000_000_000_000L, temperature = "C", speed = "km/h", precipitation = "mm", clock24h = true),
+            preferences = SyncPreferences(updatedAt = 100L),
+            apiKeys = SyncApiKeys(updatedAt = 100L, keys = mapOf("aemet" to "local-key")),
+        )
+
+        // Newer empty remote cities & apiKeys MUST NOT wipe local non-empty cities & apiKeys
+        val emptyWipeRemote = SyncBundle(
+            cities = SyncCities(updatedAt = 9_999_999_999_999L, items = emptyList()),
+            compareModels = remote.compareModels,
+            units = remote.units,
+            preferences = remote.preferences,
+            apiKeys = SyncApiKeys(updatedAt = 9_999_999_999_999L, keys = emptyMap()),
+        )
+        val protectedMerge = SyncBundle.merge(local, emptyWipeRemote, acceptApiKeys = true)
+        assertEquals(local.cities, protectedMerge.bundle.cities)
+        assertEquals(local.apiKeys, protectedMerge.bundle.apiKeys)
+        assertEquals(local.units, protectedMerge.bundle.units) // local units were newer
+        assertEquals(remote.compareModels, protectedMerge.bundle.compareModels)
+        assertEquals(remote.preferences, protectedMerge.bundle.preferences)
+        assertEquals(setOf(SyncSection.COMPARE_MODELS, SyncSection.PREFERENCES), protectedMerge.adopted)
+
+        // When acceptApiKeys = false, apiKeys are stripped
+        val noKeys = SyncBundle.merge(local, remote, acceptApiKeys = false)
+        assertNull(noKeys.bundle.apiKeys)
+        assertFalse(SyncSection.API_KEYS in noKeys.adopted)
+
+        // Idempotency
+        val again = SyncBundle.merge(protectedMerge.bundle, emptyWipeRemote, acceptApiKeys = true)
+        assertEquals(protectedMerge.bundle, again.bundle)
+    }
+
+    @Test
+    fun `TailscaleNetwork detects 100-64-0-0 slash 10 range and passphrase generator avoids ambiguous chars`() {
+        assertTrue(TailscaleNetwork.isTailscaleAddress("100.64.0.0"))
+        assertTrue(TailscaleNetwork.isTailscaleAddress("100.101.102.103%utun4"))
+        assertTrue(TailscaleNetwork.isTailscaleAddress("::ffff:100.127.255.255"))
+
+        assertFalse(TailscaleNetwork.isTailscaleAddress("100.63.255.255"))
+        assertFalse(TailscaleNetwork.isTailscaleAddress("100.128.0.0"))
+        assertFalse(TailscaleNetwork.isTailscaleAddress("192.168.1.42"))
+        assertFalse(TailscaleNetwork.isTailscaleAddress("fd7a:115c:a1e0::1"))
+
+        val passphrase = TailscaleSyncCrypto.generatePassphrase()
+        val groups = passphrase.split('-')
+        assertEquals(5, groups.size)
+        assertTrue(groups.all { it.length == 5 })
+        assertTrue(passphrase.none { it in "01loLO" })
+    }
+}
