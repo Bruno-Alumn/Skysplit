@@ -1,0 +1,342 @@
+package io.github.brunoalumn.skysplit.ui.models
+
+import androidx.compose.runtime.Immutable
+import io.github.brunoalumn.skysplit.core.model.AgreementLevel
+import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
+import io.github.brunoalumn.skysplit.core.model.MetricEnvelope
+import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.TempUnit
+import io.github.brunoalumn.skysplit.core.model.WindUnit
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+internal const val DEFAULT_HORIZON_HOURS = 48
+
+@Immutable
+data class HourlyWindow(
+    val points: List<HourlyConsensus>,
+    val startGlobalIndex: Int,
+    val isSingleDay: Boolean,
+)
+
+/**
+ * Extracts the active chart/matrix slice from [ComparisonData].
+ * - `selectedDayIndex == 0`: default next-48-hour comparison horizon.
+ * - `selectedDayIndex > 0`: focuses on that specific day from [ComparisonData.days].
+ */
+internal fun hourlyWindowForSelection(
+    comparison: ComparisonData,
+    selectedDayIndex: Int,
+): HourlyWindow {
+    if (comparison.hourly.isEmpty()) {
+        return HourlyWindow(emptyList(), 0, isSingleDay = false)
+    }
+    if (selectedDayIndex > 0) {
+        val day = comparison.days.getOrNull(selectedDayIndex)
+            ?: comparison.days.firstOrNull { it.dayIndex == selectedDayIndex }
+        if (day != null) {
+            val from = day.firstHourIndex.coerceIn(0, comparison.hourly.lastIndex)
+            val to = day.lastHourIndex.coerceIn(from, comparison.hourly.lastIndex)
+            return HourlyWindow(
+                points = comparison.hourly.subList(from, to + 1),
+                startGlobalIndex = from,
+                isSingleDay = true,
+            )
+        }
+    }
+    val count = minOf(comparison.hourly.size, DEFAULT_HORIZON_HOURS)
+    return HourlyWindow(
+        points = comparison.hourly.subList(0, count),
+        startGlobalIndex = 0,
+        isSingleDay = false,
+    )
+}
+
+internal fun convertTemperature(celsius: Double, unit: TempUnit): Double = when (unit) {
+    TempUnit.CELSIUS -> celsius
+    TempUnit.FAHRENHEIT -> celsius * 9.0 / 5.0 + 32.0
+}
+
+internal fun convertTemperatureDelta(deltaC: Double, unit: TempUnit): Double = when (unit) {
+    TempUnit.CELSIUS -> deltaC
+    TempUnit.FAHRENHEIT -> deltaC * 9.0 / 5.0
+}
+
+internal fun convertWind(ms: Double, unit: WindUnit): Double = when (unit) {
+    WindUnit.KMH -> ms * 3.6
+    WindUnit.MPH -> ms * 2.2369362920544
+    WindUnit.MS -> ms
+    WindUnit.KNOTS -> ms * 1.9438444924406
+}
+
+internal fun convertPrecip(mm: Double, unit: PrecipUnit): Double = when (unit) {
+    PrecipUnit.MM -> mm
+    PrecipUnit.INCHES -> mm / 25.4
+}
+
+internal fun convertMetric(siValue: Double, metric: MetricKind, settings: AppSettings): Double =
+    when (metric) {
+        MetricKind.TEMP -> convertTemperature(siValue, settings.tempUnit)
+        MetricKind.WIND -> convertWind(siValue, settings.windUnit)
+        MetricKind.RAIN -> convertPrecip(siValue, settings.precipUnit)
+        MetricKind.CLOUDS -> siValue
+        MetricKind.HUMIDITY -> siValue
+    }
+
+internal fun convertMetricDelta(siDelta: Double, metric: MetricKind, settings: AppSettings): Double =
+    when (metric) {
+        MetricKind.TEMP -> convertTemperatureDelta(siDelta, settings.tempUnit)
+        MetricKind.WIND -> convertWind(siDelta, settings.windUnit)
+        MetricKind.RAIN -> convertPrecip(siDelta, settings.precipUnit)
+        MetricKind.CLOUDS -> siDelta
+        MetricKind.HUMIDITY -> siDelta
+    }
+
+internal fun unitLabel(metric: MetricKind, settings: AppSettings): String = when (metric) {
+    MetricKind.TEMP -> settings.tempUnit.symbol
+    MetricKind.WIND -> settings.windUnit.symbol
+    MetricKind.RAIN -> settings.precipUnit.symbol
+    MetricKind.CLOUDS -> "%"
+    MetricKind.HUMIDITY -> "%"
+}
+
+internal fun formatTemperature(celsius: Double, unit: TempUnit, decimals: Int = 0): String {
+    val converted = convertTemperature(celsius, unit)
+    val safe = if (abs(converted) < 0.05) 0.0 else converted
+    return if (decimals <= 0) {
+        "${safe.roundToInt()}°"
+    } else {
+        String.format(Locale.getDefault(), "%.${decimals}f°", safe)
+    }
+}
+
+internal fun formatMetricValue(
+    siValue: Double,
+    metric: MetricKind,
+    settings: AppSettings,
+    compact: Boolean = false,
+): String {
+    val v = convertMetric(siValue, metric, settings)
+    val locale = Locale.getDefault()
+    return when (metric) {
+        MetricKind.TEMP -> {
+            val safe = if (abs(v) < 0.05) 0.0 else v
+            if (compact) "${safe.roundToInt()}°" else String.format(locale, "%.1f°", safe)
+        }
+        MetricKind.WIND -> {
+            val rounded = v.roundToInt()
+            if (compact) "$rounded" else "$rounded ${settings.windUnit.symbol}"
+        }
+        MetricKind.RAIN -> {
+            if (siValue < 0.05) {
+                if (compact) "0" else "0 ${settings.precipUnit.symbol}"
+            } else if (settings.precipUnit == PrecipUnit.INCHES) {
+                val pattern = if (v < 0.1) "%.2f" else "%.1f"
+                val num = String.format(locale, pattern, v)
+                if (compact) num else "$num in"
+            } else {
+                val num = if (v >= 10.0) "${v.roundToInt()}" else String.format(locale, "%.1f", v)
+                if (compact) num else "$num mm"
+            }
+        }
+        MetricKind.CLOUDS, MetricKind.HUMIDITY -> {
+            val pct = v.roundToInt().coerceIn(0, 100)
+            if (compact) "$pct" else "$pct%"
+        }
+    }
+}
+
+internal fun formatSpread(
+    siSpread: Double,
+    metric: MetricKind,
+    settings: AppSettings,
+): String {
+    val d = abs(convertMetricDelta(siSpread, metric, settings))
+    val locale = Locale.getDefault()
+    return when (metric) {
+        MetricKind.TEMP -> String.format(locale, "%.1f°", d)
+        MetricKind.WIND -> "${d.roundToInt()} ${settings.windUnit.symbol}"
+        MetricKind.RAIN -> if (settings.precipUnit == PrecipUnit.INCHES) {
+            String.format(locale, "%.2f in", d)
+        } else {
+            String.format(locale, "%.1f mm", d)
+        }
+        MetricKind.CLOUDS, MetricKind.HUMIDITY -> "${d.roundToInt()}%"
+    }
+}
+
+internal fun formatHalfSpread(
+    envelope: MetricEnvelope,
+    metric: MetricKind,
+    settings: AppSettings,
+): String {
+    val half = abs(convertMetricDelta(envelope.spread / 2.0, metric, settings))
+    val locale = Locale.getDefault()
+    return when (metric) {
+        MetricKind.TEMP -> String.format(locale, "±%.1f°", half)
+        MetricKind.WIND -> "±${half.roundToInt()} ${settings.windUnit.symbol}"
+        MetricKind.RAIN -> if (settings.precipUnit == PrecipUnit.INCHES) {
+            String.format(locale, "±%.2f in", half)
+        } else {
+            String.format(locale, "±%.1f mm", half)
+        }
+        MetricKind.CLOUDS, MetricKind.HUMIDITY -> "±${half.roundToInt()}%"
+    }
+}
+
+internal fun compassDirection(degrees: Double): String {
+    val normalized = ((degrees % 360.0) + 360.0) % 360.0
+    val index = ((normalized + 22.5) / 45.0).toInt() % 8
+    return when (index) {
+        0 -> "N"
+        1 -> "NE"
+        2 -> "E"
+        3 -> "SE"
+        4 -> "S"
+        5 -> "SW"
+        6 -> "W"
+        else -> "NW"
+    }
+}
+
+internal fun agreementLabel(level: AgreementLevel): String = when (level) {
+    AgreementLevel.HIGH -> "High"
+    AgreementLevel.MEDIUM -> "Medium"
+    AgreementLevel.LOW -> "Low"
+}
+
+internal fun dominantWeatherCode(hour: HourlyConsensus): Int? {
+    val codes = hour.modelValues.values.mapNotNull { it.weatherCode }
+    if (codes.isEmpty()) {
+        val precip = hour.precipitationMm?.median ?: 0.0
+        val clouds = hour.cloudCoverPct?.median ?: 0.0
+        return when {
+            precip >= 2.0 -> 63
+            precip >= 0.1 -> 61
+            clouds >= 80.0 -> 3
+            clouds >= 35.0 -> 2
+            else -> 0
+        }
+    }
+    return codes.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+}
+
+internal fun weatherCodeLabel(code: Int?): String = when (code) {
+    null -> ""
+    0 -> "Clear"
+    1 -> "Mostly clear"
+    2 -> "Partly cloudy"
+    3 -> "Overcast"
+    45, 48 -> "Fog"
+    51, 53, 55, 56, 57 -> "Drizzle"
+    61, 63, 65, 66, 67 -> "Rain"
+    71, 73, 75, 77, 85, 86 -> "Snow"
+    80, 81, 82 -> "Showers"
+    95, 96, 99 -> "Thunderstorm"
+    else -> "Cloudy"
+}
+
+internal fun resolve24Hour(clockFormat: ClockFormat, is24HourSystem: Boolean): Boolean = when (clockFormat) {
+    ClockFormat.SYSTEM -> is24HourSystem
+    ClockFormat.H24 -> true
+    ClockFormat.H12 -> false
+}
+
+internal fun cityTimeZone(timeZoneId: String): TimeZone =
+    TimeZone.getTimeZone(timeZoneId.ifBlank { "UTC" })
+
+internal fun localHourOfDay(epochMillis: Long, timeZoneId: String): Int {
+    val cal = Calendar.getInstance(cityTimeZone(timeZoneId))
+    cal.timeInMillis = epochMillis
+    return cal.get(Calendar.HOUR_OF_DAY)
+}
+
+internal fun isSameLocalDay(aMillis: Long, bMillis: Long, timeZoneId: String): Boolean {
+    val tz = cityTimeZone(timeZoneId)
+    val a = Calendar.getInstance(tz).apply { timeInMillis = aMillis }
+    val b = Calendar.getInstance(tz).apply { timeInMillis = bMillis }
+    return a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
+        a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+}
+
+internal fun formatHourShort(
+    epochMillis: Long,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    val pattern = if (use24Hour) "HH" else "ha"
+    val fmt = SimpleDateFormat(pattern, Locale.getDefault()).apply {
+        timeZone = cityTimeZone(timeZoneId)
+    }
+    return fmt.format(Date(epochMillis)).lowercase(Locale.getDefault())
+}
+
+internal fun formatClockTime(
+    epochMillis: Long,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    val pattern = if (use24Hour) "HH:mm" else "h:mm a"
+    val fmt = SimpleDateFormat(pattern, Locale.getDefault()).apply {
+        timeZone = cityTimeZone(timeZoneId)
+    }
+    return fmt.format(Date(epochMillis))
+}
+
+internal fun formatWeekday(
+    epochMillis: Long,
+    timeZoneId: String,
+    short: Boolean = true,
+): String {
+    val fmt = SimpleDateFormat(if (short) "EEE" else "EEEE", Locale.getDefault()).apply {
+        timeZone = cityTimeZone(timeZoneId)
+    }
+    return fmt.format(Date(epochMillis))
+}
+
+internal fun formatDayAndTime(
+    epochMillis: Long,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    val pattern = if (use24Hour) "EEE HH:mm" else "EEE h:mm a"
+    val fmt = SimpleDateFormat(pattern, Locale.getDefault()).apply {
+        timeZone = cityTimeZone(timeZoneId)
+    }
+    return fmt.format(Date(epochMillis))
+}
+
+internal fun formatTimeRange(
+    startMillis: Long,
+    endMillis: Long,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    val startText = formatDayAndTime(startMillis, timeZoneId, use24Hour)
+    val endText = if (isSameLocalDay(startMillis, endMillis, timeZoneId)) {
+        formatClockTime(endMillis, timeZoneId, use24Hour)
+    } else {
+        formatDayAndTime(endMillis, timeZoneId, use24Hour)
+    }
+    return "$startText–$endText"
+}
+
+internal fun formatRelativeAge(lastUpdatedMillis: Long, nowMillis: Long): String {
+    if (lastUpdatedMillis <= 0L) return ""
+    val diffMin = ((nowMillis - lastUpdatedMillis).coerceAtLeast(0L) / 60_000L)
+    return when {
+        diffMin < 2L -> "just now"
+        diffMin < 60L -> "${diffMin}m ago"
+        diffMin < 1440L -> "${diffMin / 60L}h ago"
+        else -> "${diffMin / 1440L}d ago"
+    }
+}

@@ -13,4 +13,22 @@
     <string name="action_close">Close</string>
     <string name="current_location">Current location</string>
     <string name="search_cities_hint">Search cities…</string>
+    <string name="consensus_now">Consensus now</string>
+    <string name="consensus_label">Consensus</string>
+    <string name="agreement_suffix">agreement</string>
+    <string name="biggest_split">Biggest split</string>
+    <string name="best_outdoor_window">Best outdoor window</string>
+    <string name="rain_timeline">Rain timeline</string>
+    <string name="days_ahead">Days ahead</string>
+    <string name="hourly_matrix">Hourly matrix</string>
+    <string name="back_to_48h">Back to 48 h</string>
+    <string name="inspecting_day">Inspecting %1$s</string>
+    <string name="models_agree">Models agree</string>
+    <string name="no_outdoor_window">None in 48 h</string>
+    <string name="choose_city_title">Compare weather models side by side</string>
+    <string name="choose_city_body">Pick a city or use your current location to compare ECMWF, GFS, ICON, Météo-France, MET Norway, and GEM.</string>
+    <string name="choose_city_cta">Choose a city</string>
+    <string name="offline_cached">Cached · %1$s</string>
+    <string name="update_available_cd">Update available</string>
+    <string name="share_chooser_title">Share Skysplit forecast</string>
 </resources>

@@ -20,8 +20,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.em
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
+import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import kotlin.math.sqrt
 
 /**
  * Editorial ink-on-paper color tokens shared across all Skysplit 2.0 screens and sheets.
@@ -78,6 +80,96 @@ val DarkSkysplitColors = SkysplitColors(
     caution = Color(0xFFE8A825),
     danger = Color(0xFFF06A5E),
 )
+
+/** Semantic precipitation ink color tuned for high legibility on white paper and OLED black. */
+val SkysplitColors.rainColor: Color
+    get() = if (isDark) Color(0xFF52A8FF) else Color(0xFF1C64D1)
+
+/** Semantic wind tint reserved for wind velocity data accents. */
+val SkysplitColors.windColor: Color
+    get() = if (isDark) Color(0xFF28C48B) else Color(0xFF1A8F5C)
+
+/** Semantic humidity tint reserved for moisture data accents. */
+val SkysplitColors.humidityColor: Color
+    get() = if (isDark) Color(0xFF47C5D6) else Color(0xFF1A8C9C)
+
+/** Distinct elevated sheet container surface (subtle charcoal above pure #000000 OLED paper). */
+val SkysplitColors.sheetSurface: Color
+    get() = if (isDark) Color(0xFF0C0E11) else Color(0xFFFFFFFF)
+
+private val LightThermalStops = arrayOf(
+    ThermalStop(-10.0, 0x5B, 0x4B, 0xC4),
+    ThermalStop(2.0, 0x2F, 0x7D, 0xE1),
+    ThermalStop(11.0, 0x22, 0xA6, 0xB3),
+    ThermalStop(18.0, 0xE0, 0xA2, 0x1B),
+    ThermalStop(26.0, 0xEC, 0x6A, 0x2C),
+    ThermalStop(35.0, 0xC9, 0x24, 0x3F),
+)
+
+private val DarkThermalStops = arrayOf(
+    ThermalStop(-10.0, 0x8E, 0x7D, 0xFF),
+    ThermalStop(2.0, 0x4F, 0x9D, 0xFF),
+    ThermalStop(11.0, 0x3C, 0xC6, 0xCF),
+    ThermalStop(18.0, 0xF5, 0xBE, 0x41),
+    ThermalStop(26.0, 0xFF, 0x81, 0x48),
+    ThermalStop(35.0, 0xFF, 0x50, 0x68),
+)
+
+private data class ThermalStop(
+    val celsius: Double,
+    val r: Int,
+    val g: Int,
+    val b: Int,
+)
+
+/** Smooth multi-stop thermal scale for daily range bars and matrix temperature ticks. */
+fun SkysplitColors.thermalColor(celsius: Double, alpha: Float = 1f): Color {
+    val stops = if (isDark) DarkThermalStops else LightThermalStops
+    if (celsius <= stops[0].celsius) {
+        val s = stops[0]
+        return Color(s.r / 255f, s.g / 255f, s.b / 255f, alpha)
+    }
+    for (i in 1 until stops.size) {
+        val hi = stops[i]
+        if (celsius <= hi.celsius) {
+            val lo = stops[i - 1]
+            val t = ((celsius - lo.celsius) / (hi.celsius - lo.celsius)).toFloat()
+            return Color(
+                red = (lo.r + (hi.r - lo.r) * t) / 255f,
+                green = (lo.g + (hi.g - lo.g) * t) / 255f,
+                blue = (lo.b + (hi.b - lo.b) * t) / 255f,
+                alpha = alpha,
+            )
+        }
+    }
+    val last = stops[stops.lastIndex]
+    return Color(last.r / 255f, last.g / 255f, last.b / 255f, alpha)
+}
+
+/** Semantic underline/accent tint for a metric value in canonical SI units (°C, m/s, mm, %). */
+fun SkysplitColors.metricAccentColor(metric: MetricKind, siValue: Double): Color = when (metric) {
+    MetricKind.TEMP -> thermalColor(siValue, alpha = if (isDark) 0.92f else 0.88f)
+    MetricKind.WIND -> {
+        val intensity = (siValue / 18.0).coerceIn(0.18, 1.0).toFloat()
+        windColor.copy(alpha = intensity)
+    }
+    MetricKind.RAIN -> {
+        if (siValue < 0.05) {
+            Color.Transparent
+        } else {
+            val intensity = (0.35 + 0.65 * sqrt((siValue / 6.0).coerceIn(0.0, 1.0))).toFloat()
+            rainColor.copy(alpha = intensity)
+        }
+    }
+    MetricKind.CLOUDS -> {
+        val intensity = (0.14 + 0.65 * (siValue / 100.0).coerceIn(0.0, 1.0)).toFloat()
+        softInk.copy(alpha = intensity)
+    }
+    MetricKind.HUMIDITY -> {
+        val intensity = (0.20 + 0.72 * (siValue / 100.0).coerceIn(0.0, 1.0)).toFloat()
+        humidityColor.copy(alpha = intensity)
+    }
+}
 
 val LocalSkysplitColors = staticCompositionLocalOf { LightSkysplitColors }
 
@@ -141,6 +233,7 @@ fun SkysplitTheme(
         ThemeMode.DARK -> true
     }
     val colors = if (isDark) DarkSkysplitColors else LightSkysplitColors
+    val sheetBg = colors.sheetSurface
     val materialScheme = if (isDark) {
         darkColorScheme(
             primary = colors.ink,
@@ -155,7 +248,7 @@ fun SkysplitTheme(
             outline = colors.strongLine,
             outlineVariant = colors.hairline,
             surfaceContainerLowest = colors.paper,
-            surfaceContainerLow = colors.paper,
+            surfaceContainerLow = sheetBg,
             surfaceContainer = colors.wash,
             surfaceContainerHigh = colors.wash,
             surfaceContainerHighest = colors.strongWash,
@@ -176,7 +269,7 @@ fun SkysplitTheme(
             outline = colors.strongLine,
             outlineVariant = colors.hairline,
             surfaceContainerLowest = colors.paper,
-            surfaceContainerLow = colors.paper,
+            surfaceContainerLow = sheetBg,
             surfaceContainer = colors.wash,
             surfaceContainerHigh = colors.wash,
             surfaceContainerHighest = colors.strongWash,

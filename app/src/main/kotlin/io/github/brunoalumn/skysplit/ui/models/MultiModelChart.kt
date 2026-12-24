@@ -1,0 +1,787 @@
+package io.github.brunoalumn.skysplit.ui.models
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLocale
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.rainColor
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+private class ChartScale(
+    val lower: Double,
+    val upper: Double,
+    val ticks: List<Double>,
+    val decimals: Int,
+)
+
+private fun computeChartScale(values: List<Double>, metric: MetricKind): ChartScale {
+    if (values.isEmpty()) {
+        return ChartScale(0.0, 10.0, listOf(0.0, 5.0, 10.0), 0)
+    }
+    var lo = values.min()
+    var hi = values.max()
+    when (metric) {
+        MetricKind.CLOUDS, MetricKind.HUMIDITY -> {
+            return ChartScale(0.0, 100.0, listOf(0.0, 25.0, 50.0, 75.0, 100.0), 0)
+        }
+        MetricKind.RAIN -> {
+            lo = 0.0
+            hi = maxOf(hi * 1.15, 1.0)
+        }
+        MetricKind.WIND -> {
+            lo = 0.0
+            hi = maxOf(hi * 1.12, 5.0)
+        }
+        MetricKind.TEMP -> {
+            val pad = maxOf((hi - lo) * 0.14, 1.5)
+            lo -= pad
+            hi += pad
+        }
+    }
+    val rawSpan = (hi - lo).coerceAtLeast(1e-3)
+    val roughStep = rawSpan / 4.0
+    val mag = 10.0.pow(floor(log10(roughStep)))
+    val norm = roughStep / mag
+    val niceNorm = when {
+        norm <= 1.0 -> 1.0
+        norm <= 2.0 -> 2.0
+        norm <= 5.0 -> 5.0
+        else -> 10.0
+    }
+    val step = niceNorm * mag
+    val niceLo = floor(lo / step) * step
+    val niceHi = ceil(hi / step) * step
+    val ticks = mutableListOf<Double>()
+    var cur = niceLo
+    var guard = 0
+    while (cur <= niceHi + step * 0.01 && guard < 8) {
+        ticks.add(if (kotlin.math.abs(cur) < 1e-6) 0.0 else cur)
+        cur += step
+        guard++
+    }
+    val decimals = if (step < 1.0) 1 else 0
+    return ChartScale(niceLo, niceHi.coerceAtLeast(niceLo + 0.1), ticks, decimals)
+}
+
+private class PrecomputedChartData(
+    val count: Int,
+    val models: List<WeatherModel>,
+    val modelSeries: List<DoubleArray>,
+    val consensusMedian: DoubleArray,
+    val envMin: DoubleArray,
+    val envMax: DoubleArray,
+    val envValid: BooleanArray,
+    val rainOverlayMm: DoubleArray,
+    val maxRainMm: Double,
+    val daylight: BooleanArray,
+    val epochMillis: LongArray,
+    val scale: ChartScale,
+)
+
+private fun buildPrecomputedChart(
+    window: HourlyWindow,
+    models: List<WeatherModel>,
+    metric: MetricKind,
+    settings: AppSettings,
+): PrecomputedChartData {
+    val pts = window.points
+    val n = pts.size
+    val median = DoubleArray(n) { Double.NaN }
+    val eMin = DoubleArray(n) { Double.NaN }
+    val eMax = DoubleArray(n) { Double.NaN }
+    val eValid = BooleanArray(n)
+    val rainMm = DoubleArray(n)
+    val daylight = BooleanArray(n)
+    val epochs = LongArray(n)
+    val allValues = ArrayList<Double>(n * (models.size + 2))
+    var maxRain = 0.0
+
+    val modelSeries = List(models.size) { DoubleArray(n) { Double.NaN } }
+
+    for (i in 0 until n) {
+        val h = pts[i]
+        epochs[i] = h.epochMillis
+        daylight[i] = h.isDaylight
+        val r = h.precipitationMm?.median ?: 0.0
+        rainMm[i] = r
+        if (r > maxRain) maxRain = r
+
+        h.envelopeFor(metric)?.let { env ->
+            val mVal = convertMetric(env.median, metric, settings)
+            val loVal = convertMetric(env.min, metric, settings)
+            val hiVal = convertMetric(env.max, metric, settings)
+            median[i] = mVal
+            eMin[i] = loVal
+            eMax[i] = hiVal
+            eValid[i] = env.count >= 2
+            allValues.add(loVal)
+            allValues.add(hiVal)
+        }
+
+        models.forEachIndexed { mIdx, model ->
+            val raw = h.modelValues[model]?.valueFor(metric)
+            if (raw != null) {
+                val c = convertMetric(raw, metric, settings)
+                modelSeries[mIdx][i] = c
+                allValues.add(c)
+            }
+        }
+    }
+
+    return PrecomputedChartData(
+        count = n,
+        models = models,
+        modelSeries = modelSeries,
+        consensusMedian = median,
+        envMin = eMin,
+        envMax = eMax,
+        envValid = eValid,
+        rainOverlayMm = rainMm,
+        maxRainMm = maxRain,
+        daylight = daylight,
+        epochMillis = epochs,
+        scale = computeChartScale(allValues, metric),
+    )
+}
+
+/**
+ * Selected day banner shown above the chart when inspecting a single day from "Days ahead".
+ */
+@Composable
+fun SelectedDayBanner(
+    dayLabel: String,
+    onBackTo48h: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(colors.ink),
+            )
+            Text(
+                text = stringResource(R.string.inspecting_day, dayLabel),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .heightIn(min = 36.dp)
+                .clip(CircleShape)
+                .background(colors.wash)
+                .clickable(role = Role.Button, onClick = onBackTo48h)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.back_to_48h),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
+                maxLines = 1,
+            )
+            CloseGlyph(color = colors.softInk, size = 11.dp)
+        }
+    }
+}
+
+/**
+ * Custom zero-churn multi-model forecast Canvas with:
+ * - Bold consensus curve, thin per-model lines, subtle min–max envelope band
+ * - Slim rain capsules when metric is RAIN or subtle bottom rain overlay
+ * - Daylight/night shading, text-measured vertical paddings (safe up to 2x font)
+ * - Gentle fade-out of hours after the scrubbed finger
+ * - Tactile haptic tick on hour change
+ */
+@Composable
+fun MultiModelChart(
+    comparison: ComparisonData,
+    window: HourlyWindow,
+    metric: MetricKind,
+    activeLocalIndex: Int?,
+    onScrubIndexChange: (Int?) -> Unit,
+    onScrubActiveChange: (Boolean) -> Unit,
+    settings: AppSettings,
+    use24Hour: Boolean,
+    modifier: Modifier = Modifier,
+    chartHeight: Dp = 204.dp,
+) {
+    val colors = LocalSkysplitColors.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+
+    val chartData = remember(window, comparison.models, metric, settings) {
+        buildPrecomputedChart(window, comparison.models, metric, settings)
+    }
+
+    // Haptic tick strictly when integer scrubbed hour index changes
+    LaunchedEffect(activeLocalIndex) {
+        if (activeLocalIndex != null) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    // Reused Paths — zero per-frame allocations inside Canvas draw loop
+    val bandPath = remember { Path() }
+    val linePath = remember { Path() }
+
+    val axisStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk)
+    val dayAxisStyle = MaterialTheme.typography.labelSmall.copy(
+        fontWeight = FontWeight.SemiBold,
+        color = colors.ink,
+    )
+
+    val locale = LocalLocale.current.platformLocale
+
+    // Pre-measure axis text height & max Y-tick label width so 1.5x–2x font never clips
+    val sampleMetrics = remember(axisStyle, density, chartData.scale, locale) {
+        val sampleH = textMeasurer.measure("00", axisStyle).size.height
+        val widestY = chartData.scale.ticks.maxOfOrNull { tick ->
+            val formatted = if (chartData.scale.decimals == 0) {
+                "${tick.roundToInt()}"
+            } else {
+                String.format(locale, "%.1f", tick)
+            }
+            textMeasurer.measure(formatted, axisStyle).size.width
+        } ?: 28
+        Pair(sampleH, widestY)
+    }
+    val axisHeightPx = sampleMetrics.first.toFloat()
+    val yAxisWidthPx = sampleMetrics.second.toFloat() + with(density) { 10.dp.toPx() }
+    val topPadPx = (axisHeightPx * 0.55f).coerceAtLeast(with(density) { 8.dp.toPx() })
+    val bottomPadPx = axisHeightPx + with(density) { 10.dp.toPx() }
+    val rightPadPx = with(density) { 8.dp.toPx() }
+
+    val currentCount by rememberUpdatedState(chartData.count)
+    val currentYAxisWidth by rememberUpdatedState(yAxisWidthPx)
+    val currentRightPad by rememberUpdatedState(rightPadPx)
+    val currentActiveIndex by rememberUpdatedState(activeLocalIndex)
+    val currentOnIndexChange by rememberUpdatedState(onScrubIndexChange)
+    val currentOnActiveChange by rememberUpdatedState(onScrubActiveChange)
+
+    val tzId = comparison.city.timeZoneId
+
+    // Precompute bottom axis labels outside the draw loop
+    val xLabels = remember(window, tzId, use24Hour) {
+        val pts = window.points
+        val step = if (pts.size <= 26) 3 else 6
+        pts.indices.map { i ->
+            val epoch = pts[i].epochMillis
+            val hourOfDay = localHourOfDay(epoch, tzId)
+            val isMidnight = i > 0 && hourOfDay == 0
+            val label = when {
+                isMidnight -> formatWeekday(epoch, tzId, short = true)
+                i == 0 -> if (!window.isSingleDay) "Now" else formatHourShort(epoch, tzId, use24Hour)
+                hourOfDay % step == 0 -> formatHourShort(epoch, tzId, use24Hour)
+                else -> null
+            }
+            Triple(label, isMidnight, i == 0)
+        }
+    }
+
+    val scaledHeight = chartHeight * density.fontScale.coerceIn(1f, 1.25f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(scaledHeight)
+            .semantics {
+                contentDescription = "${metric.label} multi-model forecast chart"
+            }
+            .pointerInput(Unit) {
+                fun hourAt(xPx: Float): Int? {
+                    val count = currentCount
+                    if (count <= 0) return null
+                    val plotLeft = currentYAxisWidth
+                    val plotWidth = (size.width - plotLeft - currentRightPad).coerceAtLeast(1f)
+                    val fraction = ((xPx - plotLeft) / plotWidth).coerceIn(0f, 1f)
+                    return (fraction * (count - 1).coerceAtLeast(0)).roundToInt().coerceIn(0, count - 1)
+                }
+
+                detectTapGestures { offset ->
+                    val tapped = hourAt(offset.x)
+                    if (tapped != null) {
+                        currentOnIndexChange(if (currentActiveIndex == tapped) null else tapped)
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                fun hourAt(xPx: Float): Int? {
+                    val count = currentCount
+                    if (count <= 0) return null
+                    val plotLeft = currentYAxisWidth
+                    val plotWidth = (size.width - plotLeft - currentRightPad).coerceAtLeast(1f)
+                    val fraction = ((xPx - plotLeft) / plotWidth).coerceIn(0f, 1f)
+                    return (fraction * (count - 1).coerceAtLeast(0)).roundToInt().coerceIn(0, count - 1)
+                }
+
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        currentOnActiveChange(true)
+                        currentOnIndexChange(hourAt(offset.x))
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        currentOnIndexChange(hourAt(change.position.x))
+                    },
+                    onDragEnd = {
+                        currentOnActiveChange(false)
+                    },
+                    onDragCancel = {
+                        currentOnActiveChange(false)
+                    },
+                )
+            },
+    ) {
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val n = chartData.count
+            if (n == 0) return@Canvas
+
+            val plotLeft = yAxisWidthPx
+            val plotTop = topPadPx
+            val plotRight = (size.width - rightPadPx).coerceAtLeast(plotLeft + 1f)
+            val plotBottom = (size.height - bottomPadPx).coerceAtLeast(plotTop + 1f)
+            val plotWidth = plotRight - plotLeft
+            val plotHeight = plotBottom - plotTop
+
+            val scale = chartData.scale
+            val span = (scale.upper - scale.lower).coerceAtLeast(0.001)
+            val denom = (n - 1).coerceAtLeast(1).toFloat()
+
+            fun xFor(index: Int): Float = plotLeft + plotWidth * (index / denom)
+            fun yFor(value: Double): Float =
+                plotBottom - plotHeight * ((value - scale.lower) / span).toFloat()
+
+            // 1. Night shading bands
+            val nightColor = colors.ink.copy(alpha = if (colors.isDark) 0.055f else 0.032f)
+            var nightStart = -1
+            for (i in 0 until n) {
+                val isNight = i < n - 1 && !chartData.daylight[i]
+                if (isNight && nightStart < 0) {
+                    nightStart = i
+                } else if (!isNight && nightStart >= 0) {
+                    val x0 = xFor(nightStart)
+                    val x1 = xFor(i)
+                    drawRect(
+                        color = nightColor,
+                        topLeft = Offset(x0, plotTop),
+                        size = Size((x1 - x0).coerceAtLeast(1f), plotHeight),
+                    )
+                    nightStart = -1
+                }
+            }
+            if (nightStart >= 0 && nightStart < n - 1) {
+                val x0 = xFor(nightStart)
+                drawRect(
+                    color = nightColor,
+                    topLeft = Offset(x0, plotTop),
+                    size = Size((plotRight - x0).coerceAtLeast(1f), plotHeight),
+                )
+            }
+
+            // 2. Horizontal hairline grid + Y-axis labels
+            val hairlinePx = 1.dp.toPx()
+            for (tick in scale.ticks) {
+                val y = yFor(tick)
+                if (y < plotTop - 2f || y > plotBottom + 2f) continue
+                drawLine(
+                    color = colors.hairline,
+                    start = Offset(plotLeft, y),
+                    end = Offset(plotRight, y),
+                    strokeWidth = hairlinePx,
+                )
+                val labelText = if (scale.decimals == 0) {
+                    "${tick.roundToInt()}"
+                } else {
+                    String.format(locale, "%.1f", tick)
+                }
+                val measured = textMeasurer.measure(labelText, axisStyle)
+                val tx = (plotLeft - measured.size.width - 8.dp.toPx()).coerceAtLeast(0f)
+                val ty = (y - measured.size.height / 2f).coerceIn(0f, size.height - measured.size.height)
+                drawText(measured, topLeft = Offset(tx, ty))
+            }
+
+            // 3. Midnight vertical dividers + non-overlapping X-axis labels
+            var lastRightEdge = -1000f
+            val labelTopY = plotBottom + 5.dp.toPx()
+            for (i in 0 until n) {
+                val (label, isMidnight, _) = xLabels[i]
+                val x = xFor(i)
+                if (isMidnight) {
+                    drawLine(
+                        color = colors.strongLine.copy(alpha = 0.65f),
+                        start = Offset(x, plotTop),
+                        end = Offset(x, plotBottom + 3.dp.toPx()),
+                        strokeWidth = hairlinePx,
+                    )
+                }
+                if (label != null) {
+                    val style = if (isMidnight) dayAxisStyle else axisStyle
+                    val measured = textMeasurer.measure(label, style)
+                    val desiredLeft = (x - measured.size.width / 2f)
+                        .coerceIn(plotLeft, (size.width - measured.size.width).coerceAtLeast(plotLeft))
+                    if (desiredLeft >= lastRightEdge + 6.dp.toPx()) {
+                        drawText(measured, topLeft = Offset(desiredLeft, labelTopY))
+                        lastRightEdge = desiredLeft + measured.size.width
+                    }
+                }
+            }
+
+            // 4. Slim rain capsules (full-height for RAIN metric, subtle bottom strip otherwise)
+            if (chartData.maxRainMm >= 0.05) {
+                val slotWidth = (plotWidth / n.coerceAtLeast(1)).coerceAtMost(10.dp.toPx())
+                val barWidth = (slotWidth * 0.56f).coerceIn(2.dp.toPx(), 6.dp.toPx())
+                val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                val capsuleAlpha = if (metric == MetricKind.RAIN) {
+                    if (colors.isDark) 0.34f else 0.24f
+                } else {
+                    if (colors.isDark) 0.24f else 0.16f
+                }
+                val capsuleColor = colors.rainColor.copy(alpha = capsuleAlpha)
+                val maxOverlayHeight = plotHeight * 0.18f
+                val maxRainNorm = chartData.maxRainMm.coerceAtLeast(2.0)
+
+                for (i in 0 until n) {
+                    val mm = chartData.rainOverlayMm[i]
+                    if (mm < 0.05) continue
+                    val x = xFor(i) - barWidth / 2f
+                    val topY = if (metric == MetricKind.RAIN) {
+                        yFor(convertMetric(mm, MetricKind.RAIN, settings))
+                    } else {
+                        val hFrac = (mm / maxRainNorm).coerceIn(0.15, 1.0).toFloat()
+                        plotBottom - maxOverlayHeight * hFrac
+                    }
+                    val h = (plotBottom - topY).coerceAtLeast(2.dp.toPx())
+                    drawRoundRect(
+                        color = capsuleColor,
+                        topLeft = Offset(x, plotBottom - h),
+                        size = Size(barWidth, h),
+                        cornerRadius = radius,
+                    )
+                }
+            }
+
+            // 5. Subtle min–max model spread envelope band
+            val bandColor = colors.ink.copy(alpha = if (colors.isDark) 0.10f else 0.065f)
+            var runStart = -1
+            fun flushBand(endExclusive: Int) {
+                if (runStart < 0 || endExclusive - runStart < 2) {
+                    runStart = -1
+                    return
+                }
+                bandPath.reset()
+                bandPath.moveTo(xFor(runStart), yFor(chartData.envMax[runStart]))
+                for (k in (runStart + 1) until endExclusive) {
+                    bandPath.lineTo(xFor(k), yFor(chartData.envMax[k]))
+                }
+                for (k in (endExclusive - 1) downTo runStart) {
+                    bandPath.lineTo(xFor(k), yFor(chartData.envMin[k]))
+                }
+                bandPath.close()
+                drawPath(bandPath, color = bandColor)
+                runStart = -1
+            }
+            for (i in 0 until n) {
+                if (chartData.envValid[i]) {
+                    if (runStart < 0) runStart = i
+                } else {
+                    flushBand(i)
+                }
+            }
+            flushBand(n)
+
+            // 6. Thin per-model lines
+            val modelStroke = Stroke(
+                width = 1.5.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            )
+            chartData.models.forEachIndexed { mIdx, model ->
+                val series = chartData.modelSeries[mIdx]
+                val mColor = colors.modelColor(model)
+                linePath.reset()
+                var drawing = false
+                for (i in 0 until n) {
+                    val v = series[i]
+                    if (v.isNaN()) {
+                        drawing = false
+                        continue
+                    }
+                    val px = xFor(i)
+                    val py = yFor(v)
+                    if (!drawing) {
+                        linePath.moveTo(px, py)
+                        drawing = true
+                    } else {
+                        linePath.lineTo(px, py)
+                    }
+                }
+                drawPath(linePath, color = mColor, style = modelStroke)
+            }
+
+            // 7. Bold consensus curve
+            val consensusStroke = Stroke(
+                width = 2.4.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            )
+            linePath.reset()
+            var drawingConsensus = false
+            for (i in 0 until n) {
+                val v = chartData.consensusMedian[i]
+                if (v.isNaN()) {
+                    drawingConsensus = false
+                    continue
+                }
+                val px = xFor(i)
+                val py = yFor(v)
+                if (!drawingConsensus) {
+                    linePath.moveTo(px, py)
+                    drawingConsensus = true
+                } else {
+                    linePath.lineTo(px, py)
+                }
+            }
+            drawPath(linePath, color = colors.ink, style = consensusStroke)
+
+            // 8. Gentle fade-out scrim for hours AFTER the scrubbed finger + scrub hairline & dots
+            val scrubIdx = activeLocalIndex?.takeIf { it in 0 until n }
+            if (scrubIdx != null) {
+                val sx = xFor(scrubIdx)
+                if (sx < plotRight) {
+                    drawRect(
+                        color = colors.paper.copy(alpha = 0.56f),
+                        topLeft = Offset(sx, plotTop),
+                        size = Size((plotRight - sx).coerceAtLeast(0f), plotHeight),
+                    )
+                }
+
+                // Vertical scrub hairline
+                drawLine(
+                    color = colors.ink.copy(alpha = 0.55f),
+                    start = Offset(sx, plotTop),
+                    end = Offset(sx, plotBottom),
+                    strokeWidth = 1.25.dp.toPx(),
+                )
+
+                // Model dots
+                val dotR = 3.5.dp.toPx()
+                val ringStroke = Stroke(width = 1.25.dp.toPx())
+                chartData.models.forEachIndexed { mIdx, model ->
+                    val v = chartData.modelSeries[mIdx][scrubIdx]
+                    if (!v.isNaN()) {
+                        val center = Offset(sx, yFor(v))
+                        drawCircle(color = colors.modelColor(model), radius = dotR, center = center)
+                        drawCircle(color = colors.paper, radius = dotR, center = center, style = ringStroke)
+                    }
+                }
+
+                // Consensus marker
+                val cVal = chartData.consensusMedian[scrubIdx]
+                if (!cVal.isNaN()) {
+                    val center = Offset(sx, yFor(cVal))
+                    drawCircle(color = colors.paper, radius = 4.75.dp.toPx(), center = center)
+                    drawCircle(
+                        color = colors.ink,
+                        radius = 4.75.dp.toPx(),
+                        center = center,
+                        style = Stroke(width = 2.dp.toPx()),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Thumb-zone controls positioned directly beneath the chart:
+ * - Minimalist underline word switcher (`Temp / Wind / Rain / Clouds / Humidity`)
+ * - Quick `Models` filter button + `Share` button
+ */
+@Composable
+fun ChartThumbControls(
+    selectedMetric: MetricKind,
+    enabledModelCount: Int,
+    onSelectMetric: (MetricKind) -> Unit,
+    onOpenModels: () -> Unit,
+    onShare: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val haptic = LocalHapticFeedback.current
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Underline word switcher
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MetricKind.entries.forEach { metric ->
+                val isSelected = metric == selectedMetric
+                Column(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clickable(
+                            role = Role.Tab,
+                            onClick = {
+                                if (!isSelected) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectMetric(metric)
+                                }
+                            },
+                        )
+                        .padding(horizontal = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = metric.label,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (isSelected) colors.ink else colors.softInk,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .width(24.dp)
+                            .height(2.dp)
+                            .background(if (isSelected) colors.ink else Color.Transparent),
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+        // Quick Models filter + Share actions (48dp touch targets)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onOpenModels)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                SlidersGlyph(color = colors.ink, size = 15.dp)
+                Text(
+                    text = "${stringResource(R.string.action_models)} ($enabledModelCount)",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                    maxLines = 1,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onShare)
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                ShareGlyph(color = colors.softInk, size = 15.dp)
+                Text(
+                    text = stringResource(R.string.action_share),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    color = colors.softInk,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
