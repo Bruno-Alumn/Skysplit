@@ -4,6 +4,17 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.1.0
+
+**Android**
+- **Minimalist home-screen consensus widget:** pure RemoteViews `AppWidgetProvider` (zero extra bloat; APK stays ~2.1 MB) showing current city, consensus temperature, spread (`±X°`), semantic agreement dot, 12-hour rain outlook, and high/low in crisp ink-on-paper light and true OLED `#000000` dark themes
+- **Battery-friendly widget updates:** reads directly from Skysplit's disk cache with zero extra background alarms and refreshes automatically whenever forecasts, location, models, units, or theme change (supporting compact 2×1 up to wide 4×2 layouts, API 24–37)
+
+**Mac app**
+- **Menu-bar display customization:** choose between **Temperature & Spread**, **Temperature & Rain**, or **Temperature Only**, plus a toggle to show or hide the menu-bar weather icon (available in both the popover units menu and right-click menu)
+- **Live appearance & accessibility polish:** smoothly updates the menu-bar item and open popover when switching system Light/Dark mode, Reduce Transparency, or Increase Contrast on macOS 13–26 without closing or reopening
+
+
 # Skysplit 2.0.0
 
 **Android — ground-up rewrite**
