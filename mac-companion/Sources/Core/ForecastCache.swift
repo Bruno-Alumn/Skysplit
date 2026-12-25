@@ -5,10 +5,13 @@ import Foundation
 actor ForecastCache {
     /// Models are updated every hour at best: asking more often only gets the same answer.
     static let freshFor: TimeInterval = 15 * 60
+    /// Air quality and pollen refresh hourly.
+    static let airQualityFreshFor: TimeInterval = 60 * 60
     /// Cached forecasts remain readable offline and for multi-city glance previews up to 6 hours.
     static let offlineReadableFor: TimeInterval = 6 * 3600
 
     private var memory: [String: ModelForecast] = [:]
+    private var airQualityMemory: [String: AirQualityForecast] = [:]
     private let directory: URL?
 
     /// - Parameter directory: nil keeps everything in memory.
@@ -27,6 +30,35 @@ actor ForecastCache {
             ForecastAPI.truncated(longitude)
         )
         return "\(modelID)_\(place)"
+    }
+
+    static func airQualityKey(latitude: Double, longitude: Double) -> String {
+        let place = String(
+            format: "%.4f_%.4f",
+            locale: Locale(identifier: "en_US_POSIX"),
+            ForecastAPI.truncated(latitude),
+            ForecastAPI.truncated(longitude)
+        )
+        return "aq_\(place)"
+    }
+
+    func airQuality(
+        for key: String,
+        maxAge: TimeInterval = ForecastCache.airQualityFreshFor,
+        now: Date = Date()
+    ) -> AirQualityForecast? {
+        if airQualityMemory[key] == nil, let stored = readAirQualityFromDisk(key) {
+            airQualityMemory[key] = stored
+        }
+        guard let forecast = airQualityMemory[key] else { return nil }
+        let age = now.timeIntervalSince(forecast.fetchedAt)
+        return age >= 0 && age < maxAge ? forecast : nil
+    }
+
+    func storeAirQuality(_ forecast: AirQualityForecast, for key: String) {
+        airQualityMemory[key] = forecast
+        guard let file = file(for: key), let data = try? JSONEncoder().encode(forecast) else { return }
+        try? data.write(to: file, options: .atomic)
     }
 
     /// - Parameter maxAge: how old the forecast can be. A forecast fetched in the future is not trusted either.
@@ -60,18 +92,30 @@ actor ForecastCache {
 
     /// Forgets forecasts that are too old to be of any use, such as those of cities that were removed.
     func removeAll(olderThan maxAge: TimeInterval, now: Date = Date()) {
-        func isExpired(_ forecast: ModelForecast) -> Bool {
-            now.timeIntervalSince(forecast.fetchedAt) >= maxAge
+        func isExpired(_ fetchedAt: Date) -> Bool {
+            now.timeIntervalSince(fetchedAt) >= maxAge
         }
 
-        memory = memory.filter { !isExpired($0.value) }
+        memory = memory.filter { !isExpired($0.value.fetchedAt) }
+        airQualityMemory = airQualityMemory.filter { !isExpired($0.value.fetchedAt) }
         guard let directory else { return }
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         for file in files where file.pathExtension == "json" {
-            let forecast = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(ModelForecast.self, from: $0) }
-            // A file that can't be read is of no use either.
-            if forecast.map(isExpired) ?? true {
+            guard let data = try? Data(contentsOf: file) else {
                 try? FileManager.default.removeItem(at: file)
+                continue
+            }
+            if file.lastPathComponent.hasPrefix("aq_") {
+                let aq = try? JSONDecoder().decode(AirQualityForecast.self, from: data)
+                if aq.map({ isExpired($0.fetchedAt) }) ?? true {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            } else {
+                let forecast = try? JSONDecoder().decode(ModelForecast.self, from: data)
+                // A file that can't be read is of no use either.
+                if forecast.map({ isExpired($0.fetchedAt) }) ?? true {
+                    try? FileManager.default.removeItem(at: file)
+                }
             }
         }
     }
@@ -83,5 +127,10 @@ actor ForecastCache {
     private func readFromDisk(_ key: String) -> ModelForecast? {
         guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return nil }
         return try? JSONDecoder().decode(ModelForecast.self, from: data)
+    }
+
+    private func readAirQualityFromDisk(_ key: String) -> AirQualityForecast? {
+        guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return nil }
+        return try? JSONDecoder().decode(AirQualityForecast.self, from: data)
     }
 }

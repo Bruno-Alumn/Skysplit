@@ -197,6 +197,8 @@ struct SyncPreferences: Codable, Equatable, Sendable {
     var quietHoursStartHour: Int?
     var quietHoursEndHour: Int?
     var weightConsensusByAccuracy: Bool?
+    var showAirQuality: Bool?
+    var aqiScale: String?
 
     var effectiveRainStartingAlerts: Bool { rainStartingAlerts ?? true }
     var effectiveAlertRainThresholdMm: Double { alertRainThresholdMm ?? 3.0 }
@@ -205,6 +207,8 @@ struct SyncPreferences: Codable, Equatable, Sendable {
     var effectiveQuietHoursStartHour: Int { quietHoursStartHour ?? 22 }
     var effectiveQuietHoursEndHour: Int { quietHoursEndHour ?? 7 }
     var effectiveWeightConsensusByAccuracy: Bool { weightConsensusByAccuracy ?? false }
+    var effectiveShowAirQuality: Bool { showAirQuality ?? true }
+    var resolvedAQIScale: AQIScale? { AQIScale.fromWireCode(aqiScale) }
 
     init(
         updatedAt: Int64,
@@ -219,7 +223,9 @@ struct SyncPreferences: Codable, Equatable, Sendable {
         quietHoursEnabled: Bool? = nil,
         quietHoursStartHour: Int? = nil,
         quietHoursEndHour: Int? = nil,
-        weightConsensusByAccuracy: Bool? = nil
+        weightConsensusByAccuracy: Bool? = nil,
+        showAirQuality: Bool? = nil,
+        aqiScale: String? = nil
     ) {
         self.updatedAt = updatedAt
         self.outdoorPreset = outdoorPreset
@@ -234,6 +240,8 @@ struct SyncPreferences: Codable, Equatable, Sendable {
         self.quietHoursStartHour = quietHoursStartHour
         self.quietHoursEndHour = quietHoursEndHour
         self.weightConsensusByAccuracy = weightConsensusByAccuracy
+        self.showAirQuality = showAirQuality
+        self.aqiScale = aqiScale
     }
 
     init(from decoder: Decoder) throws {
@@ -251,6 +259,8 @@ struct SyncPreferences: Codable, Equatable, Sendable {
         quietHoursStartHour = try? container.decodeIfPresent(Int.self, forKey: .quietHoursStartHour)
         quietHoursEndHour = try? container.decodeIfPresent(Int.self, forKey: .quietHoursEndHour)
         weightConsensusByAccuracy = try? container.decodeIfPresent(Bool.self, forKey: .weightConsensusByAccuracy)
+        showAirQuality = try? container.decodeIfPresent(Bool.self, forKey: .showAirQuality)
+        aqiScale = try? container.decodeIfPresent(String.self, forKey: .aqiScale)
     }
 }
 

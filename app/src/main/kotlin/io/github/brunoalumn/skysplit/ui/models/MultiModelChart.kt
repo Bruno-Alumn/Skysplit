@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -136,6 +137,10 @@ private class PrecomputedChartData(
     val envMin: DoubleArray,
     val envMax: DoubleArray,
     val envValid: BooleanArray,
+    val gustMedian: DoubleArray,
+    val gustMax: DoubleArray,
+    val gustMedianMs: DoubleArray,
+    val hasGusts: Boolean,
     val rainOverlayMm: DoubleArray,
     val maxRainMm: Double,
     val daylight: BooleanArray,
@@ -155,11 +160,15 @@ private fun buildPrecomputedChart(
     val eMin = DoubleArray(n) { Double.NaN }
     val eMax = DoubleArray(n) { Double.NaN }
     val eValid = BooleanArray(n)
+    val gustMed = DoubleArray(n) { Double.NaN }
+    val gustHi = DoubleArray(n) { Double.NaN }
+    val gustMedMs = DoubleArray(n) { Double.NaN }
     val rainMm = DoubleArray(n)
     val daylight = BooleanArray(n)
     val epochs = LongArray(n)
-    val allValues = ArrayList<Double>(n * (models.size + 2))
+    val allValues = ArrayList<Double>(n * (models.size + 3))
     var maxRain = 0.0
+    var hasGusts = false
 
     val modelSeries = List(models.size) { DoubleArray(n) { Double.NaN } }
 
@@ -183,6 +192,24 @@ private fun buildPrecomputedChart(
             allValues.add(hiVal)
         }
 
+        if (metric == MetricKind.WIND) {
+            h.windGustsMs?.let { gEnv ->
+                val gMedVal = convertWind(gEnv.median, settings.windUnit)
+                val gMaxVal = convertWind(gEnv.max, settings.windUnit)
+                gustMed[i] = gMedVal
+                gustHi[i] = gMaxVal
+                gustMedMs[i] = gEnv.median
+                allValues.add(gMedVal)
+                if (gMaxVal <= gMedVal * 1.35) {
+                    allValues.add(gMaxVal)
+                }
+                val sustainedMs = h.windSpeedMs?.median ?: 0.0
+                if (gEnv.median > sustainedMs + 0.5) {
+                    hasGusts = true
+                }
+            }
+        }
+
         models.forEachIndexed { mIdx, model ->
             val raw = h.modelValues[model]?.valueFor(metric)
             if (raw != null) {
@@ -201,6 +228,10 @@ private fun buildPrecomputedChart(
         envMin = eMin,
         envMax = eMax,
         envValid = eValid,
+        gustMedian = gustMed,
+        gustMax = gustHi,
+        gustMedianMs = gustMedMs,
+        hasGusts = hasGusts,
         rainOverlayMm = rainMm,
         maxRainMm = maxRain,
         daylight = daylight,
@@ -308,6 +339,7 @@ fun MultiModelChart(
     // Reused Paths — zero per-frame allocations inside Canvas draw loop
     val bandPath = remember { Path() }
     val linePath = remember { Path() }
+    val diamondPath = remember { Path() }
 
     val axisStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk)
     val dayAxisStyle = MaterialTheme.typography.labelSmall.copy(
@@ -376,7 +408,14 @@ fun MultiModelChart(
             val lo = formatMetricValue(values.min(), metric, settings)
             val hi = formatMetricValue(values.max(), metric, settings)
             val horizon = if (window.isSingleDay) "selected day" else "${pts.size} hours"
-            "${metric.label} forecast chart for $horizon, consensus ranging from $lo to $hi across ${comparison.models.size} models"
+            val gustPeak = if (metric == MetricKind.WIND) {
+                pts.mapNotNull { it.windGustsMs?.median }.maxOrNull()?.let { peak ->
+                    ", gusts peaking at ${formatMetricValue(peak, MetricKind.WIND, settings)}"
+                }.orEmpty()
+            } else {
+                ""
+            }
+            "${metric.label} forecast chart for $horizon, consensus ranging from $lo to $hi$gustPeak across ${comparison.models.size} models"
         }
     }
     val chartA11yState = remember(window, activeLocalIndex, metric, settings, tzId, use24Hour) {
@@ -386,7 +425,12 @@ fun MultiModelChart(
         val timeStr = formatDayAndTime(pt.epochMillis, tzId, use24Hour)
         val valStr = env?.median?.let { formatMetricValue(it, metric, settings) } ?: "no data"
         val spreadStr = env?.takeIf { it.count >= 2 }?.let { ", spread ${formatSpread(it.spread, metric, settings)}" }.orEmpty()
-        "$timeStr: $valStr$spreadStr"
+        val gustStr = if (metric == MetricKind.WIND) {
+            pt.windGustsMs?.median?.let { ", gusts ${formatMetricValue(it, MetricKind.WIND, settings)}" }.orEmpty()
+        } else {
+            ""
+        }
+        "$timeStr: $valStr$gustStr$spreadStr"
     }
 
     val scaledHeight = chartHeight * density.fontScale.coerceIn(1f, 1.25f)
@@ -661,6 +705,74 @@ fun MultiModelChart(
                 flushDeltaRibbon(n)
             }
 
+            // 5c. Interactive Wind Gust Envelope Ceiling & Markers (only on WIND metric)
+            if (metric == MetricKind.WIND && chartData.hasGusts) {
+                val gustLineColor = colors.softInk.copy(alpha = if (colors.isDark) 0.56f else 0.48f)
+                val gustDashStroke = Stroke(
+                    width = 1.25.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.5.dp.toPx(), 3.5.dp.toPx())),
+                )
+                linePath.reset()
+                var drawingGusts = false
+                for (i in 0 until n) {
+                    val g = chartData.gustMedian[i]
+                    if (g.isNaN()) {
+                        drawingGusts = false
+                        continue
+                    }
+                    val px = xFor(i)
+                    val py = yFor(g).coerceIn(plotTop, plotBottom)
+                    if (!drawingGusts) {
+                        linePath.moveTo(px, py)
+                        drawingGusts = true
+                    } else {
+                        linePath.lineTo(px, py)
+                    }
+                }
+                drawPath(linePath, color = gustLineColor, style = gustDashStroke)
+
+                // Whiskers + geometric diamond markers at local gust peaks and every 3rd hour
+                val markerStep = if (n <= 26) 2 else 3
+                val markerR = 2.6.dp.toPx()
+                val markerStroke = Stroke(width = 1.25.dp.toPx())
+                val whiskerWidth = 1.dp.toPx()
+                for (i in 0 until n) {
+                    val g = chartData.gustMedian[i]
+                    val s = chartData.consensusMedian[i]
+                    val gMs = chartData.gustMedianMs[i]
+                    if (g.isNaN() || s.isNaN() || g <= s + 0.4) continue
+                    val prevG = if (i > 0) chartData.gustMedian[i - 1] else Double.NaN
+                    val nextG = if (i + 1 < n) chartData.gustMedian[i + 1] else Double.NaN
+                    val isPeak = (!prevG.isNaN() && !nextG.isNaN() && g >= prevG && g > nextG)
+                    if (!isPeak && i % markerStep != 0) continue
+
+                    val gx = xFor(i)
+                    val gy = yFor(g).coerceIn(plotTop, plotBottom)
+                    val sy = yFor(s).coerceIn(plotTop, plotBottom)
+                    val markerTint = when {
+                        gMs >= 20.8 -> colors.danger
+                        gMs >= 13.9 -> colors.caution
+                        else -> colors.softInk
+                    }
+                    drawLine(
+                        color = markerTint.copy(alpha = if (colors.isDark) 0.30f else 0.24f),
+                        start = Offset(gx, sy),
+                        end = Offset(gx, gy),
+                        strokeWidth = whiskerWidth,
+                    )
+                    diamondPath.reset()
+                    diamondPath.moveTo(gx, gy - markerR)
+                    diamondPath.lineTo(gx + markerR, gy)
+                    diamondPath.lineTo(gx, gy + markerR)
+                    diamondPath.lineTo(gx - markerR, gy)
+                    diamondPath.close()
+                    drawPath(diamondPath, color = colors.paper)
+                    drawPath(diamondPath, color = markerTint.copy(alpha = 0.85f), style = markerStroke)
+                }
+            }
+
             // 6. Thin per-model lines (emphasize focused model & dim peers when comparing against consensus)
             val modelStroke = Stroke(
                 width = 1.5.dp.toPx(),
@@ -809,6 +921,76 @@ fun MultiModelChart(
                         style = Stroke(width = 2.dp.toPx()),
                     )
                 }
+
+                // Active scrubbed wind gust marker & stem
+                if (metric == MetricKind.WIND && chartData.hasGusts) {
+                    val gVal = chartData.gustMedian[scrubIdx]
+                    val gMs = chartData.gustMedianMs[scrubIdx]
+                    if (!gVal.isNaN() && !cVal.isNaN() && gVal > cVal + 0.2) {
+                        val gy = yFor(gVal).coerceIn(plotTop, plotBottom)
+                        val sy = yFor(cVal).coerceIn(plotTop, plotBottom)
+                        val gustTint = when {
+                            gMs >= 20.8 -> colors.danger
+                            gMs >= 13.9 -> colors.caution
+                            else -> colors.ink
+                        }
+                        drawLine(
+                            color = gustTint.copy(alpha = 0.65f),
+                            start = Offset(sx, sy),
+                            end = Offset(sx, gy),
+                            strokeWidth = 1.6.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                        val r = 4.dp.toPx()
+                        diamondPath.reset()
+                        diamondPath.moveTo(sx, gy - r)
+                        diamondPath.lineTo(sx + r, gy)
+                        diamondPath.lineTo(sx, gy + r)
+                        diamondPath.lineTo(sx - r, gy)
+                        diamondPath.close()
+                        drawPath(diamondPath, color = colors.paper)
+                        drawPath(diamondPath, color = gustTint, style = Stroke(width = 1.75.dp.toPx()))
+                    }
+                }
+            }
+        }
+
+        // Minimal inline gust legend badge (top-right inside plot when viewing Wind with gusts)
+        if (metric == MetricKind.WIND && chartData.hasGusts) {
+            val legendDiamond = remember { Path() }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 10.dp, top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Canvas(modifier = Modifier.size(width = 14.dp, height = 8.dp)) {
+                    val cy = size.height / 2f
+                    drawLine(
+                        color = colors.softInk.copy(alpha = 0.7f),
+                        start = Offset(0f, cy),
+                        end = Offset(size.width, cy),
+                        strokeWidth = 1.25.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.5.dp.toPx(), 2.dp.toPx())),
+                    )
+                    val r = 2.6.dp.toPx()
+                    val cx = size.width / 2f
+                    legendDiamond.reset()
+                    legendDiamond.moveTo(cx, cy - r)
+                    legendDiamond.lineTo(cx + r, cy)
+                    legendDiamond.lineTo(cx, cy + r)
+                    legendDiamond.lineTo(cx - r, cy)
+                    legendDiamond.close()
+                    drawPath(legendDiamond, color = colors.paper)
+                    drawPath(legendDiamond, color = colors.softInk, style = Stroke(width = 1.2.dp.toPx()))
+                }
+                Text(
+                    text = stringResource(R.string.wind_gusts_legend),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                    maxLines = 1,
+                )
             }
         }
     }

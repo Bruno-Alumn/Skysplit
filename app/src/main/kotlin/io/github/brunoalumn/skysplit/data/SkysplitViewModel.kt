@@ -26,7 +26,9 @@ import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
 import io.github.brunoalumn.skysplit.core.model.ActiveSheet
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
+import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
 import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.CityGlance
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
@@ -102,6 +104,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     private var radarManifestFetchedAtMillis: Long = 0L
 
     private var forecastRefreshJob: Job? = null
+    private var airQualityJob: Job? = null
     private var citySearchJob: Job? = null
     private var radarRefreshJob: Job? = null
     private var accuracyVerifyJob: Job? = null
@@ -143,10 +146,17 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             val initialCity = resolveInitialCity(persisted)
 
             // Parallel disk reads cut cold-start hydration latency in half when cache + accuracy both exist.
-            val (cachedForecast, accuracyHistory) = coroutineScope {
+            val (cachedForecast, accuracyHistory, cachedAirQuality) = coroutineScope {
                 val forecastDeferred = async { appStore.readForecastCache(initialCity.id, nowMillis = nowMillis) }
                 val accuracyDeferred = async { appStore.readAccuracyHistory(initialCity.id) }
-                forecastDeferred.await() to accuracyDeferred.await()
+                val aqDeferred = async {
+                    if (persisted.settings.showAirQuality) {
+                        appStore.readAirQualityCache(initialCity.id, nowMillis = nowMillis)
+                    } else {
+                        null
+                    }
+                }
+                Triple(forecastDeferred.await(), accuracyDeferred.await(), aqDeferred.await())
             }
             val cachedMap = cachedForecast?.forecasts?.associateBy { it.model }.orEmpty()
             rawForecastsByModel = cachedMap
@@ -192,6 +202,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                     isUsingCurrentLocation = persisted.isUsingCurrentLocation && initialCity.isCurrentLocation,
                     settings = persisted.settings,
                     comparisonData = initialComparison,
+                    airQuality = cachedAirQuality,
                     accuracySummary = initialAccuracySummary,
                     radarState = state.radarState.copy(
                         playbackSpeed = persisted.settings.radarPlaybackSpeed,
@@ -209,6 +220,12 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             val cacheAge = cachedForecast?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
             if (cachedForecast == null || cacheAge > AppStore.FRESH_CACHE_AGE_MILLIS) {
                 refreshForecasts(city = initialCity, force = false)
+            }
+            if (persisted.settings.showAirQuality) {
+                val aqAge = cachedAirQuality?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
+                if (cachedAirQuality == null || aqAge > AppStore.AIR_QUALITY_FRESH_AGE_MILLIS) {
+                    refreshAirQuality(city = initialCity, force = false)
+                }
             }
 
             // If user uses current location and already granted permission, check fast-path location.
@@ -299,6 +316,9 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     override fun refresh() {
         val city = _uiState.value.activeCity ?: LocationProvider.defaultCityForTimeZone()
         refreshForecasts(city = city, force = true)
+        if (_uiState.value.settings.showAirQuality) {
+            refreshAirQuality(city = city, force = true)
+        }
     }
 
     override fun selectDay(dayIndex: Int) {
@@ -460,6 +480,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 state.copy(savedCities = remaining, activeCityId = nextActiveId)
             }
             appStore.deleteForecastCache(city.id)
+            appStore.deleteAirQualityCache(city.id)
 
             val currentActive = _uiState.value.activeCity
             val wasActive = currentActive?.id == city.id && !_uiState.value.isUsingCurrentLocation
@@ -788,6 +809,21 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         recomputeFromMemory()
     }
 
+    override fun setShowAirQuality(enabled: Boolean) {
+        updateSettingsState { it.copy(showAirQuality = enabled) }
+        if (!enabled) {
+            airQualityJob?.cancel()
+            _uiState.update { it.copy(airQuality = null) }
+        } else {
+            val city = _uiState.value.activeCity ?: return
+            refreshAirQuality(city = city, force = false)
+        }
+    }
+
+    override fun setAqiScale(scale: AqiScale) {
+        updateSettingsState { it.copy(aqiScale = scale) }
+    }
+
     override fun setAutoCheckUpdates(enabled: Boolean) {
         updateSettingsState { it.copy(autoCheckUpdates = enabled) }
     }
@@ -828,16 +864,23 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
 
     private suspend fun switchCityAndLoad(city: City) {
         val nowMillis = System.currentTimeMillis()
-        val (cached, history) = coroutineScope {
+        val settings = _uiState.value.settings
+        val (cached, history, cachedAirQuality) = coroutineScope {
             val cachedDeferred = async { appStore.readForecastCache(city.id, nowMillis = nowMillis) }
             val historyDeferred = async { appStore.readAccuracyHistory(city.id) }
-            cachedDeferred.await() to historyDeferred.await()
+            val aqDeferred = async {
+                if (settings.showAirQuality) {
+                    appStore.readAirQualityCache(city.id, nowMillis = nowMillis)
+                } else {
+                    null
+                }
+            }
+            Triple(cachedDeferred.await(), historyDeferred.await(), aqDeferred.await())
         }
         val cachedMap = cached?.forecasts?.associateBy { it.model }.orEmpty()
         rawForecastsByModel = cachedMap
         activeAccuracyHistory = history
 
-        val settings = _uiState.value.settings
         val selectedAccuracyMetric = _uiState.value.selectedAccuracyMetric
         val (summary, comparison, activeGlance) = withContext(Dispatchers.Default) {
             val accSummary = summarizeAccuracy(history, city.name, selectedAccuracyMetric, settings)
@@ -863,6 +906,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { state ->
             state.copy(
                 comparisonData = comparison,
+                airQuality = cachedAirQuality,
                 accuracySummary = summary,
                 cityGlances = if (activeGlance != null) {
                     state.cityGlances + (city.id to activeGlance)
@@ -882,6 +926,35 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         val age = cached?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
         if (cached == null || age > AppStore.FRESH_CACHE_AGE_MILLIS) {
             refreshForecasts(city = city, force = false)
+        }
+        if (settings.showAirQuality) {
+            val aqAge = cachedAirQuality?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
+            if (cachedAirQuality == null || aqAge > AppStore.AIR_QUALITY_FRESH_AGE_MILLIS) {
+                refreshAirQuality(city = city, force = false)
+            }
+        }
+    }
+
+    private fun refreshAirQuality(city: City, force: Boolean) {
+        airQualityJob?.cancel()
+        airQualityJob = viewModelScope.launch {
+            if (!_uiState.value.settings.showAirQuality) return@launch
+            val nowMillis = System.currentTimeMillis()
+            val maxAge = if (force) AppStore.FRESH_CACHE_AGE_MILLIS else AppStore.AIR_QUALITY_FRESH_AGE_MILLIS
+            val cached = appStore.readAirQualityCache(city.id, maxAgeMillis = maxAge, nowMillis = nowMillis)
+            if (cached != null) {
+                if (_uiState.value.activeCity?.id == city.id) {
+                    _uiState.update { it.copy(airQuality = cached) }
+                }
+                return@launch
+            }
+            val fetched: AirQualityForecast? = forecastClient.fetchAirQuality(city, nowMillis)
+            if (fetched != null) {
+                appStore.writeAirQualityCache(fetched)
+                if (_uiState.value.activeCity?.id == city.id && _uiState.value.settings.showAirQuality) {
+                    _uiState.update { it.copy(airQuality = fetched) }
+                }
+            }
         }
     }
 
@@ -1087,11 +1160,15 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                     currentLocationCity = persisted.currentLocationCity ?: state.currentLocationCity,
                     activeCity = nextActive,
                     settings = persisted.settings,
+                    airQuality = if (persisted.settings.showAirQuality) state.airQuality else null,
                     radarState = state.radarState.copy(
                         playbackSpeed = persisted.settings.radarPlaybackSpeed,
                         showWindOverlay = persisted.settings.radarWindOverlay,
                     ),
                 )
+            }
+            if (persisted.settings.showAirQuality && _uiState.value.airQuality == null) {
+                refreshAirQuality(nextActive, force = false)
             }
             recomputeFromMemory()
             refreshCityGlancesFromCache()

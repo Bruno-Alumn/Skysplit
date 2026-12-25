@@ -57,6 +57,7 @@ import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.models.VisibilityGlyph
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.SyncPeer
@@ -230,6 +231,26 @@ fun SettingsSheet(
                     checked = settings.weightConsensusByAccuracy,
                     onCheckedChange = actions::setWeightConsensusByAccuracy,
                 )
+
+                SettingsToggleRow(
+                    title = "Air quality & pollen",
+                    subtitle = "On-demand Open-Meteo AQI, PM2.5, ozone & pollen in Atmosphere",
+                    checked = settings.showAirQuality,
+                    onCheckedChange = actions::setShowAirQuality,
+                )
+
+                if (settings.showAirQuality) {
+                    UnitRowLabel(title = "Air quality index") {
+                        MinimalSegmentedStrip(
+                            options = listOf(
+                                AqiScale.EUROPEAN to "EAQI",
+                                AqiScale.US to "US AQI",
+                            ),
+                            selected = settings.aqiScale,
+                            onSelect = actions::setAqiScale,
+                        )
+                    }
+                }
             }
 
             HorizontalDivider(thickness = 1.dp, color = colors.hairline)

@@ -395,6 +395,8 @@ private fun CompactModelsContent(
                     activeGlobalHourIndex = state.selectedHourIndex,
                     settings = state.settings,
                     use24Hour = use24Hour,
+                    airQuality = state.airQuality,
+                    onSetAqiScale = actions::setAqiScale,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -599,6 +601,8 @@ private fun WideSplitModelsContent(
                     activeGlobalHourIndex = state.selectedHourIndex,
                     settings = state.settings,
                     use24Hour = use24Hour,
+                    airQuality = state.airQuality,
+                    onSetAqiScale = actions::setAqiScale,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -795,6 +799,8 @@ private fun TabletopModelsContent(
                     activeGlobalHourIndex = state.selectedHourIndex,
                     settings = state.settings,
                     use24Hour = use24Hour,
+                    airQuality = state.airQuality,
+                    onSetAqiScale = actions::setAqiScale,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }

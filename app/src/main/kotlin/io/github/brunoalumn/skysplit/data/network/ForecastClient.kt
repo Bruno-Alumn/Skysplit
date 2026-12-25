@@ -4,6 +4,8 @@ import io.github.brunoalumn.skysplit.BuildConfig
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.engine.HourlyObservation
+import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
+import io.github.brunoalumn.skysplit.core.model.AirQualityPoint
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ForecastPoint
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
@@ -168,6 +170,25 @@ class ForecastClient(
         ForecastParsers.parseRainViewerManifest(body)
     }
 
+    /**
+     * Fetches optional lightweight Open-Meteo Air Quality & Pollen hourly data (3 days).
+     * Returns `null` on transient failure so air quality never blocks core forecasts.
+     */
+    suspend fun fetchAirQuality(
+        city: City,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): AirQualityForecast? = withContext(Dispatchers.IO) {
+        val url = ForecastEndpoints.airQualityUrl(city.latitude, city.longitude)
+        try {
+            val body = executeGet(url)
+            ForecastParsers.parseOpenMeteoAirQuality(body, cityId = city.id, fetchedAtMillis = nowMillis)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun executeGet(url: String): String {
         val request = Request.Builder()
             .url(url)
@@ -211,6 +232,7 @@ internal suspend fun Call.awaitString(): String = suspendCancellableCoroutine { 
  */
 object ForecastEndpoints {
     const val OPEN_METEO_FORECAST_URL: String = "https://api.open-meteo.com/v1/forecast"
+    const val OPEN_METEO_AIR_QUALITY_URL: String = "https://air-quality-api.open-meteo.com/v1/air-quality"
     const val OPEN_METEO_GEOCODING_URL: String = "https://geocoding-api.open-meteo.com/v1/search"
     const val MET_NORWAY_COMPACT_URL: String = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
     const val RAINVIEWER_MANIFEST_URL: String = "https://api.rainviewer.com/public/weather-maps.json"
@@ -219,6 +241,10 @@ object ForecastEndpoints {
         "temperature_2m,apparent_temperature,dew_point_2m,precipitation,precipitation_probability," +
             "wind_speed_10m,wind_gusts_10m,wind_direction_10m,cloud_cover," +
             "relative_humidity_2m,pressure_msl,uv_index,weather_code"
+
+    private const val OPEN_METEO_AIR_QUALITY_FIELDS =
+        "european_aqi,us_aqi,pm2_5,pm10,ozone," +
+            "alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen"
 
     private const val OBSERVATION_HOURLY_FIELDS =
         "temperature_2m,precipitation,wind_speed_10m"
@@ -281,6 +307,18 @@ object ForecastEndpoints {
             .addQueryParameter("count", count.toString())
             .addQueryParameter("language", language)
             .addQueryParameter("format", "json")
+            .build()
+            .toString()
+    }
+
+    fun airQualityUrl(latitude: Double, longitude: Double, forecastDays: Int = 3): String {
+        return OPEN_METEO_AIR_QUALITY_URL.toHttpUrl().newBuilder()
+            .addQueryParameter("latitude", formatCoord(latitude))
+            .addQueryParameter("longitude", formatCoord(longitude))
+            .addQueryParameter("hourly", OPEN_METEO_AIR_QUALITY_FIELDS)
+            .addQueryParameter("forecast_days", forecastDays.coerceIn(1, 5).toString())
+            .addQueryParameter("timeformat", "unixtime")
+            .addQueryParameter("timezone", "GMT")
             .build()
             .toString()
     }
@@ -744,6 +782,83 @@ object ForecastParsers {
             )
         }
         return Formatters.disambiguateCities(raw).map { it.city }
+    }
+
+    // MARK: - Open-Meteo Air Quality & Pollen
+
+    @Serializable
+    private data class OpenMeteoAirQualityResponseDto(
+        val hourly: OpenMeteoAirQualityHourlyDto? = null,
+        val error: Boolean? = null,
+        val reason: String? = null,
+    )
+
+    @Serializable
+    private data class OpenMeteoAirQualityHourlyDto(
+        val time: List<Long> = emptyList(),
+        @SerialName("european_aqi") val europeanAqi: List<Double?>? = null,
+        @SerialName("us_aqi") val usAqi: List<Double?>? = null,
+        @SerialName("pm2_5") val pm25: List<Double?>? = null,
+        @SerialName("pm10") val pm10: List<Double?>? = null,
+        val ozone: List<Double?>? = null,
+        @SerialName("alder_pollen") val alderPollen: List<Double?>? = null,
+        @SerialName("birch_pollen") val birchPollen: List<Double?>? = null,
+        @SerialName("grass_pollen") val grassPollen: List<Double?>? = null,
+        @SerialName("mugwort_pollen") val mugwortPollen: List<Double?>? = null,
+        @SerialName("olive_pollen") val olivePollen: List<Double?>? = null,
+        @SerialName("ragweed_pollen") val ragweedPollen: List<Double?>? = null,
+    )
+
+    fun parseOpenMeteoAirQuality(
+        jsonText: String,
+        cityId: String,
+        fetchedAtMillis: Long,
+    ): AirQualityForecast? {
+        val dto = runCatching {
+            json.decodeFromString(OpenMeteoAirQualityResponseDto.serializer(), jsonText)
+        }.getOrNull() ?: return null
+        if (dto.error == true) return null
+        val hourly = dto.hourly ?: return null
+        if (hourly.time.isEmpty()) return null
+
+        val points = ArrayList<AirQualityPoint>(hourly.time.size)
+        hourly.time.forEachIndexed { i, epochSeconds ->
+            val eu = hourly.europeanAqi.at(i)?.let { kotlin.math.round(it).toInt() }
+            val us = hourly.usAqi.at(i)?.let { kotlin.math.round(it).toInt() }
+            val pm25 = hourly.pm25.at(i)
+            val pm10 = hourly.pm10.at(i)
+            val ozone = hourly.ozone.at(i)
+            val alder = hourly.alderPollen.at(i)
+            val birch = hourly.birchPollen.at(i)
+            val grass = hourly.grassPollen.at(i)
+            val mugwort = hourly.mugwortPollen.at(i)
+            val olive = hourly.olivePollen.at(i)
+            val ragweed = hourly.ragweedPollen.at(i)
+            if (eu != null || us != null || pm25 != null || ozone != null) {
+                points.add(
+                    AirQualityPoint(
+                        epochMillis = epochSeconds * 1000L,
+                        europeanAqi = eu,
+                        usAqi = us,
+                        pm25 = pm25,
+                        pm10 = pm10,
+                        ozone = ozone,
+                        alderPollen = alder,
+                        birchPollen = birch,
+                        grassPollen = grass,
+                        mugwortPollen = mugwort,
+                        olivePollen = olive,
+                        ragweedPollen = ragweed,
+                    ),
+                )
+            }
+        }
+        if (points.isEmpty()) return null
+        return AirQualityForecast(
+            cityId = cityId,
+            fetchedAtMillis = fetchedAtMillis,
+            points = points,
+        )
     }
 
     // MARK: - RainViewer Manifest

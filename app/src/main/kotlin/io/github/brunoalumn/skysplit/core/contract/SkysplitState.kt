@@ -6,7 +6,9 @@ import androidx.compose.runtime.Stable
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
 import io.github.brunoalumn.skysplit.core.model.AccuracySummary
 import io.github.brunoalumn.skysplit.core.model.ActiveSheet
+import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
 import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.CityGlance
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
@@ -39,6 +41,7 @@ data class SkysplitUiState(
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
     val comparisonData: ComparisonData? = null,
+    val airQuality: AirQualityForecast? = null,
     val selectedDayIndex: Int = 0,
     val selectedHourIndex: Int? = null,
     val selectedMetric: MetricKind = MetricKind.TEMP,
@@ -115,6 +118,8 @@ interface SkysplitActions {
     fun setQuietHoursEnabled(enabled: Boolean)
     fun setQuietHoursWindow(startHour: Int, endHour: Int)
     fun setWeightConsensusByAccuracy(enabled: Boolean)
+    fun setShowAirQuality(enabled: Boolean)
+    fun setAqiScale(scale: AqiScale)
     fun setAutoCheckUpdates(enabled: Boolean)
 
     // Tailscale peer sync
@@ -180,6 +185,8 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun setQuietHoursEnabled(enabled: Boolean) = Unit
     override fun setQuietHoursWindow(startHour: Int, endHour: Int) = Unit
     override fun setWeightConsensusByAccuracy(enabled: Boolean) = Unit
+    override fun setShowAirQuality(enabled: Boolean) = Unit
+    override fun setAqiScale(scale: AqiScale) = Unit
     override fun setAutoCheckUpdates(enabled: Boolean) = Unit
     override fun setSyncEnabled(enabled: Boolean) = Unit
     override fun setSyncPassphrase(passphrase: String) = Unit

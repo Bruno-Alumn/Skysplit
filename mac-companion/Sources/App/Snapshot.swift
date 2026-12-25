@@ -148,7 +148,16 @@ enum Snapshot {
 
     private static func waitForForecasts(_ store: WeatherStore) async -> Bool {
         for _ in 0..<400 {
-            if store.city != nil, !store.isRefreshing, store.comparison != nil || store.failure != nil { return true }
+            if store.city != nil, !store.isRefreshing, store.comparison != nil || store.failure != nil {
+                // Give optional air quality a brief moment to settle if still in flight.
+                if store.showAirQuality, store.airQuality == nil {
+                    for _ in 0..<30 {
+                        if store.airQuality != nil { break }
+                        try? await Task.sleep(nanoseconds: 100_000_000)
+                    }
+                }
+                return true
+            }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         return false

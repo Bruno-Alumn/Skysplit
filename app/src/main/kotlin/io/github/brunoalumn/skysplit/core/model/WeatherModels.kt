@@ -526,6 +526,92 @@ enum class ThemeMode(val label: String) {
 
 @Immutable
 @Serializable
+enum class AqiScale(
+    val wireCode: String,
+    val shortLabel: String,
+    val displayName: String,
+) {
+    EUROPEAN("EAQI", "EAQI", "European AQI"),
+    US("US", "US AQI", "US AQI"),
+    ;
+
+    companion object {
+        fun fromWireCode(code: String?): AqiScale? = when (code?.trim()?.uppercase(Locale.ROOT)) {
+            "EAQI", "EU", "EUROPEAN" -> EUROPEAN
+            "US", "USAQI", "US_AQI" -> US
+            else -> null
+        }
+    }
+}
+
+@Immutable
+enum class PollenLevel(val label: String, val tier: Int) {
+    NONE("None", 0),
+    LOW("Low", 1),
+    MODERATE("Moderate", 2),
+    HIGH("High", 3),
+    VERY_HIGH("Very high", 4),
+}
+
+@Immutable
+data class PollenSummary(
+    val dominantType: String?,
+    val peakGrains: Double,
+    val level: PollenLevel,
+    val isAvailable: Boolean,
+)
+
+@Immutable
+@Serializable
+data class AirQualityPoint(
+    val epochMillis: Long,
+    val europeanAqi: Int? = null,
+    val usAqi: Int? = null,
+    val pm25: Double? = null,
+    val pm10: Double? = null,
+    val ozone: Double? = null,
+    val alderPollen: Double? = null,
+    val birchPollen: Double? = null,
+    val grassPollen: Double? = null,
+    val mugwortPollen: Double? = null,
+    val olivePollen: Double? = null,
+    val ragweedPollen: Double? = null,
+) {
+    fun aqiValue(scale: AqiScale): Int? = when (scale) {
+        AqiScale.EUROPEAN -> europeanAqi ?: usAqi
+        AqiScale.US -> usAqi ?: europeanAqi
+    }
+
+    fun resolvedScale(preferred: AqiScale): AqiScale = when (preferred) {
+        AqiScale.EUROPEAN -> if (europeanAqi != null) AqiScale.EUROPEAN else AqiScale.US
+        AqiScale.US -> if (usAqi != null) AqiScale.US else AqiScale.EUROPEAN
+    }
+}
+
+@Immutable
+@Serializable
+data class AirQualityForecast(
+    val cityId: String,
+    val fetchedAtMillis: Long,
+    val points: List<AirQualityPoint>,
+) {
+    /** Returns the hourly air-quality point nearest to [epochMillis] within [maxDeltaMillis]. */
+    fun pointAt(epochMillis: Long, maxDeltaMillis: Long = 90L * 60_000L): AirQualityPoint? {
+        var best: AirQualityPoint? = null
+        var bestDelta = Long.MAX_VALUE
+        for (pt in points) {
+            val delta = kotlin.math.abs(pt.epochMillis - epochMillis)
+            if (delta <= maxDeltaMillis && delta < bestDelta) {
+                bestDelta = delta
+                best = pt
+            }
+        }
+        return best
+    }
+}
+
+@Immutable
+@Serializable
 data class AppSettings(
     val enabledModels: Set<WeatherModel> = WeatherModel.defaultEnabled,
     val tempUnit: TempUnit = TempUnit.CELSIUS,
@@ -545,6 +631,8 @@ data class AppSettings(
     val quietHoursStartHour: Int = 22,
     val quietHoursEndHour: Int = 7,
     val weightConsensusByAccuracy: Boolean = false,
+    val showAirQuality: Boolean = true,
+    val aqiScale: AqiScale = AqiScale.EUROPEAN,
     val autoCheckUpdates: Boolean = true,
 )
 

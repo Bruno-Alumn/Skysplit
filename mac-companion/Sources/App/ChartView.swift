@@ -53,7 +53,7 @@ struct ChartSection: View {
                     let next = min(max(current + (direction == .increment ? 1 : -1), 0), maxHour)
                     scrubber.pinned = next
                 }
-                legend
+                legend(hasGusts: data.hasGusts)
             }
             .padding(.top, 6)
             .padding(.bottom, 8)
@@ -160,7 +160,11 @@ struct ChartSection: View {
         }
         let loStr = store.formatter.detailed(lo, metric: store.metric)
         let hiStr = store.formatter.detailed(hi, metric: store.metric)
-        return "\(store.metric.name) forecast chart for \(horizonLabel), consensus ranging from \(loStr) to \(hiStr) across \(data.models.count) models"
+        var gustNote = ""
+        if data.metric == .wind, let peakGust = (0..<data.hours).compactMap({ data.comparison.consensus[$0].windGusts?.median }).max() {
+            gustNote = ", gusts peaking at \(store.formatter.detailed(peakGust, metric: .wind))"
+        }
+        return "\(store.metric.name) forecast chart for \(horizonLabel), consensus ranging from \(loStr) to \(hiStr)\(gustNote) across \(data.models.count) models"
     }
 
     private func chartAccessibilityValue(for data: ChartData) -> String {
@@ -168,26 +172,40 @@ struct ChartSection: View {
         let timeStr = data.labels.dayTime(data.comparison.grid.time(at: hour))
         guard let env = data.comparison.consensus[hour][data.metric] else { return "\(timeStr), no data" }
         let val = data.formatter.detailed(env.median, metric: data.metric)
+        let gustNote: String
+        if data.metric == .wind, let gust = data.comparison.consensus[hour].windGusts?.median {
+            gustNote = ", gusts \(data.formatter.detailed(gust, metric: .wind))"
+        } else {
+            gustNote = ""
+        }
         if env.count >= 2 {
             let spread = data.formatter.delta(env.spread, metric: data.metric)
-            return "\(timeStr): \(val), spread \(spread)"
+            return "\(timeStr): \(val)\(gustNote), spread \(spread)"
         }
-        return "\(timeStr): \(val)"
+        return "\(timeStr): \(val)\(gustNote)"
     }
 
-    private var legend: some View {
-        HStack(spacing: 12) {
+    private func legend(hasGusts: Bool) -> some View {
+        HStack(spacing: 10) {
             HStack(spacing: 5) {
                 Line()
                     .stroke(Color.primary.opacity(0.85), style: StrokeStyle(lineWidth: 1.75, dash: [4, 3]))
-                    .frame(width: 18, height: 2)
+                    .frame(width: 16, height: 2)
                 Text("Consensus")
             }
             HStack(spacing: 5) {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(ChartCanvas.bandColor(scheme))
-                    .frame(width: 14, height: 8)
+                    .frame(width: 12, height: 8)
                 Text("Spread")
+            }
+            if store.metric == .wind && hasGusts {
+                HStack(spacing: 4) {
+                    Diamond()
+                        .stroke(Color.secondary, lineWidth: 1.2)
+                        .frame(width: 6.5, height: 6.5)
+                    Text("Gusts")
+                }
             }
             Spacer()
             Text("\(store.metric.name), \(store.formatter.unitLabel(for: store.metric)) · \(horizonLabel)")
@@ -196,6 +214,18 @@ struct ChartSection: View {
         .foregroundStyle(.secondary)
         .lineLimit(1)
         .padding(.horizontal, 6)
+    }
+
+    private struct Diamond: Shape {
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
+            path.closeSubpath()
+            return path
+        }
     }
 
     private struct Line: Shape {
@@ -220,6 +250,11 @@ struct ChartData: Equatable {
     let focusedModelID: String?
     /// Precomputed once per data update so pointer hovering never rescans all models × hours.
     let scale: ChartScale
+    /// Wind gust consensus medians (displayed unit) when `metric == .wind`.
+    let gustMedians: [Double?]
+    /// Wind gust consensus medians in raw m/s for severity tinting.
+    let gustMediansMs: [Double?]
+    let hasGusts: Bool
 
     init(
         comparison: Comparison,
@@ -241,7 +276,7 @@ struct ChartData: Equatable {
         self.focusedModelID = focusedModelID
 
         var values: [Double] = []
-        values.reserveCapacity(models.count * comparison.grid.size)
+        values.reserveCapacity(models.count * comparison.grid.size + comparison.grid.size)
         for model in models {
             for hour in comparison.grid.indices {
                 if let raw = comparison.sample(model.id, at: hour)?[metric] {
@@ -249,6 +284,36 @@ struct ChartData: Equatable {
                 }
             }
         }
+        var gusts: [Double?] = []
+        var gustsMs: [Double?] = []
+        var foundGusts = false
+        if metric == .wind {
+            gusts.reserveCapacity(comparison.grid.size)
+            gustsMs.reserveCapacity(comparison.grid.size)
+            for hour in comparison.grid.indices {
+                let c = comparison.consensus[hour]
+                if let gEnv = c.windGusts {
+                    let gVal = formatter.convert(gEnv.median, metric: .wind)
+                    let gMax = formatter.convert(gEnv.max, metric: .wind)
+                    gusts.append(gVal)
+                    gustsMs.append(gEnv.median)
+                    values.append(gVal)
+                    if gMax <= gVal * 1.35 {
+                        values.append(gMax)
+                    }
+                    let sustainedMs = c[.wind]?.median ?? 0
+                    if gEnv.median > sustainedMs + 0.5 {
+                        foundGusts = true
+                    }
+                } else {
+                    gusts.append(nil)
+                    gustsMs.append(nil)
+                }
+            }
+        }
+        self.gustMedians = gusts
+        self.gustMediansMs = gustsMs
+        self.hasGusts = foundGusts
         self.scale = ChartScale(values: values, metric: metric)
     }
 
@@ -310,6 +375,9 @@ struct ChartCanvas: View, Equatable {
             drawNights(&context, geometry)
             drawAxes(&context, geometry)
             drawBand(&context, geometry)
+            if data.metric == .wind && data.hasGusts {
+                drawWindGustEnvelope(&context, geometry)
+            }
             if let focusedModel = data.focusedModelID.flatMap({ id in data.models.first(where: { $0.id == id }) }) {
                 drawDeltaRibbon(for: focusedModel, &context, geometry)
             }
@@ -337,6 +405,59 @@ struct ChartCanvas: View, Equatable {
             }
         }
         .accessibilityLabel("Forecast of each model hour by hour. The table below has the same data.")
+    }
+
+    /// Dashed wind gust ceiling, subtle whiskers, and geometric diamond markers on the Wind chart.
+    private func drawWindGustEnvelope(_ context: inout GraphicsContext, _ geometry: ChartGeometry) {
+        stroke(
+            data.gustMedians, &context, geometry,
+            color: .secondary.opacity(data.scheme == .dark ? 0.60 : 0.50),
+            style: StrokeStyle(lineWidth: 1.15, lineCap: .round, lineJoin: .round, dash: [3, 3])
+        )
+
+        let halo = Theme.canvasHalo(data.scheme)
+        let markerStep = data.hours <= 26 ? 2 : 3
+        let r: CGFloat = 2.6
+        for hour in 0..<data.hours {
+            guard let g = data.gustMedians[hour],
+                  let s = data.envelope(at: hour)?.median,
+                  let gMs = data.gustMediansMs[hour],
+                  g > s + 0.4 else { continue }
+            let prevG = hour > 0 ? data.gustMedians[hour - 1] : nil
+            let nextG = hour + 1 < data.hours ? data.gustMedians[hour + 1] : nil
+            let isPeak = prevG.map { g >= $0 } == true && nextG.map { g > $0 } == true
+            guard isPeak || hour % markerStep == 0 else { continue }
+
+            let x = geometry.x(Double(hour))
+            let gy = min(max(geometry.y(g), geometry.plot.minY), geometry.plot.maxY)
+            let sy = min(max(geometry.y(s), geometry.plot.minY), geometry.plot.maxY)
+            let tint = Self.gustTint(forMs: gMs, scheme: data.scheme)
+
+            var whisker = Path()
+            whisker.move(to: CGPoint(x: x, y: sy))
+            whisker.addLine(to: CGPoint(x: x, y: gy))
+            context.stroke(whisker, with: .color(tint.opacity(data.scheme == .dark ? 0.34 : 0.26)), lineWidth: 0.9)
+
+            let diamond = Self.diamondPath(center: CGPoint(x: x, y: gy), radius: r)
+            context.fill(diamond, with: .color(halo))
+            context.stroke(diamond, with: .color(tint.opacity(0.88)), lineWidth: 1.15)
+        }
+    }
+
+    static func gustTint(forMs ms: Double, scheme: ColorScheme) -> Color {
+        if ms >= 20.8 { return Theme.color(for: .low, scheme: scheme) }
+        if ms >= 13.9 { return Theme.color(for: .medium, scheme: scheme) }
+        return .secondary
+    }
+
+    static func diamondPath(center: CGPoint, radius: CGFloat) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: center.x, y: center.y - radius))
+        p.addLine(to: CGPoint(x: center.x + radius, y: center.y))
+        p.addLine(to: CGPoint(x: center.x, y: center.y + radius))
+        p.addLine(to: CGPoint(x: center.x - radius, y: center.y))
+        p.closeSubpath()
+        return p
     }
 
     /// Translucent shaded area between the focused model curve and consensus median.
@@ -590,6 +711,24 @@ struct ChartScrubLayer: View {
             let dot = Path(ellipseIn: CGRect(x: x - 4, y: geometry.y(envelope.median) - 4, width: 8, height: 8))
             context.fill(dot, with: .color(halo))
             context.stroke(dot, with: .color(.primary), lineWidth: 1.75)
+
+            if data.metric == .wind && data.hasGusts,
+               hour < data.gustMedians.count,
+               let gVal = data.gustMedians[hour],
+               let gMs = data.gustMediansMs[hour],
+               gVal > envelope.median + 0.2
+            {
+                let gy = min(max(geometry.y(gVal), geometry.plot.minY), geometry.plot.maxY)
+                let sy = min(max(geometry.y(envelope.median), geometry.plot.minY), geometry.plot.maxY)
+                let tint = gMs >= 13.9 ? ChartCanvas.gustTint(forMs: gMs, scheme: data.scheme) : Color.primary
+                var stem = Path()
+                stem.move(to: CGPoint(x: x, y: sy))
+                stem.addLine(to: CGPoint(x: x, y: gy))
+                context.stroke(stem, with: .color(tint.opacity(0.65)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+                let diamond = ChartCanvas.diamondPath(center: CGPoint(x: x, y: gy), radius: 3.8)
+                context.fill(diamond, with: .color(halo))
+                context.stroke(diamond, with: .color(tint), lineWidth: 1.6)
+            }
         }
     }
 }
@@ -614,7 +753,8 @@ private struct ChartTooltip: View {
 
     var body: some View {
         let consensus = data.comparison.consensus[hour]
-        VStack(alignment: .leading, spacing: 1.5) {
+        let hasGustRow = data.metric == .wind && consensus.windGusts != nil
+        VStack(alignment: .leading, spacing: hasGustRow ? 1 : 1.5) {
             HStack(spacing: 4) {
                 Text(data.labels.dayTime(data.comparison.grid.time(at: hour)))
                     .font(.system(size: 10.5, weight: .semibold))
@@ -663,11 +803,27 @@ private struct ChartTooltip: View {
                     RoundedRectangle(cornerRadius: 1.5).fill(ChartCanvas.bandColor(data.scheme))
                 }
             }
+            if data.metric == .wind, let gusts = consensus.windGusts {
+                let gustValue = detailed(gusts.median)
+                let gustRange: String? = (gusts.count >= 2 && gusts.spread >= 2.0)
+                    ? "\(UnitFormatter.fixed(data.formatter.wind.convert(gusts.min), 0))–\(UnitFormatter.fixed(data.formatter.wind.convert(gusts.max), 0))"
+                    : nil
+                row(
+                    "Gusts",
+                    gustValue,
+                    delta: hasDeltaColumn ? gustRange : nil,
+                    deltaTint: .secondary,
+                    reserveDeltaColumn: hasDeltaColumn && gustRange == nil
+                ) {
+                    TooltipDiamond()
+                        .stroke(ChartCanvas.gustTint(forMs: gusts.median, scheme: data.scheme), lineWidth: 1.3)
+                }
+            }
         }
         .font(.system(size: 10))
         .monospacedDigit()
         .padding(.horizontal, 7)
-        .padding(.vertical, 6)
+        .padding(.vertical, hasGustRow ? 4.5 : 6)
         .background(tooltipBackground)
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -697,6 +853,18 @@ private struct ChartTooltip: View {
 
     private func detailed(_ value: Double) -> String {
         data.formatter.detailed(value, metric: data.metric)
+    }
+
+    private struct TooltipDiamond: Shape {
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.midY))
+            path.closeSubpath()
+            return path
+        }
     }
 
     private func row<Marker: View>(

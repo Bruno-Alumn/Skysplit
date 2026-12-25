@@ -250,6 +250,12 @@ private fun IdleConsensusHero(
                         formatTemperature(tempEnv.max, settings.tempUnit, 1),
                 )
             }
+            if (metric == MetricKind.WIND) {
+                current?.windGustsMs?.median?.let { gustMs ->
+                    if (isNotEmpty()) append("  ·  ")
+                    append("Gusts ${formatMetricValue(gustMs, MetricKind.WIND, settings)}")
+                }
+            }
         }
         if (highLowLine.isNotEmpty()) {
             Text(
@@ -383,8 +389,21 @@ private fun PinnedScrubReadout(
                     comparison.isAccuracyWeighted && envelope?.unweightedMedian != null -> {
                         "Weighted · Median ${formatMetricValue(envelope.unweightedMedian, metric, settings)}"
                     }
-                    metric == MetricKind.WIND -> hour.windDirectionDeg?.let { deg ->
-                        "From ${compassDirection(deg)} (${deg.toInt()}°)"
+                    metric == MetricKind.WIND -> {
+                        val dirPart = hour.windDirectionDeg?.let { deg ->
+                            "From ${compassDirection(deg)} (${deg.toInt()}°)"
+                        }
+                        val gustPart = hour.windGustsMs?.let { gEnv ->
+                            val gMed = formatMetricValue(gEnv.median, MetricKind.WIND, settings)
+                            if (gEnv.count >= 2 && (gEnv.max - gEnv.min) >= 2.0) {
+                                val gMin = convertWind(gEnv.min, settings.windUnit).toInt()
+                                val gMax = convertWind(gEnv.max, settings.windUnit).toInt()
+                                "Gusts $gMed ($gMin–$gMax)"
+                            } else {
+                                "Gusts $gMed"
+                            }
+                        }
+                        listOfNotNull(dirPart, gustPart).joinToString(" · ").ifEmpty { null }
                     }
                     metric == MetricKind.RAIN -> if (hour.rainReportingModelCount > 0) {
                         "${hour.rainyModelCount}/${hour.rainReportingModelCount} models see rain"

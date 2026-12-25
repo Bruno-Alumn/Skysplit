@@ -150,13 +150,16 @@ final class StatusController: NSObject, NSPopoverDelegate {
     }
 
     private func tooltip(_ summary: ConsensusSummary?) -> String {
-        guard let city = store.city else { return "Skysplit: pick a city" }
-        guard let summary, let temperature = summary.temperature else { return "Skysplit: \(city.name)" }
-        var parts = ["\(city.name): \(store.formatter.temperature(temperature.median)) from \(temperature.count) models"]
-        if let confidence = summary.confidence {
-            parts.append("\(confidence.label) agreement")
-        }
-        return parts.joined(separator: ", ")
+        let nowConsensus = store.comparison?.consensus.first
+        return AirQualityMetrics.menuBarTooltip(
+            cityName: store.city?.name,
+            summary: summary,
+            formatter: store.formatter,
+            currentWindMs: nowConsensus?[.wind]?.median,
+            currentGustsMs: nowConsensus?.windGusts?.median,
+            airQualityPoint: store.currentAirQualityPoint,
+            aqiScale: store.aqiScale
+        )
     }
 
     @objc private func statusItemClicked(_ sender: Any?) {

@@ -11,6 +11,8 @@ struct SyncLocalSettings: Equatable, Sendable {
     var windUnit: WindUnit
     var alertSettings: AlertSettings? = nil
     var weightConsensusByAccuracy: Bool? = nil
+    var showAirQuality: Bool? = nil
+    var aqiScale: AQIScale? = nil
 }
 
 /// What the Mac says about units it has no setting for, until a phone says otherwise.
@@ -111,7 +113,12 @@ enum SyncReconciler {
         record.unitFingerprint = unitFingerprint
 
         if let alerts = local.alertSettings, let weightByAcc = local.weightConsensusByAccuracy {
-            let prefsFp = fingerprint(of: alerts, weightByAccuracy: weightByAcc)
+            let prefsFp = fingerprint(
+                of: alerts,
+                weightByAccuracy: weightByAcc,
+                showAirQuality: local.showAirQuality,
+                aqiScale: local.aqiScale
+            )
             if let section = bundle.preferences {
                 if record.preferencesFingerprint != prefsFp {
                     bundle.preferences = SyncPreferences(
@@ -127,7 +134,9 @@ enum SyncReconciler {
                         quietHoursEnabled: alerts.quietHoursEnabled,
                         quietHoursStartHour: alerts.quietHoursStartHour,
                         quietHoursEndHour: alerts.quietHoursEndHour,
-                        weightConsensusByAccuracy: weightByAcc
+                        weightConsensusByAccuracy: weightByAcc,
+                        showAirQuality: local.showAirQuality ?? section.showAirQuality,
+                        aqiScale: local.aqiScale?.rawValue ?? section.aqiScale
                     )
                 }
             } else {
@@ -144,7 +153,9 @@ enum SyncReconciler {
                     quietHoursEnabled: alerts.quietHoursEnabled,
                     quietHoursStartHour: alerts.quietHoursStartHour,
                     quietHoursEndHour: alerts.quietHoursEndHour,
-                    weightConsensusByAccuracy: weightByAcc
+                    weightConsensusByAccuracy: weightByAcc,
+                    showAirQuality: local.showAirQuality,
+                    aqiScale: local.aqiScale?.rawValue
                 )
             }
             record.preferencesFingerprint = prefsFp
@@ -199,6 +210,12 @@ enum SyncReconciler {
                 quietHoursEndHour: ((prefs.effectiveQuietHoursEndHour % 24) + 24) % 24
             )
             settings.weightConsensusByAccuracy = prefs.effectiveWeightConsensusByAccuracy
+            if local.showAirQuality != nil, let syncedShowAQ = prefs.showAirQuality {
+                settings.showAirQuality = syncedShowAQ
+            }
+            if local.aqiScale != nil, let syncedScale = prefs.resolvedAQIScale {
+                settings.aqiScale = syncedScale
+            }
         }
 
         // A bundle without a section says nothing about it.
@@ -224,7 +241,12 @@ enum SyncReconciler {
         record.modelFingerprint = fingerprint(of: settings.disabledModelIDs)
         record.unitFingerprint = fingerprint(of: settings.temperatureUnit, settings.windUnit)
         if let alerts = settings.alertSettings, let weightByAcc = settings.weightConsensusByAccuracy {
-            record.preferencesFingerprint = fingerprint(of: alerts, weightByAccuracy: weightByAcc)
+            record.preferencesFingerprint = fingerprint(
+                of: alerts,
+                weightByAccuracy: weightByAcc,
+                showAirQuality: settings.showAirQuality,
+                aqiScale: settings.aqiScale
+            )
         }
     }
 
@@ -232,7 +254,12 @@ enum SyncReconciler {
     static func hasLocalChanges(_ settings: SyncLocalSettings, since record: SyncRecord) -> Bool {
         let prefsChanged: Bool
         if let alerts = settings.alertSettings, let weightByAcc = settings.weightConsensusByAccuracy {
-            prefsChanged = record.preferencesFingerprint != fingerprint(of: alerts, weightByAccuracy: weightByAcc)
+            prefsChanged = record.preferencesFingerprint != fingerprint(
+                of: alerts,
+                weightByAccuracy: weightByAcc,
+                showAirQuality: settings.showAirQuality,
+                aqiScale: settings.aqiScale
+            )
         } else {
             prefsChanged = false
         }
@@ -244,8 +271,16 @@ enum SyncReconciler {
 
     // MARK: Fingerprints
 
-    static func fingerprint(of alerts: AlertSettings, weightByAccuracy: Bool) -> String {
-        "\(alerts.divergenceAlertsEnabled)|\(alerts.divergenceStrictMode)|\(alerts.rainStartingAlertsEnabled)|\(alerts.rainThresholdMm)|\(alerts.tempSpreadThresholdC)|\(alerts.quietHoursEnabled)|\(alerts.quietHoursStartHour)|\(alerts.quietHoursEndHour)|\(weightByAccuracy)"
+    static func fingerprint(
+        of alerts: AlertSettings,
+        weightByAccuracy: Bool,
+        showAirQuality: Bool? = nil,
+        aqiScale: AQIScale? = nil
+    ) -> String {
+        let aqPart = (showAirQuality != nil || aqiScale != nil)
+            ? "|\(showAirQuality ?? true)|\(aqiScale?.rawValue ?? "")"
+            : ""
+        return "\(alerts.divergenceAlertsEnabled)|\(alerts.divergenceStrictMode)|\(alerts.rainStartingAlertsEnabled)|\(alerts.rainThresholdMm)|\(alerts.tempSpreadThresholdC)|\(alerts.quietHoursEnabled)|\(alerts.quietHoursStartHour)|\(alerts.quietHoursEndHour)|\(weightByAccuracy)\(aqPart)"
     }
 
     static func fingerprint(of cities: [City]) -> String {
