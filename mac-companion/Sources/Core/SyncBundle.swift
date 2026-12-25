@@ -199,8 +199,10 @@ struct SyncPreferences: Codable, Equatable, Sendable {
     var weightConsensusByAccuracy: Bool?
     var showAirQuality: Bool?
     var aqiScale: String?
+    var severeWeatherAlerts: Bool?
 
     var effectiveRainStartingAlerts: Bool { rainStartingAlerts ?? true }
+    var effectiveSevereWeatherAlerts: Bool { severeWeatherAlerts ?? true }
     var effectiveAlertRainThresholdMm: Double { alertRainThresholdMm ?? 3.0 }
     var effectiveAlertTempSpreadC: Double { alertTempSpreadC ?? 5.0 }
     var effectiveQuietHoursEnabled: Bool { quietHoursEnabled ?? true }
@@ -225,7 +227,8 @@ struct SyncPreferences: Codable, Equatable, Sendable {
         quietHoursEndHour: Int? = nil,
         weightConsensusByAccuracy: Bool? = nil,
         showAirQuality: Bool? = nil,
-        aqiScale: String? = nil
+        aqiScale: String? = nil,
+        severeWeatherAlerts: Bool? = nil
     ) {
         self.updatedAt = updatedAt
         self.outdoorPreset = outdoorPreset
@@ -242,6 +245,7 @@ struct SyncPreferences: Codable, Equatable, Sendable {
         self.weightConsensusByAccuracy = weightConsensusByAccuracy
         self.showAirQuality = showAirQuality
         self.aqiScale = aqiScale
+        self.severeWeatherAlerts = severeWeatherAlerts
     }
 
     init(from decoder: Decoder) throws {
@@ -261,6 +265,7 @@ struct SyncPreferences: Codable, Equatable, Sendable {
         weightConsensusByAccuracy = try? container.decodeIfPresent(Bool.self, forKey: .weightConsensusByAccuracy)
         showAirQuality = try? container.decodeIfPresent(Bool.self, forKey: .showAirQuality)
         aqiScale = try? container.decodeIfPresent(String.self, forKey: .aqiScale)
+        severeWeatherAlerts = try? container.decodeIfPresent(Bool.self, forKey: .severeWeatherAlerts)
     }
 }
 

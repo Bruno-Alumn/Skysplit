@@ -22,6 +22,7 @@ import io.github.brunoalumn.skysplit.core.model.SyncState
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.core.model.UpdateState
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 
@@ -42,6 +43,7 @@ data class SkysplitUiState(
     val errorMessage: String? = null,
     val comparisonData: ComparisonData? = null,
     val airQuality: AirQualityForecast? = null,
+    val officialWarnings: List<WeatherAdvisory> = emptyList(),
     val selectedDayIndex: Int = 0,
     val selectedHourIndex: Int? = null,
     val selectedMetric: MetricKind = MetricKind.TEMP,
@@ -113,6 +115,7 @@ interface SkysplitActions {
     fun setDivergenceAlerts(enabled: Boolean)
     fun setDivergenceStrict(strict: Boolean)
     fun setRainStartingAlerts(enabled: Boolean)
+    fun setSevereWeatherAlerts(enabled: Boolean)
     fun setAlertRainThresholdMm(thresholdMm: Double)
     fun setAlertTempSpreadC(thresholdC: Double)
     fun setQuietHoursEnabled(enabled: Boolean)
@@ -180,6 +183,7 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun setDivergenceAlerts(enabled: Boolean) = Unit
     override fun setDivergenceStrict(strict: Boolean) = Unit
     override fun setRainStartingAlerts(enabled: Boolean) = Unit
+    override fun setSevereWeatherAlerts(enabled: Boolean) = Unit
     override fun setAlertRainThresholdMm(thresholdMm: Double) = Unit
     override fun setAlertTempSpreadC(thresholdC: Double) = Unit
     override fun setQuietHoursEnabled(enabled: Boolean) = Unit

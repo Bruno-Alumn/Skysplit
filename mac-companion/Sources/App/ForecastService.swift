@@ -104,6 +104,26 @@ struct ForecastService: Sendable {
         }
     }
 
+    /// Fetches official regional weather warnings (NOAA NWS in US, MET Norway MetAlerts in NO, Bright Sky DWD in DE).
+    /// Returns immediately with zero network traffic outside covered countries.
+    func fetchOfficialWarnings(for city: City, force: Bool) async -> [WeatherAdvisory] {
+        guard let endpoint = ForecastAPI.officialWarningsEndpoint(for: city) else { return [] }
+        let key = ForecastCache.officialWarningsKey(latitude: city.latitude, longitude: city.longitude)
+        let maxAge = force ? ForecastCache.freshFor : ForecastCache.officialWarningsFreshFor
+        if let cached = await cache.officialWarnings(for: key, maxAge: maxAge) {
+            return cached.warnings
+        }
+        do {
+            let raw = try await data(from: endpoint.url)
+            let now = Date()
+            let warnings = SevereWeatherParser.parse(provider: endpoint.provider, data: raw, now: now)
+            await cache.storeOfficialWarnings(OfficialWarningsCache(fetchedAt: now, warnings: warnings), for: key)
+            return warnings
+        } catch {
+            return await cache.officialWarnings(for: key, maxAge: Self.staleFor)?.warnings ?? []
+        }
+    }
+
     /// What the weather was during the last hours, to verify what models said about them.
     func observations(latitude: Double, longitude: Double, pastHours: Int) async throws -> [HourlyObservation] {
         let url = ForecastAPI.pastHoursURL(latitude: latitude, longitude: longitude, pastHours: pastHours)

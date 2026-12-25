@@ -39,6 +39,7 @@ struct ForecastPoint: Codable, Equatable, Sendable {
     /// Covers the same period as `precipitation`.
     var precipitationProbability: Double?
     var cloudCover: Double?
+    var weatherCode: Int? = nil
     /// Set when the model has a longer step than this point, because the server spread its total over several hours.
     var precipitationStep: PrecipitationStep?
 }
@@ -65,6 +66,7 @@ struct HourlySample: Equatable, Sendable {
     var precipitation: Double?
     var precipitationProbability: Double?
     var cloudCover: Double?
+    var weatherCode: Int? = nil
     var precipitationStep: PrecipitationStep?
 
     /// Amount telling whether rain is forecast, whatever the step of the model is.

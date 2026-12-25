@@ -122,6 +122,7 @@ final class WeatherStore: ObservableObject {
         didSet { preferences.aqiScale = aqiScale }
     }
     @Published private(set) var airQuality: AirQualityForecast?
+    @Published private(set) var officialWarnings: [WeatherAdvisory] = []
     @Published var alertSettings: AlertSettings {
         didSet { preferences.alertSettings = alertSettings }
     }
@@ -162,6 +163,8 @@ final class WeatherStore: ObservableObject {
     private(set) var extendedDaylight: [Bool] = []
     /// Optional demo override used only by `--nowcast-demo` snapshots.
     @Published var demoRainNowcast: RainNowcast?
+    /// Optional demo override used only by `--advisory-demo` snapshots.
+    @Published var demoAdvisories: [WeatherAdvisory]?
     @Published private var radarNowcastStart: Date?
     @Published private var radarNowcastPeakMmH: Double?
 
@@ -180,6 +183,7 @@ final class WeatherStore: ObservableObject {
     private var forecasts: [String: ModelForecast] = [:]
     private var refreshTask: Task<Void, Never>?
     private var airQualityTask: Task<Void, Never>?
+    private var warningsTask: Task<Void, Never>?
     private var glancesTask: Task<Void, Never>?
     private var lastAttempt: Date?
     private var failedAttempts = 0
@@ -379,6 +383,17 @@ final class WeatherStore: ObservableObject {
         )
     }
 
+    /// Active severe-weather advisories combining official regional warnings & 24h consensus extremes.
+    var severeAdvisories: [WeatherAdvisory] {
+        if let demoAdvisories { return demoAdvisories }
+        return SevereWeatherEngine.evaluate(
+            comparison: comparison,
+            officialWarnings: officialWarnings,
+            formatter: formatter,
+            timeZone: city?.timeZone ?? .current
+        )
+    }
+
     func isEnabled(_ model: WeatherModel) -> Bool {
         !disabledModelIDs.contains(model.id)
     }
@@ -428,9 +443,11 @@ final class WeatherStore: ObservableObject {
 
         refreshTask?.cancel()
         airQualityTask?.cancel()
+        warningsTask?.cancel()
         forecasts = [:]
         statuses = [:]
         airQuality = nil
+        officialWarnings = []
         lastUpdated = nil
         failedAttempts = 0
         accuracy = nil
@@ -661,7 +678,8 @@ final class WeatherStore: ObservableObject {
             formatter: formatter,
             now: now,
             radarStart: radarNowcastStart,
-            radarPeakMmH: radarNowcastPeakMmH
+            radarPeakMmH: radarNowcastPeakMmH,
+            officialWarnings: officialWarnings
         )
     }
 
@@ -739,6 +757,21 @@ final class WeatherStore: ObservableObject {
         }
         if showAirQuality {
             refreshAirQuality(for: city, force: force)
+        }
+        refreshOfficialWarnings(for: city, force: force)
+    }
+
+    private func refreshOfficialWarnings(for city: City, force: Bool) {
+        warningsTask?.cancel()
+        guard ForecastAPI.officialWarningsEndpoint(for: city) != nil else {
+            officialWarnings = []
+            return
+        }
+        warningsTask = Task {
+            let fetched = await service.fetchOfficialWarnings(for: city, force: force)
+            guard !Task.isCancelled, self.city?.id == city.id else { return }
+            self.officialWarnings = fetched
+            self.evaluateAlerts()
         }
     }
 

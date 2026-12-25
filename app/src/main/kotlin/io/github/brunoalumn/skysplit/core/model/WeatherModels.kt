@@ -223,6 +223,40 @@ data class PressureTrend(
 )
 
 @Immutable
+enum class SolarLightPhase(val label: String) {
+    BLUE_HOUR("Blue hour"),
+    GOLDEN_HOUR("Golden hour"),
+}
+
+@Immutable
+enum class MoonPhaseKind(val label: String) {
+    NEW_MOON("New moon"),
+    WAXING_CRESCENT("Waxing crescent"),
+    FIRST_QUARTER("First quarter"),
+    WAXING_GIBBOUS("Waxing gibbous"),
+    FULL_MOON("Full moon"),
+    WANING_GIBBOUS("Waning gibbous"),
+    LAST_QUARTER("Last quarter"),
+    WANING_CRESCENT("Waning crescent"),
+}
+
+@Immutable
+data class MoonPhaseInfo(
+    /** Synodic phase fraction in `[0.0, 1.0)` (0 = New, 0.25 = First Quarter, 0.5 = Full, 0.75 = Last Quarter). */
+    val phaseFraction: Double,
+    /** Illuminated disk fraction in `[0.0, 1.0]`. */
+    val illumination: Double,
+    /** Rounded illumination percentage `0..100`. */
+    val illuminationPct: Int,
+    /** Lunar age in synodic days `0.0..29.53`. */
+    val ageDays: Double,
+    val kind: MoonPhaseKind,
+) {
+    val isWaxing: Boolean
+        get() = phaseFraction < 0.5
+}
+
+@Immutable
 data class SolarDay(
     val dayStartMillis: Long,
     val dayEndMillis: Long,
@@ -237,9 +271,53 @@ data class SolarDay(
     val maxElevationDeg: Double,
     val isPolarDay: Boolean = false,
     val isPolarNight: Boolean = false,
+    val morningBlueStartMillis: Long? = null,
+    val morningGoldenEndMillis: Long? = null,
+    val eveningGoldenStartMillis: Long? = null,
+    val eveningBlueEndMillis: Long? = null,
 ) {
     val isDaylight: Boolean
         get() = currentElevationDeg > -0.833
+
+    /** Active photographic twilight/light phase at [referenceMillis], if any. */
+    val activeLightPhase: SolarLightPhase?
+        get() = when {
+            currentElevationDeg >= -6.0 && currentElevationDeg <= -0.833 -> SolarLightPhase.BLUE_HOUR
+            currentElevationDeg > -0.833 && currentElevationDeg <= 6.0 -> SolarLightPhase.GOLDEN_HOUR
+            else -> null
+        }
+
+    /** Morning golden hour window `[sunrise, +6°]` when both boundaries exist on this local day. */
+    val morningGoldenRange: Pair<Long, Long>?
+        get() {
+            val start = sunriseMillis ?: return null
+            val end = morningGoldenEndMillis ?: return null
+            return if (end > start) start to end else null
+        }
+
+    /** Evening golden hour window `[+6°, sunset]` when both boundaries exist on this local day. */
+    val eveningGoldenRange: Pair<Long, Long>?
+        get() {
+            val start = eveningGoldenStartMillis ?: return null
+            val end = sunsetMillis ?: return null
+            return if (end > start) start to end else null
+        }
+
+    /** Morning blue hour window `[-6°, sunrise]` when both boundaries exist on this local day. */
+    val morningBlueRange: Pair<Long, Long>?
+        get() {
+            val start = morningBlueStartMillis ?: return null
+            val end = sunriseMillis ?: return null
+            return if (end > start) start to end else null
+        }
+
+    /** Evening blue hour window `[sunset, -6°]` when both boundaries exist on this local day. */
+    val eveningBlueRange: Pair<Long, Long>?
+        get() {
+            val start = sunsetMillis ?: return null
+            val end = eveningBlueEndMillis ?: return null
+            return if (end > start) start to end else null
+        }
 
     /** Fractional position across the local calendar day in `[0.0, 1.0]`. */
     val dayFraction: Double
@@ -612,6 +690,54 @@ data class AirQualityForecast(
 
 @Immutable
 @Serializable
+enum class WeatherAdvisorySeverity(val rank: Int, val label: String) {
+    MODERATE(1, "Advisory"),
+    SEVERE(2, "Watch"),
+    EXTREME(3, "Warning"),
+}
+
+@Immutable
+@Serializable
+enum class WeatherAdvisoryKind {
+    OFFICIAL,
+    WIND_GUSTS,
+    HEAVY_RAIN,
+    THUNDERSTORM,
+    EXTREME_HEAT,
+    EXTREME_COLD,
+    FREEZING_RAIN,
+}
+
+/**
+ * Calm minimalist weather advisory produced either by an official meteorological service
+ * (NOAA NWS, MET Norway MetAlerts, DWD Bright Sky) or by extreme multi-model consensus thresholds.
+ */
+@Immutable
+@Serializable
+data class WeatherAdvisory(
+    val id: String,
+    val kind: WeatherAdvisoryKind,
+    val severity: WeatherAdvisorySeverity,
+    val title: String,
+    val summary: String,
+    val description: String? = null,
+    val source: String,
+    val onsetMillis: Long? = null,
+    val expiresMillis: Long? = null,
+    val peakHourIndex: Int? = null,
+    val isOfficial: Boolean = false,
+)
+
+@Immutable
+@Serializable
+data class OfficialWarningsCache(
+    val cityId: String,
+    val fetchedAtMillis: Long,
+    val warnings: List<WeatherAdvisory>,
+)
+
+@Immutable
+@Serializable
 data class AppSettings(
     val enabledModels: Set<WeatherModel> = WeatherModel.defaultEnabled,
     val tempUnit: TempUnit = TempUnit.CELSIUS,
@@ -625,6 +751,7 @@ data class AppSettings(
     val divergenceAlertsEnabled: Boolean = false,
     val divergenceStrictMode: Boolean = false,
     val rainStartingAlertsEnabled: Boolean = true,
+    val severeWeatherAlertsEnabled: Boolean = true,
     val alertRainThresholdMm: Double = 3.0,
     val alertTempSpreadC: Double = 5.0,
     val quietHoursEnabled: Boolean = true,

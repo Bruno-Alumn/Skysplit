@@ -276,6 +276,13 @@ fun SettingsSheet(
 
                 if (settings.divergenceAlertsEnabled) {
                     SettingsToggleRow(
+                        title = "Severe weather advisories",
+                        subtitle = "Official warnings & extreme consensus gusts, rain, or heat",
+                        checked = settings.severeWeatherAlertsEnabled,
+                        onCheckedChange = actions::setSevereWeatherAlerts,
+                    )
+
+                    SettingsToggleRow(
                         title = "Rain starting within 2 h",
                         subtitle = "Heads-up when models see rain beginning soon",
                         checked = settings.rainStartingAlertsEnabled,

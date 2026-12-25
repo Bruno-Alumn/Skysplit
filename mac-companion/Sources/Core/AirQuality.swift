@@ -196,7 +196,8 @@ enum AirQualityMetrics {
         )
     }
 
-    /// Formats the enriched menu-bar tooltip combining temperature consensus, wind gusts, and AQI/pollen.
+    /// Formats the enriched menu-bar tooltip combining temperature consensus, wind gusts, AQI/pollen,
+    /// and any active severe-weather advisory.
     static func menuBarTooltip(
         cityName: String?,
         summary: ConsensusSummary?,
@@ -204,7 +205,8 @@ enum AirQualityMetrics {
         currentWindMs: Double? = nil,
         currentGustsMs: Double? = nil,
         airQualityPoint: AirQualityPoint? = nil,
-        aqiScale: AQIScale = .european
+        aqiScale: AQIScale = .european,
+        topAdvisory: WeatherAdvisory? = nil
     ) -> String {
         guard let cityName else { return "Skysplit: pick a city" }
         guard let summary, let temperature = summary.temperature else { return "Skysplit: \(cityName)" }
@@ -214,6 +216,11 @@ enum AirQualityMetrics {
             headlineParts.append("\(confidence.label) agreement")
         }
         var lines = [headlineParts.joined(separator: ", ")]
+
+        if let advisory = topAdvisory {
+            let tag = advisory.isOfficial ? advisory.source : advisory.severity.label
+            lines.append("\(tag): \(advisory.title) — \(advisory.summary)")
+        }
 
         var extras: [String] = []
         if let gusts = currentGustsMs {

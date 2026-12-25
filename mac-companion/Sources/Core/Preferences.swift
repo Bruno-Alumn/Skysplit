@@ -22,6 +22,7 @@ struct Preferences {
         static let divergenceAlertsEnabled = "divergenceAlertsEnabled"
         static let divergenceStrictMode = "divergenceStrictMode"
         static let rainStartingAlertsEnabled = "rainStartingAlertsEnabled"
+        static let severeWeatherAlertsEnabled = "severeWeatherAlertsEnabled"
         static let alertRainThresholdMm = "alertRainThresholdMm"
         static let alertTempSpreadC = "alertTempSpreadC"
         static let quietHoursEnabled = "quietHoursEnabled"
@@ -150,6 +151,7 @@ struct Preferences {
                 divergenceAlertsEnabled: defaults.object(forKey: Key.divergenceAlertsEnabled) as? Bool ?? false,
                 divergenceStrictMode: defaults.object(forKey: Key.divergenceStrictMode) as? Bool ?? false,
                 rainStartingAlertsEnabled: defaults.object(forKey: Key.rainStartingAlertsEnabled) as? Bool ?? true,
+                severeWeatherAlertsEnabled: defaults.object(forKey: Key.severeWeatherAlertsEnabled) as? Bool ?? true,
                 rainThresholdMm: (defaults.object(forKey: Key.alertRainThresholdMm) as? Double) ?? 3.0,
                 tempSpreadThresholdC: (defaults.object(forKey: Key.alertTempSpreadC) as? Double) ?? 5.0,
                 quietHoursEnabled: defaults.object(forKey: Key.quietHoursEnabled) as? Bool ?? true,
@@ -161,6 +163,7 @@ struct Preferences {
             defaults.set(newValue.divergenceAlertsEnabled, forKey: Key.divergenceAlertsEnabled)
             defaults.set(newValue.divergenceStrictMode, forKey: Key.divergenceStrictMode)
             defaults.set(newValue.rainStartingAlertsEnabled, forKey: Key.rainStartingAlertsEnabled)
+            defaults.set(newValue.severeWeatherAlertsEnabled, forKey: Key.severeWeatherAlertsEnabled)
             defaults.set(newValue.rainThresholdMm, forKey: Key.alertRainThresholdMm)
             defaults.set(newValue.tempSpreadThresholdC, forKey: Key.alertTempSpreadC)
             defaults.set(newValue.quietHoursEnabled, forKey: Key.quietHoursEnabled)

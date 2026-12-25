@@ -721,3 +721,113 @@ fun PauseGlyph(
         drawRoundRect(color, Offset(w * 0.56f, top), Size(barW, barH), r)
     }
 }
+
+@Composable
+fun WarningTriangleGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 16.dp,
+) {
+    val path = remember { Path() }
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokePx = (w * 0.105f).coerceAtLeast(1.3f)
+        val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        path.reset()
+        path.moveTo(w * 0.50f, h * 0.12f)
+        path.lineTo(w * 0.89f, h * 0.84f)
+        path.lineTo(w * 0.11f, h * 0.84f)
+        path.close()
+        drawPath(path, color = color, style = stroke)
+        drawLine(
+            color = color,
+            start = Offset(w * 0.50f, h * 0.38f),
+            end = Offset(w * 0.50f, h * 0.59f),
+            strokeWidth = strokePx,
+            cap = StrokeCap.Round,
+        )
+        drawCircle(
+            color = color,
+            radius = strokePx * 0.58f,
+            center = Offset(w * 0.50f, h * 0.72f),
+        )
+    }
+}
+
+/**
+ * Geometrically accurate minimalist Moon phase disc rendered purely in Canvas.
+ * [phaseFraction] runs in `[0.0, 1.0)` (0 = New, 0.25 = First Quarter, 0.5 = Full, 0.75 = Last Quarter).
+ */
+@Composable
+fun MoonPhaseGlyph(
+    phaseFraction: Double,
+    litColor: Color,
+    ringColor: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 15.dp,
+) {
+    val path = remember { Path() }
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val r = (minOf(w, h) * 0.44f).coerceAtLeast(2f)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val strokePx = (w * 0.085f).coerceAtLeast(1.1f)
+
+        val phase = ((phaseFraction % 1.0) + 1.0) % 1.0
+        val litFraction = ((1.0 - cos(phase * 2.0 * PI)) * 0.5).coerceIn(0.0, 1.0)
+
+        // Subtle dark base ring
+        drawCircle(
+            color = ringColor.copy(alpha = 0.22f),
+            radius = r,
+            center = Offset(cx, cy),
+        )
+
+        if (litFraction >= 0.985) {
+            drawCircle(color = litColor, radius = r, center = Offset(cx, cy))
+        } else if (litFraction > 0.015) {
+            // Build lit lune: outer semicircle on the lit limb + elliptical terminator arc.
+            val waxing = phase < 0.5
+            val terminatorRx = (r * kotlin.math.abs(cos(phase * 2.0 * PI)).toFloat()).coerceAtLeast(0.01f)
+            val isGibbous = litFraction > 0.5
+
+            path.reset()
+            val outer = Rect(cx - r, cy - r, cx + r, cy + r)
+            val termRect = Rect(cx - terminatorRx, cy - r, cx + terminatorRx, cy + r)
+
+            if (waxing) {
+                // Lit limb on right (-90° -> +90°)
+                path.arcTo(outer, startAngleDegrees = -90f, sweepAngleDegrees = 180f, forceMoveTo = true)
+                if (isGibbous) {
+                    // Bulge left from bottom (+90°) to top (-90°)
+                    path.arcTo(termRect, startAngleDegrees = 90f, sweepAngleDegrees = 180f, forceMoveTo = false)
+                } else {
+                    // Curve right from bottom (+90°) to top (-90°)
+                    path.arcTo(termRect, startAngleDegrees = 90f, sweepAngleDegrees = -180f, forceMoveTo = false)
+                }
+            } else {
+                // Lit limb on left (+90° -> +270°)
+                path.arcTo(outer, startAngleDegrees = 90f, sweepAngleDegrees = 180f, forceMoveTo = true)
+                if (isGibbous) {
+                    // Bulge right from top (-90°) to bottom (+90°)
+                    path.arcTo(termRect, startAngleDegrees = -90f, sweepAngleDegrees = 180f, forceMoveTo = false)
+                } else {
+                    // Curve left from top (-90°) to bottom (+90°)
+                    path.arcTo(termRect, startAngleDegrees = -90f, sweepAngleDegrees = -180f, forceMoveTo = false)
+                }
+            }
+            path.close()
+            drawPath(path, color = litColor)
+        }
+
+        drawCircle(
+            color = ringColor.copy(alpha = 0.65f),
+            radius = r,
+            center = Offset(cx, cy),
+            style = Stroke(width = strokePx),
+        )
+    }
+}

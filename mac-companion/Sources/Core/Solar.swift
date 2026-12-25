@@ -1,6 +1,59 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import Foundation
 
+/// Active photographic twilight or golden-hour light phase.
+enum SolarLightPhase: String, Equatable, Sendable {
+    case blueHour
+    case goldenHour
+
+    var label: String {
+        switch self {
+        case .blueHour: return "Blue hour"
+        case .goldenHour: return "Golden hour"
+        }
+    }
+}
+
+/// Canonical 8-phase lunar cycle matching Android's `MoonPhaseKind`.
+enum MoonPhaseKind: String, Equatable, Sendable {
+    case newMoon
+    case waxingCrescent
+    case firstQuarter
+    case waxingGibbous
+    case fullMoon
+    case waningGibbous
+    case lastQuarter
+    case waningCrescent
+
+    var label: String {
+        switch self {
+        case .newMoon: return "New moon"
+        case .waxingCrescent: return "Waxing crescent"
+        case .firstQuarter: return "First quarter"
+        case .waxingGibbous: return "Waxing gibbous"
+        case .fullMoon: return "Full moon"
+        case .waningGibbous: return "Waning gibbous"
+        case .lastQuarter: return "Last quarter"
+        case .waningCrescent: return "Waning crescent"
+        }
+    }
+}
+
+/// Offline astronomical Moon phase & illumination computed with zero network calls.
+struct MoonPhase: Equatable, Sendable {
+    /// Synodic phase fraction in `[0, 1)` (0 = New, 0.25 = First Quarter, 0.5 = Full, 0.75 = Last Quarter).
+    let phaseFraction: Double
+    /// Illuminated fraction of the lunar disc in `[0, 1]`.
+    let illumination: Double
+    /// Rounded illumination percentage `0...100`.
+    let illuminationPct: Int
+    /// Lunar age in synodic days `0...29.53`.
+    let ageDays: Double
+    let kind: MoonPhaseKind
+
+    var isWaxing: Bool { phaseFraction < 0.5 }
+}
+
 /// Astronomical solar cycle for one local calendar day, calculated offline with zero network calls.
 struct SolarDay: Equatable, Sendable {
     let dayStart: Date
@@ -16,9 +69,43 @@ struct SolarDay: Equatable, Sendable {
     let maxElevation: Double
     let isPolarDay: Bool
     let isPolarNight: Bool
+    var morningBlueStart: Date? = nil
+    var morningGoldenEnd: Date? = nil
+    var eveningGoldenStart: Date? = nil
+    var eveningBlueEnd: Date? = nil
 
     var isDaylight: Bool {
         currentElevation > Solar.daylightHorizonDegrees
+    }
+
+    var activeLightPhase: SolarLightPhase? {
+        if currentElevation >= Solar.civilTwilightDegrees && currentElevation <= Solar.daylightHorizonDegrees {
+            return .blueHour
+        }
+        if currentElevation > Solar.daylightHorizonDegrees && currentElevation <= Solar.goldenHourTopDegrees {
+            return .goldenHour
+        }
+        return nil
+    }
+
+    var morningGoldenRange: (start: Date, end: Date)? {
+        guard let sunrise, let morningGoldenEnd, morningGoldenEnd > sunrise else { return nil }
+        return (sunrise, morningGoldenEnd)
+    }
+
+    var eveningGoldenRange: (start: Date, end: Date)? {
+        guard let eveningGoldenStart, let sunset, sunset > eveningGoldenStart else { return nil }
+        return (eveningGoldenStart, sunset)
+    }
+
+    var morningBlueRange: (start: Date, end: Date)? {
+        guard let morningBlueStart, let sunrise, sunrise > morningBlueStart else { return nil }
+        return (morningBlueStart, sunrise)
+    }
+
+    var eveningBlueRange: (start: Date, end: Date)? {
+        guard let sunset, let eveningBlueEnd, eveningBlueEnd > sunset else { return nil }
+        return (sunset, eveningBlueEnd)
     }
 
     /// Fractional position across the local calendar day in `[0, 1]`.
@@ -33,6 +120,12 @@ struct SolarDay: Equatable, Sendable {
 enum Solar {
     /// Upper limb of the sun above the horizon including atmospheric refraction, in degrees.
     static let daylightHorizonDegrees: Double = -0.833
+    /// Civil twilight lower bound (Blue Hour runs between -6.0° and -0.833°).
+    static let civilTwilightDegrees: Double = -6.0
+    /// Photographic Golden Hour upper bound (Golden Hour runs between -0.833° and +6.0°).
+    static let goldenHourTopDegrees: Double = 6.0
+    /// Mean synodic lunar month in days.
+    static let synodicMonthDays: Double = 29.530588853
 
     /// Angle of the sun above the horizon, in degrees.
     static func elevation(at date: Date, latitude: Double, longitude: Double) -> Double {
@@ -79,6 +172,10 @@ enum Solar {
 
         var sunrise: Date?
         var sunset: Date?
+        var morningBlueStart: Date?
+        var morningGoldenEnd: Date?
+        var eveningGoldenStart: Date?
+        var eveningBlueEnd: Date?
         var bestPeakTime = dayStart
         var bestPeakElevation = -Double.infinity
         var allAbove = true
@@ -100,11 +197,23 @@ enum Solar {
                 bestPeakTime = t
             }
 
+            if morningBlueStart == nil, prevElevation <= civilTwilightDegrees, elev > civilTwilightDegrees {
+                morningBlueStart = bisectCrossing(from: prevTime, to: t, threshold: civilTwilightDegrees, rising: true, latitude: latitude, longitude: longitude)
+            }
             if sunrise == nil, prevElevation <= daylightHorizonDegrees, elev > daylightHorizonDegrees {
-                sunrise = bisectCrossing(from: prevTime, to: t, rising: true, latitude: latitude, longitude: longitude)
+                sunrise = bisectCrossing(from: prevTime, to: t, threshold: daylightHorizonDegrees, rising: true, latitude: latitude, longitude: longitude)
+            }
+            if morningGoldenEnd == nil, prevElevation <= goldenHourTopDegrees, elev > goldenHourTopDegrees {
+                morningGoldenEnd = bisectCrossing(from: prevTime, to: t, threshold: goldenHourTopDegrees, rising: true, latitude: latitude, longitude: longitude)
+            }
+            if eveningGoldenStart == nil, prevElevation > goldenHourTopDegrees, elev <= goldenHourTopDegrees {
+                eveningGoldenStart = bisectCrossing(from: prevTime, to: t, threshold: goldenHourTopDegrees, rising: false, latitude: latitude, longitude: longitude)
             }
             if sunset == nil, prevElevation > daylightHorizonDegrees, elev <= daylightHorizonDegrees {
-                sunset = bisectCrossing(from: prevTime, to: t, rising: false, latitude: latitude, longitude: longitude)
+                sunset = bisectCrossing(from: prevTime, to: t, threshold: daylightHorizonDegrees, rising: false, latitude: latitude, longitude: longitude)
+            }
+            if eveningBlueEnd == nil, prevElevation > civilTwilightDegrees, elev <= civilTwilightDegrees {
+                eveningBlueEnd = bisectCrossing(from: prevTime, to: t, threshold: civilTwilightDegrees, rising: false, latitude: latitude, longitude: longitude)
             }
 
             prevTime = t
@@ -185,7 +294,64 @@ enum Solar {
             currentElevation: currentElevation,
             maxElevation: maxElevation,
             isPolarDay: isPolarDay,
-            isPolarNight: isPolarNight
+            isPolarNight: isPolarNight,
+            morningBlueStart: (isPolarDay || isPolarNight) ? nil : morningBlueStart,
+            morningGoldenEnd: (isPolarDay || isPolarNight) ? nil : morningGoldenEnd,
+            eveningGoldenStart: (isPolarDay || isPolarNight) ? nil : eveningGoldenStart,
+            eveningBlueEnd: (isPolarDay || isPolarNight) ? nil : eveningBlueEnd
+        )
+    }
+
+    /// Offline astronomical Moon phase & illumination (Meeus Ch. 48 principal terms, identical to Android).
+    static func moonPhase(at date: Date) -> MoonPhase {
+        let radians = Double.pi / 180
+        let days = date.timeIntervalSince1970 / 86_400 - 10_957.5
+        let meanElongDeg = positiveRemainder(297.8502 + 12.19074912 * days, 360)
+        let sunAnomalyRad = positiveRemainder(357.5291 + 0.98560028 * days, 360) * radians
+        let moonAnomalyRad = positiveRemainder(134.9634 + 13.06499295 * days, 360) * radians
+        let elongRad = meanElongDeg * radians
+
+        let trueElongDeg = positiveRemainder(
+            meanElongDeg
+                + 6.289 * sin(moonAnomalyRad)
+                - 2.100 * sin(sunAnomalyRad)
+                + 1.274 * sin(2 * elongRad - moonAnomalyRad)
+                + 0.658 * sin(2 * elongRad)
+                + 0.214 * sin(2 * moonAnomalyRad)
+                + 0.110 * sin(elongRad),
+            360
+        )
+
+        let phaseFraction = min(max(trueElongDeg / 360.0, 0), 0.999999)
+        let illumination = min(max((1.0 - cos(trueElongDeg * radians)) * 0.5, 0), 1)
+        let illuminationPct = min(max(Int((illumination * 100.0).rounded()), 0), 100)
+        let ageDays = phaseFraction * synodicMonthDays
+
+        let kind: MoonPhaseKind
+        if phaseFraction < 0.03 || phaseFraction >= 0.97 {
+            kind = .newMoon
+        } else if phaseFraction < 0.22 {
+            kind = .waxingCrescent
+        } else if phaseFraction < 0.28 {
+            kind = .firstQuarter
+        } else if phaseFraction < 0.47 {
+            kind = .waxingGibbous
+        } else if phaseFraction < 0.53 {
+            kind = .fullMoon
+        } else if phaseFraction < 0.72 {
+            kind = .waningGibbous
+        } else if phaseFraction < 0.78 {
+            kind = .lastQuarter
+        } else {
+            kind = .waningCrescent
+        }
+
+        return MoonPhase(
+            phaseFraction: phaseFraction,
+            illumination: illumination,
+            illuminationPct: illuminationPct,
+            ageDays: ageDays,
+            kind: kind
         )
     }
 
@@ -230,6 +396,7 @@ enum Solar {
     private static func bisectCrossing(
         from start: Date,
         to end: Date,
+        threshold: Double,
         rising: Bool,
         latitude: Double,
         longitude: Double
@@ -238,7 +405,7 @@ enum Solar {
         var hi = end
         for _ in 0..<12 {
             let mid = lo.addingTimeInterval(hi.timeIntervalSince(lo) / 2)
-            let above = elevation(at: mid, latitude: latitude, longitude: longitude) > daylightHorizonDegrees
+            let above = elevation(at: mid, latitude: latitude, longitude: longitude) > threshold
             if rising {
                 if above { hi = mid } else { lo = mid }
             } else {

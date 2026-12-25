@@ -6,6 +6,7 @@ struct AlertSettings: Equatable, Sendable {
     var divergenceAlertsEnabled = false
     var divergenceStrictMode = false
     var rainStartingAlertsEnabled = true
+    var severeWeatherAlertsEnabled = true
     var rainThresholdMm = 3.0
     var tempSpreadThresholdC = 5.0
     var quietHoursEnabled = true
@@ -61,6 +62,7 @@ enum QuietHoursPreset: String, CaseIterable, Sendable {
 /// Concrete notification payload ready to present via `UNUserNotificationCenter`.
 struct AlertNotification: Equatable, Sendable {
     enum Kind: String, Equatable, Sendable {
+        case severeWeather
         case rainStarting
         case divergence
     }
@@ -82,6 +84,7 @@ enum AlertEngine {
     static let gustToleranceHours = 2
     static let calmGustsMs = 25.0 / 3.6
 
+    static let severeAlertCooldown: TimeInterval = 4 * 3600
     static let rainAlertCooldown: TimeInterval = 2 * 3600
     static let divergenceAlertCooldown: TimeInterval = 4 * 3600
 
@@ -117,6 +120,7 @@ enum AlertEngine {
         now: Date = Date(),
         radarStart: Date? = nil,
         radarPeakMmH: Double? = nil,
+        officialWarnings: [WeatherAdvisory] = [],
         lastFingerprint: String? = nil,
         lastSentAt: Date? = nil,
         localTimeZone: TimeZone = .current
@@ -135,7 +139,29 @@ enum AlertEngine {
         let cityZone = city.timeZone
         var candidate: AlertNotification?
 
-        if settings.rainStartingAlertsEnabled,
+        if settings.severeWeatherAlertsEnabled {
+            let advisories = SevereWeatherEngine.evaluate(
+                comparison: comparison,
+                officialWarnings: officialWarnings,
+                formatter: formatter,
+                timeZone: cityZone,
+                now: now
+            )
+            if let top = advisories.first(where: { $0.isOfficial || $0.severity >= .severe }) {
+                let badge = top.isOfficial ? top.source : top.severity.label
+                let title = "\(city.name) · \(top.title)"
+                let body = top.summary.isEmpty ? badge : "\(badge) · \(top.summary)"
+                candidate = AlertNotification(
+                    kind: .severeWeather,
+                    title: title,
+                    body: body,
+                    fingerprint: "severe|\(city.id)|\(top.id)|\(top.severity.rawValue)",
+                    cooldown: severeAlertCooldown
+                )
+            }
+        }
+
+        if candidate == nil, settings.rainStartingAlertsEnabled,
            let body = detectRainStartingAlert(
                comparison: comparison,
                now: now,
@@ -151,7 +177,7 @@ enum AlertEngine {
                 fingerprint: "\(city.id)|\(title)|\(body)",
                 cooldown: rainAlertCooldown
             )
-        } else if let body = detectDivergenceAlert(
+        } else if candidate == nil, let body = detectDivergenceAlert(
             comparison: comparison,
             settings: settings,
             formatter: formatter,

@@ -55,10 +55,12 @@ import io.github.brunoalumn.skysplit.core.model.AirQualityPoint
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.MoonPhaseInfo
 import io.github.brunoalumn.skysplit.core.model.PollenLevel
 import io.github.brunoalumn.skysplit.core.model.PressureTrend
 import io.github.brunoalumn.skysplit.core.model.PressureTrendDirection
 import io.github.brunoalumn.skysplit.core.model.SolarDay
+import io.github.brunoalumn.skysplit.core.model.SolarLightPhase
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.SkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.humidityColor
@@ -104,6 +106,10 @@ fun AtmosphereSolarSection(
             longitude = comparison.city.longitude,
             timeZone = timeZone,
         )
+    }
+
+    val moonPhase = remember(referenceMillis) {
+        SolarCalculator.computeMoonPhase(referenceMillis)
     }
 
     val elevationSamples = remember(
@@ -199,9 +205,10 @@ fun AtmosphereSolarSection(
             }
         }
 
-        // Custom Canvas Solar Daylight Arc
+        // Custom Canvas Solar Daylight Arc + Golden/Blue Hour & Moon Phase
         SolarDaylightArcBlock(
             solarDay = solarDay,
+            moonPhase = moonPhase,
             elevationSamples = elevationSamples,
             timeZoneId = tzId,
             use24Hour = use24Hour,
@@ -303,12 +310,16 @@ private fun VerticalHairline(color: Color) {
 @Composable
 private fun SolarDaylightArcBlock(
     solarDay: SolarDay,
+    moonPhase: MoonPhaseInfo,
     elevationSamples: DoubleArray,
     timeZoneId: String,
     use24Hour: Boolean,
 ) {
     val colors = LocalSkysplitColors.current
     val sunColor = if (colors.isDark) Color(0xFFF5BE41) else Color(0xFFD98B00)
+    val goldenColor = if (colors.isDark) Color(0xFFFFB240) else Color(0xFFD47B00)
+    val blueHourColor = if (colors.isDark) Color(0xFF7B9BFF) else Color(0xFF3E63D6)
+    val moonLitColor = if (colors.isDark) Color(0xFFE6ECF5) else Color(0xFF2D3748)
     val nightDotColor = colors.softInk
 
     val sunriseText = solarDay.sunriseMillis?.let { formatClockTime(it, timeZoneId, use24Hour) }
@@ -324,9 +335,29 @@ private fun SolarDaylightArcBlock(
     val daylightSubtitle = when {
         solarDay.isPolarDay -> "24h daylight"
         solarDay.isPolarNight -> "Sun below horizon"
+        solarDay.activeLightPhase == SolarLightPhase.GOLDEN_HOUR -> "Golden hour now"
+        solarDay.activeLightPhase == SolarLightPhase.BLUE_HOUR -> "Blue hour now"
         solarDay.remainingDaylightMinutes > 0 -> "${formatDurationMinutes(solarDay.remainingDaylightMinutes)} left"
         solarDay.minutesUntilSunrise != null -> "Rise in ${formatDurationMinutes(solarDay.minutesUntilSunrise)}"
         else -> "After sunset"
+    }
+
+    val beforeNoon = solarDay.solarNoonMillis?.let { solarDay.referenceMillis < it } ?: false
+    val activeGoldenRange = if (beforeNoon) {
+        solarDay.morningGoldenRange ?: solarDay.eveningGoldenRange
+    } else {
+        solarDay.eveningGoldenRange ?: solarDay.morningGoldenRange
+    }
+    val activeBlueRange = if (beforeNoon) {
+        solarDay.morningBlueRange ?: solarDay.eveningBlueRange
+    } else {
+        solarDay.eveningBlueRange ?: solarDay.morningBlueRange
+    }
+    val goldenText = activeGoldenRange?.let { (start, end) ->
+        "${formatClockTime(start, timeZoneId, use24Hour)}–${formatClockTime(end, timeZoneId, use24Hour)}"
+    }
+    val blueText = activeBlueRange?.let { (start, end) ->
+        "${formatClockTime(start, timeZoneId, use24Hour)}–${formatClockTime(end, timeZoneId, use24Hour)}"
     }
 
     val arcDescription = buildString {
@@ -337,12 +368,17 @@ private fun SolarDaylightArcBlock(
             append("Polar night, sun stays below the horizon.")
         } else {
             append("Sunrise $sunriseText, sunset $sunsetText, daylight $daylightHeadline, $daylightSubtitle.")
+            if (goldenText != null) append(" Golden hour $goldenText.")
+            if (blueText != null) append(" Blue hour $blueText.")
         }
+        append(" Moon phase ${moonPhase.kind.label}, ${moonPhase.illuminationPct}% illuminated.")
     }
 
     val dayPath = remember { Path() }
     val dayFillPath = remember { Path() }
     val nightPath = remember { Path() }
+    val goldenPath = remember { Path() }
+    val bluePath = remember { Path() }
 
     Column(
         modifier = Modifier
@@ -490,7 +526,59 @@ private fun SolarDaylightArcBlock(
                 ),
             )
 
+            // Subtle Blue Hour (-6°..-0.833°) & Golden Hour (-0.833°..+6°) horizon twilight accents
             val daySpan = (solarDay.dayEndMillis - solarDay.dayStartMillis).coerceAtLeast(1L).toDouble()
+            val bandThickness = 3.dp.toPx()
+
+            fun drawHorizonBand(range: Pair<Long, Long>?, color: Color, yOffset: Float) {
+                if (range == null) return
+                val x1 = xForFrac((range.first - solarDay.dayStartMillis) / daySpan)
+                val x2 = xForFrac((range.second - solarDay.dayStartMillis) / daySpan)
+                if (x2 - x1 < 1.5f) return
+                drawLine(
+                    color = color,
+                    start = Offset(x1, horizonY + yOffset),
+                    end = Offset(x2, horizonY + yOffset),
+                    strokeWidth = bandThickness,
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            drawHorizonBand(solarDay.morningBlueRange, blueHourColor.copy(alpha = if (colors.isDark) 0.72f else 0.62f), bandThickness * 0.65f)
+            drawHorizonBand(solarDay.eveningBlueRange, blueHourColor.copy(alpha = if (colors.isDark) 0.72f else 0.62f), bandThickness * 0.65f)
+            drawHorizonBand(solarDay.morningGoldenRange, goldenColor.copy(alpha = if (colors.isDark) 0.85f else 0.75f), -bandThickness * 0.65f)
+            drawHorizonBand(solarDay.eveningGoldenRange, goldenColor.copy(alpha = if (colors.isDark) 0.85f else 0.75f), -bandThickness * 0.65f)
+
+            // Emphasize Golden Hour / Blue Hour curve segments softly
+            goldenPath.reset()
+            bluePath.reset()
+            var inGolden = false
+            var inBlue = false
+            for (i in 0 until n) {
+                val x = xForFrac(i / denom)
+                val elev = elevationSamples[i]
+                val y = yForElev(elev)
+                if (elev > SolarCalculator.DAYLIGHT_HORIZON_DEG && elev <= SolarCalculator.GOLDEN_HOUR_TOP_DEG) {
+                    if (!inGolden) { goldenPath.moveTo(x, y); inGolden = true } else goldenPath.lineTo(x, y)
+                } else {
+                    inGolden = false
+                }
+                if (elev >= SolarCalculator.CIVIL_TWILIGHT_DEG && elev <= SolarCalculator.DAYLIGHT_HORIZON_DEG) {
+                    if (!inBlue) { bluePath.moveTo(x, y); inBlue = true } else bluePath.lineTo(x, y)
+                } else {
+                    inBlue = false
+                }
+            }
+            drawPath(
+                path = bluePath,
+                color = blueHourColor.copy(alpha = if (colors.isDark) 0.85f else 0.75f),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+            )
+            drawPath(
+                path = goldenPath,
+                color = goldenColor,
+                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
+            )
 
             // Solar noon subtle tick
             solarDay.solarNoonMillis?.let { noon ->
@@ -591,6 +679,85 @@ private fun SolarDaylightArcBlock(
                     color = colors.ink,
                     maxLines = 1,
                 )
+            }
+        }
+
+        // Compact Golden / Blue Hour + Offline Moon Phase strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Left: Golden & Blue Hour times
+            Column(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (goldenText != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Canvas(modifier = Modifier.size(6.dp)) { drawCircle(color = goldenColor) }
+                        Text(
+                            text = "${stringResource(R.string.golden_hour_short)} $goldenText",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (solarDay.activeLightPhase == SolarLightPhase.GOLDEN_HOUR) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (solarDay.activeLightPhase == SolarLightPhase.GOLDEN_HOUR) colors.ink else colors.softInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (blueText != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Canvas(modifier = Modifier.size(6.dp)) { drawCircle(color = blueHourColor) }
+                        Text(
+                            text = "${stringResource(R.string.blue_hour_short)} $blueText",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (solarDay.activeLightPhase == SolarLightPhase.BLUE_HOUR) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (solarDay.activeLightPhase == SolarLightPhase.BLUE_HOUR) colors.ink else colors.softInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            // Right: Geometric Moon Phase glyph + name + illumination %
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MoonPhaseGlyph(
+                    phaseFraction = moonPhase.phaseFraction,
+                    litColor = moonLitColor,
+                    ringColor = colors.softInk,
+                    size = 15.dp,
+                )
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = moonPhase.kind.label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "${moonPhase.illuminationPct}% lit",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.softInk,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }

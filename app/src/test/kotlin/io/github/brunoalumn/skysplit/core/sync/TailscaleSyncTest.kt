@@ -219,8 +219,9 @@ class TailscaleSyncTest {
         assertEquals(22, legacyPrefs.quietHoursStartHour)
         assertEquals(7, legacyPrefs.quietHoursEndHour)
         assertFalse(legacyPrefs.weightConsensusByAccuracy)
+        assertTrue(legacyPrefs.effectiveSevereWeatherAlerts)
 
-        // v2.5.0 bundle round-trips all custom thresholds, quiet hours, and accuracy weighting
+        // v2.5.0+ bundle round-trips all custom thresholds, quiet hours, accuracy weighting, and severe alerts
         val modern = SyncBundle(
             preferences = SyncPreferences(
                 updatedAt = syncNow,
@@ -236,9 +237,11 @@ class TailscaleSyncTest {
                 quietHoursStartHour = 23,
                 quietHoursEndHour = 8,
                 weightConsensusByAccuracy = true,
+                severeWeatherAlerts = false,
             ),
         )
         val decoded = SyncBundle.decodeFromJson(modern.encodeToJson())
         assertEquals(modern.preferences, decoded.preferences)
+        assertFalse(decoded.preferences!!.effectiveSevereWeatherAlerts)
     }
 }

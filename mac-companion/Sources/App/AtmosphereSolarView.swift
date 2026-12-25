@@ -36,6 +36,7 @@ struct AtmosphereSolarSection: View {
                 longitude: city.longitude,
                 timeZone: city.timeZone
             )
+            let moonPhase = Solar.moonPhase(at: referenceDate)
             let elevationCurve = SolarCurveCache.curve(
                 cityID: city.id,
                 dayStart: solarDay.dayStart,
@@ -83,9 +84,10 @@ struct AtmosphereSolarSection: View {
                         .foregroundStyle(.secondary)
                 }
 
-                // Solar Daylight Arc Canvas + Sunrise / Daylight / Sunset footer
+                // Solar Daylight Arc Canvas + Sunrise / Daylight / Sunset + Golden/Blue Hour & Moon Phase
                 SolarDaylightArcView(
                     solarDay: solarDay,
+                    moonPhase: moonPhase,
                     elevationCurve: elevationCurve,
                     labels: store.timeLabels
                 )
@@ -522,6 +524,7 @@ private enum SolarCurveCache {
 
 private struct SolarDaylightArcView: View {
     let solarDay: SolarDay
+    let moonPhase: MoonPhase
     let elevationCurve: [Double]
     let labels: TimeLabels
 
@@ -529,6 +532,18 @@ private struct SolarDaylightArcView: View {
 
     private var sunColor: Color {
         scheme == .dark ? Color(hex: 0xF5BE41) : Color(hex: 0xD98B00)
+    }
+
+    private var goldenColor: Color {
+        scheme == .dark ? Color(hex: 0xFFB240) : Color(hex: 0xD47B00)
+    }
+
+    private var blueHourColor: Color {
+        scheme == .dark ? Color(hex: 0x7B9BFF) : Color(hex: 0x3E63D6)
+    }
+
+    private var moonLitColor: Color {
+        scheme == .dark ? Color(hex: 0xE6ECF5) : Color(hex: 0x2D3748)
     }
 
     var body: some View {
@@ -542,6 +557,8 @@ private struct SolarDaylightArcView: View {
         let daylightSub: String = {
             if solarDay.isPolarDay { return "24h daylight" }
             if solarDay.isPolarNight { return "Sun below horizon" }
+            if solarDay.activeLightPhase == .goldenHour { return "Golden hour now" }
+            if solarDay.activeLightPhase == .blueHour { return "Blue hour now" }
             if solarDay.remainingDaylightMinutes > 0 {
                 return "\(UnitFormatter.duration(minutes: solarDay.remainingDaylightMinutes)) left"
             }
@@ -549,6 +566,24 @@ private struct SolarDaylightArcView: View {
                 return "Rise in \(UnitFormatter.duration(minutes: mins))"
             }
             return "After sunset"
+        }()
+
+        let beforeNoon = solarDay.solarNoon.map { solarDay.reference < $0 } ?? false
+        let activeGolden = beforeNoon
+            ? (solarDay.morningGoldenRange ?? solarDay.eveningGoldenRange)
+            : (solarDay.eveningGoldenRange ?? solarDay.morningGoldenRange)
+        let activeBlue = beforeNoon
+            ? (solarDay.morningBlueRange ?? solarDay.eveningBlueRange)
+            : (solarDay.eveningBlueRange ?? solarDay.morningBlueRange)
+        let goldenText = activeGolden.map { "\(labels.time($0.start))–\(labels.time($0.end))" }
+        let blueText = activeBlue.map { "\(labels.time($0.start))–\(labels.time($0.end))" }
+
+        let a11ySummary: String = {
+            var parts = ["Solar daylight arc. Sunrise \(sunriseText), sunset \(sunsetText), \(daylightTitle), \(daylightSub)"]
+            if let goldenText { parts.append("Golden hour \(goldenText)") }
+            if let blueText { parts.append("Blue hour \(blueText)") }
+            parts.append("Moon phase \(moonPhase.kind.label), \(moonPhase.illuminationPct)% illuminated")
+            return parts.joined(separator: ". ")
         }()
 
         VStack(spacing: 6) {
@@ -586,9 +621,63 @@ private struct SolarDaylightArcView: View {
                         .monospacedDigit()
                 }
             }
+
+            // Compact Golden / Blue Hour + Offline Moon Phase row
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let goldenText {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(goldenColor)
+                                .frame(width: 5, height: 5)
+                            Text("Golden \(goldenText)")
+                                .font(.system(size: 9.5, weight: solarDay.activeLightPhase == .goldenHour ? .semibold : .regular))
+                                .monospacedDigit()
+                                .foregroundStyle(solarDay.activeLightPhase == .goldenHour ? .primary : .secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    if let blueText {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(blueHourColor)
+                                .frame(width: 5, height: 5)
+                            Text("Blue \(blueText)")
+                                .font(.system(size: 9.5, weight: solarDay.activeLightPhase == .blueHour ? .semibold : .regular))
+                                .monospacedDigit()
+                                .foregroundStyle(solarDay.activeLightPhase == .blueHour ? .primary : .secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 5.5) {
+                    MoonPhaseCanvas(
+                        phaseFraction: moonPhase.phaseFraction,
+                        litColor: moonLitColor,
+                        ringColor: .secondary
+                    )
+                    .frame(width: 13.5, height: 13.5)
+
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(moonPhase.kind.label)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text("\(moonPhase.illuminationPct)% lit")
+                            .font(.system(size: 9))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .padding(.top, 1)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Solar daylight arc. Sunrise \(sunriseText), sunset \(sunsetText), \(daylightTitle), \(daylightSub)")
+        .accessibilityLabel(a11ySummary)
     }
 
     private func drawSolarArc(_ context: inout GraphicsContext, size: CGSize) {
@@ -698,6 +787,46 @@ private struct SolarDaylightArcView: View {
         )
 
         let daySpan = max(solarDay.dayEnd.timeIntervalSince(solarDay.dayStart), 1)
+
+        // Subtle Blue Hour & Golden Hour horizon bands + twilight arc highlights
+        let bandThickness: CGFloat = 2.6
+        func drawHorizonBand(_ range: (start: Date, end: Date)?, color: Color, yOffset: CGFloat) {
+            guard let range else { return }
+            let x1 = xFor(range.start.timeIntervalSince(solarDay.dayStart) / daySpan)
+            let x2 = xFor(range.end.timeIntervalSince(solarDay.dayStart) / daySpan)
+            guard x2 - x1 >= 1.2 else { return }
+            var band = Path()
+            band.move(to: CGPoint(x: x1, y: horizonY + yOffset))
+            band.addLine(to: CGPoint(x: x2, y: horizonY + yOffset))
+            context.stroke(band, with: .color(color), style: StrokeStyle(lineWidth: bandThickness, lineCap: .round))
+        }
+
+        drawHorizonBand(solarDay.morningBlueRange, color: blueHourColor.opacity(scheme == .dark ? 0.72 : 0.62), yOffset: bandThickness * 0.65)
+        drawHorizonBand(solarDay.eveningBlueRange, color: blueHourColor.opacity(scheme == .dark ? 0.72 : 0.62), yOffset: bandThickness * 0.65)
+        drawHorizonBand(solarDay.morningGoldenRange, color: goldenColor.opacity(scheme == .dark ? 0.85 : 0.75), yOffset: -bandThickness * 0.65)
+        drawHorizonBand(solarDay.eveningGoldenRange, color: goldenColor.opacity(scheme == .dark ? 0.85 : 0.75), yOffset: -bandThickness * 0.65)
+
+        var goldenPath = Path()
+        var bluePath = Path()
+        var inGolden = false
+        var inBlue = false
+        for (i, elev) in elevationCurve.enumerated() {
+            let x = xFor(Double(i) / denom)
+            let y = yFor(elev)
+            if elev > Solar.daylightHorizonDegrees && elev <= Solar.goldenHourTopDegrees {
+                if !inGolden { goldenPath.move(to: CGPoint(x: x, y: y)); inGolden = true } else { goldenPath.addLine(to: CGPoint(x: x, y: y)) }
+            } else {
+                inGolden = false
+            }
+            if elev >= Solar.civilTwilightDegrees && elev <= Solar.daylightHorizonDegrees {
+                if !inBlue { bluePath.move(to: CGPoint(x: x, y: y)); inBlue = true } else { bluePath.addLine(to: CGPoint(x: x, y: y)) }
+            } else {
+                inBlue = false
+            }
+        }
+        context.stroke(bluePath, with: .color(blueHourColor.opacity(scheme == .dark ? 0.85 : 0.75)), style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+        context.stroke(goldenPath, with: .color(goldenColor), style: StrokeStyle(lineWidth: 2.1, lineCap: .round))
+
         if let noon = solarDay.solarNoon {
             let nx = xFor(noon.timeIntervalSince(solarDay.dayStart) / daySpan)
             let ny = yFor(solarDay.maxElevation)
@@ -726,6 +855,67 @@ private struct SolarDaylightArcView: View {
         context.fill(halo, with: .color(Theme.canvasHalo(scheme)))
         let dot = Path(ellipseIn: CGRect(x: cx - 3, y: cy - 3, width: 6, height: 6))
         context.fill(dot, with: .color(solarDay.isDaylight ? sunColor : .secondary))
+    }
+}
+
+// MARK: - Custom Canvas Moon Phase Disc
+
+private struct MoonPhaseCanvas: View {
+    let phaseFraction: Double
+    let litColor: Color
+    let ringColor: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let r = max(min(size.width, size.height) * 0.44, 2)
+            let cx = size.width * 0.5
+            let cy = size.height * 0.5
+            let strokeWidth = max(size.width * 0.085, 1.0)
+            let circleRect = CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)
+
+            let phase = positiveRemainder(phaseFraction, 1.0)
+            let litFraction = min(max((1.0 - cos(phase * 2.0 * .pi)) * 0.5, 0), 1)
+
+            context.fill(Path(ellipseIn: circleRect), with: .color(ringColor.opacity(0.20)))
+
+            if litFraction >= 0.985 {
+                context.fill(Path(ellipseIn: circleRect), with: .color(litColor))
+            } else if litFraction > 0.015 {
+                let waxing = phase < 0.5
+                let isGibbous = litFraction > 0.5
+                let termRx = r * CGFloat(abs(cos(phase * 2.0 * .pi)))
+                let steps = 28
+
+                var lune = Path()
+                if waxing {
+                    // Right outer semicircle: top (-pi/2) -> bottom (+pi/2)
+                    lune.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+                    // Elliptical terminator from bottom (+pi/2) -> top (-pi/2)
+                    let sign: CGFloat = isGibbous ? -1 : 1
+                    for i in 1...steps {
+                        let a = (.pi / 2.0) - (.pi * Double(i) / Double(steps))
+                        let x = cx + sign * termRx * CGFloat(cos(a))
+                        let y = cy + r * CGFloat(sin(a))
+                        lune.addLine(to: CGPoint(x: x, y: y))
+                    }
+                } else {
+                    // Left outer semicircle: bottom (+90) -> top (+270)
+                    lune.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: .degrees(90), endAngle: .degrees(270), clockwise: false)
+                    // Elliptical terminator from top (-pi/2) -> bottom (+pi/2)
+                    let sign: CGFloat = isGibbous ? 1 : -1
+                    for i in 1...steps {
+                        let a = (-.pi / 2.0) + (.pi * Double(i) / Double(steps))
+                        let x = cx + sign * termRx * CGFloat(cos(a))
+                        let y = cy + r * CGFloat(sin(a))
+                        lune.addLine(to: CGPoint(x: x, y: y))
+                    }
+                }
+                lune.closeSubpath()
+                context.fill(lune, with: .color(litColor))
+            }
+
+            context.stroke(Path(ellipseIn: circleRect), with: .color(ringColor.opacity(0.65)), lineWidth: strokeWidth)
+        }
     }
 }
 
