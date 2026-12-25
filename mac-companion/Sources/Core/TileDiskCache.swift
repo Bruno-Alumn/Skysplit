@@ -132,6 +132,16 @@ final class TileDiskCache: @unchecked Sendable {
         }
     }
 
+    /// Removes all cached map and radar tiles from disk cleanly.
+    func clearAll() {
+        locked {
+            load()
+            for name in Array(entries.keys) {
+                delete(name)
+            }
+        }
+    }
+
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock()
         defer { lock.unlock() }

@@ -251,9 +251,11 @@ object SyncBundleBridge {
         nextSections[SyncSection.UNITS.id] = unitsSection
 
         val prefs = SyncPreferences.fromSettings(state.settings, updatedAt = 0L)
-        val prefsFp = "${prefs.outdoorPreset}|${prefs.radarWindOverlay}|${prefs.radarSpeed}|${prefs.divergenceAlerts}|${prefs.divergenceStrict}|${prefs.rainStartingAlerts}|${prefs.effectiveSevereWeatherAlerts}|${prefs.alertRainThresholdMm}|${prefs.alertTempSpreadC}|${prefs.quietHoursEnabled}|${prefs.quietHoursStartHour}|${prefs.quietHoursEndHour}|${prefs.weightConsensusByAccuracy}|${prefs.effectiveShowAirQuality}|${prefs.aqiScale.orEmpty()}"
+        val prefsFp = "${prefs.outdoorPreset}|${prefs.radarWindOverlay}|${prefs.radarSpeed}|${prefs.divergenceAlerts}|${prefs.divergenceStrict}|${prefs.rainStartingAlerts}|${prefs.effectiveSevereWeatherAlerts}|${prefs.alertRainThresholdMm}|${prefs.alertTempSpreadC}|${prefs.quietHoursEnabled}|${prefs.quietHoursStartHour}|${prefs.quietHoursEndHour}|${prefs.weightConsensusByAccuracy}|${prefs.effectiveShowAirQuality}|${prefs.aqiScale.orEmpty()}|${prefs.customOutdoorMaxWindKmh}|${prefs.customOutdoorMaxCloudPct}|${prefs.customOutdoorMinTempC}|${prefs.customOutdoorMaxTempC}|${prefs.customOutdoorDaylightMode.orEmpty()}|${prefs.effectiveRadarCityPins}"
         val isDefaultPrefs = state.settings.outdoorPreset == defaultSettings.outdoorPreset &&
+            state.settings.customOutdoorThresholds == defaultSettings.customOutdoorThresholds &&
             state.settings.radarWindOverlay == defaultSettings.radarWindOverlay &&
+            state.settings.radarCityPins == defaultSettings.radarCityPins &&
             state.settings.radarPlaybackSpeed == defaultSettings.radarPlaybackSpeed &&
             state.settings.divergenceAlertsEnabled == defaultSettings.divergenceAlertsEnabled &&
             state.settings.divergenceStrictMode == defaultSettings.divergenceStrictMode &&
@@ -335,7 +337,9 @@ object SyncBundleBridge {
             val p = merged.preferences
             nextSettings = nextSettings.copy(
                 outdoorPreset = p.toOutdoorPreset(),
+                customOutdoorThresholds = p.toCustomOutdoorThresholds(nextSettings.customOutdoorThresholds),
                 radarWindOverlay = p.radarWindOverlay,
+                radarCityPins = p.radarCityPins ?: nextSettings.radarCityPins,
                 radarPlaybackSpeed = if (p.radarSpeed >= 2) 2 else 1,
                 divergenceAlertsEnabled = p.divergenceAlerts,
                 divergenceStrictMode = p.divergenceStrict,
@@ -350,7 +354,7 @@ object SyncBundleBridge {
                 showAirQuality = p.effectiveShowAirQuality,
                 aqiScale = p.toAqiScale() ?: nextSettings.aqiScale,
             )
-            val fp = "${p.outdoorPreset}|${p.radarWindOverlay}|${p.radarSpeed}|${p.divergenceAlerts}|${p.divergenceStrict}|${p.rainStartingAlerts}|${p.effectiveSevereWeatherAlerts}|${p.alertRainThresholdMm}|${p.alertTempSpreadC}|${p.quietHoursEnabled}|${p.quietHoursStartHour}|${p.quietHoursEndHour}|${p.weightConsensusByAccuracy}|${p.effectiveShowAirQuality}|${p.aqiScale.orEmpty()}"
+            val fp = "${p.outdoorPreset}|${p.radarWindOverlay}|${p.radarSpeed}|${p.divergenceAlerts}|${p.divergenceStrict}|${p.rainStartingAlerts}|${p.effectiveSevereWeatherAlerts}|${p.alertRainThresholdMm}|${p.alertTempSpreadC}|${p.quietHoursEnabled}|${p.quietHoursStartHour}|${p.quietHoursEndHour}|${p.weightConsensusByAccuracy}|${p.effectiveShowAirQuality}|${p.aqiScale.orEmpty()}|${p.customOutdoorMaxWindKmh}|${p.customOutdoorMaxCloudPct}|${p.customOutdoorMinTempC}|${p.customOutdoorMaxTempC}|${p.customOutdoorDaylightMode.orEmpty()}|${p.effectiveRadarCityPins}"
             nextSections[SyncSection.PREFERENCES.id] = SyncSectionState(fp, p.updatedAt)
         }
 

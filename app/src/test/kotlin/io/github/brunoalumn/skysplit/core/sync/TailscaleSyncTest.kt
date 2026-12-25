@@ -244,4 +244,43 @@ class TailscaleSyncTest {
         assertEquals(modern.preferences, decoded.preferences)
         assertFalse(decoded.preferences!!.effectiveSevereWeatherAlerts)
     }
+
+    @Test
+    fun `SyncPreferences v2_11_0 custom outdoor thresholds and radar city pins round-trip backward-compatibly`() {
+        // Legacy JSON without v2.11.0 fields falls back cleanly
+        val legacy = SyncBundle.decodeFromJson(androidBundleJson)
+        val legacyPrefs = legacy.preferences!!
+        assertTrue(legacyPrefs.effectiveRadarCityPins)
+        val fallback = legacyPrefs.toCustomOutdoorThresholds()
+        assertEquals(25.0, fallback.maxWindKmh, 1e-9)
+        assertEquals(io.github.brunoalumn.skysplit.core.model.OutdoorDaylightMode.DAYLIGHT, fallback.daylightMode)
+
+        // v2.11.0 custom thresholds + Stargaze/Custom preset + radarCityPins round-trip cleanly
+        val modern = SyncBundle(
+            preferences = SyncPreferences(
+                updatedAt = syncNow,
+                outdoorPreset = "CUSTOM",
+                radarWindOverlay = true,
+                radarSpeed = 1,
+                divergenceAlerts = false,
+                divergenceStrict = false,
+                customOutdoorMaxWindKmh = 20.0,
+                customOutdoorMaxCloudPct = 30.0,
+                customOutdoorMinTempC = 8.0,
+                customOutdoorMaxTempC = 22.0,
+                customOutdoorDaylightMode = "NIGHT",
+                radarCityPins = false,
+            ),
+        )
+        val decoded = SyncBundle.decodeFromJson(modern.encodeToJson())
+        val prefs = decoded.preferences!!
+        assertEquals(io.github.brunoalumn.skysplit.core.model.OutdoorPreset.CUSTOM, prefs.toOutdoorPreset())
+        assertFalse(prefs.effectiveRadarCityPins)
+        val custom = prefs.toCustomOutdoorThresholds()
+        assertEquals(20.0, custom.maxWindKmh, 1e-9)
+        assertEquals(30.0, custom.maxCloudPct, 1e-9)
+        assertEquals(8.0, custom.minTempC, 1e-9)
+        assertEquals(22.0, custom.maxTempC, 1e-9)
+        assertEquals(io.github.brunoalumn.skysplit.core.model.OutdoorDaylightMode.NIGHT, custom.daylightMode)
+    }
 }

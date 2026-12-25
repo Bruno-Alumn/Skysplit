@@ -223,6 +223,111 @@ struct PeakDivergence: Equatable, Sendable {
     var spread: Double { highestValue - lowestValue }
 }
 
+/// Daylight constraint for outdoor windows.
+enum OutdoorDaylightMode: String, Codable, CaseIterable, Sendable {
+    case daylight = "DAY"
+    case night = "NIGHT"
+    case any = "ANY"
+
+    var label: String {
+        switch self {
+        case .daylight: return "Day"
+        case .night: return "Night"
+        case .any: return "Any"
+        }
+    }
+
+    static func fromWireCode(_ code: String?) -> OutdoorDaylightMode {
+        switch code?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "NIGHT": return .night
+        case "ANY": return .any
+        default: return .daylight
+        }
+    }
+}
+
+/// Customizable outdoor-window thresholds synced via Tailscale Sync.
+struct CustomOutdoorThresholds: Codable, Equatable, Sendable {
+    static let defaultMaxWindKmh = 25.0
+    static let defaultMaxCloudPct = 80.0
+    static let defaultMinTempC = 5.0
+    static let defaultMaxTempC = 30.0
+
+    var maxWindKmh: Double = defaultMaxWindKmh
+    var maxCloudPct: Double = defaultMaxCloudPct
+    var minTempC: Double = defaultMinTempC
+    var maxTempC: Double = defaultMaxTempC
+    var daylightMode: OutdoorDaylightMode = .daylight
+
+    func normalized() -> CustomOutdoorThresholds {
+        let wind = min(max(maxWindKmh, 10.0), 60.0)
+        let cloud = min(max(maxCloudPct, 10.0), 100.0)
+        let lo = min(max(minTempC, -20.0), 35.0)
+        let hi = min(max(maxTempC, lo + 2.0), 45.0)
+        return CustomOutdoorThresholds(
+            maxWindKmh: wind,
+            maxCloudPct: cloud,
+            minTempC: lo,
+            maxTempC: hi,
+            daylightMode: daylightMode
+        )
+    }
+}
+
+/// Outdoor activity presets aligned 1:1 with Android's `OutdoorPreset` wire IDs.
+enum OutdoorPreset: String, Codable, CaseIterable, Sendable {
+    case general = "GENERAL"
+    case running = "RUNNING"
+    case cycling = "CYCLING"
+    case hiking = "HIKING"
+    case stargazing = "STARGAZING"
+    case waterWind = "WATER_WIND"
+    case custom = "CUSTOM"
+
+    var label: String {
+        switch self {
+        case .general: return "General"
+        case .running: return "Run"
+        case .cycling: return "Cycle"
+        case .hiking: return "Hiking"
+        case .stargazing: return "Stargaze"
+        case .waterWind: return "Water / Wind"
+        case .custom: return "Custom"
+        }
+    }
+
+    var windowTitle: String {
+        switch self {
+        case .general: return "Best outdoor window"
+        case .running: return "Best run window"
+        case .cycling: return "Best cycling window"
+        case .hiking: return "Best hiking window"
+        case .stargazing: return "Best stargazing window"
+        case .waterWind: return "Best water / wind window"
+        case .custom: return "Best custom window"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .general: return "figure.walk"
+        case .running: return "figure.run"
+        case .cycling: return "bicycle"
+        case .hiking: return "figure.hiking"
+        case .stargazing: return "sparkles"
+        case .waterWind: return "wind"
+        case .custom: return "slider.horizontal.3"
+        }
+    }
+
+    static func fromWireId(_ id: String?) -> OutdoorPreset {
+        guard let normalized = id?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() else {
+            return .general
+        }
+        return OutdoorPreset(rawValue: normalized) ?? .general
+    }
+}
+
 /// Longest period with good weather for outdoor activities.
 struct OutdoorWindow: Equatable, Sendable {
     /// Hours of the grid.
@@ -230,6 +335,15 @@ struct OutdoorWindow: Equatable, Sendable {
     let start: Date
     let end: Date
     let confidence: Confidence
+    let preset: OutdoorPreset
+
+    init(hours: Range<Int>, start: Date, end: Date, confidence: Confidence, preset: OutdoorPreset = .general) {
+        self.hours = hours
+        self.start = start
+        self.end = end
+        self.confidence = confidence
+        self.preset = preset
+    }
 }
 
 /// Everything Skysplit computes from aligned forecasts. Same rules and thresholds as Skysplit for Android.
@@ -595,20 +709,45 @@ enum ConsensusEngine {
 
     /// - Parameter isDaylight: whether the hour starting at the given time is during the day.
     /// - Returns: nil when there are no two consecutive hours of good weather in the next 48 hours.
-    static func bestOutdoorWindow(in comparison: Comparison, isDaylight: (Date) -> Bool) -> OutdoorWindow? {
+    static func bestOutdoorWindow(
+        in comparison: Comparison,
+        preset: OutdoorPreset = .general,
+        customThresholds: CustomOutdoorThresholds = CustomOutdoorThresholds(),
+        isDaylight: (Date) -> Bool
+    ) -> OutdoorWindow? {
+        let normalizedCustom = customThresholds.normalized()
         var best: Range<Int>?
+        var bestScore = 0.0
         var windowStart: Int?
+        var windowScore = 0.0
         let hours = nextHours(of: comparison)
         for index in hours.lowerBound...hours.upperBound {
-            let isSuitable = index < hours.upperBound
-                && isSuitableForOutdoor(comparison.consensus[index])
-                && isDaylight(comparison.grid.time(at: index))
-            if isSuitable {
-                if windowStart == nil { windowStart = index }
+            let weight: Double
+            if index < hours.upperBound {
+                weight = outdoorHourWeight(
+                    comparison.consensus[index],
+                    preset: preset,
+                    customThresholds: normalizedCustom,
+                    isDaylight: isDaylight(comparison.grid.time(at: index))
+                )
+            } else {
+                weight = 0.0
+            }
+            if weight > 0 {
+                if windowStart == nil {
+                    windowStart = index
+                    windowScore = weight
+                } else {
+                    windowScore += weight
+                }
             } else if let start = windowStart {
-                // The first window wins when several have the same length.
-                if index - start > (best?.count ?? 0) { best = start..<index }
+                // First window wins on exact score ties.
+                if index - start >= minOutdoorWindowHours && windowScore > bestScore + epsilon {
+                    best = start..<index
+                    bestScore = windowScore
+                }
                 windowStart = nil
+                windowScore = 0.0
             }
         }
 
@@ -618,7 +757,8 @@ enum ConsensusEngine {
             hours: best,
             start: comparison.grid.time(at: best.lowerBound),
             end: comparison.grid.time(at: best.upperBound),
-            confidence: confidentHours * 2 > best.count ? .high : .medium
+            confidence: confidentHours * 2 > best.count ? .high : .medium,
+            preset: preset
         )
     }
 
@@ -631,18 +771,141 @@ enum ConsensusEngine {
         return rainAgreement(of: peaks)
     }
 
-    static func isSuitableForOutdoor(_ consensus: Consensus) -> Bool {
+    static func isSuitableForOutdoor(
+        _ consensus: Consensus,
+        preset: OutdoorPreset = .general,
+        customThresholds: CustomOutdoorThresholds = CustomOutdoorThresholds(),
+        isDaylight: Bool = true
+    ) -> Bool {
+        outdoorHourWeight(
+            consensus,
+            preset: preset,
+            customThresholds: customThresholds.normalized(),
+            isDaylight: isDaylight
+        ) > 0
+    }
+
+    private struct OutdoorProfile {
+        let maxWindMs: Double
+        let maxGustsMs: Double
+        var daylightMode: OutdoorDaylightMode = .daylight
+        var minWindMs: Double? = nil
+        var maxGustRatio: Double? = nil
+        var maxCloudPct: Double? = nil
+        var minTempC: Double? = nil
+        var maxTempC: Double? = nil
+        var idealMaxCloudPct: Double? = nil
+        var idealMaxGustRatio: Double? = nil
+        var idealMinTempC: Double? = nil
+        var idealMaxTempC: Double? = nil
+
+        func accepts(windMs: Double, gustsMs: Double?, cloudPct: Double?, tempC: Double?) -> Bool {
+            if windMs > maxWindMs + ConsensusEngine.epsilon { return false }
+            if let minWindMs, windMs < minWindMs - ConsensusEngine.epsilon { return false }
+            if let gustsMs {
+                if gustsMs > maxGustsMs + ConsensusEngine.epsilon { return false }
+                if let maxGustRatio, gustsMs > windMs * maxGustRatio + ConsensusEngine.epsilon { return false }
+            }
+            if let maxCloudPct, maxCloudPct < 100.0 - ConsensusEngine.epsilon {
+                guard let cloudPct, cloudPct <= maxCloudPct + ConsensusEngine.epsilon else { return false }
+            }
+            if let minTempC, let tempC, tempC < minTempC - ConsensusEngine.epsilon { return false }
+            if let maxTempC, let tempC, tempC > maxTempC + ConsensusEngine.epsilon { return false }
+            return true
+        }
+
+        func isIdeal(windMs: Double, gustsMs: Double?, cloudPct: Double?, tempC: Double?) -> Bool {
+            if let idealMaxCloudPct {
+                guard let cloudPct, cloudPct <= idealMaxCloudPct + ConsensusEngine.epsilon else { return false }
+            }
+            if let idealMaxGustRatio {
+                guard let gustsMs, gustsMs <= windMs * idealMaxGustRatio + ConsensusEngine.epsilon else { return false }
+            }
+            if let idealMinTempC, let tempC, tempC < idealMinTempC - ConsensusEngine.epsilon { return false }
+            if let idealMaxTempC, let tempC, tempC > idealMaxTempC + ConsensusEngine.epsilon { return false }
+            return true
+        }
+    }
+
+    private static func outdoorProfile(
+        for preset: OutdoorPreset,
+        custom: CustomOutdoorThresholds
+    ) -> OutdoorProfile {
+        switch preset {
+        case .general:
+            return OutdoorProfile(maxWindMs: maxOutdoorWindSpeed, maxGustsMs: maxOutdoorWindGusts)
+        case .running:
+            return OutdoorProfile(
+                maxWindMs: 22.0 / 3.6,
+                maxGustsMs: 38.0 / 3.6,
+                minTempC: 4.0,
+                maxTempC: 24.0,
+                idealMinTempC: 8.0,
+                idealMaxTempC: 18.0
+            )
+        case .cycling:
+            return OutdoorProfile(maxWindMs: 18.0 / 3.6, maxGustsMs: 32.0 / 3.6)
+        case .hiking:
+            return OutdoorProfile(maxWindMs: 30.0 / 3.6, maxGustsMs: 50.0 / 3.6, idealMaxCloudPct: 60.0)
+        case .stargazing:
+            return OutdoorProfile(
+                maxWindMs: 25.0 / 3.6,
+                maxGustsMs: 40.0 / 3.6,
+                daylightMode: .night,
+                maxCloudPct: 25.0,
+                idealMaxCloudPct: 15.0
+            )
+        case .waterWind:
+            return OutdoorProfile(
+                maxWindMs: 50.0 / 3.6,
+                maxGustsMs: 70.0 / 3.6,
+                minWindMs: 18.0 / 3.6,
+                maxGustRatio: 2.0,
+                idealMaxGustRatio: 1.5
+            )
+        case .custom:
+            let windMs = custom.maxWindKmh / 3.6
+            return OutdoorProfile(
+                maxWindMs: windMs,
+                maxGustsMs: windMs * 1.75,
+                daylightMode: custom.daylightMode,
+                maxCloudPct: custom.maxCloudPct,
+                minTempC: custom.minTempC,
+                maxTempC: custom.maxTempC,
+                idealMaxCloudPct: custom.maxCloudPct < 100.0 ? min(custom.maxCloudPct, 50.0) : nil
+            )
+        }
+    }
+
+    private static func outdoorHourWeight(
+        _ consensus: Consensus,
+        preset: OutdoorPreset,
+        customThresholds: CustomOutdoorThresholds,
+        isDaylight: Bool
+    ) -> Double {
+        let profile = outdoorProfile(for: preset, custom: customThresholds)
+        switch profile.daylightMode {
+        case .daylight: if !isDaylight { return 0.0 }
+        case .night: if isDaylight { return 0.0 }
+        case .any: break
+        }
         guard
             let confidence = consensus.confidence,
             let rain = consensus.rainAgreement,
             let precipitation = consensus[.rain],
-            let wind = consensus[.wind]
-        else { return false }
-        return confidence >= .medium
-            && rain.ratio <= maxOutdoorRainyModelsRatio + epsilon
-            && precipitation.median < rainThreshold
-            && wind.median <= maxOutdoorWindSpeed
-            && (consensus.windGusts?.median ?? 0) <= maxOutdoorWindGusts
+            let wind = consensus[.wind],
+            confidence >= .medium,
+            rain.ratio <= maxOutdoorRainyModelsRatio + epsilon,
+            precipitation.median < rainThreshold - epsilon
+        else { return 0.0 }
+
+        let gusts = consensus.windGusts?.median
+        let clouds = consensus[.clouds]?.median
+        let tempC = consensus[.temperature]?.median
+        guard profile.accepts(windMs: wind.median, gustsMs: gusts, cloudPct: clouds, tempC: tempC) else {
+            return 0.0
+        }
+        return profile.isIdeal(windMs: wind.median, gustsMs: gusts, cloudPct: clouds, tempC: tempC) ? 1.0 : 0.5
     }
 
     private static func nextHours(of comparison: Comparison) -> Range<Int> {

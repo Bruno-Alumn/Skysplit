@@ -4,6 +4,14 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.11.0
+
+**Android & Mac app — Multi-City Radar Pins, Custom Outdoor Presets & Freshness Diagnostics**
+- **Interactive saved-city Radar pins with cached temperatures (Android + macOS):** overlays optional non-overlapping saved-city (and Current Location) pills showing each city's name, cached consensus temperature, and agreement dot directly on the Radar map using zero extra network requests — tap or click any pin for 1-tap city hopping, with a dedicated map-control toggle synced across devices
+- **Expanded & customizable Outdoor Window presets with Tailscale Sync (Android + macOS):** adds **Run** (comfort temperature & wind bounds), **Stargaze** (clear dark nighttime sky detection), and **Custom** thresholds (configurable time of day `Day`/`Night`/`Any`, max wind, max cloud cover, and temperature range respecting your chosen units) across both Android's Insights section and macOS's Hero card, synced backward-compatibly over Tailscale Sync (`SKS1:` port `47835`)
+- **Expandable Model-Freshness & Cache Diagnostics (Android + macOS):** adds a compact, zero-background-traffic **Freshness & cache** section inside Android Settings and macOS's popover footer / Settings menu showing per-model freshness age & cached hours, Air Quality & Warnings cache age, on-disk cache footprint across forecasts / radar tiles / accuracy history, and a 1-tap **Clear tile cache** action
+
+
 # Skysplit 2.10.0
 
 **Android & Mac app — Live Radar Storm Track, Precipitation Totals & Per-City Accuracy Export**

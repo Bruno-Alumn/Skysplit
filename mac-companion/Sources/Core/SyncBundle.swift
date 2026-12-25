@@ -200,6 +200,12 @@ struct SyncPreferences: Codable, Equatable, Sendable {
     var showAirQuality: Bool?
     var aqiScale: String?
     var severeWeatherAlerts: Bool?
+    var customOutdoorMaxWindKmh: Double?
+    var customOutdoorMaxCloudPct: Double?
+    var customOutdoorMinTempC: Double?
+    var customOutdoorMaxTempC: Double?
+    var customOutdoorDaylightMode: String?
+    var radarCityPins: Bool?
 
     var effectiveRainStartingAlerts: Bool { rainStartingAlerts ?? true }
     var effectiveSevereWeatherAlerts: Bool { severeWeatherAlerts ?? true }
@@ -211,6 +217,25 @@ struct SyncPreferences: Codable, Equatable, Sendable {
     var effectiveWeightConsensusByAccuracy: Bool { weightConsensusByAccuracy ?? false }
     var effectiveShowAirQuality: Bool { showAirQuality ?? true }
     var resolvedAQIScale: AQIScale? { AQIScale.fromWireCode(aqiScale) }
+    var resolvedOutdoorPreset: OutdoorPreset { OutdoorPreset.fromWireId(outdoorPreset) }
+    var effectiveRadarCityPins: Bool { radarCityPins ?? true }
+
+    func resolvedCustomOutdoorThresholds(fallback: CustomOutdoorThresholds = CustomOutdoorThresholds()) -> CustomOutdoorThresholds {
+        if customOutdoorMaxWindKmh == nil,
+           customOutdoorMaxCloudPct == nil,
+           customOutdoorMinTempC == nil,
+           customOutdoorMaxTempC == nil,
+           customOutdoorDaylightMode == nil {
+            return fallback
+        }
+        return CustomOutdoorThresholds(
+            maxWindKmh: customOutdoorMaxWindKmh ?? fallback.maxWindKmh,
+            maxCloudPct: customOutdoorMaxCloudPct ?? fallback.maxCloudPct,
+            minTempC: customOutdoorMinTempC ?? fallback.minTempC,
+            maxTempC: customOutdoorMaxTempC ?? fallback.maxTempC,
+            daylightMode: customOutdoorDaylightMode.map(OutdoorDaylightMode.fromWireCode) ?? fallback.daylightMode
+        ).normalized()
+    }
 
     init(
         updatedAt: Int64,
@@ -228,7 +253,13 @@ struct SyncPreferences: Codable, Equatable, Sendable {
         weightConsensusByAccuracy: Bool? = nil,
         showAirQuality: Bool? = nil,
         aqiScale: String? = nil,
-        severeWeatherAlerts: Bool? = nil
+        severeWeatherAlerts: Bool? = nil,
+        customOutdoorMaxWindKmh: Double? = nil,
+        customOutdoorMaxCloudPct: Double? = nil,
+        customOutdoorMinTempC: Double? = nil,
+        customOutdoorMaxTempC: Double? = nil,
+        customOutdoorDaylightMode: String? = nil,
+        radarCityPins: Bool? = nil
     ) {
         self.updatedAt = updatedAt
         self.outdoorPreset = outdoorPreset
@@ -246,6 +277,12 @@ struct SyncPreferences: Codable, Equatable, Sendable {
         self.showAirQuality = showAirQuality
         self.aqiScale = aqiScale
         self.severeWeatherAlerts = severeWeatherAlerts
+        self.customOutdoorMaxWindKmh = customOutdoorMaxWindKmh
+        self.customOutdoorMaxCloudPct = customOutdoorMaxCloudPct
+        self.customOutdoorMinTempC = customOutdoorMinTempC
+        self.customOutdoorMaxTempC = customOutdoorMaxTempC
+        self.customOutdoorDaylightMode = customOutdoorDaylightMode
+        self.radarCityPins = radarCityPins
     }
 
     init(from decoder: Decoder) throws {
@@ -266,6 +303,12 @@ struct SyncPreferences: Codable, Equatable, Sendable {
         showAirQuality = try? container.decodeIfPresent(Bool.self, forKey: .showAirQuality)
         aqiScale = try? container.decodeIfPresent(String.self, forKey: .aqiScale)
         severeWeatherAlerts = try? container.decodeIfPresent(Bool.self, forKey: .severeWeatherAlerts)
+        customOutdoorMaxWindKmh = try? container.decodeIfPresent(Double.self, forKey: .customOutdoorMaxWindKmh)
+        customOutdoorMaxCloudPct = try? container.decodeIfPresent(Double.self, forKey: .customOutdoorMaxCloudPct)
+        customOutdoorMinTempC = try? container.decodeIfPresent(Double.self, forKey: .customOutdoorMinTempC)
+        customOutdoorMaxTempC = try? container.decodeIfPresent(Double.self, forKey: .customOutdoorMaxTempC)
+        customOutdoorDaylightMode = try? container.decodeIfPresent(String.self, forKey: .customOutdoorDaylightMode)
+        radarCityPins = try? container.decodeIfPresent(Bool.self, forKey: .radarCityPins)
     }
 }
 

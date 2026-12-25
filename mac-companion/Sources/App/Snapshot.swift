@@ -23,6 +23,10 @@ struct SnapshotOptions {
     var hasAdvisoryDemo = false
     /// Seeds multiple saved cities with cached glances (and header dots) for visual QA.
     var hasCitiesDemo = false
+    /// Selects a specific outdoor preset (e.g. `STARGAZING`, `RUNNING`, `CUSTOM`) for visual QA.
+    var outdoorPreset: OutdoorPreset?
+    /// Expands the Freshness & Cache diagnostics card in the footer for visual QA.
+    var hasDiagnosticsDemo = false
     /// Enables accuracy-weighted consensus toggle for visual QA.
     var isAccuracyWeighted = false
     /// Draws the window of Tailscale Sync with made-up devices, instead of the popover.
@@ -54,6 +58,8 @@ struct SnapshotOptions {
         hasNowcastDemo = arguments.contains("--nowcast-demo")
         hasAdvisoryDemo = arguments.contains("--advisory-demo")
         hasCitiesDemo = arguments.contains("--cities-demo")
+        outdoorPreset = value(of: "--outdoor-preset").map(OutdoorPreset.fromWireId)
+        hasDiagnosticsDemo = arguments.contains("--diagnostics-demo")
         isAccuracyWeighted = arguments.contains("--weighted")
         if arguments.contains("--sync-demo") {
             syncDemo = value(of: "--sync-demo").flatMap(TailscaleSyncService.Demo.init(rawValue:)) ?? .blank
@@ -84,6 +90,8 @@ enum Snapshot {
         if let metric = options.metric { store.metric = metric }
         if let stepHours = options.stepHours { store.stepHours = stepHours }
         if let tab = options.tab { store.tab = tab }
+        if let preset = options.outdoorPreset { store.outdoorPreset = preset }
+        if options.hasDiagnosticsDemo { store.showDiagnostics = true }
         if options.isAccuracyWeighted { store.weightConsensusByAccuracy = true }
 
         if let syncDemo = options.syncDemo {
@@ -392,6 +400,26 @@ enum Snapshot {
             longitude: 8.55,
             timeZoneID: "Europe/Zurich"
         )
+        let rouen = City(
+            id: 2982652,
+            name: "Rouen",
+            region: "Normandy",
+            country: "France",
+            countryCode: "FR",
+            latitude: 49.4431,
+            longitude: 1.0993,
+            timeZoneID: "Europe/Paris"
+        )
+        let orleans = City(
+            id: 2989317,
+            name: "Orléans",
+            region: "Centre-Val de Loire",
+            country: "France",
+            countryCode: "FR",
+            latitude: 47.9029,
+            longitude: 1.9093,
+            timeZoneID: "Europe/Paris"
+        )
         let glances: [Int: CityGlance] = [
             located.id: CityGlance(
                 temperature: Envelope(median: 16.9, min: 16.2, max: 17.4, count: 5),
@@ -425,8 +453,24 @@ enum Snapshot {
                 symbolName: "cloud.snow.fill",
                 fetchedAt: now.addingTimeInterval(-105 * 60)
             ),
+            rouen.id: CityGlance(
+                temperature: Envelope(median: 7.4, min: 6.8, max: 8.0, count: 5),
+                confidence: .high,
+                rainOutlook: RainAgreement(rainyModels: 1, totalModels: 5),
+                rainStart: nil,
+                symbolName: "cloud.sun.fill",
+                fetchedAt: now
+            ),
+            orleans.id: CityGlance(
+                temperature: Envelope(median: 8.9, min: 7.5, max: 10.6, count: 5),
+                confidence: .medium,
+                rainOutlook: RainAgreement(rainyModels: 3, totalModels: 5),
+                rainStart: now.addingTimeInterval(3600),
+                symbolName: "cloud.rain.fill",
+                fetchedAt: now
+            ),
         ]
-        store.seedDemoCities([london, tokyo, zurich], glances: glances, located: located)
+        store.seedDemoCities([london, tokyo, zurich, rouen, orleans], glances: glances, located: located)
     }
 
     /// - Returns: what went wrong, if anything.

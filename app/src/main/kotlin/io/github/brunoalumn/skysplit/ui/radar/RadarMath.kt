@@ -86,6 +86,19 @@ data class StormTrackEstimate(
     val correlation: Double,
 )
 
+data class RadarCityPinCandidate<T>(
+    val id: String,
+    val point: GeoPoint,
+    val payload: T,
+)
+
+data class PlacedRadarCityPin<T>(
+    val id: String,
+    val screenX: Float,
+    val screenY: Float,
+    val payload: T,
+)
+
 object RadarMath {
     const val MIN_ZOOM: Float = 3f
     const val MAX_ZOOM: Float = 12f
@@ -670,5 +683,72 @@ object RadarMath {
             speedMs = speedMs,
             correlation = bestCorr,
         )
+    }
+
+    /**
+     * Projects saved-city pins into screen coordinates, skipping offscreen pins and pins that
+     * would collide with the active city marker or an already-placed pin.
+     */
+    fun <T> placeCityPins(
+        candidates: List<RadarCityPinCandidate<T>>,
+        activeMarkerPoint: GeoPoint?,
+        center: GeoPoint,
+        zoom: Double,
+        viewportWidthPx: Float,
+        viewportHeightPx: Float,
+        tileDrawSizePx: Float,
+        minSpacingX: Float,
+        minSpacingY: Float,
+        edgeInsetPx: Float = 24f,
+        topInsetPx: Float = 72f,
+        bottomInsetPx: Float = 140f,
+    ): List<PlacedRadarCityPin<T>> {
+        if (candidates.isEmpty() || viewportWidthPx <= 0f || viewportHeightPx <= 0f) return emptyList()
+
+        val activePos = activeMarkerPoint?.let {
+            geoToScreenOffset(it, center, zoom, viewportWidthPx, viewportHeightPx, tileDrawSizePx)
+        }
+        val placed = ArrayList<PlacedRadarCityPin<T>>(candidates.size)
+        val minX = edgeInsetPx
+        val maxX = viewportWidthPx - edgeInsetPx
+        val minY = topInsetPx
+        val maxY = viewportHeightPx - bottomInsetPx
+        if (minX >= maxX || minY >= maxY) return emptyList()
+
+        for (candidate in candidates) {
+            val (sx, sy) = geoToScreenOffset(
+                point = candidate.point,
+                center = center,
+                zoom = zoom,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                tileDrawSizePx = tileDrawSizePx,
+            )
+            if (sx < minX || sx > maxX || sy < minY || sy > maxY) continue
+            if (activePos != null &&
+                abs(sx - activePos.first) < minSpacingX * 0.72f &&
+                abs(sy - activePos.second) < minSpacingY * 1.15f
+            ) {
+                continue
+            }
+            var collides = false
+            for (existing in placed) {
+                if (abs(sx - existing.screenX) < minSpacingX && abs(sy - existing.screenY) < minSpacingY) {
+                    collides = true
+                    break
+                }
+            }
+            if (!collides) {
+                placed.add(
+                    PlacedRadarCityPin(
+                        id = candidate.id,
+                        screenX = sx,
+                        screenY = sy,
+                        payload = candidate.payload,
+                    ),
+                )
+            }
+        }
+        return placed
     }
 }

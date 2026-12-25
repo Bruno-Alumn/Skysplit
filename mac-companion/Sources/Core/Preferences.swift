@@ -19,6 +19,9 @@ struct Preferences {
         static let weightConsensusByAccuracy = "weightConsensusByAccuracy"
         static let showAirQuality = "showAirQuality"
         static let aqiScale = "aqiScale"
+        static let outdoorPreset = "outdoorPreset"
+        static let customOutdoorThresholds = "customOutdoorThresholds"
+        static let radarCityPins = "radarCityPins"
         static let divergenceAlertsEnabled = "divergenceAlertsEnabled"
         static let divergenceStrictMode = "divergenceStrictMode"
         static let rainStartingAlertsEnabled = "rainStartingAlertsEnabled"
@@ -143,6 +146,31 @@ struct Preferences {
                 ?? (Self.usesImperialUnits ? .us : .european)
         }
         nonmutating set { defaults.set(newValue.rawValue, forKey: Key.aqiScale) }
+    }
+
+    /// Selected outdoor-window preset (synced via Tailscale Sync).
+    var outdoorPreset: OutdoorPreset {
+        get { OutdoorPreset.fromWireId(defaults.string(forKey: Key.outdoorPreset)) }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Key.outdoorPreset) }
+    }
+
+    /// Custom outdoor-window thresholds (synced via Tailscale Sync).
+    var customOutdoorThresholds: CustomOutdoorThresholds {
+        get {
+            guard let data = defaults.data(forKey: Key.customOutdoorThresholds),
+                  let decoded = try? JSONDecoder().decode(CustomOutdoorThresholds.self, from: data)
+            else { return CustomOutdoorThresholds() }
+            return decoded.normalized()
+        }
+        nonmutating set {
+            defaults.set(try? JSONEncoder().encode(newValue.normalized()), forKey: Key.customOutdoorThresholds)
+        }
+    }
+
+    /// Whether saved-city temperature pins appear on the Radar map.
+    var radarCityPins: Bool {
+        get { defaults.object(forKey: Key.radarCityPins) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Key.radarCityPins) }
     }
 
     var alertSettings: AlertSettings {

@@ -5,12 +5,14 @@ import io.github.brunoalumn.skysplit.core.model.BiggestSplit
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds
 import io.github.brunoalumn.skysplit.core.model.DailyOutlookDay
 import io.github.brunoalumn.skysplit.core.model.ForecastPoint
 import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
 import io.github.brunoalumn.skysplit.core.model.MetricEnvelope
 import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.OutdoorDaylightMode
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.OutdoorWindow
 import io.github.brunoalumn.skysplit.core.model.PrecipitationTotals24h
@@ -96,6 +98,7 @@ object ConsensusEngine {
         outdoorPreset: OutdoorPreset = OutdoorPreset.GENERAL,
         nowMillis: Long = System.currentTimeMillis(),
         modelWeights: Map<WeatherModel, Double> = emptyMap(),
+        customOutdoorThresholds: CustomOutdoorThresholds = CustomOutdoorThresholds(),
     ): ComparisonData {
         val timeZone = ForecastAligner.resolveTimeZone(city.timeZoneId)
         val orderedEnabled = WeatherModel.entries.filter { it in enabledModels }
@@ -295,7 +298,12 @@ object ConsensusEngine {
         val days = buildDailyOutlook(trimmedGrid, hourly, activeModels, timeZone, resolvedWeights, useWeights)
         val rainTimeline = buildRainTimeline(hourly, activeModels, timeZone)
         val split = biggestSplit(hourly, activeModels, MetricKind.TEMP)
-        val outdoorWindow = findOutdoorWindow(hourly, outdoorPreset, timeZone)
+        val outdoorWindow = findOutdoorWindow(
+            hourly = hourly,
+            preset = outdoorPreset,
+            timeZone = timeZone,
+            customThresholds = customOutdoorThresholds,
+        )
         val headline = buildSummaryHeadline(hourly, activeModels, timeZone)
 
         return ComparisonData(
@@ -580,18 +588,20 @@ object ConsensusEngine {
     // MARK: - Outdoor window (next 48h)
 
     /**
-     * Finds the best consecutive daylight outdoor window (>=2 hours) within the next 48 hours
-     * honoring [preset]'s wind, gust, and cloud preferences.
+     * Finds the best consecutive outdoor window (>=2 hours) within the next 48 hours
+     * honoring [preset]'s daylight/night, wind, gust, cloud, and temperature preferences.
      */
     fun findOutdoorWindow(
         hourly: List<HourlyConsensus>,
         preset: OutdoorPreset = OutdoorPreset.GENERAL,
         timeZone: TimeZone = TimeZone.getTimeZone("UTC"),
         clockFormat: ClockFormat = ClockFormat.H24,
+        customThresholds: CustomOutdoorThresholds = CustomOutdoorThresholds(),
     ): OutdoorWindow? {
         val limit = minOf(hourly.size, INSIGHTS_LOOKAHEAD_HOURS)
         if (limit < MIN_OUTDOOR_WINDOW_HOURS) return null
 
+        val normalizedCustom = customThresholds.normalized()
         var bestStart = -1
         var bestEndExclusive = -1
         var bestScore = 0.0
@@ -600,7 +610,7 @@ object ConsensusEngine {
         var runScore = 0.0
 
         for (i in 0..limit) {
-            val weight = if (i < limit) outdoorHourWeight(hourly[i], preset) else 0.0
+            val weight = if (i < limit) outdoorHourWeight(hourly[i], preset, normalizedCustom) else 0.0
             if (weight > 0.0) {
                 if (runStart < 0) {
                     runStart = i
@@ -643,12 +653,25 @@ object ConsensusEngine {
     }
 
     /** Returns true if a single hour satisfies all baseline and [preset] outdoor conditions. */
-    fun isSuitableForOutdoor(hour: HourlyConsensus, preset: OutdoorPreset = OutdoorPreset.GENERAL): Boolean {
-        return outdoorHourWeight(hour, preset) > 0.0
+    fun isSuitableForOutdoor(
+        hour: HourlyConsensus,
+        preset: OutdoorPreset = OutdoorPreset.GENERAL,
+        customThresholds: CustomOutdoorThresholds = CustomOutdoorThresholds(),
+    ): Boolean {
+        return outdoorHourWeight(hour, preset, customThresholds.normalized()) > 0.0
     }
 
-    private fun outdoorHourWeight(hour: HourlyConsensus, preset: OutdoorPreset): Double {
-        if (!hour.isDaylight) return 0.0
+    private fun outdoorHourWeight(
+        hour: HourlyConsensus,
+        preset: OutdoorPreset,
+        customThresholds: CustomOutdoorThresholds,
+    ): Double {
+        val profile = presetProfile(preset, customThresholds)
+        when (profile.daylightMode) {
+            OutdoorDaylightMode.DAYLIGHT -> if (!hour.isDaylight) return 0.0
+            OutdoorDaylightMode.NIGHT -> if (hour.isDaylight) return 0.0
+            OutdoorDaylightMode.ANY -> Unit
+        }
         val resolvedAgreement = agreementLevel(hour.temperatureC, hour.rainyModelCount, hour.rainReportingModelCount)
             ?: return 0.0
         if (resolvedAgreement == AgreementLevel.LOW) return 0.0
@@ -660,45 +683,73 @@ object ConsensusEngine {
         val wind = hour.windSpeedMs?.median ?: return 0.0
         val gusts = hour.windGustsMs?.median
         val clouds = hour.cloudCoverPct?.median
+        val tempC = hour.temperatureC?.median
 
-        val profile = presetProfile(preset)
-        if (!profile.accepts(wind, gusts)) return 0.0
-        return if (profile.isIdeal(wind, gusts, clouds)) IDEAL_HOUR_WEIGHT else SUITABLE_HOUR_WEIGHT
+        if (!profile.accepts(wind, gusts, clouds, tempC)) return 0.0
+        return if (profile.isIdeal(wind, gusts, clouds, tempC)) IDEAL_HOUR_WEIGHT else SUITABLE_HOUR_WEIGHT
     }
 
     private data class PresetProfile(
         val maxWindMs: Double,
         val maxGustsMs: Double,
+        val daylightMode: OutdoorDaylightMode = OutdoorDaylightMode.DAYLIGHT,
         val minWindMs: Double? = null,
         val maxGustRatio: Double? = null,
+        val maxCloudPct: Double? = null,
+        val minTempC: Double? = null,
+        val maxTempC: Double? = null,
         val idealMaxCloudPct: Double? = null,
         val idealMaxGustRatio: Double? = null,
+        val idealMinTempC: Double? = null,
+        val idealMaxTempC: Double? = null,
     ) {
-        fun accepts(windMs: Double, gustsMs: Double?): Boolean {
+        fun accepts(windMs: Double, gustsMs: Double?, cloudPct: Double?, tempC: Double?): Boolean {
             if (windMs > maxWindMs + EPSILON) return false
             if (minWindMs != null && windMs < minWindMs - EPSILON) return false
             if (gustsMs != null) {
                 if (gustsMs > maxGustsMs + EPSILON) return false
                 if (maxGustRatio != null && gustsMs > windMs * maxGustRatio + EPSILON) return false
             }
+            if (maxCloudPct != null && maxCloudPct < 100.0 - EPSILON) {
+                if (cloudPct == null || cloudPct > maxCloudPct + EPSILON) return false
+            }
+            if (minTempC != null && tempC != null && tempC < minTempC - EPSILON) return false
+            if (maxTempC != null && tempC != null && tempC > maxTempC + EPSILON) return false
             return true
         }
 
-        fun isIdeal(windMs: Double, gustsMs: Double?, cloudPct: Double?): Boolean {
+        fun isIdeal(windMs: Double, gustsMs: Double?, cloudPct: Double?, tempC: Double?): Boolean {
             if (idealMaxCloudPct != null && (cloudPct == null || cloudPct > idealMaxCloudPct + EPSILON)) {
                 return false
             }
             if (idealMaxGustRatio != null && (gustsMs == null || gustsMs > windMs * idealMaxGustRatio + EPSILON)) {
                 return false
             }
+            if (idealMinTempC != null && tempC != null && tempC < idealMinTempC - EPSILON) {
+                return false
+            }
+            if (idealMaxTempC != null && tempC != null && tempC > idealMaxTempC + EPSILON) {
+                return false
+            }
             return true
         }
     }
 
-    private fun presetProfile(preset: OutdoorPreset): PresetProfile = when (preset) {
+    private fun presetProfile(
+        preset: OutdoorPreset,
+        custom: CustomOutdoorThresholds,
+    ): PresetProfile = when (preset) {
         OutdoorPreset.GENERAL -> PresetProfile(
             maxWindMs = 25.0 / KMH_PER_MS,
             maxGustsMs = 45.0 / KMH_PER_MS,
+        )
+        OutdoorPreset.RUNNING -> PresetProfile(
+            maxWindMs = 22.0 / KMH_PER_MS,
+            maxGustsMs = 38.0 / KMH_PER_MS,
+            minTempC = 4.0,
+            maxTempC = 24.0,
+            idealMinTempC = 8.0,
+            idealMaxTempC = 18.0,
         )
         OutdoorPreset.CYCLING -> PresetProfile(
             maxWindMs = 18.0 / KMH_PER_MS,
@@ -709,6 +760,13 @@ object ConsensusEngine {
             maxGustsMs = 50.0 / KMH_PER_MS,
             idealMaxCloudPct = 60.0,
         )
+        OutdoorPreset.STARGAZING -> PresetProfile(
+            maxWindMs = 25.0 / KMH_PER_MS,
+            maxGustsMs = 40.0 / KMH_PER_MS,
+            daylightMode = OutdoorDaylightMode.NIGHT,
+            maxCloudPct = 25.0,
+            idealMaxCloudPct = 15.0,
+        )
         OutdoorPreset.WATER_WIND -> PresetProfile(
             maxWindMs = 50.0 / KMH_PER_MS,
             maxGustsMs = 70.0 / KMH_PER_MS,
@@ -716,13 +774,28 @@ object ConsensusEngine {
             maxGustRatio = 2.0,
             idealMaxGustRatio = 1.5,
         )
+        OutdoorPreset.CUSTOM -> {
+            val windMs = custom.maxWindKmh / KMH_PER_MS
+            PresetProfile(
+                maxWindMs = windMs,
+                maxGustsMs = windMs * 1.75,
+                daylightMode = custom.daylightMode,
+                maxCloudPct = custom.maxCloudPct,
+                minTempC = custom.minTempC,
+                maxTempC = custom.maxTempC,
+                idealMaxCloudPct = if (custom.maxCloudPct < 100.0) minOf(custom.maxCloudPct, 50.0) else null,
+            )
+        }
     }
 
     private fun outdoorWindowTitle(preset: OutdoorPreset): String = when (preset) {
         OutdoorPreset.GENERAL -> "Best outdoor window"
+        OutdoorPreset.RUNNING -> "Best run window"
         OutdoorPreset.CYCLING -> "Best cycling window"
         OutdoorPreset.HIKING -> "Best hiking window"
+        OutdoorPreset.STARGAZING -> "Best stargazing window"
         OutdoorPreset.WATER_WIND -> "Best water / wind window"
+        OutdoorPreset.CUSTOM -> "Best custom window"
     }
 
     // MARK: - 7-day Daily Outlook & dayHourRange

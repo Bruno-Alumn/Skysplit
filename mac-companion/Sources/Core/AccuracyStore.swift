@@ -51,6 +51,20 @@ struct AccuracyStore: Sendable {
 
     private static let prefix = "accuracy_"
 
+    func diskStats() -> (fileCount: Int, totalBytes: Int64) {
+        guard let directory else { return (0, 0) }
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+        var count = 0
+        var bytes: Int64 = 0
+        for file in files where file.lastPathComponent.hasPrefix(Self.prefix) && file.pathExtension == "json" {
+            guard let vals = try? file.resourceValues(forKeys: Set(keys)), vals.isRegularFile == true else { continue }
+            count += 1
+            bytes += Int64(vals.fileSize ?? 0)
+        }
+        return (count, bytes)
+    }
+
     private func file(for key: String) -> URL? {
         directory?.appendingPathComponent(Self.prefix + key).appendingPathExtension("json")
     }

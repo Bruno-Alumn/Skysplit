@@ -903,3 +903,87 @@ fun StormDirectionGlyph(
         }
     }
 }
+
+/**
+ * Minimalist saved-city map-pin glyph for the Radar overlay control stack.
+ */
+@Composable
+fun CityPinsGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+) {
+    val path = remember { Path() }
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokePx = (w * 0.085f).coerceAtLeast(1.3f)
+        // Primary left-center pin outline
+        val cx = w * 0.44f
+        val cy = h * 0.38f
+        val r = w * 0.22f
+        path.reset()
+        path.moveTo(cx, h * 0.84f)
+        path.cubicTo(cx - r * 1.15f, h * 0.62f, cx - r * 1.15f, cy - r * 0.2f, cx - r, cy)
+        path.cubicTo(cx - r, cy - r * 1.05f, cx + r, cy - r * 1.05f, cx + r, cy)
+        path.cubicTo(cx + r * 1.15f, cy - r * 0.2f, cx + r * 1.15f, h * 0.62f, cx, h * 0.84f)
+        path.close()
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawCircle(
+            color = color,
+            radius = w * 0.075f,
+            center = Offset(cx, cy),
+        )
+        // Secondary subtle pin dot to suggest multiple cities
+        drawCircle(
+            color = color.copy(alpha = 0.72f),
+            radius = w * 0.11f,
+            center = Offset(w * 0.78f, h * 0.34f),
+            style = Stroke(width = strokePx * 0.85f),
+        )
+        drawLine(
+            color = color.copy(alpha = 0.72f),
+            start = Offset(w * 0.78f, h * 0.45f),
+            end = Offset(w * 0.78f, h * 0.62f),
+            strokeWidth = strokePx * 0.85f,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+/**
+ * Compact disclosure chevron pointing down (collapsed) or up (expanded).
+ */
+@Composable
+fun ChevronDisclosureGlyph(
+    expanded: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 14.dp,
+) {
+    val path = remember { Path() }
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokePx = (w * 0.12f).coerceAtLeast(1.4f)
+        path.reset()
+        if (expanded) {
+            path.moveTo(w * 0.22f, h * 0.64f)
+            path.lineTo(w * 0.50f, h * 0.36f)
+            path.lineTo(w * 0.78f, h * 0.64f)
+        } else {
+            path.moveTo(w * 0.22f, h * 0.36f)
+            path.lineTo(w * 0.50f, h * 0.64f)
+            path.lineTo(w * 0.78f, h * 0.36f)
+        }
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}

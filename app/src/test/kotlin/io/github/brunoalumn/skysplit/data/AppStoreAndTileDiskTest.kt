@@ -201,4 +201,35 @@ class AppStoreAndTileDiskTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `AppStore and TileDiskStore report accurate cache diagnostics and clear tiles cleanly`() = kotlinx.coroutines.runBlocking {
+        val store = AppStore(File(tempDir, "store_diag"))
+        store.writeForecastCache(
+            cityId = "paris",
+            forecasts = listOf(
+                ModelForecast(
+                    model = WeatherModel.ECMWF,
+                    fetchedAtMillis = 1_700_000_000_000L,
+                    points = listOf(ForecastPoint(epochMillis = 1_700_000_000_000L, temperatureC = 14.0)),
+                ),
+            ),
+            fetchedAtMillis = 1_700_000_000_000L,
+        )
+        val diskStats = store.readDiskCacheStats()
+        assertEquals(1, diskStats.forecastFiles)
+        assertTrue(diskStats.forecastBytes > 0L)
+
+        val tileDisk = TileDiskStore(File(tempDir, "tiles_diag"))
+        val url = "https://tile.openstreetmap.org/7/64/44.png"
+        tileDisk.write(url, ByteArray(128) { 7 }, TileDiskStore.OSM_TTL_MILLIS)
+        val before = tileDisk.stats()
+        assertEquals(1, before.tileCount)
+        assertTrue(before.totalBytes >= 128L)
+
+        tileDisk.clearAll()
+        val after = tileDisk.stats()
+        assertEquals(0, after.tileCount)
+        assertEquals(0L, after.totalBytes)
+    }
 }

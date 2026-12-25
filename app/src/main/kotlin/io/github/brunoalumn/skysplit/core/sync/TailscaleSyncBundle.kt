@@ -4,6 +4,8 @@ import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds
+import io.github.brunoalumn.skysplit.core.model.OutdoorDaylightMode
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.TempUnit
@@ -283,6 +285,12 @@ data class SyncPreferences(
     val showAirQuality: Boolean? = null,
     val aqiScale: String? = null,
     val severeWeatherAlerts: Boolean? = null,
+    val customOutdoorMaxWindKmh: Double? = null,
+    val customOutdoorMaxCloudPct: Double? = null,
+    val customOutdoorMinTempC: Double? = null,
+    val customOutdoorMaxTempC: Double? = null,
+    val customOutdoorDaylightMode: String? = null,
+    val radarCityPins: Boolean? = null,
 ) {
     fun toOutdoorPreset(): OutdoorPreset = OutdoorPreset.fromWireId(outdoorPreset)
 
@@ -292,27 +300,57 @@ data class SyncPreferences(
     val effectiveSevereWeatherAlerts: Boolean
         get() = severeWeatherAlerts ?: true
 
+    val effectiveRadarCityPins: Boolean
+        get() = radarCityPins ?: true
+
     fun toAqiScale(): AqiScale? = AqiScale.fromWireCode(aqiScale)
 
+    fun toCustomOutdoorThresholds(fallback: CustomOutdoorThresholds = CustomOutdoorThresholds()): CustomOutdoorThresholds {
+        if (customOutdoorMaxWindKmh == null &&
+            customOutdoorMaxCloudPct == null &&
+            customOutdoorMinTempC == null &&
+            customOutdoorMaxTempC == null &&
+            customOutdoorDaylightMode == null
+        ) {
+            return fallback
+        }
+        return CustomOutdoorThresholds(
+            maxWindKmh = customOutdoorMaxWindKmh ?: fallback.maxWindKmh,
+            maxCloudPct = customOutdoorMaxCloudPct ?: fallback.maxCloudPct,
+            minTempC = customOutdoorMinTempC ?: fallback.minTempC,
+            maxTempC = customOutdoorMaxTempC ?: fallback.maxTempC,
+            daylightMode = customOutdoorDaylightMode?.let { OutdoorDaylightMode.fromWireCode(it) } ?: fallback.daylightMode,
+        ).normalized()
+    }
+
     companion object {
-        fun fromSettings(settings: AppSettings, updatedAt: Long): SyncPreferences = SyncPreferences(
-            updatedAt = updatedAt,
-            outdoorPreset = settings.outdoorPreset.wireId,
-            radarWindOverlay = settings.radarWindOverlay,
-            radarSpeed = settings.radarPlaybackSpeed,
-            divergenceAlerts = settings.divergenceAlertsEnabled,
-            divergenceStrict = settings.divergenceStrictMode,
-            rainStartingAlerts = settings.rainStartingAlertsEnabled,
-            alertRainThresholdMm = settings.alertRainThresholdMm,
-            alertTempSpreadC = settings.alertTempSpreadC,
-            quietHoursEnabled = settings.quietHoursEnabled,
-            quietHoursStartHour = settings.quietHoursStartHour,
-            quietHoursEndHour = settings.quietHoursEndHour,
-            weightConsensusByAccuracy = settings.weightConsensusByAccuracy,
-            showAirQuality = settings.showAirQuality,
-            aqiScale = settings.aqiScale.wireCode,
-            severeWeatherAlerts = settings.severeWeatherAlertsEnabled,
-        )
+        fun fromSettings(settings: AppSettings, updatedAt: Long): SyncPreferences {
+            val custom = settings.customOutdoorThresholds.normalized()
+            return SyncPreferences(
+                updatedAt = updatedAt,
+                outdoorPreset = settings.outdoorPreset.wireId,
+                radarWindOverlay = settings.radarWindOverlay,
+                radarSpeed = settings.radarPlaybackSpeed,
+                divergenceAlerts = settings.divergenceAlertsEnabled,
+                divergenceStrict = settings.divergenceStrictMode,
+                rainStartingAlerts = settings.rainStartingAlertsEnabled,
+                alertRainThresholdMm = settings.alertRainThresholdMm,
+                alertTempSpreadC = settings.alertTempSpreadC,
+                quietHoursEnabled = settings.quietHoursEnabled,
+                quietHoursStartHour = settings.quietHoursStartHour,
+                quietHoursEndHour = settings.quietHoursEndHour,
+                weightConsensusByAccuracy = settings.weightConsensusByAccuracy,
+                showAirQuality = settings.showAirQuality,
+                aqiScale = settings.aqiScale.wireCode,
+                severeWeatherAlerts = settings.severeWeatherAlertsEnabled,
+                customOutdoorMaxWindKmh = custom.maxWindKmh,
+                customOutdoorMaxCloudPct = custom.maxCloudPct,
+                customOutdoorMinTempC = custom.minTempC,
+                customOutdoorMaxTempC = custom.maxTempC,
+                customOutdoorDaylightMode = custom.daylightMode.wireCode,
+                radarCityPins = settings.radarCityPins,
+            )
+        }
     }
 }
 

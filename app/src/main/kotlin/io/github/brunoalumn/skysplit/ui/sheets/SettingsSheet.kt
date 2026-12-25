@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,12 +54,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import io.github.brunoalumn.skysplit.BuildConfig
+import io.github.brunoalumn.skysplit.ui.models.ChevronDisclosureGlyph
 import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.models.VisibilityGlyph
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.model.AqiScale
+import io.github.brunoalumn.skysplit.core.model.CacheDiagnosticsSnapshot
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.ModelFreshnessEntry
+import io.github.brunoalumn.skysplit.core.model.ModelFreshnessStatus
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.SyncPeer
 import io.github.brunoalumn.skysplit.core.model.TempUnit
@@ -84,6 +89,13 @@ fun SettingsSheet(
     var showPassphrase by remember { mutableStateOf(false) }
     var copiedNotice by remember { mutableStateOf(false) }
     var peerHostDraft by remember { mutableStateOf("") }
+    var showDiagnostics by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showDiagnostics) {
+        if (showDiagnostics) {
+            actions.refreshCacheDiagnostics()
+        }
+    }
 
     // Battery efficiency: run Tailscale peer discovery ONLY while SettingsSheet is open and sync is enabled.
     DisposableEffect(syncState.isEnabled) {
@@ -720,7 +732,18 @@ fun SettingsSheet(
 
             HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
-            // 6. ABOUT (Minimalist 3-line credit)
+            // 6. MODEL FRESHNESS & CACHE DIAGNOSTICS (expandable, zero background traffic)
+            CacheDiagnosticsSection(
+                diagnostics = state.cacheDiagnostics,
+                expanded = showDiagnostics,
+                onToggleExpanded = { showDiagnostics = !showDiagnostics },
+                onRefresh = actions::refreshCacheDiagnostics,
+                onClearTiles = actions::clearRadarTileCache,
+            )
+
+            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+            // 7. ABOUT (Minimalist 3-line credit)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SheetSectionLabel(text = "About")
                 Text(
@@ -733,14 +756,245 @@ fun SettingsSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.softInk,
                 )
-                Text(
-                    text = "Geist OFL · LGPL-3.0",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.softInk,
-                )
+        Text(
+            text = "Geist OFL · LGPL-3.0",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.softInk,
+        )
             }
         }
     }
+}
+
+@Composable
+private fun CacheDiagnosticsSection(
+    diagnostics: CacheDiagnosticsSnapshot?,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onRefresh: () -> Unit,
+    onClearTiles: () -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    val summaryText = remember(diagnostics) {
+        if (diagnostics == null) {
+            "Tap to inspect model freshness & cache"
+        } else {
+            val totalModels = diagnostics.modelEntries.size
+            val fresh = diagnostics.freshModelCount
+            val sizeLabel = formatBytesCompact(diagnostics.totalCacheBytes)
+            "$fresh/$totalModels models fresh · $sizeLabel cached"
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Button, onClick = onToggleExpanded)
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                SheetSectionLabel(text = "Freshness & cache")
+                Text(
+                    text = summaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.softInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            ChevronDisclosureGlyph(
+                expanded = expanded,
+                color = colors.softInk,
+                size = 14.dp,
+            )
+        }
+
+        if (expanded && diagnostics != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.wash)
+                    .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (diagnostics.activeCityName.isNotBlank()) {
+                    Text(
+                        text = "Active city · ${diagnostics.activeCityName}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.softInk,
+                    )
+                }
+
+                diagnostics.modelEntries.forEach { entry ->
+                    ModelFreshnessRow(
+                        entry = entry,
+                        nowMillis = diagnostics.capturedAtMillis,
+                    )
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+                val aqStatus = when {
+                    !diagnostics.airQualityEnabled -> "Off"
+                    diagnostics.airQualityFetchedAtMillis != null ->
+                        formatAgeCompact(diagnostics.capturedAtMillis - diagnostics.airQualityFetchedAtMillis)
+                    else -> "Not cached"
+                }
+                val warnStatus = diagnostics.warningsFetchedAtMillis?.let {
+                    formatAgeCompact(diagnostics.capturedAtMillis - it)
+                } ?: "Not cached"
+
+                DiagnosticStatRow(label = "Air quality cache", value = aqStatus)
+                DiagnosticStatRow(label = "Warnings cache", value = warnStatus)
+
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+                DiagnosticStatRow(
+                    label = "Forecast cache",
+                    value = "${diagnostics.forecastCacheFiles} cities · ${formatBytesCompact(diagnostics.forecastCacheBytes)}",
+                )
+                DiagnosticStatRow(
+                    label = "Radar tile cache",
+                    value = "${diagnostics.radarTileCount} tiles · ${formatBytesCompact(diagnostics.radarTileBytes)}",
+                )
+                DiagnosticStatRow(
+                    label = "Accuracy history",
+                    value = "${diagnostics.accuracyCacheFiles} cities · ${formatBytesCompact(diagnostics.accuracyCacheBytes)}",
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MinimalOutlineButton(
+                        label = "Clear tile cache",
+                        enabled = diagnostics.radarTileCount > 0 || diagnostics.radarTileBytes > 0L,
+                        onClick = onClearTiles,
+                    )
+                    MinimalOutlineButton(
+                        label = "Refresh",
+                        onClick = onRefresh,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelFreshnessRow(
+    entry: ModelFreshnessEntry,
+    nowMillis: Long,
+) {
+    val colors = LocalSkysplitColors.current
+    val modelColor = androidx.compose.ui.graphics.Color(
+        if (colors.isDark) entry.model.darkColorArgb else entry.model.lightColorArgb,
+    )
+    val statusColor = when (entry.status) {
+        ModelFreshnessStatus.FRESH -> colors.positive
+        ModelFreshnessStatus.STALE -> colors.caution
+        ModelFreshnessStatus.FAILED -> colors.danger
+        ModelFreshnessStatus.MISSING -> colors.softInk
+    }
+    val statusText = when (entry.status) {
+        ModelFreshnessStatus.FRESH -> {
+            val age = entry.fetchedAtMillis?.let { formatAgeCompact(nowMillis - it) } ?: "Fresh"
+            "$age · ${entry.pointCount} h"
+        }
+        ModelFreshnessStatus.STALE -> {
+            val age = entry.fetchedAtMillis?.let { formatAgeCompact(nowMillis - it) } ?: "Stale"
+            "Stale ($age) · ${entry.pointCount} h"
+        }
+        ModelFreshnessStatus.FAILED -> "Failed"
+        ModelFreshnessStatus.MISSING -> "Not cached"
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(modelColor),
+            )
+            Text(
+                text = entry.model.shortName,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
+            )
+        }
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.labelSmall,
+            color = statusColor,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticStatRow(
+    label: String,
+    value: String,
+) {
+    val colors = LocalSkysplitColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.softInk,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = colors.ink,
+        )
+    }
+}
+
+private fun formatAgeCompact(ageMillis: Long): String {
+    val minutes = (ageMillis.coerceAtLeast(0L) / 60_000L).toInt()
+    return when {
+        minutes < 1 -> "Just now"
+        minutes < 60 -> "${minutes}m ago"
+        else -> {
+            val hours = minutes / 60
+            val rem = minutes % 60
+            if (rem == 0) "${hours}h ago" else "${hours}h ${rem}m ago"
+        }
+    }
+}
+
+private fun formatBytesCompact(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(java.util.Locale.getDefault(), "%.0f KB", kb)
+    val mb = kb / 1024.0
+    return String.format(java.util.Locale.getDefault(), "%.1f MB", mb)
 }
 
 @Composable

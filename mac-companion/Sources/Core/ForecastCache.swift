@@ -176,4 +176,19 @@ actor ForecastCache {
         guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return nil }
         return try? JSONDecoder().decode(OfficialWarningsCache.self, from: data)
     }
+
+    /// Lightweight on-disk cache footprint summary (zero network traffic).
+    func diskStats() -> (fileCount: Int, totalBytes: Int64) {
+        guard let directory else { return (memory.count, 0) }
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+        var count = 0
+        var bytes: Int64 = 0
+        for file in files where file.pathExtension == "json" {
+            guard let vals = try? file.resourceValues(forKeys: Set(keys)), vals.isRegularFile == true else { continue }
+            count += 1
+            bytes += Int64(vals.fileSize ?? 0)
+        }
+        return (count, bytes)
+    }
 }

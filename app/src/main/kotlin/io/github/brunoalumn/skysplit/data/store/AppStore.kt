@@ -59,6 +59,16 @@ data class SyncSecrets(
 )
 
 /**
+ * Lightweight on-disk cache footprint summary computed without network traffic.
+ */
+data class DiskCacheStats(
+    val forecastFiles: Int = 0,
+    val forecastBytes: Long = 0L,
+    val accuracyFiles: Int = 0,
+    val accuracyBytes: Long = 0L,
+)
+
+/**
  * Atomic JSON persistence layer under `filesDir/skysplit/`.
  *
  * Uses temp-file + fsync + rename writes on [ioDispatcher] so abrupt process kills never corrupt JSON.
@@ -235,6 +245,35 @@ class AppStore(
             val encoded = JSON.encodeToString(SyncSecrets.serializer(), secrets)
             atomicWriteText(secretsFile, encoded, ownerOnly = true)
         }
+    }
+
+    // MARK: - Diagnostics
+
+    suspend fun readDiskCacheStats(): DiskCacheStats = withContext(ioDispatcher) {
+        var forecastFiles = 0
+        var forecastBytes = 0L
+        cacheDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.endsWith(".json")) {
+                if (file.name.startsWith("forecast_")) {
+                    forecastFiles++
+                }
+                forecastBytes += file.length()
+            }
+        }
+        var accuracyFiles = 0
+        var accuracyBytes = 0L
+        accuracyDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.endsWith(".json")) {
+                accuracyFiles++
+                accuracyBytes += file.length()
+            }
+        }
+        DiskCacheStats(
+            forecastFiles = forecastFiles,
+            forecastBytes = forecastBytes,
+            accuracyFiles = accuracyFiles,
+            accuracyBytes = accuracyBytes,
+        )
     }
 
     // MARK: - Helpers

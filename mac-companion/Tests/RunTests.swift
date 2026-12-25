@@ -5499,5 +5499,143 @@ enum RunTests {
             let filename = AccuracyExporter.suggestedFilename(cityName: "New York City", format: .json, exportedAt: noon)
             expectEqual(filename, "skysplit-accuracy-new-york-city-2026-12-22.json")
         }
+
+        test("outdoor presets support Run, Stargaze nighttime clear skies, and Custom thresholds") {
+            let rows: [[HourlySample?]] = (0..<12).map { h in
+                let clouds = (7...9).contains(h) ? 10.0 : ((h == 6 || h == 10) ? 70.0 : 35.0)
+                let temp = (0...2).contains(h) ? 14.0 : ((3...5).contains(h) ? 29.0 : 11.0)
+                let s = HourlySample(
+                    temperature: temp,
+                    windSpeed: 3.5,
+                    windGusts: 6.0,
+                    precipitation: 0.0,
+                    cloudCover: clouds
+                )
+                return [s, s, s]
+            }
+            let comp = compare(rows)
+            let isDaylight: (Date) -> Bool = { date in
+                let idx = Int(round(date.timeIntervalSince(noon) / 3600))
+                return !(6...10).contains(idx)
+            }
+
+            let runWindow = ConsensusEngine.bestOutdoorWindow(in: comp, preset: .running, isDaylight: isDaylight)
+            expectEqual(runWindow?.preset, .running)
+            expectEqual(runWindow?.hours, 0..<3)
+
+            let starWindow = ConsensusEngine.bestOutdoorWindow(in: comp, preset: .stargazing, isDaylight: isDaylight)
+            expectEqual(starWindow?.preset, .stargazing)
+            expectEqual(starWindow?.hours, 7..<10)
+
+            let customHot = CustomOutdoorThresholds(
+                maxWindKmh: 25,
+                maxCloudPct: 40,
+                minTempC: 25,
+                maxTempC: 32,
+                daylightMode: .any
+            )
+            let customWindow = ConsensusEngine.bestOutdoorWindow(
+                in: comp,
+                preset: .custom,
+                customThresholds: customHot,
+                isDaylight: isDaylight
+            )
+            expectEqual(customWindow?.preset, .custom)
+            expectEqual(customWindow?.hours, 3..<6)
+
+            var strictWind = customHot
+            strictWind.maxWindKmh = 10
+            expectEqual(
+                ConsensusEngine.bestOutdoorWindow(
+                    in: comp,
+                    preset: .custom,
+                    customThresholds: strictWind,
+                    isDaylight: isDaylight
+                ),
+                nil
+            )
+        }
+
+        test("SyncPreferences v2.11.0 custom outdoor thresholds and radar city pins round-trip compatibly") {
+            let modern = SyncBundle(
+                preferences: SyncPreferences(
+                    updatedAt: 5_000,
+                    outdoorPreset: "CUSTOM",
+                    radarWindOverlay: true,
+                    radarSpeed: 1,
+                    divergenceAlerts: false,
+                    divergenceStrict: false,
+                    customOutdoorMaxWindKmh: 20,
+                    customOutdoorMaxCloudPct: 30,
+                    customOutdoorMinTempC: 8,
+                    customOutdoorMaxTempC: 22,
+                    customOutdoorDaylightMode: "NIGHT",
+                    radarCityPins: false
+                )
+            )
+            let encoded = try JSONEncoder().encode(modern)
+            let decoded = try JSONDecoder().decode(SyncBundle.self, from: encoded)
+            expectEqual(decoded.preferences?.resolvedOutdoorPreset, .custom)
+            expectEqual(decoded.preferences?.effectiveRadarCityPins, false)
+            let custom = decoded.preferences?.resolvedCustomOutdoorThresholds()
+            expectEqual(custom?.maxWindKmh, 20)
+            expectEqual(custom?.maxCloudPct, 30)
+            expectEqual(custom?.minTempC, 8)
+            expectEqual(custom?.maxTempC, 22)
+            expectEqual(custom?.daylightMode, .night)
+
+            // Reconciler adopts incoming custom outdoor preset & radar pins cleanly
+            var record = SyncRecord()
+            let local = SyncLocalSettings(
+                cities: [],
+                disabledModelIDs: [],
+                temperatureUnit: .celsius,
+                windUnit: .kmh,
+                alertSettings: AlertSettings(),
+                weightConsensusByAccuracy: false,
+                showAirQuality: true,
+                aqiScale: .european,
+                outdoorPreset: .general,
+                customOutdoorThresholds: CustomOutdoorThresholds(),
+                radarCityPins: true
+            )
+            let outcome = SyncReconciler.incorporate(decoded, record: &record, local: local)
+            expectEqual(outcome.settings.outdoorPreset, .custom)
+            expectEqual(outcome.settings.customOutdoorThresholds?.daylightMode, .night)
+            expectEqual(outcome.settings.radarCityPins, false)
+        }
+
+        test("RadarCamera.placeCityPins projects visible saved cities and prevents overlaps") {
+            let paris = WorldPoint(latitude: 48.8566, longitude: 2.3522)
+            let camera = RadarCamera(center: paris, zoom: 7.0)
+            let candidates = [
+                RadarCityPinCandidate(id: 1, point: WorldPoint(latitude: 48.86, longitude: 2.36), payload: "Near"),
+                RadarCityPinCandidate(id: 2, point: WorldPoint(latitude: 49.4431, longitude: 1.0993), payload: "Rouen"),
+                RadarCityPinCandidate(id: 3, point: WorldPoint(latitude: 49.45, longitude: 1.11), payload: "RouenDup"),
+                RadarCityPinCandidate(id: 4, point: WorldPoint(latitude: 35.6762, longitude: 139.6503), payload: "Tokyo"),
+            ]
+            let placed = camera.placeCityPins(
+                candidates,
+                activeLocation: paris,
+                viewportWidth: 420,
+                viewportHeight: 360,
+                tileSize: 256
+            )
+            expectEqual(placed.map(\.id), [2])
+            expectEqual(placed.first?.payload, "Rouen")
+        }
+
+        test("TileDiskCache.clearAll removes all tiles and resets disk footprint to zero") {
+            let dir = temporaryDirectory("tile_clear")
+            let tiles = TileDiskCache(directory: dir)
+            tiles.store(Data(repeating: 3, count: 256), for: "https://a/1.png", timeToLive: 3600)
+            tiles.store(Data(repeating: 4, count: 512), for: "https://a/2.png", timeToLive: 3600)
+            expectEqual(tiles.count, 2)
+            expect(tiles.size >= 768)
+            tiles.clearAll()
+            expectEqual(tiles.count, 0)
+            expectEqual(tiles.size, 0)
+            try? FileManager.default.removeItem(at: dir)
+        }
     }
 }
