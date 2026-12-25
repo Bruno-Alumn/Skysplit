@@ -2,8 +2,11 @@ package io.github.brunoalumn.skysplit.core.engine
 
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
 import io.github.brunoalumn.skysplit.core.model.AccuracySummary
+import io.github.brunoalumn.skysplit.core.model.AccuracyTrend
+import io.github.brunoalumn.skysplit.core.model.AccuracyTrendPoint
 import io.github.brunoalumn.skysplit.core.model.LeadScore
 import io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore
+import io.github.brunoalumn.skysplit.core.model.ModelAccuracyTrend
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
@@ -13,6 +16,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.round
 
 /**
@@ -521,6 +525,7 @@ object AccuracyEngine {
         val hasAnyRanked = scores.any { it.rank != null }
         val rankingReady = if (hasAnyRanked) null else computeRankingReadyMillis(entries.associate { it.model.wireId to it.metricSampleCount }, pendingGroups)
 
+        val trend = computeTrend(history, metric)
         val tempSummary = AccuracySummary(
             cityName = cityName,
             windowDays = WINDOW_DAYS,
@@ -529,12 +534,99 @@ object AccuracyEngine {
             nextVerificationMillis = nextVerification,
             rankingReadyMillis = rankingReady,
             headline = "",
+            trend = trend,
         )
         val leader = findLeader(tempSummary, metric)
         val headline = buildHeadline(scores, metric, leader)
 
         return tempSummary.copy(headline = headline)
     }
+
+    /**
+     * Computes per-city daily accuracy trend trajectories for each model across verified UTC days
+     * in [history] for [metric], ordered by each model's latest score descending.
+     */
+    fun computeTrend(
+        history: AccuracyHistoryFile,
+        metric: AccuracyMetric = AccuracyMetric.OVERALL,
+    ): AccuracyTrend {
+        if (history.buckets.isEmpty()) return AccuracyTrend()
+        val byDay = history.buckets.groupBy { it.utcDay }
+        val sortedDays = byDay.keys.sorted()
+        val pointsByModel = LinkedHashMap<WeatherModel, MutableList<AccuracyTrendPoint>>()
+
+        for (day in sortedDays) {
+            val dayBuckets = byDay.getValue(day)
+            val allDay = sumBuckets(dayBuckets)
+            val dayByModel = dayBuckets.groupBy { it.modelWireId }
+            for ((wireId, modelBuckets) in dayByModel) {
+                val model = WeatherModel.fromWireId(wireId) ?: continue
+                val combined = sumBuckets(modelBuckets) ?: continue
+                val score = adjustedScore(combined, metric, allDay) ?: continue
+                pointsByModel.getOrPut(model) { ArrayList() }.add(
+                    AccuracyTrendPoint(utcDay = day, score = score)
+                )
+            }
+        }
+
+        val series = pointsByModel.entries
+            .filter { it.value.isNotEmpty() }
+            .map { (model, pts) ->
+                val latest = pts.last().score
+                val delta: Double? = when {
+                    pts.size >= 4 -> {
+                        val split = pts.size / 2
+                        val earlierMean = pts.subList(0, split).map { it.score }.average()
+                        val recentMean = pts.subList(split, pts.size).map { it.score }.average()
+                        recentMean - earlierMean
+                    }
+                    pts.size >= 2 -> pts.last().score - pts.first().score
+                    else -> null
+                }
+                ModelAccuracyTrend(
+                    model = model,
+                    points = pts,
+                    latestScore = latest,
+                    deltaPoints = delta,
+                )
+            }
+            .sortedWith(
+                compareByDescending<ModelAccuracyTrend> { it.latestScore }
+                    .thenBy { it.model.wireId },
+            )
+
+        val activeDays = series.flatMap { s -> s.points.map { it.utcDay } }.distinct().sorted()
+        return AccuracyTrend(days = activeDays, series = series)
+    }
+
+    /**
+     * Derives bounded consensus weights from [summary] when at least 2 models are ranked (`>= 6` checks).
+     *
+     * Higher-scoring models smoothly receive more weight via `exp((score - mean) / 12)` clamped to
+     * `[0.35, 3.0]`, while unranked models receive a neutral `0.5` baseline weight so no single model
+     * can monopolize consensus. Returns an empty map when fewer than 2 models are ranked.
+     */
+    fun modelWeights(
+        summary: AccuracySummary?,
+        metric: AccuracyMetric = AccuracyMetric.OVERALL,
+    ): Map<WeatherModel, Double> {
+        if (summary == null) return emptyMap()
+        val ranked = summary.scores.filter { it.rank != null && it.scoreFor(metric) != null }
+        if (ranked.size < 2) return emptyMap()
+        val meanScore = ranked.mapNotNull { it.scoreFor(metric) }.average()
+        val weights = LinkedHashMap<WeatherModel, Double>(summary.scores.size)
+        for (item in ranked) {
+            val score = item.scoreFor(metric) ?: continue
+            val weight = exp((score - meanScore) / WEIGHT_TEMPERATURE_SCALE).coerceIn(MIN_MODEL_WEIGHT, MAX_MODEL_WEIGHT)
+            weights[item.model] = weight
+        }
+        return weights
+    }
+
+    const val UNRANKED_MODEL_WEIGHT = 0.5
+    private const val MIN_MODEL_WEIGHT = 0.35
+    private const val MAX_MODEL_WEIGHT = 3.0
+    private const val WEIGHT_TEMPERATURE_SCALE = 12.0
 
     /**
      * Returns the clear leader for [metric] only when >= 2 models are ranked, the #1 model has

@@ -46,29 +46,32 @@ struct DailyOutlook: Equatable, Sendable {
     }
 
     private static func day(_ hours: Range<Int>, in comparison: Comparison) -> DailyOutlook? {
-        var highs: [Double] = []
-        var lows: [Double] = []
+        let useWeights = comparison.isAccuracyWeighted
+        var highs: [(Double, Double)] = []
+        var lows: [(Double, Double)] = []
         var rainPeaks: [Double] = []
-        var totals: [Double] = []
+        var totals: [(Double, Double)] = []
         for id in comparison.modelIDs {
+            let weight = useWeights ? (comparison.modelWeights[id] ?? AccuracyEngine.unrankedModelWeight) : 1.0
             let samples = hours.compactMap { comparison.sample(id, at: $0) }
             let temperatures = samples.compactMap(\.temperature)
             if covers(temperatures.count, of: hours), let high = temperatures.max(), let low = temperatures.min() {
-                highs.append(high)
-                lows.append(low)
+                highs.append((high, weight))
+                lows.append((low, weight))
             }
             let amounts = samples.compactMap(\.rainAmount)
             if covers(amounts.count, of: hours), let peak = amounts.max() {
                 rainPeaks.append(peak)
                 // `rainAmount` may be the total of several hours: only `precipitation` can be added up.
-                totals.append(samples.compactMap(\.precipitation).reduce(0, +))
+                totals.append((samples.compactMap(\.precipitation).reduce(0, +), weight))
             }
         }
         if highs.isEmpty && rainPeaks.isEmpty { return nil }
 
-        let high = ConsensusEngine.envelope(of: highs)
-        let low = ConsensusEngine.envelope(of: lows)
+        let high = useWeights ? ConsensusEngine.weightedEnvelope(of: highs) : ConsensusEngine.envelope(of: highs.map(\.0))
+        let low = useWeights ? ConsensusEngine.weightedEnvelope(of: lows) : ConsensusEngine.envelope(of: lows.map(\.0))
         let rain = ConsensusEngine.rainAgreement(of: rainPeaks)
+        let precip = useWeights ? ConsensusEngine.weightedMean(of: totals) : ConsensusEngine.median(totals.map(\.0))
         return DailyOutlook(
             hours: hours,
             start: comparison.grid.time(at: hours.lowerBound),
@@ -76,7 +79,7 @@ struct DailyOutlook: Equatable, Sendable {
             high: high,
             low: low,
             rain: rain,
-            precipitation: ConsensusEngine.median(totals),
+            precipitation: precip,
             confidence: [high, low].compactMap { ConsensusEngine.confidence(temperature: $0, rain: rain) }.min()
         )
     }

@@ -205,4 +205,40 @@ class TailscaleSyncTest {
         assertTrue(groups.all { it.length == 5 })
         assertTrue(passphrase.none { it in "01loLO" })
     }
+
+    @Test
+    fun `SyncPreferences v2_5_0 fields round-trip and preserve backward compatibility with v2_4_0 JSON`() {
+        // Older v2.4.0 JSON without v2.5.0 alert/accuracy keys decodes cleanly with defaults
+        val legacy = SyncBundle.decodeFromJson(androidBundleJson)
+        val legacyPrefs = legacy.preferences!!
+        assertTrue(legacyPrefs.divergenceAlerts)
+        assertTrue(legacyPrefs.rainStartingAlerts)
+        assertEquals(3.0, legacyPrefs.alertRainThresholdMm, 1e-9)
+        assertEquals(5.0, legacyPrefs.alertTempSpreadC, 1e-9)
+        assertTrue(legacyPrefs.quietHoursEnabled)
+        assertEquals(22, legacyPrefs.quietHoursStartHour)
+        assertEquals(7, legacyPrefs.quietHoursEndHour)
+        assertFalse(legacyPrefs.weightConsensusByAccuracy)
+
+        // v2.5.0 bundle round-trips all custom thresholds, quiet hours, and accuracy weighting
+        val modern = SyncBundle(
+            preferences = SyncPreferences(
+                updatedAt = syncNow,
+                outdoorPreset = "HIKING",
+                radarWindOverlay = true,
+                radarSpeed = 2,
+                divergenceAlerts = true,
+                divergenceStrict = false,
+                rainStartingAlerts = true,
+                alertRainThresholdMm = 6.0,
+                alertTempSpreadC = 4.0,
+                quietHoursEnabled = true,
+                quietHoursStartHour = 23,
+                quietHoursEndHour = 8,
+                weightConsensusByAccuracy = true,
+            ),
+        )
+        val decoded = SyncBundle.decodeFromJson(modern.encodeToJson())
+        assertEquals(modern.preferences, decoded.preferences)
+    }
 }

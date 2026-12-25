@@ -123,16 +123,48 @@ private fun IdleConsensusHero(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
     ) {
-        // Eyebrow label
-        Text(
-            text = stringResource(R.string.consensus_now).uppercase(),
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.9.sp,
-            ),
-            color = colors.softInk,
-            maxLines = 1,
-        )
+        // Eyebrow label (+ optional accuracy-weighted consensus comparison badge)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(
+                    if (comparison.isAccuracyWeighted) R.string.accuracy_weighted_now else R.string.consensus_now,
+                ).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.9.sp,
+                ),
+                color = colors.softInk,
+                maxLines = 1,
+            )
+            val weightedMedianTemp = current?.temperatureC?.takeIf { comparison.isAccuracyWeighted }
+            val unweightedTemp = weightedMedianTemp?.unweightedMedian
+            if (weightedMedianTemp != null && unweightedTemp != null) {
+                val delta = weightedMedianTemp.median - unweightedTemp
+                val medianStr = formatTemperature(unweightedTemp, settings.tempUnit, 1)
+                val badgeText = if (kotlin.math.abs(delta) >= 0.05) {
+                    val deltaStr = formatSignedDelta(delta, MetricKind.TEMP, settings)
+                    "Median $medianStr ($deltaStr)"
+                } else {
+                    "Matches median"
+                }
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.wash)
+                        .border(0.75.dp, colors.hairline, CircleShape)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                )
+            }
+        }
 
         // Primary temperature + glyph + high/low + semantic badges (wraps cleanly at 2x font)
         FlowRow(
@@ -346,11 +378,14 @@ private fun PinnedScrubReadout(
                         maxLines = 1,
                     )
                 }
-                val contextNote = when (metric) {
-                    MetricKind.WIND -> hour.windDirectionDeg?.let { deg ->
+                val contextNote = when {
+                    comparison.isAccuracyWeighted && envelope?.unweightedMedian != null -> {
+                        "Weighted · Median ${formatMetricValue(envelope.unweightedMedian, metric, settings)}"
+                    }
+                    metric == MetricKind.WIND -> hour.windDirectionDeg?.let { deg ->
                         "From ${compassDirection(deg)} (${deg.toInt()}°)"
                     }
-                    MetricKind.RAIN -> if (hour.rainReportingModelCount > 0) {
+                    metric == MetricKind.RAIN -> if (hour.rainReportingModelCount > 0) {
                         "${hour.rainyModelCount}/${hour.rainReportingModelCount} models see rain"
                     } else {
                         null

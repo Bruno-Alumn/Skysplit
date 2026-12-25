@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -219,35 +220,140 @@ fun SettingsSheet(
 
             HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
-            // 3. DIVERGENCE ALERTS
+            // 3. CONSENSUS
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SheetSectionLabel(text = "Divergence alerts")
+                SheetSectionLabel(text = "Consensus")
+
+                SettingsToggleRow(
+                    title = "Weight consensus by accuracy",
+                    subtitle = "Weights models by 30-day local verification once 2+ models are ranked",
+                    checked = settings.weightConsensusByAccuracy,
+                    onCheckedChange = actions::setWeightConsensusByAccuracy,
+                )
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+            // 4. DIVERGENCE & RAIN ALERTS
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SheetSectionLabel(text = "Alerts")
 
                 SettingsToggleRow(
                     title = "Alert when models disagree",
-                    subtitle = "Notifies when forecast spread exceeds threshold",
+                    subtitle = "Notifies when rain, gusts, or temperature spread cross your thresholds",
                     checked = settings.divergenceAlertsEnabled,
                     onCheckedChange = ::handleDivergenceToggle,
                 )
 
                 if (notificationPermissionDenied) {
                     Text(
-                        text = "Notification permission is required to enable divergence alerts.",
+                        text = "Notification permission is required to enable alerts.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.caution,
                     )
                 }
 
-                UnitRowLabel(title = "Sensitivity") {
-                    MinimalSegmentedStrip(
-                        options = listOf(
-                            false to "Normal",
-                            true to "Strict",
-                        ),
-                        selected = settings.divergenceStrictMode,
-                        onSelect = actions::setDivergenceStrict,
-                        enabled = settings.divergenceAlertsEnabled,
+                if (settings.divergenceAlertsEnabled) {
+                    SettingsToggleRow(
+                        title = "Rain starting within 2 h",
+                        subtitle = "Heads-up when models see rain beginning soon",
+                        checked = settings.rainStartingAlertsEnabled,
+                        onCheckedChange = actions::setRainStartingAlerts,
                     )
+
+                    val rainPresets = remember(settings.precipUnit) {
+                        val values = listOf(2.0, 3.0, 6.0, 10.0)
+                        values.map { mm ->
+                            val label = if (settings.precipUnit == PrecipUnit.INCHES) {
+                                String.format(java.util.Locale.getDefault(), "%.2f in", mm / 25.4)
+                            } else {
+                                "${mm.roundToInt()} mm"
+                            }
+                            mm to label
+                        }
+                    }
+                    val nearestRainPreset = remember(settings.alertRainThresholdMm) {
+                        listOf(2.0, 3.0, 6.0, 10.0).minByOrNull { kotlin.math.abs(it - settings.alertRainThresholdMm) } ?: 3.0
+                    }
+                    UnitRowLabel(title = "Rain split threshold (3 h)") {
+                        MinimalSegmentedStrip(
+                            options = rainPresets,
+                            selected = nearestRainPreset,
+                            onSelect = actions::setAlertRainThresholdMm,
+                        )
+                    }
+
+                    val tempPresets = remember(settings.tempUnit) {
+                        val values = listOf(3.0, 5.0, 7.0, 10.0)
+                        values.map { deltaC ->
+                            val display = if (settings.tempUnit == TempUnit.FAHRENHEIT) {
+                                (deltaC * 1.8).roundToInt()
+                            } else {
+                                deltaC.roundToInt()
+                            }
+                            deltaC to "$display°"
+                        }
+                    }
+                    val nearestTempPreset = remember(settings.alertTempSpreadC) {
+                        listOf(3.0, 5.0, 7.0, 10.0).minByOrNull { kotlin.math.abs(it - settings.alertTempSpreadC) } ?: 5.0
+                    }
+                    UnitRowLabel(title = "Temperature spread threshold") {
+                        MinimalSegmentedStrip(
+                            options = tempPresets,
+                            selected = nearestTempPreset,
+                            onSelect = actions::setAlertTempSpreadC,
+                        )
+                    }
+
+                    val use24HourClock = remember(settings.clockFormat, context) {
+                        when (settings.clockFormat) {
+                            ClockFormat.H24 -> true
+                            ClockFormat.H12 -> false
+                            ClockFormat.SYSTEM -> DateFormat.is24HourFormat(context)
+                        }
+                    }
+                    val quietRangeLabel = "${formatHourLabel(settings.quietHoursStartHour, use24HourClock)} – ${formatHourLabel(settings.quietHoursEndHour, use24HourClock)}"
+                    SettingsToggleRow(
+                        title = "Quiet hours",
+                        subtitle = if (settings.quietHoursEnabled) {
+                            "Silence notifications between $quietRangeLabel"
+                        } else {
+                            "Notifications allowed at any hour"
+                        },
+                        checked = settings.quietHoursEnabled,
+                        onCheckedChange = actions::setQuietHoursEnabled,
+                    )
+
+                    if (settings.quietHoursEnabled) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HourStepperPill(
+                                label = "From",
+                                hour = settings.quietHoursStartHour,
+                                use24Hour = use24HourClock,
+                                onStep = { delta ->
+                                    actions.setQuietHoursWindow(
+                                        startHour = settings.quietHoursStartHour + delta,
+                                        endHour = settings.quietHoursEndHour,
+                                    )
+                                },
+                            )
+                            HourStepperPill(
+                                label = "Until",
+                                hour = settings.quietHoursEndHour,
+                                use24Hour = use24HourClock,
+                                onStep = { delta ->
+                                    actions.setQuietHoursWindow(
+                                        startHour = settings.quietHoursStartHour,
+                                        endHour = settings.quietHoursEndHour + delta,
+                                    )
+                                },
+                            )
+                        }
+                    }
                 }
             }
 
@@ -609,6 +715,84 @@ fun SettingsSheet(
             }
         }
     }
+}
+
+@Composable
+private fun HourStepperPill(
+    label: String,
+    hour: Int,
+    use24Hour: Boolean,
+    onStep: (Int) -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.wash)
+            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.softInk,
+            modifier = Modifier.padding(start = 6.dp, end = 2.dp),
+        )
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Decrease $label hour",
+                ) { onStep(-1) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "−",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
+            )
+        }
+        Text(
+            text = formatHourLabel(hour, use24Hour),
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.ink,
+            modifier = Modifier.padding(horizontal = 2.dp),
+        )
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Increase $label hour",
+                ) { onStep(1) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "+",
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.ink,
+            )
+        }
+    }
+}
+
+private fun formatHourLabel(hour24: Int, use24Hour: Boolean): String {
+    val h = ((hour24 % 24) + 24) % 24
+    if (use24Hour) {
+        return String.format(java.util.Locale.getDefault(), "%02d:00", h)
+    }
+    val amPm = if (h < 12) "AM" else "PM"
+    val h12 = when {
+        h == 0 -> 12
+        h > 12 -> h - 12
+        else -> h
+    }
+    return "$h12 $amPm"
 }
 
 @Composable

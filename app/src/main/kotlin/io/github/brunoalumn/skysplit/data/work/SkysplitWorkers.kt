@@ -24,10 +24,12 @@ import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.widget.ConsensusWidgetProvider
 import kotlinx.coroutines.CancellationException
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 /**
@@ -93,19 +95,82 @@ class SkysplitBackgroundWorker(
                         store.writeAccuracyHistory(captured)
                     }
 
+                    val weights = if (persisted.settings.weightConsensusByAccuracy) {
+                        val summary = AccuracyEngine.summarize(captured, activeCity.name)
+                        AccuracyEngine.modelWeights(summary)
+                    } else {
+                        emptyMap()
+                    }
                     val comparison = ConsensusEngine.compute(
                         city = activeCity,
                         modelForecasts = forecasts,
                         enabledModels = persisted.settings.enabledModels,
                         outdoorPreset = persisted.settings.outdoorPreset,
                         nowMillis = nowMillis,
+                        modelWeights = weights,
                     )
-                    val alertMessage = ConsensusEngine.detectDivergenceAlert(
-                        comparison = comparison,
-                        strict = persisted.settings.divergenceStrictMode,
-                    )
-                    if (!alertMessage.isNullOrBlank()) {
-                        postDivergenceNotification(activeCity.name, alertMessage)
+
+                    val inQuietHours = persisted.settings.quietHoursEnabled &&
+                        ConsensusEngine.isInQuietHours(
+                            epochMillis = nowMillis,
+                            startHour = persisted.settings.quietHoursStartHour,
+                            endHour = persisted.settings.quietHoursEndHour,
+                            timeZone = TimeZone.getDefault(),
+                        )
+                    if (!inQuietHours) {
+                        val resolvedClock = when (persisted.settings.clockFormat) {
+                            ClockFormat.H24 -> ClockFormat.H24
+                            ClockFormat.H12 -> ClockFormat.H12
+                            ClockFormat.SYSTEM -> if (android.text.format.DateFormat.is24HourFormat(applicationContext)) {
+                                ClockFormat.H24
+                            } else {
+                                ClockFormat.H12
+                            }
+                        }
+                        val rainAlert = if (persisted.settings.rainStartingAlertsEnabled) {
+                            ConsensusEngine.detectRainStartingAlert(
+                                comparison = comparison,
+                                nowMillis = nowMillis,
+                                clockFormat = resolvedClock,
+                            )
+                        } else {
+                            null
+                        }
+                        val divergenceAlert = ConsensusEngine.detectDivergenceAlert(
+                            comparison = comparison,
+                            strict = persisted.settings.divergenceStrictMode,
+                            rainThresholdMm = persisted.settings.alertRainThresholdMm,
+                            tempSpreadThresholdC = persisted.settings.alertTempSpreadC,
+                        )
+
+                        val chosen: Triple<String, String, Long>? = when {
+                            !rainAlert.isNullOrBlank() -> Triple(
+                                "${activeCity.name} · Rain starting soon",
+                                rainAlert,
+                                RAIN_ALERT_COOLDOWN_MILLIS,
+                            )
+                            !divergenceAlert.isNullOrBlank() -> Triple(
+                                "${activeCity.name} · Models diverge",
+                                divergenceAlert,
+                                DIVERGENCE_ALERT_COOLDOWN_MILLIS,
+                            )
+                            else -> null
+                        }
+                        if (chosen != null) {
+                            val (title, body, cooldown) = chosen
+                            val fingerprint = "${activeCity.id}|$title|$body"
+                            val recentlySent = persisted.lastAlertFingerprint == fingerprint &&
+                                (nowMillis - persisted.lastAlertMillis) in 0L until cooldown
+                            if (!recentlySent) {
+                                postAlertNotification(title, body)
+                                store.updateSettings { state ->
+                                    state.copy(
+                                        lastAlertFingerprint = fingerprint,
+                                        lastAlertMillis = nowMillis,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } catch (ce: CancellationException) {
@@ -120,7 +185,7 @@ class SkysplitBackgroundWorker(
     }
 
     @SuppressLint("MissingPermission")
-    private fun postDivergenceNotification(cityName: String, message: String) {
+    private fun postAlertNotification(title: String, message: String) {
         if (!canPostNotifications(applicationContext)) return
         ensureNotificationChannel(applicationContext)
 
@@ -136,7 +201,7 @@ class SkysplitBackgroundWorker(
 
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle("$cityName · Models diverge")
+            .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -167,6 +232,8 @@ class SkysplitBackgroundWorker(
         const val UNIQUE_WORK_NAME: String = "skysplit_background_sync"
         const val CHANNEL_ID: String = "skysplit_divergence_alerts"
         private const val NOTIFICATION_ID: Int = 47835
+        private const val DIVERGENCE_ALERT_COOLDOWN_MILLIS: Long = 4L * 3_600_000L
+        private const val RAIN_ALERT_COOLDOWN_MILLIS: Long = 2L * 3_600_000L
 
         internal fun canPostNotifications(context: Context): Boolean {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

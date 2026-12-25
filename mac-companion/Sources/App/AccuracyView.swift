@@ -27,6 +27,14 @@ struct AccuracySection: View {
                         formatter: store.formatter
                     )
                 }
+                WeightedConsensusCard(
+                    store: store,
+                    rankedCount: ranking.filter { $0.rank != nil }.count
+                )
+                let trend = report.trend(of: metric)
+                if trend.days.count >= 2, !trend.series.isEmpty {
+                    AccuracyTrendCard(trend: trend, metric: metric)
+                }
                 Leaderboard(ranking: ranking, metric: metric, formatter: store.formatter)
                 Text(Self.explanation)
                     .font(.system(size: 10))
@@ -320,5 +328,209 @@ private struct WaitingRow: View {
         .padding(.vertical, 7)
         .help(model?.name ?? id)
         .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Weighted Consensus & History Trend
+
+private struct WeightedConsensusCard: View {
+    @ObservedObject var store: WeatherStore
+    let rankedCount: Int
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Weight consensus by accuracy")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.system(size: 10.5))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Toggle("", isOn: $store.weightConsensusByAccuracy)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(Theme.accent(scheme))
+                .controlSize(.small)
+                .accessibilityLabel("Weight consensus by accuracy")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .card(cornerRadius: 10)
+    }
+
+    private var subtitle: String {
+        guard store.weightConsensusByAccuracy else {
+            return "Weight models by local 30-day track record instead of equal median"
+        }
+        guard rankedCount >= 2 else {
+            return "Enabled · activates once 2+ models reach \(AccuracyEngine.minSamples) checks"
+        }
+        if let comp = store.comparison, comp.isAccuracyWeighted,
+           let temp = comp.consensus.first?[.temperature],
+           let unweighted = temp.unweightedMedian {
+            let weightedStr = store.formatter.temperature(temp.median, decimals: 1)
+            let medianStr = store.formatter.temperature(unweighted, decimals: 1)
+            let delta = temp.median - unweighted
+            if abs(delta) >= 0.05 {
+                let deltaStr = store.formatter.signedDelta(delta, metric: .temperature)
+                return "Active · Now \(weightedStr) weighted vs \(medianStr) median (\(deltaStr))"
+            }
+            return "Active · Now \(weightedStr) (matches median)"
+        }
+        return "Active · weighting consensus by verified 30-day accuracy"
+    }
+}
+
+private struct AccuracyTrendCard: View {
+    let trend: AccuracyTrend
+    let metric: AccuracyMetric
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var firstDay: Int { trend.days.first ?? 0 }
+    private var lastDay: Int { trend.days.last ?? firstDay }
+    private var spanDays: Int { max(lastDay - firstDay, 1) }
+
+    private var domain: (min: Double, max: Double) {
+        let scores = trend.series.flatMap { $0.points.map(\.score) }
+        let low = max(0, floor(((scores.min() ?? 50) - 5) / 5) * 5)
+        let clampedLow = min(low, 90)
+        let high = min(100, ceil(((scores.max() ?? 100) + 3) / 5) * 5)
+        return (clampedLow, max(clampedLow + 10, high))
+    }
+
+    var body: some View {
+        let bounds = domain
+        let startLabel = Self.dayLabel(firstDay)
+        let endLabel = Self.dayLabel(lastDay)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("History trend")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text("\(startLabel) – \(endLabel)")
+                    .font(.system(size: 10, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 6) {
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text("\(Int(bounds.max.rounded()))")
+                    Spacer()
+                    Text("\(Int(((bounds.min + bounds.max) / 2).rounded()))")
+                    Spacer()
+                    Text("\(Int(bounds.min.rounded()))")
+                }
+                .font(.system(size: 9, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 22)
+
+                Canvas { context, size in
+                    let padX: CGFloat = 4
+                    let padY: CGFloat = 5
+                    let w = max(size.width - padX * 2, 1)
+                    let h = max(size.height - padY * 2, 1)
+                    let scoreSpan = max(bounds.max - bounds.min, 1)
+
+                    let guideColor = Theme.border(scheme, contrast: contrast)
+                    for step in 0...2 {
+                        let y = padY + h * CGFloat(step) / 2
+                        var guide = Path()
+                        guide.move(to: CGPoint(x: 0, y: y))
+                        guide.addLine(to: CGPoint(x: size.width, y: y))
+                        context.stroke(guide, with: .color(guideColor), lineWidth: 0.6)
+                    }
+
+                    for modelTrend in trend.series {
+                        let color = WeatherModel.named(modelTrend.modelID)?.color(scheme) ?? .secondary
+                        var path = Path()
+                        var lastPoint: CGPoint?
+                        for (idx, pt) in modelTrend.points.enumerated() {
+                            let x = padX + CGFloat(pt.day - firstDay) / CGFloat(spanDays) * w
+                            let normY = min(max((pt.score - bounds.min) / scoreSpan, 0), 1)
+                            let y = padY + (1 - CGFloat(normY)) * h
+                            let point = CGPoint(x: x, y: y)
+                            if idx == 0 {
+                                path.move(to: point)
+                            } else {
+                                path.addLine(to: point)
+                            }
+                            lastPoint = point
+                        }
+                        if modelTrend.points.count >= 2 {
+                            context.stroke(
+                                path,
+                                with: .color(color),
+                                style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+                            )
+                        }
+                        if let end = lastPoint {
+                            let dot = CGRect(x: end.x - 2.3, y: end.y - 2.3, width: 4.6, height: 4.6)
+                            context.fill(Path(ellipseIn: dot), with: .color(color))
+                        }
+                    }
+                }
+                .frame(height: 78)
+            }
+
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 84), alignment: .leading)],
+                alignment: .leading,
+                spacing: 4
+            ) {
+                ForEach(trend.series, id: \.modelID) { item in
+                    let catalog = WeatherModel.named(item.modelID)
+                    let dotColor = catalog?.color(scheme) ?? .secondary
+                    HStack(spacing: 4) {
+                        Circle().fill(dotColor).frame(width: 6, height: 6)
+                        Text("\(catalog?.shortName ?? item.modelID) \(Int(item.latestScore.rounded()))")
+                            .font(.system(size: 10, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                        if let delta = item.deltaPoints, abs(delta) >= 0.5 {
+                            let rounded = Int(abs(delta).rounded())
+                            Text(delta > 0 ? "+\(rounded)" : "−\(rounded)")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(
+                                    delta > 0
+                                        ? Theme.color(for: .high, scheme: scheme)
+                                        : Theme.warning(scheme)
+                                )
+                        }
+                    }
+                    .lineLimit(1)
+                }
+            }
+        }
+        .padding(10)
+        .card(cornerRadius: 10)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilitySummary(startLabel: startLabel, endLabel: endLabel))
+    }
+
+    private func accessibilitySummary(startLabel: String, endLabel: String) -> String {
+        let base = "\(AccuracyLabels.title(of: metric)) accuracy history trend from \(startLabel) to \(endLabel) across \(trend.days.count) verified days."
+        guard let leader = trend.series.first else { return base }
+        let name = WeatherModel.named(leader.modelID)?.name ?? leader.modelID
+        return "\(base) \(name) is latest at \(Int(leader.latestScore.rounded())) points."
+    }
+
+    private static func dayLabel(_ utcDay: Int) -> String {
+        let date = Date(timeIntervalSince1970: Double(utcDay) * 86_400)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMM d"
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return formatter.string(from: date)
     }
 }

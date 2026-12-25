@@ -4,6 +4,16 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.5.0
+
+**Android & Mac app — Smarter Alerts, Quiet Hours & Accuracy Deep-Dive**
+- **Customizable divergence & rain-starting alerts with Quiet Hours (Android + macOS):** configure rain split thresholds (`2` / `3` / `6` / `10 mm` per 3 h, respecting `in` on Android), daytime temperature spread thresholds (`3°` / `5°` / `7°` / `10°`), rain-starting-within-2h heads-up alerts, and an overnight or daytime **Quiet hours** window (e.g. `22:00 – 07:00`) with built-in alert deduplication cooldowns
+- **Native macOS notifications (`UNUserNotificationCenter`):** Skysplit for Mac now delivers native divergence and rain-starting notifications matching Android's exact rules, jumping directly to live Radar for rain-starting alerts or Models for divergence alerts when clicked
+- **Per-city Accuracy history trend sparkline (Android + macOS):** custom Canvas multi-model daily accuracy sparkline inside the Accuracy tab showing each model's rolling 30-day trajectory, date span, latest score, and signed trend delta (`+pts` / `−pts`) across Overall, Temp, Rain, and Wind
+- **Accuracy-weighted consensus toggle (Android + macOS):** optional **Weight consensus by accuracy** toggle (activating automatically once 2+ models reach 6 verified checks) that weights forecasts by local 30-day verification while preserving the standard unweighted median for instant side-by-side comparison in the Hero readout and Accuracy tab
+- **Tailscale Sync parity:** extended `SyncPreferences` backward-compatibly (`SKS1:` port `47835`) so alert thresholds, quiet hours, rain-starting alerts, and accuracy-weighted consensus sync seamlessly between Android and macOS
+
+
 # Skysplit 2.4.0
 
 **Android & Mac app — Multi-City Glance & Quick Swipe**

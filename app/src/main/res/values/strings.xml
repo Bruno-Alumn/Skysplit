@@ -10,6 +10,7 @@
     <string name="action_close">Close</string>
     <string name="current_location">Current location</string>
     <string name="consensus_now">Consensus now</string>
+    <string name="accuracy_weighted_now">Accuracy-weighted now</string>
     <string name="consensus_label">Consensus</string>
     <string name="agreement_suffix">agreement</string>
     <string name="biggest_split">Biggest split</string>

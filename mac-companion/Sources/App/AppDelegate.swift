@@ -31,14 +31,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let tiles = caches?
             .appendingPathComponent("SkysplitBar")
             .appendingPathComponent(TileDiskCache.directoryName)
+        let notifications = NotificationService()
         let store = WeatherStore(
             cache: ForecastCache(directory: forecasts),
             accuracy: AccuracyStore(directory: AccuracyStore.defaultDirectory),
             radarTiles: tiles.map { TileDiskCache(directory: $0) },
-            location: LocationService()
+            location: LocationService(),
+            notifications: notifications
         )
         let controller = StatusController(
-            store: store, updates: UpdateChecker(), loginItem: LoginItem(), sync: TailscaleSyncService(store: store)
+            store: store,
+            updates: UpdateChecker(),
+            loginItem: LoginItem(),
+            sync: TailscaleSyncService(store: store),
+            notifications: notifications
         )
         controller.start()
         self.controller = controller

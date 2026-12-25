@@ -21,6 +21,8 @@ struct SnapshotOptions {
     var hasNowcastDemo = false
     /// Seeds multiple saved cities with cached glances (and header dots) for visual QA.
     var hasCitiesDemo = false
+    /// Enables accuracy-weighted consensus toggle for visual QA.
+    var isAccuracyWeighted = false
     /// Draws the window of Tailscale Sync with made-up devices, instead of the popover.
     var syncDemo: TailscaleSyncService.Demo?
     /// Shows the city search with this text typed in, instead of the forecast.
@@ -47,6 +49,7 @@ struct SnapshotOptions {
         hasAccuracyDemo = arguments.contains("--accuracy-demo")
         hasNowcastDemo = arguments.contains("--nowcast-demo")
         hasCitiesDemo = arguments.contains("--cities-demo")
+        isAccuracyWeighted = arguments.contains("--weighted")
         if arguments.contains("--sync-demo") {
             syncDemo = value(of: "--sync-demo").flatMap(TailscaleSyncService.Demo.init(rawValue:)) ?? .blank
         }
@@ -75,6 +78,7 @@ enum Snapshot {
         if let metric = options.metric { store.metric = metric }
         if let stepHours = options.stepHours { store.stepHours = stepHours }
         if let tab = options.tab { store.tab = tab }
+        if options.isAccuracyWeighted { store.weightConsensusByAccuracy = true }
 
         if let syncDemo = options.syncDemo {
             Task {
@@ -164,8 +168,18 @@ enum Snapshot {
         ]
         let today = AccuracyEngine.day(of: now)
         var history = AccuracyHistory()
-        for model in models {
+        for (mIdx, model) in models.enumerated() {
             for day in 0..<21 {
+                // Slight realistic day-to-day trajectory variation so the history sparkline shows distinct trends.
+                let progress = Double(20 - day) / 20.0
+                let drift: Double
+                switch mIdx {
+                case 0: drift = -0.18 * progress // ECMWF improving steadily
+                case 1: drift = 0.06 * sin(Double(day) * 0.7) // ICON steady
+                case 2: drift = 0.14 * cos(Double(day) * 0.5) // M-France oscillating
+                case 3: drift = 0.22 * progress - 0.10 // GFS drifting slightly softer
+                default: drift = -0.08 * progress + 0.08 * sin(Double(day) * 0.9)
+                }
                 for (index, lead) in AccuracyEngine.leadHours.enumerated() {
                     let count = 10
                     // Forecasts get worse with time. The first two models are wrong about rain every other day.
@@ -173,15 +187,17 @@ enum Snapshot {
                     let isQuiet = model.misses + model.alarms == 1 && day % 2 == 1
                     let misses = isQuiet ? 0 : model.misses + (index == 2 ? 1 : 0)
                     let alarms = isQuiet ? 0 : model.alarms
+                    let dayTempErr = max(0.25, model.temperature + drift)
+                    let dayWindErr = max(0.3, model.wind + drift * 0.6)
                     history.buckets.append(AccuracyBucket(
                         modelID: model.id,
                         day: today - day,
                         leadHours: lead,
                         sampleCount: count,
                         temperatureCount: count,
-                        temperatureErrorSum: model.temperature * factor * Double(count),
+                        temperatureErrorSum: dayTempErr * factor * Double(count),
                         windCount: count,
-                        windErrorSum: model.wind * factor * Double(count),
+                        windErrorSum: dayWindErr * factor * Double(count),
                         rainCount: count,
                         rainHits: count - misses - alarms,
                         temperatureBiasSum: model.warm * Double(count),

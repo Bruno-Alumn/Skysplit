@@ -224,4 +224,59 @@ class AccuracyEngineTest {
         val decoded = AccuracyEngine.decodeHistory(encoded)
         assertEquals(pruned, decoded)
     }
+
+    @Test
+    fun `computeTrend builds chronological daily trajectories and modelWeights ranks higher accuracy models heavier`() {
+        val today = AccuracyEngine.utcDay(baseUtc)
+        // 6 days of history: ECMWF improving from 76 -> 92, GFS declining from 80 -> 60
+        val buckets = ArrayList<AccuracyBucket>()
+        for (d in 0 until 6) {
+            val utcDay = today - (5 - d)
+            val ecmwfErr = (1.2 - d * 0.16).coerceAtLeast(0.2) // improving
+            val gfsErr = 1.0 + d * 0.25 // worsening
+            buckets.add(
+                AccuracyBucket(
+                    modelWireId = WeatherModel.ECMWF.wireId,
+                    utcDay = utcDay,
+                    leadHours = 6,
+                    sampleCount = 2,
+                    temperatureCount = 2,
+                    temperatureErrorSum = ecmwfErr * 2.0,
+                ),
+            )
+            buckets.add(
+                AccuracyBucket(
+                    modelWireId = WeatherModel.GFS.wireId,
+                    utcDay = utcDay,
+                    leadHours = 6,
+                    sampleCount = 2,
+                    temperatureCount = 2,
+                    temperatureErrorSum = gfsErr * 2.0,
+                ),
+            )
+        }
+
+        val history = AccuracyHistoryFile(cityId = "lisbon", buckets = buckets)
+        val summary = AccuracyEngine.summarize(history, cityName = "Lisbon", metric = AccuracyMetric.OVERALL)
+
+        assertEquals(6, summary.trend.days.size)
+        assertEquals(2, summary.trend.series.size)
+        val ecmwfTrend = summary.trend.series.first { it.model == WeatherModel.ECMWF }
+        val gfsTrend = summary.trend.series.first { it.model == WeatherModel.GFS }
+        assertEquals(6, ecmwfTrend.points.size)
+        assertTrue((ecmwfTrend.deltaPoints ?: 0.0) > 0.0, "Expected ECMWF positive trend delta")
+        assertTrue((gfsTrend.deltaPoints ?: 0.0) < 0.0, "Expected GFS negative trend delta")
+
+        // Model weights: both models have 12 checks (>= 6), ECMWF > GFS
+        val weights = AccuracyEngine.modelWeights(summary)
+        assertEquals(2, weights.size)
+        assertTrue(weights.getValue(WeatherModel.ECMWF) > weights.getValue(WeatherModel.GFS))
+        assertTrue(weights.getValue(WeatherModel.ECMWF) <= 3.0)
+        assertTrue(weights.getValue(WeatherModel.GFS) >= 0.35)
+
+        // Fewer than 2 ranked models -> empty weights
+        val singleModel = AccuracyHistoryFile(cityId = "lisbon", buckets = buckets.filter { it.modelWireId == WeatherModel.ECMWF.wireId })
+        val singleSummary = AccuracyEngine.summarize(singleModel, cityName = "Lisbon")
+        assertTrue(AccuracyEngine.modelWeights(singleSummary).isEmpty())
+    }
 }

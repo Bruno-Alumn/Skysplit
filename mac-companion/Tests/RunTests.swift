@@ -4709,5 +4709,213 @@ enum RunTests {
             expectEqual(PopoverShortcuts.moveSelection(from: 1, by: 1, count: 3), 2)
             expectEqual(PopoverShortcuts.moveSelection(from: 2, by: 1, count: 3), 2)
         }
+
+        // MARK: - v2.5.0 Alerts, Quiet Hours, Accuracy Trend & Weighted Consensus
+
+        test("AlertEngine quiet hours handles overnight wrap, same-day windows, and empty windows") {
+            let h23 = noon.addingTimeInterval(11 * 3600) // 23:00 UTC
+            let h06 = noon.addingTimeInterval(18 * 3600) // 06:00 UTC
+            let h07 = noon.addingTimeInterval(19 * 3600) // 07:00 UTC
+            let h14 = noon.addingTimeInterval(2 * 3600)  // 14:00 UTC
+
+            expect(AlertEngine.isInQuietHours(date: h23, startHour: 22, endHour: 7, timeZone: utc))
+            expect(AlertEngine.isInQuietHours(date: h06, startHour: 22, endHour: 7, timeZone: utc))
+            expect(!AlertEngine.isInQuietHours(date: h07, startHour: 22, endHour: 7, timeZone: utc))
+            expect(!AlertEngine.isInQuietHours(date: h14, startHour: 22, endHour: 7, timeZone: utc))
+
+            expect(AlertEngine.isInQuietHours(date: h14, startHour: 13, endHour: 15, timeZone: utc))
+            expect(!AlertEngine.isInQuietHours(date: h07, startHour: 13, endHour: 15, timeZone: utc))
+            expect(!AlertEngine.isInQuietHours(date: h14, startHour: 22, endHour: 22, timeZone: utc))
+        }
+
+        test("AlertEngine detects custom divergence thresholds, rain-starting alerts, quiet hours, and cooldown") {
+            let city = City(id: 2267057, name: "Lisbon", latitude: 38.72, longitude: -9.14, timeZoneID: "UTC")
+            let formatter = UnitFormatter(temperature: .celsius, wind: .kmh)
+
+            // 4°C daytime temp split: triggers at 3°C threshold, not at 5°C
+            let tempHours: [[HourlySample?]] = (0..<12).map { _ in [sample(22.0, rain: 0), sample(18.0, rain: 0)] }
+            let tempComp = Comparison(
+                grid: TimeGrid(start: noon, size: 12),
+                modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: tempHours.map { $0[0] },
+                    WeatherModel.gfs.id: tempHours.map { $0[1] },
+                ]
+            )
+            var settings = AlertSettings(
+                divergenceAlertsEnabled: true,
+                rainStartingAlertsEnabled: true,
+                rainThresholdMm: 3.0,
+                tempSpreadThresholdC: 5.0,
+                quietHoursEnabled: true,
+                quietHoursStartHour: 22,
+                quietHoursEndHour: 7
+            )
+            expectEqual(AlertEngine.detectDivergenceAlert(comparison: tempComp, settings: settings, formatter: formatter, timeZone: utc), nil)
+
+            settings.tempSpreadThresholdC = 3.0
+            let customAlert = AlertEngine.evaluate(
+                comparison: tempComp,
+                city: city,
+                settings: settings,
+                formatter: formatter,
+                now: noon,
+                localTimeZone: utc
+            )
+            expect(customAlert != nil)
+            expectEqual(customAlert?.kind, .divergence)
+            expect(customAlert?.body.contains("ECMWF") == true)
+
+            // Dedup cooldown suppresses identical alert within 4 h
+            let suppressed = AlertEngine.evaluate(
+                comparison: tempComp,
+                city: city,
+                settings: settings,
+                formatter: formatter,
+                now: noon.addingTimeInterval(3600),
+                lastFingerprint: customAlert?.fingerprint,
+                lastSentAt: noon,
+                localTimeZone: utc
+            )
+            expectEqual(suppressed, nil)
+
+            // Quiet hours suppresses notification at 23:00
+            let quietSuppressed = AlertEngine.evaluate(
+                comparison: tempComp,
+                city: city,
+                settings: settings,
+                formatter: formatter,
+                now: noon.addingTimeInterval(11 * 3600),
+                localTimeZone: utc
+            )
+            expectEqual(quietSuppressed, nil)
+
+            // Rain starting within 2 hours takes priority over divergence
+            let rainSamplesA = (0..<6).map { h in sample(18.0, rain: h == 1 ? 2.5 : 0.0) }
+            let rainSamplesB = (0..<6).map { h in sample(18.0, rain: h == 1 ? 2.0 : 0.0) }
+            let rainComp = Comparison(
+                grid: TimeGrid(start: noon, size: 6),
+                modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: rainSamplesA,
+                    WeatherModel.gfs.id: rainSamplesB,
+                ]
+            )
+            let rainAlert = AlertEngine.evaluate(
+                comparison: rainComp,
+                city: city,
+                settings: settings,
+                formatter: formatter,
+                now: noon.addingTimeInterval(20 * 60),
+                localTimeZone: utc
+            )
+            expectEqual(rainAlert?.kind, .rainStarting)
+            expect(rainAlert?.body.contains("Rain starting") == true)
+            expect(rainAlert?.body.contains("2/2 models") == true)
+        }
+
+        test("AccuracyEngine computeTrend builds daily trajectories and modelWeights favors accurate models") {
+            let today = AccuracyEngine.day(of: noon)
+            var history = AccuracyHistory()
+            for d in 0..<6 {
+                let day = today - (5 - d)
+                let ecmwfErr = max(0.2, 1.2 - Double(d) * 0.16)
+                let gfsErr = 1.0 + Double(d) * 0.25
+                history.buckets.append(AccuracyBucket(
+                    modelID: WeatherModel.ecmwf.id,
+                    day: day,
+                    leadHours: 6,
+                    sampleCount: 2,
+                    temperatureCount: 2,
+                    temperatureErrorSum: ecmwfErr * 2
+                ))
+                history.buckets.append(AccuracyBucket(
+                    modelID: WeatherModel.gfs.id,
+                    day: day,
+                    leadHours: 6,
+                    sampleCount: 2,
+                    temperatureCount: 2,
+                    temperatureErrorSum: gfsErr * 2
+                ))
+            }
+
+            let report = AccuracyEngine.report(history)
+            let trend = report.trend(of: .overall)
+            expectEqual(trend.days.count, 6)
+            expectEqual(trend.series.count, 2)
+            let ecmwfTrend = trend.series.first { $0.modelID == WeatherModel.ecmwf.id }
+            let gfsTrend = trend.series.first { $0.modelID == WeatherModel.gfs.id }
+            expect((ecmwfTrend?.deltaPoints ?? 0) > 0)
+            expect((gfsTrend?.deltaPoints ?? 0) < 0)
+
+            let weights = AccuracyEngine.modelWeights(from: report)
+            expectEqual(weights.count, 2)
+            expect((weights[WeatherModel.ecmwf.id] ?? 0) > (weights[WeatherModel.gfs.id] ?? 0))
+
+            // Fewer than 2 ranked models -> empty weights
+            var single = AccuracyHistory()
+            single.buckets = history.buckets.filter { $0.modelID == WeatherModel.ecmwf.id }
+            expectEqual(AccuracyEngine.modelWeights(from: AccuracyEngine.report(single)), [:])
+        }
+
+        test("Comparison accuracy-weighted consensus shifts toward higher-weight models while preserving unweighted median") {
+            let grid = TimeGrid(start: noon, size: 6)
+            let samples: [String: [HourlySample?]] = [
+                WeatherModel.ecmwf.id: Array(repeating: sample(20.0, wind: 4.0, rain: 0.0), count: 6),
+                WeatherModel.gfs.id: Array(repeating: sample(14.0, wind: 8.0, rain: 0.0), count: 6),
+                WeatherModel.icon.id: Array(repeating: sample(15.0, wind: 6.0, rain: 0.0), count: 6),
+            ]
+            let ids = [WeatherModel.ecmwf.id, WeatherModel.gfs.id, WeatherModel.icon.id]
+            let unweighted = Comparison(grid: grid, modelIDs: ids, samples: samples)
+            expect(!unweighted.isAccuracyWeighted)
+            expectClose(unweighted.consensus[0][.temperature]?.median, 15.0)
+            expectEqual(unweighted.consensus[0][.temperature]?.unweightedMedian, nil)
+
+            let weights = [
+                WeatherModel.ecmwf.id: 2.5,
+                WeatherModel.gfs.id: 0.5,
+                WeatherModel.icon.id: 0.5,
+            ]
+            let weighted = Comparison(grid: grid, modelIDs: ids, samples: samples, modelWeights: weights)
+            expect(weighted.isAccuracyWeighted)
+            let env = weighted.consensus[0][.temperature]
+            expectClose(env?.median, 64.5 / 3.5, accuracy: 1e-6)
+            expectClose(env?.unweightedMedian, 15.0)
+            expectClose(env?.min, 14.0)
+            expectClose(env?.max, 20.0)
+        }
+
+        test("SyncPreferences v2.5.0 round-trips alert & accuracy fields and stays compatible with v2.4.0 JSON") {
+            let v240JSON = """
+            {"updatedAt":1797940795000,"outdoorPreset":"CYCLING","radarWindOverlay":true,"radarSpeed":2,"divergenceAlerts":true,"divergenceStrict":false}
+            """
+            let decodedLegacy = try JSONDecoder().decode(SyncPreferences.self, from: Data(v240JSON.utf8))
+            expect(decodedLegacy.divergenceAlerts)
+            expect(decodedLegacy.effectiveRainStartingAlerts)
+            expectClose(decodedLegacy.effectiveAlertRainThresholdMm, 3.0)
+            expectClose(decodedLegacy.effectiveAlertTempSpreadC, 5.0)
+            expect(decodedLegacy.effectiveQuietHoursEnabled)
+            expectEqual(decodedLegacy.effectiveQuietHoursStartHour, 22)
+            expectEqual(decodedLegacy.effectiveQuietHoursEndHour, 7)
+            expect(!decodedLegacy.effectiveWeightConsensusByAccuracy)
+
+            var record = SyncRecord()
+            var local = macSettings()
+            local.alertSettings = AlertSettings(
+                divergenceAlertsEnabled: true,
+                divergenceStrictMode: false,
+                rainStartingAlertsEnabled: true,
+                rainThresholdMm: 6.0,
+                tempSpreadThresholdC: 4.0,
+                quietHoursEnabled: true,
+                quietHoursStartHour: 23,
+                quietHoursEndHour: 8
+            )
+            local.weightConsensusByAccuracy = true
+            let outgoing = SyncReconciler.outgoing(record: &record, local: local, apiKeys: nil, now: syncNow)
+            expectEqual(outgoing.preferences?.alertRainThresholdMm, 6.0)
+            expectEqual(outgoing.preferences?.quietHoursStartHour, 23)
+            expectEqual(outgoing.preferences?.weightConsensusByAccuracy, true)
+        }
     }
 }

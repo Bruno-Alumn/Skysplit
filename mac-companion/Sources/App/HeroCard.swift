@@ -12,11 +12,33 @@ struct HeroCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Consensus now")
-                        .textCase(.uppercase)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .tracking(0.8)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text(store.comparison?.isAccuracyWeighted == true ? "Weighted" : "Consensus now")
+                            .textCase(.uppercase)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .tracking(0.8)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                        if store.comparison?.isAccuracyWeighted == true,
+                           let temp = summary.temperature,
+                           let unweighted = temp.unweightedMedian {
+                            let delta = temp.median - unweighted
+                            let label: String = abs(delta) >= 0.05
+                                ? "Median \(store.formatter.temperature(unweighted, decimals: 1)) (\(store.formatter.signedDelta(delta, metric: .temperature)))"
+                                : "Matches median"
+                            Text(label)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(Theme.innerWash(scheme)))
+                                .help("Accuracy-weighted consensus compared to standard equal-weight median")
+                        }
+                    }
                     Text(summary.temperature.map { store.formatter.temperature($0.median) } ?? "--°")
                         .font(.system(size: 48, weight: .semibold, design: .rounded))
                         .monospacedDigit()

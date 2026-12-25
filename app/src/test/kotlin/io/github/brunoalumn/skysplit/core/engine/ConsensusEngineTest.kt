@@ -384,6 +384,108 @@ class ConsensusEngineTest {
         assertEquals("in ~1h 30m", ConsensusEngine.formatNowcastCountdown(90, approximate = true))
     }
 
+    @Test
+    fun `accuracy-weighted consensus shifts toward higher-accuracy models while preserving unweighted median`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 24) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 20.0, windSpeedMs = 4.0, precipitationMm = 0.0)
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 24) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 14.0, windSpeedMs = 8.0, precipitationMm = 0.0)
+            },
+            WeatherModel.ICON to makeForecast(WeatherModel.ICON, 24) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 15.0, windSpeedMs = 6.0, precipitationMm = 0.0)
+            },
+        )
+
+        val unweighted = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = forecasts.keys,
+            nowMillis = summerMorningUtc,
+        )
+        assertFalse(unweighted.isAccuracyWeighted)
+        assertEquals(15.0, unweighted.current?.temperatureC?.median!!, 1e-9)
+        assertNull(unweighted.current?.temperatureC?.unweightedMedian)
+
+        // Heavily favor ECMWF (20°C) over GFS (14°C) and ICON (15°C)
+        val weights = mapOf(
+            WeatherModel.ECMWF to 2.5,
+            WeatherModel.GFS to 0.5,
+            WeatherModel.ICON to 0.5,
+        )
+        val weighted = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = forecasts.keys,
+            nowMillis = summerMorningUtc,
+            modelWeights = weights,
+        )
+        assertTrue(weighted.isAccuracyWeighted)
+        val tempEnv = weighted.current?.temperatureC!!
+        // Expected weighted mean: (20*2.5 + 14*0.5 + 15*0.5) / 3.5 = 64.5 / 3.5 = 18.428571...
+        assertEquals(64.5 / 3.5, tempEnv.median, 1e-6)
+        assertEquals(15.0, tempEnv.unweightedMedian!!, 1e-9)
+        assertEquals(14.0, tempEnv.min, 1e-9)
+        assertEquals(20.0, tempEnv.max, 1e-9)
+        assertEquals(6.0, tempEnv.spread, 1e-9)
+    }
+
+    @Test
+    fun `quietHours, custom divergence thresholds, and rainStartingAlert work as specified`() {
+        val utc = TimeZone.getTimeZone("UTC")
+        // 2026-06-21T23:00:00Z -> inside 22:00..07:00 quiet hours
+        val hour23 = 1_782_082_800_000L
+        val hour06 = hour23 + 7 * hourMs // 06:00Z -> inside
+        val hour07 = hour23 + 8 * hourMs // 07:00Z -> end exclusive, outside
+        val hour14 = hour23 + 15 * hourMs // 14:00Z -> outside
+
+        assertTrue(ConsensusEngine.isInQuietHours(hour23, 22, 7, utc))
+        assertTrue(ConsensusEngine.isInQuietHours(hour06, 22, 7, utc))
+        assertFalse(ConsensusEngine.isInQuietHours(hour07, 22, 7, utc))
+        assertFalse(ConsensusEngine.isInQuietHours(hour14, 22, 7, utc))
+
+        // Same-day window 13..15
+        assertTrue(ConsensusEngine.isInQuietHours(hour14, 13, 15, utc))
+        assertFalse(ConsensusEngine.isInQuietHours(hour07, 13, 15, utc))
+        // Equal start/end -> disabled
+        assertFalse(ConsensusEngine.isInQuietHours(hour14, 22, 22, utc))
+
+        // Custom temp spread threshold (4°C spread triggers at 3°C threshold, not at 5°C)
+        val tempForecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 12) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 22.0, precipitationMm = 0.0)
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 12) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 18.0, precipitationMm = 0.0)
+            },
+        )
+        val tempComp = ConsensusEngine.compute(lisbon, tempForecasts, tempForecasts.keys, nowMillis = summerMorningUtc)
+        assertNull(ConsensusEngine.detectDivergenceAlert(tempComp, tempSpreadThresholdC = 5.0))
+        val customTempAlert = ConsensusEngine.detectDivergenceAlert(tempComp, tempSpreadThresholdC = 3.0)
+        assertNotNull(customTempAlert)
+        assertTrue(customTempAlert!!.contains("ECMWF"))
+
+        // Rain starting within 2 hours alert
+        val rainForecasts = listOf(WeatherModel.ECMWF, WeatherModel.GFS, WeatherModel.ICON).associateWith { model ->
+            makeForecast(model, 6) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = 18.0,
+                    precipitationMm = if (h == 1) 2.2 else 0.0,
+                )
+            }
+        }
+        val rainComp = ConsensusEngine.compute(lisbon, rainForecasts, rainForecasts.keys, nowMillis = summerMorningUtc)
+        val rainMsg = ConsensusEngine.detectRainStartingAlert(
+            comparison = rainComp,
+            nowMillis = summerMorningUtc + 20 * 60_000L,
+        )
+        assertNotNull(rainMsg)
+        assertTrue(rainMsg!!.contains("Rain starting"))
+        assertTrue(rainMsg.contains("3/3 models"))
+    }
+
     private fun makeDayHour(
         offset: Int,
         rainMm: Double = 0.0,

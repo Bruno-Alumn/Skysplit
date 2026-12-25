@@ -10,6 +10,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
     private let updates: UpdateChecker
     private let loginItem: LoginItem
     private let sync: TailscaleSyncService
+    private let notifications: NotificationService?
     private let syncWindow: SyncWindowController
     private let appearance = AppearanceMonitor()
     private var keyMonitor: Any?
@@ -18,11 +19,18 @@ final class StatusController: NSObject, NSPopoverDelegate {
     private var timer: Timer?
     private var observation: AnyCancellable?
 
-    init(store: WeatherStore, updates: UpdateChecker, loginItem: LoginItem, sync: TailscaleSyncService) {
+    init(
+        store: WeatherStore,
+        updates: UpdateChecker,
+        loginItem: LoginItem,
+        sync: TailscaleSyncService,
+        notifications: NotificationService? = nil
+    ) {
         self.store = store
         self.updates = updates
         self.loginItem = loginItem
         self.sync = sync
+        self.notifications = notifications
         syncWindow = SyncWindowController(service: sync)
         super.init()
     }
@@ -68,6 +76,15 @@ final class StatusController: NSObject, NSPopoverDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil
         )
+        notifications?.onOpenTab = { [weak self] tab in
+            guard let self else { return }
+            self.store.tab = tab
+            if !self.popover.isShown {
+                self.showPopover()
+            } else {
+                AppActivation.activate()
+            }
+        }
         store.start()
         sync.start()
     }
@@ -237,6 +254,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
         menu.addItem(.separator())
 
         menu.addItem(menuBarSubmenuItem())
+        menu.addItem(alertsSubmenuItem())
         menu.addItem(.separator())
 
         loginItem.refresh()
@@ -297,6 +315,66 @@ final class StatusController: NSObject, NSPopoverDelegate {
         let parent = NSMenuItem(title: "Menu Bar", action: nil, keyEquivalent: "")
         parent.submenu = submenu
         return parent
+    }
+
+    private func alertsSubmenuItem() -> NSMenuItem {
+        let submenu = NSMenu(title: "Alerts")
+        let enableItem = NSMenuItem(
+            title: "Divergence Alerts",
+            action: #selector(toggleDivergenceAlerts),
+            keyEquivalent: ""
+        )
+        enableItem.target = self
+        enableItem.state = store.alertSettings.divergenceAlertsEnabled ? .on : .off
+        submenu.addItem(enableItem)
+
+        let rainItem = NSMenuItem(
+            title: "Rain Starting (<2 h)",
+            action: #selector(toggleRainStartingAlerts),
+            keyEquivalent: ""
+        )
+        rainItem.target = self
+        rainItem.state = store.alertSettings.rainStartingAlertsEnabled ? .on : .off
+        rainItem.isEnabled = store.alertSettings.divergenceAlertsEnabled
+        submenu.addItem(rainItem)
+
+        submenu.addItem(.separator())
+
+        let quietMenu = NSMenu(title: "Quiet Hours")
+        let activeQuiet = QuietHoursPreset.matching(
+            enabled: store.alertSettings.quietHoursEnabled,
+            startHour: store.alertSettings.quietHoursStartHour,
+            endHour: store.alertSettings.quietHoursEndHour
+        )
+        for preset in QuietHoursPreset.allCases {
+            let item = NSMenuItem(title: preset.title, action: #selector(selectQuietHoursPreset(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = preset.rawValue
+            item.state = activeQuiet == preset ? .on : .off
+            quietMenu.addItem(item)
+        }
+        let quietParent = NSMenuItem(title: "Quiet Hours", action: nil, keyEquivalent: "")
+        quietParent.submenu = quietMenu
+        quietParent.isEnabled = store.alertSettings.divergenceAlertsEnabled
+        submenu.addItem(quietParent)
+
+        let parent = NSMenuItem(title: "Alerts", action: nil, keyEquivalent: "")
+        parent.submenu = submenu
+        return parent
+    }
+
+    @objc private func toggleDivergenceAlerts() {
+        store.setDivergenceAlertsEnabled(!store.alertSettings.divergenceAlertsEnabled)
+    }
+
+    @objc private func toggleRainStartingAlerts() {
+        store.alertSettings.rainStartingAlertsEnabled.toggle()
+    }
+
+    @objc private func selectQuietHoursPreset(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let preset = QuietHoursPreset(rawValue: raw) else { return }
+        store.setQuietHoursPreset(preset)
     }
 
     @objc private func selectMenuBarStyle(_ sender: NSMenuItem) {
