@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import AppKit
 import ImageIO
+import Network
 import SwiftUI
 
 /// A tile once downloaded and decoded.
@@ -128,6 +129,13 @@ final class RadarStore: ObservableObject {
     @Published private(set) var camera = RadarCamera(center: WorldPoint(x: 0.5, y: 0.5), zoom: RadarCamera.defaultZoom)
     /// Grows each time a tile arrives, so that the map is drawn again.
     @Published private(set) var revision = 0
+    /// True on unmetered Wi-Fi / wired Ethernet; false on tethered cellular hotspots or Low Data Mode.
+    @Published private(set) var allowsAdjacentPreload = true
+    /// Approaching rain start detected from RainViewer nowcast frames at the city coordinate.
+    @Published private(set) var radarNowcastStart: Date?
+    @Published private(set) var radarNowcastPeakMmH: Double?
+    /// Invoked whenever `radarNowcastStart` / `radarNowcastPeakMmH` updates so `WeatherStore` republishes.
+    var onNowcastChange: ((Date?, Double?) -> Void)?
 
     private(set) var location: WorldPoint?
     private(set) var viewSize: CGSize = .zero
@@ -135,6 +143,8 @@ final class RadarStore: ObservableObject {
     private(set) var tileSize: Double = 256
 
     private let loader: RadarTileLoader
+    private var pathMonitor: NWPathMonitor?
+    private let pathQueue = DispatchQueue(label: "io.github.brunoalumn.skysplit.radar.net", qos: .utility)
     private var tiles: [String: RadarTile] = [:]
     private var failures: [String: Date] = [:]
     /// Tiles being downloaded, and those waiting for their turn, the most needed first.
@@ -158,8 +168,10 @@ final class RadarStore: ObservableObject {
         if location != place {
             location = place
             camera = RadarCamera(center: place, zoom: RadarCamera.defaultZoom)
+            setRadarNowcast(start: nil, peakMmH: nil)
         }
         isActive = true
+        startPathMonitor()
         defer { stop() }
         while !Task.isCancelled {
             await refreshTimeline()
@@ -169,10 +181,34 @@ final class RadarStore: ObservableObject {
         }
     }
 
+    private func startPathMonitor() {
+        pathMonitor?.cancel()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let isWifiOrWired = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            let allowed = RadarPreloadPolicy.allowsAdjacentPreload(
+                isWifiOrWired: isWifiOrWired,
+                isExpensive: path.isExpensive,
+                isConstrained: path.isConstrained
+            )
+            Task { @MainActor [weak self] in
+                guard let self, self.isActive else { return }
+                if self.allowsAdjacentPreload != allowed {
+                    self.allowsAdjacentPreload = allowed
+                    self.scheduleLoading()
+                }
+            }
+        }
+        pathMonitor = monitor
+        monitor.start(queue: pathQueue)
+    }
+
     /// Nothing moves and nothing stays in memory once the popover is closed.
     private func stop() {
         isActive = false
         isPlaying = false
+        pathMonitor?.cancel()
+        pathMonitor = nil
         playTask?.cancel()
         settleTask?.cancel()
         cameraTask?.cancel()
@@ -200,13 +236,14 @@ final class RadarStore: ObservableObject {
             timelineFetchedAt = Date()
             hasFailed = false
             if fresh != timeline {
-                // Stays on the latest image when it was the one shown, and on the same time otherwise.
+                // Stays on the latest observed ("Now") image when it was the one shown, and on the same time otherwise.
                 let shown = timeline.map { $0.frames[min(frameIndex, $0.latestIndex)] }
-                let wasLatest = timeline.map { frameIndex == $0.latestIndex } ?? true
+                let wasLatestPast = timeline.map { frameIndex == $0.latestPastIndex } ?? true
                 timeline = fresh
-                frameIndex = wasLatest
-                    ? fresh.latestIndex
-                    : fresh.frames.firstIndex { $0.time >= (shown?.time ?? .distantFuture) } ?? fresh.latestIndex
+                frameIndex = wasLatestPast
+                    ? fresh.latestPastIndex
+                    : fresh.frames.firstIndex { $0.time >= (shown?.time ?? .distantFuture) } ?? fresh.latestPastIndex
+                setRadarNowcast(start: nil, peakMmH: nil)
             }
         } catch {
             if Task.isCancelled { return }
@@ -252,6 +289,12 @@ final class RadarStore: ObservableObject {
         return nil
     }
 
+    /// Exact tile lookup for a specific frame, distinguishing "decoded as empty" from "not loaded yet".
+    func exactRadarTile(_ tile: TileID, for frame: Int) -> RadarTile? {
+        guard let timeline, timeline.frames.indices.contains(frame) else { return nil }
+        return tiles[timeline.tileURL(frame: timeline.frames[frame], tile: tile)]
+    }
+
     /// What to draw for the image that is selected. While it's on its way, the closest image that is already there
     /// takes its place, rather than the rain disappearing for a moment.
     func displayedRadarImage(_ tile: TileID) -> CGImage? {
@@ -265,6 +308,20 @@ final class RadarStore: ObservableObject {
             }
         }
         return nil
+    }
+
+    /// Appends deterministic forecast frames for offline snapshot inspection when RainViewer's live feed has none.
+    func injectNowcastDemoFramesIfNeeded() {
+        guard let current = timeline, !current.hasForecast, let last = current.frames.last else { return }
+        let synthetic = (1...3).map { step in
+            RadarFrame(
+                time: last.time.addingTimeInterval(Double(step) * 600),
+                path: last.path,
+                isForecast: true
+            )
+        }
+        timeline = RadarTimeline(host: current.host, frames: current.frames + synthetic)
+        frameIndex = current.frames.count + 1 // +20 min forecast frame
     }
 
     /// Whether everything the map needs for this image is there, or will never be.
@@ -432,11 +489,20 @@ final class RadarStore: ObservableObject {
         }
     }
 
-    /// The map and the image that is shown first, then the other images in the order the animation needs them.
+    /// The map and the image that is shown first, then adjacent/remaining images on unmetered Wi-Fi only.
     private func neededAddresses(allFrames: Bool) -> [String] {
         var addresses = mapTiles.map { MapTiles.url(for: $0.id) }
         guard let timeline else { return addresses }
-        let frames = allFrames ? timeline.loadingOrder(current: frameIndex) : [frameIndex]
+        let frames: [Int]
+        if !allFrames {
+            frames = [frameIndex]
+        } else if allowsAdjacentPreload {
+            frames = timeline.loadingOrder(current: frameIndex)
+        } else if isPlaying && timeline.frames.count > 1 {
+            frames = [frameIndex, (frameIndex + 1) % timeline.frames.count]
+        } else {
+            frames = [frameIndex]
+        }
         for frame in frames {
             addresses += radarAddresses(frame: frame)
         }
@@ -480,9 +546,87 @@ final class RadarStore: ObservableObject {
                 } else {
                     failures[address] = Date()
                 }
+                updateRadarNowcastSignal()
                 revision += 1
                 startDownloads()
             }
         }
+    }
+
+    /// Samples already-cached RainViewer tiles at the active city's pixel to detect approaching rain in nowcast frames.
+    private func updateRadarNowcastSignal() {
+        guard let timeline, timeline.hasForecast, let location else { return }
+        let zoom = camera.tileZoom(
+            maxZoom: RadarTimeline.maxTileZoom,
+            maxTiles: Self.maxRadarTiles,
+            width: max(viewSize.width, 1),
+            height: max(viewSize.height, 1),
+            tileSize: tileSize
+        )
+        let sample = location.tilePixel(zoom: zoom, tileSize: RadarTimeline.tileSize)
+
+        let nowURL = timeline.tileURL(frame: timeline.frames[timeline.latestPastIndex], tile: sample.tile)
+        if case let .image(nowImage)? = tiles[nowURL],
+           Self.samplePeakRate(in: nowImage, cx: sample.x, cy: sample.y) != nil {
+            setRadarNowcast(start: nil, peakMmH: nil)
+            return
+        }
+
+        for frame in timeline.frames where frame.isForecast {
+            let url = timeline.tileURL(frame: frame, tile: sample.tile)
+            guard case let .image(image)? = tiles[url] else { continue }
+            if let rate = Self.samplePeakRate(in: image, cx: sample.x, cy: sample.y) {
+                setRadarNowcast(start: frame.time, peakMmH: rate)
+                return
+            }
+        }
+    }
+
+    private func setRadarNowcast(start: Date?, peakMmH: Double?) {
+        guard radarNowcastStart != start || radarNowcastPeakMmH != peakMmH else { return }
+        radarNowcastStart = start
+        radarNowcastPeakMmH = peakMmH
+        onNowcastChange?(start, peakMmH)
+    }
+
+    private static func samplePeakRate(in image: CGImage, cx: Int, cy: Int) -> Double? {
+        let x0 = max(cx - 2, 0)
+        let x1 = min(cx + 2, image.width - 1)
+        let y0 = max(cy - 2, 0)
+        let y1 = min(cy + 2, image.height - 1)
+        guard x0 <= x1, y0 <= y1 else { return nil }
+        let patchWidth = x1 - x0 + 1
+        let patchHeight = y1 - y0 + 1
+        var pixels = [UInt8](repeating: 0, count: patchWidth * patchHeight * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: patchWidth,
+                height: patchHeight,
+                bitsPerComponent: 8,
+                bytesPerRow: patchWidth * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            // CGContext origin is bottom-left; flip vertically to match top-down slippy tile pixel coords.
+            let cropRect = CGRect(x: x0, y: y0, width: patchWidth, height: patchHeight)
+            guard let cropped = image.cropping(to: cropRect) else { return false }
+            context.draw(cropped, in: CGRect(x: 0, y: 0, width: patchWidth, height: patchHeight))
+            return true
+        }
+        guard drawn else { return nil }
+        var peak: Double?
+        for offset in stride(from: 0, to: pixels.count, by: 4) {
+            let rate = RadarIntensityScale.estimateRateMmH(
+                red: pixels[offset],
+                green: pixels[offset + 1],
+                blue: pixels[offset + 2],
+                alpha: pixels[offset + 3]
+            )
+            if let rate, peak == nil || rate > peak! {
+                peak = rate
+            }
+        }
+        return peak
     }
 }

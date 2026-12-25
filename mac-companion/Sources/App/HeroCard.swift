@@ -37,6 +37,13 @@ struct HeroCard: View {
                     rainBadge
                 }
             }
+            if let nowcast = store.rainNowcast {
+                RainApproachingChip(
+                    nowcast: nowcast,
+                    timeLabels: store.timeLabels,
+                    onOpenRadar: { store.tab = .radar }
+                )
+            }
             HStack(spacing: 8) {
                 splitPill
                 windowPill
@@ -285,5 +292,91 @@ private struct InsightPill: View {
 
     private var isSelected: Bool {
         hour != nil && store.selectedDayIndex == nil && scrubber.pinned == hour
+    }
+}
+
+/// Inline "Rain approaching" nowcast chip shown when radar or models detect rain starting within 2 hours.
+private struct RainApproachingChip: View {
+    let nowcast: RainNowcast
+    let timeLabels: TimeLabels
+    let onOpenRadar: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var isHovered = false
+
+    var body: some View {
+        let rainTint = Theme.rain(scheme)
+        let countdown = ConsensusEngine.formatNowcastCountdown(
+            minutes: nowcast.minutesUntilStart,
+            approximate: nowcast.source == .models
+        )
+        let detail = buildDetail()
+
+        Button(action: onOpenRadar) {
+            HStack(spacing: 8) {
+                Image(systemName: "drop.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(rainTint)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Rain approaching \(countdown)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(detail)
+                        .font(.system(size: 10))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                Spacer(minLength: 4)
+                HStack(spacing: 2) {
+                    Text("Radar")
+                        .font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                }
+                .foregroundStyle(rainTint)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(rainTint.opacity(isHovered ? (scheme == .dark ? 0.24 : 0.14) : (scheme == .dark ? 0.16 : 0.09)))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        rainTint.opacity(contrast == .increased ? 0.65 : (scheme == .dark ? 0.36 : 0.24)),
+                        lineWidth: contrast == .increased ? 1 : 0.6
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Open live precipitation radar")
+        .accessibilityLabel("Rain approaching \(countdown), \(detail). Open radar.")
+    }
+
+    private func buildDetail() -> String {
+        var parts = [timeLabels.time(nowcast.start)]
+        switch nowcast.source {
+        case .radar:
+            parts.append("Radar")
+        case .radarAndModels:
+            if nowcast.totalModels > 0 {
+                parts.append("Radar & \(nowcast.rainyModels)/\(nowcast.totalModels) models")
+            } else {
+                parts.append("Radar & models")
+            }
+        case .models:
+            if nowcast.totalModels > 0 {
+                parts.append("\(nowcast.rainyModels)/\(nowcast.totalModels) models")
+            }
+        }
+        if nowcast.intensityTier != .light {
+            parts.append(nowcast.intensityTier.label)
+        }
+        return parts.joined(separator: " · ")
     }
 }

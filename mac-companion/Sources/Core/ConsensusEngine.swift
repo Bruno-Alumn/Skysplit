@@ -57,6 +57,36 @@ struct PressureTrend: Equatable, Sendable {
     let deltaHpa: Double
 }
 
+enum RainNowcastSource: String, Equatable, Sendable {
+    case models
+    case radar
+    case radarAndModels
+}
+
+enum RainIntensityTier: String, Equatable, Sendable {
+    case light
+    case moderate
+    case heavy
+
+    var label: String {
+        switch self {
+        case .light: return "Light"
+        case .moderate: return "Moderate"
+        case .heavy: return "Heavy"
+        }
+    }
+}
+
+struct RainNowcast: Equatable, Sendable {
+    let start: Date
+    let minutesUntilStart: Int
+    let peakRateMmH: Double?
+    let intensityTier: RainIntensityTier
+    let rainyModels: Int
+    let totalModels: Int
+    let source: RainNowcastSource
+}
+
 /// What models agree on for a given hour.
 struct Consensus: Equatable, Sendable {
     var envelopes: [Metric: Envelope] = [:]
@@ -203,6 +233,9 @@ enum ConsensusEngine {
     /// 3-hour barometric tendency threshold in hPa (±1.0 hPa marks rising or falling).
     static let pressureTrendThresholdHpa = 1.0
 
+    /// Inline "Rain approaching" nowcast lookahead in hours.
+    static let rainNowcastLookaheadHours = 2
+
     /// A spread of 3.0000000000000004 is still a spread of 3.
     private static let epsilon = 1e-6
 
@@ -274,6 +307,95 @@ enum ConsensusEngine {
               let medianValue = comparison.consensus[hour][metric]?.median
         else { return nil }
         return modelValue - medianValue
+    }
+
+    /// Detects rain approaching within the next 2 hours from multi-model hourly forecasts and/or
+    /// RainViewer nowcast frames. Returns nil if already raining now or no rain starts within 2 hours.
+    static func rainApproachingNowcast(
+        in comparison: Comparison,
+        now: Date,
+        radarStart: Date? = nil,
+        radarPeakMmH: Double? = nil
+    ) -> RainNowcast? {
+        let lookaheadSeconds = TimeInterval(rainNowcastLookaheadHours * 3600)
+
+        if let currentRain = comparison.consensus.first?.rainAgreement,
+           currentRain.totalModels > 0,
+           currentRain.rainyModels * 2 >= currentRain.totalModels {
+            return nil
+        }
+
+        var modelStart: Date?
+        var modelRainy = 0
+        var modelTotal = 0
+        var modelPeak: Double?
+
+        if comparison.consensus.count > 1 {
+            for index in 1..<comparison.consensus.count {
+                let time = comparison.grid.time(at: index)
+                let delta = time.timeIntervalSince(now)
+                if delta <= 0 { continue }
+                if delta > lookaheadSeconds { break }
+                let consensus = comparison.consensus[index]
+                if let rain = consensus.rainAgreement,
+                   rain.totalModels > 0,
+                   rain.rainyModels * 2 >= rain.totalModels {
+                    modelStart = time
+                    modelRainy = rain.rainyModels
+                    modelTotal = rain.totalModels
+                    let nextRate = index + 1 < comparison.consensus.count ? comparison.consensus[index + 1][.rain]?.median : nil
+                    let currentRate = consensus[.rain]?.median ?? consensus[.rain]?.max
+                    modelPeak = [currentRate, nextRate].compactMap { $0 }.max()
+                    break
+                }
+            }
+        }
+
+        let validRadarStart: Date? = radarStart.flatMap { start in
+            let delta = start.timeIntervalSince(now)
+            return (delta >= 60 && delta <= lookaheadSeconds) ? start : nil
+        }
+
+        let source: RainNowcastSource
+        let chosenStart: Date
+        switch (validRadarStart, modelStart) {
+        case let (r?, m?):
+            source = .radarAndModels
+            chosenStart = min(r, m)
+        case let (r?, nil):
+            source = .radar
+            chosenStart = r
+        case let (nil, m?):
+            source = .models
+            chosenStart = m
+        case (nil, nil):
+            return nil
+        }
+
+        let minutes = min(max(Int((chosenStart.timeIntervalSince(now) / 60).rounded()), 1), rainNowcastLookaheadHours * 60)
+        let peak = [radarPeakMmH, modelPeak].compactMap { $0 }.max()
+        return RainNowcast(
+            start: chosenStart,
+            minutesUntilStart: minutes,
+            peakRateMmH: peak,
+            intensityTier: rainIntensityTier(peak),
+            rainyModels: modelRainy,
+            totalModels: modelTotal,
+            source: source
+        )
+    }
+
+    static func rainIntensityTier(_ rateMmH: Double?) -> RainIntensityTier {
+        guard let rateMmH, rateMmH >= 1.0 else { return .light }
+        return rateMmH >= 4.0 ? .heavy : .moderate
+    }
+
+    static func formatNowcastCountdown(minutes: Int, approximate: Bool = true) -> String {
+        let clamped = max(minutes, 1)
+        let prefix = approximate ? "~" : ""
+        if clamped < 60 { return "in \(prefix)\(clamped) min" }
+        if clamped % 60 == 0 { return "in \(prefix)\(clamped / 60)h" }
+        return "in \(prefix)\(clamped / 60)h \(clamped % 60)m"
     }
 
     static func median(_ values: [Double]) -> Double? {

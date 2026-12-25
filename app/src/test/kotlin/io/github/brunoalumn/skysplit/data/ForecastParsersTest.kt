@@ -205,6 +205,28 @@ class ForecastParsersTest {
         assertEquals(1700001200L, manifest.frames[2].epochSeconds)
         assertEquals(true, manifest.frames[2].isForecast)
 
+        // Duplicate or older nowcast timestamps are excluded cleanly
+        val overlapping = """
+            {
+              "host": "https://tilecache.rainviewer.com",
+              "radar": {
+                "past": [
+                  { "time": 1700000600, "path": "/v2/radar/p1" }
+                ],
+                "nowcast": [
+                  { "time": 1700000600, "path": "/v2/radar/dup" },
+                  { "time": 1700001200, "path": "/v2/radar/f1" },
+                  { "time": 1700001200, "path": "/v2/radar/f1_dup" }
+                ]
+              }
+            }
+        """.trimIndent()
+        val deduped = ForecastParsers.parseRainViewerManifest(overlapping)
+        assertEquals(2, deduped.frames.size)
+        assertEquals("/v2/radar/p1", deduped.frames[0].path)
+        assertEquals("/v2/radar/f1", deduped.frames[1].path)
+        assertEquals(true, deduped.frames[1].isForecast)
+
         val insecure = """{"host": "http://insecure.example.com", "radar": {"past": [{"time": 1, "path": "/a"}]}}"""
         assertThrows(IOException::class.java) {
             ForecastParsers.parseRainViewerManifest(insecure)

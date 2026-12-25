@@ -1,6 +1,9 @@
 package io.github.brunoalumn.skysplit.ui.radar
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -74,10 +77,10 @@ internal fun RadarMapCanvas(
 
     // Reuse ImageBitmap wrappers by URL + Bitmap identity to avoid per-frame allocations.
     val imageBitmapCache = remember {
-        object : LinkedHashMap<String, Pair<Bitmap, ImageBitmap>>(64, 0.75f, true) {
+        object : LinkedHashMap<String, Pair<Bitmap, ImageBitmap>>(96, 0.75f, true) {
             override fun removeEldestEntry(
                 eldest: MutableMap.MutableEntry<String, Pair<Bitmap, ImageBitmap>>?,
-            ): Boolean = size > 120
+            ): Boolean = size > 180
         }
     }
 
@@ -109,12 +112,41 @@ internal fun RadarMapCanvas(
     }
 
     val activeFrame: RadarFrame? = radarState.activeFrame
-    val nextFrame: RadarFrame? = remember(radarState.frames, radarState.activeFrameIndex) {
-        if (radarState.frames.size > 1) {
-            radarState.frames[(radarState.activeFrameIndex + 1) % radarState.frames.size]
+
+    // Smooth GPU-friendly crossfade between outgoing and incoming radar frames.
+    var previousFrame by remember { mutableStateOf<RadarFrame?>(null) }
+    var lastFramePath by remember { mutableStateOf<String?>(null) }
+    val crossfadeAnim = remember { Animatable(1f) }
+
+    LaunchedEffect(activeFrame?.path, radarState.playbackSpeed) {
+        val nextPath = activeFrame?.path
+        if (nextPath != null && lastFramePath != null && nextPath != lastFramePath) {
+            previousFrame = radarState.frames.firstOrNull { it.path == lastFramePath }
+            lastFramePath = nextPath
+            val durationMs = if (radarState.playbackSpeed >= 2) 110 else 185
+            crossfadeAnim.snapTo(0f)
+            crossfadeAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = durationMs, easing = LinearOutSlowInEasing),
+            )
+            previousFrame = null
         } else {
-            null
+            lastFramePath = nextPath
+            previousFrame = null
+            crossfadeAnim.snapTo(1f)
         }
+    }
+
+    val adjacentFrames: List<RadarFrame> = remember(
+        radarState.frames,
+        radarState.activeFrameIndex,
+        radarState.isWifiPreloadEnabled,
+    ) {
+        RadarMath.adjacentFrameIndices(
+            frameCount = radarState.frames.size,
+            activeIndex = radarState.activeFrameIndex,
+            allowWifiPreload = radarState.isWifiPreloadEnabled,
+        ).mapNotNull { idx -> radarState.frames.getOrNull(idx) }
     }
 
     val visibleUrls = remember(osmTileSet, radarTileSet, radarState.host, activeFrame) {
@@ -130,19 +162,29 @@ internal fun RadarMapCanvas(
         }
     }
 
-    val prefetchUrls = remember(osmTileSet, radarTileSet, radarState.host, activeFrame, nextFrame) {
+    val prefetchUrls = remember(
+        osmTileSet,
+        radarTileSet,
+        radarState.host,
+        activeFrame,
+        adjacentFrames,
+        radarState.isWifiPreloadEnabled,
+    ) {
         buildList {
             for (coord in osmTileSet.prefetch) {
                 add(RadarMath.osmTileUrl(coord))
             }
-            if (radarState.host.isNotBlank() && activeFrame != null) {
+            // Preload adjacent animation frames and radar pan ring on unmetered Wi-Fi only.
+            if (radarState.isWifiPreloadEnabled && radarState.host.isNotBlank() && activeFrame != null) {
+                for (adj in adjacentFrames) {
+                    if (adj.path != activeFrame.path) {
+                        for (tile in radarTileSet.visible) {
+                            add(RadarMath.rainViewerTileUrl(radarState.host, adj.path, tile.coord))
+                        }
+                    }
+                }
                 for (coord in radarTileSet.prefetch) {
                     add(RadarMath.rainViewerTileUrl(radarState.host, activeFrame.path, coord))
-                }
-                if (nextFrame != null && nextFrame.path != activeFrame.path) {
-                    for (tile in radarTileSet.visible) {
-                        add(RadarMath.rainViewerTileUrl(radarState.host, nextFrame.path, tile.coord))
-                    }
                 }
             }
         }
@@ -271,25 +313,62 @@ internal fun RadarMapCanvas(
             )
         }
 
-        // 2. RainViewer precipitation overlay tiles
+        // 2. RainViewer precipitation overlay tiles with smooth frame crossfade + flicker-free fallback
         if (radarState.host.isNotBlank() && activeFrame != null) {
             val radarAlpha = if (colors.isDark) 0.80f else 0.72f
+            val blend = crossfadeAnim.value.coerceIn(0f, 1f)
+            val outgoing = previousFrame?.takeIf { it.path != activeFrame.path }
+
             for (tile in radarTileSet.visible) {
-                val url = RadarMath.rainViewerTileUrl(radarState.host, activeFrame.path, tile.coord)
-                val image = resolveImageBitmap(url) ?: continue
-                // Skip 1x1 transparent sentinel bitmaps returned for clear skies.
-                if (image.width <= 1 && image.height <= 1) continue
                 val left = floor(tile.leftPx).toInt()
                 val top = floor(tile.topPx).toInt()
                 val right = ceil(tile.leftPx + tile.sizePx).toInt()
                 val bottom = ceil(tile.topPx + tile.sizePx).toInt()
-                drawImage(
-                    image = image,
-                    dstOffset = IntOffset(left, top),
-                    dstSize = IntSize((right - left).coerceAtLeast(1), (bottom - top).coerceAtLeast(1)),
-                    alpha = radarAlpha,
-                    filterQuality = FilterQuality.Medium,
-                )
+                val dstOffset = IntOffset(left, top)
+                val dstSize = IntSize((right - left).coerceAtLeast(1), (bottom - top).coerceAtLeast(1))
+
+                val activeUrl = RadarMath.rainViewerTileUrl(radarState.host, activeFrame.path, tile.coord)
+                val activeImage = resolveImageBitmap(activeUrl)
+                val activeIsReady = activeImage != null
+                val activeHasRain = activeImage != null && !(activeImage.width <= 1 && activeImage.height <= 1)
+
+                val prevImage = outgoing?.let {
+                    resolveImageBitmap(RadarMath.rainViewerTileUrl(radarState.host, it.path, tile.coord))
+                }
+                val prevHasRain = prevImage != null && !(prevImage.width <= 1 && prevImage.height <= 1)
+
+                if (!activeIsReady) {
+                    // Hold previous frame at full alpha while the incoming tile decodes to prevent flicker.
+                    if (prevHasRain) {
+                        drawImage(
+                            image = prevImage,
+                            dstOffset = dstOffset,
+                            dstSize = dstSize,
+                            alpha = radarAlpha,
+                            filterQuality = FilterQuality.Medium,
+                        )
+                    }
+                } else {
+                    if (prevHasRain && blend < 0.99f) {
+                        drawImage(
+                            image = prevImage,
+                            dstOffset = dstOffset,
+                            dstSize = dstSize,
+                            alpha = radarAlpha * (1f - blend),
+                            filterQuality = FilterQuality.Medium,
+                        )
+                    }
+                    if (activeHasRain) {
+                        val incomingAlpha = if (outgoing != null && blend < 0.99f) radarAlpha * blend else radarAlpha
+                        drawImage(
+                            image = activeImage,
+                            dstOffset = dstOffset,
+                            dstSize = dstSize,
+                            alpha = incomingAlpha,
+                            filterQuality = FilterQuality.Medium,
+                        )
+                    }
+                }
             }
         }
 

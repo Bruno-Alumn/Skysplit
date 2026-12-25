@@ -17,7 +17,7 @@ struct RadarSection: View {
         VStack(spacing: 10) {
             RadarMap(store: store, radar: radar)
             PlaybackPanel(radar: radar, labels: store.timeLabels)
-            RadarLegend(hasMissingTiles: radar.hasMissingTiles)
+            RadarLegend(timeline: radar.timeline, hasMissingTiles: radar.hasMissingTiles)
         }
         .padding(Theme.margin)
         .task(id: Session(cityID: store.city?.id, isOpen: store.isPopoverOpen)) {
@@ -35,29 +35,62 @@ private struct RadarMap: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lastTranslation = CGSize.zero
     @State private var lastMagnification: CGFloat = 1
+    @State private var displayedFrame = 0
+    @State private var outgoingFrame: Int?
+    @State private var crossfade: Double = 1.0
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                RadarCanvas(radar: radar, scheme: scheme, displayScale: displayScale, wind: wind?.stream)
-                    .background(ScrollWheelReader { event, location in
-                        scroll(event, at: location, in: proxy.size)
-                    })
-                    .contentShape(Rectangle())
-                    .gesture(drag)
-                    .simultaneousGesture(magnification)
-                    .onTapGesture(count: 2, coordinateSpace: .local) { location in
-                        radar.zoomStep(1, focus: focus(location, in: proxy.size))
-                    }
-                    .accessibilityLabel("Rain radar around \(store.city?.name ?? "the city")")
+                RadarCanvas(
+                    radar: radar,
+                    scheme: scheme,
+                    displayScale: displayScale,
+                    wind: wind?.stream,
+                    currentFrame: displayedFrame,
+                    outgoingFrame: outgoingFrame,
+                    crossfade: crossfade
+                )
+                .background(ScrollWheelReader { event, location in
+                    scroll(event, at: location, in: proxy.size)
+                })
+                .contentShape(Rectangle())
+                .gesture(drag)
+                .simultaneousGesture(magnification)
+                .onTapGesture(count: 2, coordinateSpace: .local) { location in
+                    radar.zoomStep(1, focus: focus(location, in: proxy.size))
+                }
+                .accessibilityLabel("Rain radar around \(store.city?.name ?? "the city")")
                 overlays
                 if radar.timeline == nil {
                     status
                 }
             }
-            .onAppear { radar.setViewport(proxy.size, scale: displayScale) }
+            .onAppear {
+                displayedFrame = radar.frameIndex
+                outgoingFrame = nil
+                crossfade = 1.0
+                radar.setViewport(proxy.size, scale: displayScale)
+            }
+            .onValueChange(of: radar.frameIndex) { nextFrame in
+                guard nextFrame != displayedFrame else { return }
+                if reduceMotion {
+                    outgoingFrame = nil
+                    displayedFrame = nextFrame
+                    crossfade = 1.0
+                } else {
+                    outgoingFrame = displayedFrame
+                    displayedFrame = nextFrame
+                    crossfade = 0.0
+                    let duration = radar.speed >= 2 ? 0.11 : 0.18
+                    withAnimation(.easeOut(duration: duration)) {
+                        crossfade = 1.0
+                    }
+                }
+            }
             .onValueChange(of: proxy.size) { radar.setViewport($0, scale: displayScale) }
             .onValueChange(of: displayScale) { radar.setViewport(proxy.size, scale: $0) }
         }
@@ -123,8 +156,13 @@ private struct RadarMap: View {
         ZStack {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top) {
-                    if let timeline = radar.timeline {
-                        FrameBadge(timeline: timeline, index: radar.frameIndex, labels: store.timeLabels)
+                    VStack(alignment: .leading, spacing: 5) {
+                        if let timeline = radar.timeline {
+                            FrameBadge(timeline: timeline, index: radar.frameIndex, labels: store.timeLabels)
+                        }
+                        if let nowcast = store.rainNowcast {
+                            RadarNowcastBadge(nowcast: nowcast)
+                        }
                     }
                     Spacer(minLength: 8)
                     if let wind {
@@ -171,16 +209,25 @@ private struct RadarMap: View {
     }
 }
 
-/// The map, the rain, the wind and the city. Everything that moves with the map is drawn in one pass.
-private struct RadarCanvas: View {
+/// The map, the rain (with smooth crossfade between frames), the wind and the city.
+private struct RadarCanvas: View, Animatable {
     @ObservedObject var radar: RadarStore
     let scheme: ColorScheme
     let displayScale: CGFloat
     let wind: WindStream?
+    let currentFrame: Int
+    let outgoingFrame: Int?
+    var crossfade: Double
+
+    nonisolated var animatableData: Double {
+        get { crossfade }
+        set { crossfade = newValue }
+    }
 
     private static let radarOpacity = 0.8
 
     var body: some View {
+        let _ = radar.revision
         Canvas(opaque: true) { context, size in
             // What shows through where the map isn't loaded yet.
             let background = scheme == .dark ? Color(hex: 0x1B1F24) : Color(hex: 0xE4E6E3)
@@ -194,11 +241,35 @@ private struct RadarCanvas: View {
                 }
             }
 
-            context.drawLayer { layer in
-                layer.opacity = Self.radarOpacity
-                for tile in radar.radarTiles {
-                    guard let image = radar.displayedRadarImage(tile.id) else { continue }
-                    layer.draw(Image(decorative: image, scale: 1).interpolation(.medium), in: rect(of: tile))
+            let blend = min(max(crossfade, 0), 1)
+            let prev = outgoingFrame != currentFrame ? outgoingFrame : nil
+            let tiles = radar.radarTiles
+
+            if let prev, blend < 0.99 {
+                // Outgoing layer: full opacity for tiles whose incoming image isn't decoded yet, fading down otherwise.
+                context.drawLayer { layer in
+                    for tile in tiles {
+                        let incomingTile = radar.exactRadarTile(tile.id, for: currentFrame)
+                        guard case let .image(prevImage)? = radar.exactRadarTile(tile.id, for: prev) else { continue }
+                        layer.opacity = incomingTile == nil ? Self.radarOpacity : Self.radarOpacity * (1.0 - blend)
+                        layer.draw(Image(decorative: prevImage, scale: 1).interpolation(.medium), in: rect(of: tile))
+                    }
+                }
+                // Incoming layer fading in smoothly.
+                context.drawLayer { layer in
+                    layer.opacity = Self.radarOpacity * blend
+                    for tile in tiles {
+                        guard case let .image(image)? = radar.exactRadarTile(tile.id, for: currentFrame) else { continue }
+                        layer.draw(Image(decorative: image, scale: 1).interpolation(.medium), in: rect(of: tile))
+                    }
+                }
+            } else {
+                context.drawLayer { layer in
+                    layer.opacity = Self.radarOpacity
+                    for tile in tiles {
+                        guard let image = radar.displayedRadarImage(tile.id) else { continue }
+                        layer.draw(Image(decorative: image, scale: 1).interpolation(.medium), in: rect(of: tile))
+                    }
                 }
             }
 
@@ -381,7 +452,7 @@ private struct MapBadge<Content: View>: View {
     }
 }
 
-/// "Now · 14:20", or "40 min ago · 13:40".
+/// "Now · 14:20", "40 min ago · 13:40", or "FORECAST +20 min · 14:40".
 private struct FrameBadge: View {
     let timeline: RadarTimeline
     let index: Int
@@ -390,25 +461,65 @@ private struct FrameBadge: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let frame = min(index, timeline.latestIndex)
-        let isLatest = frame == timeline.latestIndex
+        let clamped = min(max(index, 0), timeline.latestIndex)
+        let frame = timeline.frames[clamped]
+        let isNow = !frame.isForecast && clamped == timeline.latestPastIndex && timeline.isLive(now: Date())
+        let dotColor: Color = if frame.isForecast {
+            Theme.warning(scheme)
+        } else if isNow {
+            Theme.color(for: .high, scheme: scheme)
+        } else {
+            Color.secondary.opacity(0.65)
+        }
         MapBadge {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(isLatest ? Theme.accent(scheme) : Color.secondary.opacity(0.6))
+                    .fill(dotColor)
                     .frame(width: 6, height: 6)
-                Text(Self.name(timeline, frame))
-                Text(labels.time(timeline.frames[frame].time)).foregroundStyle(.secondary)
+                if frame.isForecast {
+                    Text("FORECAST")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .tracking(0.5)
+                        .foregroundStyle(Theme.warning(scheme))
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(
+                            Capsule().fill(Theme.warning(scheme).opacity(scheme == .dark ? 0.22 : 0.14))
+                        )
+                }
+                Text(Self.name(timeline, clamped))
+                Text("·").foregroundStyle(.secondary)
+                Text(labels.time(frame.time)).foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)
     }
 
     static func name(_ timeline: RadarTimeline, _ frame: Int, now: Date = Date()) -> String {
-        if frame == timeline.latestIndex {
-            return timeline.isLive(now: now) ? "Now" : "Latest image"
+        timeline.relativeLabel(at: frame, now: now)
+    }
+}
+
+private struct RadarNowcastBadge: View {
+    let nowcast: RainNowcast
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let countdown = ConsensusEngine.formatNowcastCountdown(
+            minutes: nowcast.minutesUntilStart,
+            approximate: nowcast.source == .models
+        )
+        MapBadge {
+            HStack(spacing: 5) {
+                Image(systemName: "drop.fill")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.rain(scheme))
+                Text("Rain approaching \(countdown)")
+                    .foregroundStyle(.primary)
+            }
         }
-        return "\(-timeline.offsetInMinutes(frame)) min ago"
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -562,9 +673,19 @@ private struct PlaybackPanel: View {
                 HStack {
                     Text(firstLabel)
                     Spacer()
-                    Text("← → to step")
+                    if let timeline = radar.timeline, timeline.hasForecast {
+                        Text("Now")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(Theme.color(for: .high, scheme: scheme))
+                    } else {
+                        Text("← → to step")
+                    }
                     Spacer()
                     Text(lastLabel)
+                        .foregroundStyle(
+                            radar.timeline?.hasForecast == true ? Theme.warning(scheme) : .secondary
+                        )
+                        .fontWeight(radar.timeline?.hasForecast == true ? .medium : .regular)
                 }
                 .font(.system(size: 9.5))
                 .monospacedDigit()
@@ -604,16 +725,17 @@ private struct PlaybackPanel: View {
 
     private var firstLabel: String {
         guard let timeline = radar.timeline else { return "–" }
-        return labels.time(timeline.frames[0].time)
+        return "\(timeline.compactOffsetLabel(at: 0)) · \(labels.time(timeline.frames[0].time))"
     }
 
     private var lastLabel: String {
         guard let timeline = radar.timeline else { return "–" }
-        return labels.time(timeline.frames[timeline.latestIndex].time)
+        let idx = timeline.latestIndex
+        return "\(timeline.compactOffsetLabel(at: idx)) · \(labels.time(timeline.frames[idx].time))"
     }
 }
 
-/// One mark per image. Those that are not loaded yet are dimmed.
+/// One mark per image, clearly separating past observations from dashed warm-amber forecast/nowcast frames.
 private struct FrameScrubber: View {
     @ObservedObject var radar: RadarStore
 
@@ -624,35 +746,109 @@ private struct FrameScrubber: View {
     var body: some View {
         GeometryReader { proxy in
             let accent = Theme.accent(scheme)
-            let count = radar.timeline?.frames.count ?? 0
+            let forecastTint = Theme.warning(scheme)
+            let liveTint = Theme.color(for: .high, scheme: scheme)
+            let timeline = radar.timeline
+            let count = timeline?.frames.count ?? 0
+            let latestPast = timeline?.latestPastIndex ?? max(count - 1, 0)
+            let hasForecast = timeline?.hasForecast == true
+            let isInForecast = timeline.map { $0.frames[min(radar.frameIndex, $0.latestIndex)].isForecast } ?? false
             let inset = Self.thumbSize / 2
             let width = max(proxy.size.width - Self.thumbSize, 1)
             let x: (Int) -> CGFloat = { index in
                 inset + width * CGFloat(index) / CGFloat(max(count - 1, 1))
             }
+
             ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.12))
-                    .frame(height: 4)
-                    // As far as the edge of the first and last marks.
-                    .padding(.horizontal, inset - 2)
-                if count > 0 {
-                    Capsule()
-                        .fill(accent)
-                        .frame(width: max(x(radar.frameIndex) - inset + 2, 0), height: 4)
-                        .offset(x: inset - 2)
-                    ForEach(0..<count, id: \.self) { index in
-                        Circle()
-                            .fill(markColor(index))
-                            .frame(width: 4, height: 4)
-                            .offset(x: x(index) - 2)
+                Canvas { context, size in
+                    let cy = size.height / 2
+                    let startX = inset - 2
+                    let endX = size.width - inset + 2
+                    let pastEndX = hasForecast ? x(latestPast) : endX
+                    let activeX = count > 0 ? x(min(radar.frameIndex, count - 1)) : startX
+
+                    // Past track background
+                    var pastTrack = Path()
+                    pastTrack.move(to: CGPoint(x: startX, y: cy))
+                    pastTrack.addLine(to: CGPoint(x: pastEndX, y: cy))
+                    context.stroke(
+                        pastTrack,
+                        with: .color(Color.primary.opacity(0.14)),
+                        style: StrokeStyle(lineWidth: 4, lineCap: .round)
+                    )
+
+                    // Past active fill
+                    if count > 0 && activeX > startX {
+                        var pastFill = Path()
+                        pastFill.move(to: CGPoint(x: startX, y: cy))
+                        pastFill.addLine(to: CGPoint(x: min(activeX, pastEndX), y: cy))
+                        context.stroke(
+                            pastFill,
+                            with: .color(accent),
+                            style: StrokeStyle(lineWidth: 4, lineCap: .round)
+                        )
                     }
+
+                    // Forecast segment (dashed amber track) + crisp "Now" vertical divider
+                    if hasForecast && pastEndX < endX - 1 {
+                        var forecastTrack = Path()
+                        forecastTrack.move(to: CGPoint(x: pastEndX + 3, y: cy))
+                        forecastTrack.addLine(to: CGPoint(x: endX, y: cy))
+                        context.stroke(
+                            forecastTrack,
+                            with: .color(forecastTint.opacity(scheme == .dark ? 0.38 : 0.30)),
+                            style: StrokeStyle(lineWidth: 4, lineCap: .round, dash: [5, 3])
+                        )
+
+                        if activeX > pastEndX {
+                            var forecastFill = Path()
+                            forecastFill.move(to: CGPoint(x: pastEndX + 2, y: cy))
+                            forecastFill.addLine(to: CGPoint(x: activeX, y: cy))
+                            context.stroke(
+                                forecastFill,
+                                with: .color(forecastTint),
+                                style: StrokeStyle(lineWidth: 4, lineCap: .round)
+                            )
+                        }
+
+                        var nowTick = Path()
+                        nowTick.move(to: CGPoint(x: pastEndX, y: cy - 5.5))
+                        nowTick.addLine(to: CGPoint(x: pastEndX, y: cy + 5.5))
+                        context.stroke(
+                            nowTick,
+                            with: .color(liveTint),
+                            style: StrokeStyle(lineWidth: 1.75, lineCap: .round)
+                        )
+                    }
+
+                    // Frame marks (solid dots for past, outlined rings for forecast)
+                    if let timeline, count > 0 {
+                        for index in 0..<count {
+                            if hasForecast && index == latestPast { continue }
+                            let cx = x(index)
+                            let dot = Path(ellipseIn: CGRect(x: cx - 2, y: cy - 2, width: 4, height: 4))
+                            if timeline.frames[index].isForecast {
+                                context.stroke(
+                                    dot,
+                                    with: .color(index <= radar.frameIndex ? Color.white : forecastTint),
+                                    lineWidth: 1.1
+                                )
+                            } else {
+                                context.fill(dot, with: .color(markColor(index)))
+                            }
+                        }
+                    }
+                }
+
+                if count > 0 {
                     Circle()
                         .fill(Color.white)
-                        .overlay(Circle().strokeBorder(accent, lineWidth: 2.5))
+                        .overlay(
+                            Circle().strokeBorder(isInForecast ? forecastTint : accent, lineWidth: 2.5)
+                        )
                         .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
                         .frame(width: Self.thumbSize, height: Self.thumbSize)
-                        .offset(x: x(radar.frameIndex) - inset)
+                        .offset(x: x(min(radar.frameIndex, count - 1)) - inset)
                 }
             }
             .frame(maxHeight: .infinity)
@@ -681,42 +877,83 @@ private struct FrameScrubber: View {
 
     private var accessibilityValue: String {
         guard let timeline = radar.timeline else { return "" }
-        return FrameBadge.name(timeline, min(radar.frameIndex, timeline.latestIndex))
+        let idx = min(radar.frameIndex, timeline.latestIndex)
+        let prefix = timeline.frames[idx].isForecast ? "Forecast " : ""
+        return prefix + FrameBadge.name(timeline, idx)
     }
 }
 
 // MARK: - Legend
 
-/// What colors of the radar mean: the more it gets back, the more it rains.
+/// Calibrated RainViewer Universal Blue scale showing dBZ reflectivity and mm/h rainfall rate.
 private struct RadarLegend: View {
+    let timeline: RadarTimeline?
     let hasMissingTiles: Bool
 
-    /// Colors RainViewer uses for each range of 5 dBZ, from 10 dBZ.
-    private static let bands: [UInt32] = [
-        0xDED097, 0x88DDEE, 0x00A3E0, 0x0077AA, 0x005588, 0xFFEE00, 0xFFAA00, 0xFF4400, 0xC10000, 0xFFAAFF, 0xFF77FF,
-    ]
+    @Environment(\.colorScheme) private var scheme
+    @State private var showDbz = false
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text("Light")
-            HStack(spacing: 0) {
-                ForEach(Self.bands, id: \.self) { band in
-                    Rectangle().fill(Color(hex: band))
+        VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                VStack(spacing: 2.5) {
+                    HStack(spacing: 0) {
+                        ForEach(RadarIntensityScale.bands, id: \.self) { band in
+                            Rectangle().fill(Color(hex: band))
+                        }
+                    }
+                    .frame(height: 5.5)
+                    .clipShape(Capsule())
+
+                    HStack {
+                        ForEach(RadarIntensityScale.stops, id: \.label) { stop in
+                            let tick = showDbz ? stop.dbzLabel : stop.mmPerHourLabel
+                            Text("\(stop.label) \(tick)")
+                                .font(.system(size: 9.5))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                            if stop.label != RadarIntensityScale.stops.last?.label {
+                                Spacer(minLength: 2)
+                            }
+                        }
+                    }
                 }
+                .frame(maxWidth: .infinity)
+
+                Button {
+                    showDbz.toggle()
+                } label: {
+                    Text(showDbz ? "dBZ" : "mm/h")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(Theme.innerWash(scheme)))
+                        .overlay(Capsule().strokeBorder(Theme.border(scheme), lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
+                .help("Click to toggle calibrated radar intensity scale between mm/h and dBZ")
             }
-            .frame(width: 110, height: 6)
-            .clipShape(Capsule())
-            Text("Heavy")
-            Spacer(minLength: 8)
-            if hasMissingTiles {
-                Label("Some images are missing", systemImage: "exclamationmark.triangle")
-            } else {
-                Text("Radar of the last 2 hours")
+
+            HStack {
+                if hasMissingTiles {
+                    Label("Some tiles unavailable", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(Theme.warning(scheme))
+                } else if let timeline, timeline.hasForecast {
+                    Text("Past 2 h · +\(timeline.forecastHorizonMinutes) min forecast")
+                        .foregroundStyle(Theme.warning(scheme))
+                } else {
+                    Text("Past 2 h radar")
+                }
+                Spacer(minLength: 8)
+                Text("15–55+ dBZ · Universal Blue")
             }
+            .font(.system(size: 9.5))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
         }
-        .font(.system(size: 10))
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
+        .help("Calibrated reflectivity scale: Light 20 dBZ (0.5 mm/h) · Moderate 30 dBZ (2.5 mm/h) · Heavy 40 dBZ (12 mm/h) · Storm 50+ dBZ (50+ mm/h)")
         .accessibilityElement(children: .combine)
     }
 }

@@ -2074,15 +2074,39 @@ enum RunTests {
     // MARK: RainViewer
 
     static func rainViewerTests() {
-        test("the answer of RainViewer becomes a timeline, from the oldest image") {
+        test("the answer of RainViewer becomes a timeline with past and optional nowcast frames") {
             let timeline = try RainViewerParser.timeline(from: Data(rainViewerJSON.utf8))
             expectEqual(timeline.host, "https://tilecache.rainviewer.com")
-            expectEqual(timeline.frames.map(\.path), ["/v2/radar/aaaa", "/v2/radar/bbbb", "/v2/radar/cccc", "/v2/radar/zzzz"])
+            expectEqual(
+                timeline.frames.map(\.path),
+                ["/v2/radar/aaaa", "/v2/radar/bbbb", "/v2/radar/cccc", "/v2/radar/zzzz", "/v2/radar/nowcast_1"]
+            )
+            expectEqual(timeline.frames.map(\.isForecast), [false, false, false, false, true])
             expectEqual(timeline.frames[0].time, Date(timeIntervalSince1970: 1_797_935_400))
-            expectEqual(timeline.latestIndex, 3)
+            expectEqual(timeline.latestPastIndex, 3)
+            expectEqual(timeline.latestIndex, 4)
+            expect(timeline.hasForecast)
+            expectEqual(timeline.forecastHorizonMinutes, 10)
             expectEqual(timeline.offsetInMinutes(3), 0)
             expectEqual(timeline.offsetInMinutes(0), -120)
             expectEqual(timeline.offsetInMinutes(2), -100)
+            expectEqual(timeline.offsetInMinutes(4), 10)
+
+            let liveNow = Date(timeIntervalSince1970: 1_797_942_600 + 300)
+            expectEqual(timeline.relativeLabel(at: 3, now: liveNow), "Now")
+            expectEqual(timeline.relativeLabel(at: 0, now: liveNow), "2h ago")
+            expectEqual(timeline.relativeLabel(at: 2, now: liveNow), "1h 40m ago")
+            expectEqual(timeline.relativeLabel(at: 4, now: liveNow), "+10 min")
+            expectEqual(timeline.compactOffsetLabel(at: 0), "-2h")
+            expectEqual(timeline.compactOffsetLabel(at: 3), "Now")
+            expectEqual(timeline.compactOffsetLabel(at: 4), "+10m")
+
+            // Duplicate or older nowcast timestamps are deduplicated cleanly.
+            let overlapping = #"{"host": "https://a.b/", "radar": {"past": [{"time": 600, "path": "/p1"}], "nowcast": [{"time": 600, "path": "/dup"}, {"time": 1200, "path": "/f1"}, {"time": 1200, "path": "/f1b"}]}}"#
+            let deduped = try RainViewerParser.timeline(from: Data(overlapping.utf8))
+            expectEqual(deduped.host, "https://a.b")
+            expectEqual(deduped.frames.map(\.path), ["/p1", "/f1"])
+            expectEqual(deduped.frames.map(\.isForecast), [false, true])
         }
 
         test("tiles of the radar are asked in 512 pixels, smoothed and with snow") {
@@ -2109,7 +2133,9 @@ enum RunTests {
             }
             expectEqual(error(#"{"host": "https://a.b", "radar": {"past": []}}"#), .noFrames)
             expectEqual(error(#"{"host": "https://a.b"}"#), .noFrames)
-            expectEqual(error(#"{"host": "https://a.b", "radar": {"nowcast": [{"time": 1, "path": "/n"}]}}"#), .noFrames)
+            let nowcastOnly = try parse(#"{"host": "https://a.b", "radar": {"nowcast": [{"time": 600, "path": "/n"}]}}"#)
+            expectEqual(nowcastOnly.frames.count, 1)
+            expect(nowcastOnly.hasForecast)
             expectEqual(error(#"{"host": "http://a.b", "radar": {"past": [{"time": 1, "path": "/a"}]}}"#), .invalidHost)
             expectEqual(error(#"{"radar": {"past": [{"time": 1, "path": "/a"}]}}"#), .invalidHost)
             // A path that could lead to another server is left out.
@@ -2137,6 +2163,93 @@ enum RunTests {
             let latest = Date(timeIntervalSince1970: 1_797_942_600)
             expect(timeline.isLive(now: latest.addingTimeInterval(10 * 60)))
             expect(!timeline.isLive(now: latest.addingTimeInterval(25 * 60)))
+        }
+
+        test("adjacent animation frames preload only on unmetered Wi-Fi or wired networks") {
+            let timeline = RadarTimeline(host: "https://a.b", frames: (0..<12).map {
+                RadarFrame(time: Date(timeIntervalSince1970: Double($0) * 600), path: "/\($0)")
+            })
+            expectEqual(timeline.adjacentFrames(around: 5, allowPreload: false), [])
+            expectEqual(timeline.adjacentFrames(around: 5, allowPreload: true), [6, 4, 7])
+            expectEqual(timeline.adjacentFrames(around: 11, allowPreload: true), [0, 10, 1])
+
+            expect(RadarPreloadPolicy.allowsAdjacentPreload(isWifiOrWired: true, isExpensive: false, isConstrained: false))
+            expect(!RadarPreloadPolicy.allowsAdjacentPreload(isWifiOrWired: false, isExpensive: false, isConstrained: false))
+            expect(!RadarPreloadPolicy.allowsAdjacentPreload(isWifiOrWired: true, isExpensive: true, isConstrained: false))
+            expect(!RadarPreloadPolicy.allowsAdjacentPreload(isWifiOrWired: true, isExpensive: false, isConstrained: true))
+        }
+
+        test("calibrated intensity scale and Universal Blue pixel classifier") {
+            expectEqual(RadarIntensityScale.bands.count, 10)
+            expectEqual(RadarIntensityScale.stops.count, 4)
+            expectEqual(RadarIntensityScale.estimateRateMmH(red: 0, green: 0, blue: 0, alpha: 0), nil)
+            expectEqual(RadarIntensityScale.estimateRateMmH(red: 0x00, green: 0xA3, blue: 0xE0, alpha: 255), 0.5)
+            expectEqual(RadarIntensityScale.estimateRateMmH(red: 0x00, green: 0x55, blue: 0x88, alpha: 255), 2.5)
+            expectEqual(RadarIntensityScale.estimateRateMmH(red: 0xFF, green: 0xAA, blue: 0x00, alpha: 255), 8.0)
+            expectEqual(RadarIntensityScale.estimateRateMmH(red: 0xC1, green: 0x00, blue: 0x00, alpha: 255), 25.0)
+            expectEqual(RadarIntensityScale.estimateRateMmH(red: 0xFF, green: 0x77, blue: 0xFF, alpha: 255), 50.0)
+
+            let origin = WorldPoint(latitude: 0, longitude: 0).tilePixel(zoom: 7, tileSize: 512)
+            expectEqual(origin.tile, TileID(zoom: 7, x: 64, y: 64))
+            expectEqual(origin.x, 0)
+            expectEqual(origin.y, 0)
+        }
+
+        test("rain approaching nowcast detects rain starting within 2 hours from models and radar") {
+            let now = noon.addingTimeInterval(15 * 60) // 12:15
+            let dry = sample(18, rain: 0)
+            let wet = sample(18, rain: 1.8)
+            let approaching = compare([
+                [dry, dry, dry],
+                [wet, wet, dry],
+                [wet, dry, dry],
+            ])
+            let modelAlert = ConsensusEngine.rainApproachingNowcast(in: approaching, now: now)
+            expectEqual(modelAlert?.source, .models)
+            expectEqual(modelAlert?.minutesUntilStart, 45)
+            expectEqual(modelAlert?.intensityTier, .moderate)
+            expectEqual(modelAlert?.rainyModels, 2)
+            expectEqual(modelAlert?.totalModels, 3)
+
+            // Already raining now -> nil
+            let rainingNow = compare([[wet, wet, dry], [wet, wet, wet]])
+            expectEqual(ConsensusEngine.rainApproachingNowcast(in: rainingNow, now: now), nil)
+
+            // Rain only after 2 hours -> nil
+            let lateRain = compare([
+                [dry, dry, dry],
+                [dry, dry, dry],
+                [dry, dry, dry],
+                [wet, wet, wet],
+            ])
+            expectEqual(ConsensusEngine.rainApproachingNowcast(in: lateRain, now: now), nil)
+
+            // Radar nowcast detects rain in 20 min alone
+            let radarOnly = ConsensusEngine.rainApproachingNowcast(
+                in: lateRain,
+                now: now,
+                radarStart: now.addingTimeInterval(20 * 60),
+                radarPeakMmH: 6.0
+            )
+            expectEqual(radarOnly?.source, .radar)
+            expectEqual(radarOnly?.minutesUntilStart, 20)
+            expectEqual(radarOnly?.intensityTier, .heavy)
+
+            // Combined radar (+20m) + models (+45m) picks earlier radar time
+            let combined = ConsensusEngine.rainApproachingNowcast(
+                in: approaching,
+                now: now,
+                radarStart: now.addingTimeInterval(20 * 60),
+                radarPeakMmH: 2.5
+            )
+            expectEqual(combined?.source, .radarAndModels)
+            expectEqual(combined?.minutesUntilStart, 20)
+            expectEqual(combined?.rainyModels, 2)
+
+            expectEqual(ConsensusEngine.formatNowcastCountdown(minutes: 45, approximate: true), "in ~45 min")
+            expectEqual(ConsensusEngine.formatNowcastCountdown(minutes: 20, approximate: false), "in 20 min")
+            expectEqual(ConsensusEngine.formatNowcastCountdown(minutes: 60, approximate: true), "in ~1h")
+            expectEqual(ConsensusEngine.formatNowcastCountdown(minutes: 90, approximate: true), "in ~1h 30m")
         }
 
         test("requests wait when there are too many of them") {
