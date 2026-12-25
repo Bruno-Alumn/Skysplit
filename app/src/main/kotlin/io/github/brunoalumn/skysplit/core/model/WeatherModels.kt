@@ -414,6 +414,32 @@ data class DailyOutlookDay(
 )
 
 @Immutable
+data class PrecipitationTotals24h(
+    val medianTotalMm: Double,
+    val minTotalMm: Double,
+    val maxTotalMm: Double,
+    val rainMm: Double,
+    val snowWaterEqMm: Double,
+    val modelCount: Int,
+) {
+    /** Approximate snow accumulation depth in cm assuming a standard 10:1 snow-to-liquid ratio. */
+    val estimatedSnowCm: Double
+        get() = snowWaterEqMm
+
+    val hasRain: Boolean
+        get() = rainMm >= 0.05
+
+    val hasSnow: Boolean
+        get() = snowWaterEqMm >= 0.05
+
+    val rainShare: Float
+        get() = if (medianTotalMm > 1e-6) (rainMm / medianTotalMm).toFloat().coerceIn(0f, 1f) else 0f
+
+    val snowShare: Float
+        get() = if (medianTotalMm > 1e-6) (snowWaterEqMm / medianTotalMm).toFloat().coerceIn(0f, 1f) else 0f
+}
+
+@Immutable
 data class RainTimelineRow(
     val model: WeatherModel,
     val hourlyAmountsMm: List<Double?>,
@@ -427,6 +453,7 @@ data class RainTimeline(
     val rows: List<RainTimelineRow>,
     val headline: String,
     val isDry: Boolean,
+    val totals24h: PrecipitationTotals24h? = null,
 )
 
 @Immutable
@@ -747,6 +774,7 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val outdoorPreset: OutdoorPreset = OutdoorPreset.GENERAL,
     val radarWindOverlay: Boolean = true,
+    val radarRangeRings: Boolean = true,
     val radarPlaybackSpeed: Int = 1,
     val divergenceAlertsEnabled: Boolean = false,
     val divergenceStrictMode: Boolean = false,
@@ -771,6 +799,14 @@ data class RadarFrame(
 )
 
 @Immutable
+data class StormTrackInfo(
+    /** Direction storm cells are moving TOWARD in degrees (0 = N, 90 = E, 180 = S, 270 = W). */
+    val bearingToDegrees: Double,
+    /** Estimated storm cell speed in meters per second. */
+    val speedMs: Double,
+)
+
+@Immutable
 data class RadarState(
     val host: String = "",
     val frames: List<RadarFrame> = emptyList(),
@@ -778,11 +814,13 @@ data class RadarState(
     val isPlaying: Boolean = false,
     val playbackSpeed: Int = 1,
     val showWindOverlay: Boolean = true,
+    val showRangeRings: Boolean = true,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val tileVersion: Int = 0,
     val windSpeedMs: Double? = null,
     val windDirectionDeg: Double? = null,
+    val stormTrack: StormTrackInfo? = null,
     val isWifiPreloadEnabled: Boolean = false,
     val radarNowcastStartMillis: Long? = null,
     val radarNowcastPeakMmH: Double? = null,

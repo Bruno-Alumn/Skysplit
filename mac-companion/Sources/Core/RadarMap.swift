@@ -431,6 +431,170 @@ struct WindStream: Equatable, Sendable {
     }
 }
 
+/// Concentric distance rings centered on the city marker, scaled dynamically to camera zoom.
+struct RadarRangeRings: Equatable, Sendable {
+    let innerMeters: Double
+    let outerMeters: Double
+    let innerLabel: String
+    let outerLabel: String
+    let innerRadiusPt: Double
+    let outerRadiusPt: Double
+}
+
+extension RadarCamera {
+    private static let earthCircumferenceMeters = 40_075_016.68557849
+    private static let metricRingPairsKm: [(Int, Int)] = [
+        (5, 10), (10, 25), (25, 50), (50, 100), (100, 250), (250, 500),
+    ]
+    private static let imperialRingPairsMi: [(Int, Int)] = [
+        (3, 6), (5, 15), (15, 30), (30, 60), (60, 150), (150, 300),
+    ]
+
+    /// Ground meters represented by one screen point at `latitude`.
+    func metersPerPoint(latitude: Double, tileSize: Double) -> Double {
+        guard tileSize > 0 else { return 0 }
+        let clampedLat = min(max(latitude, -WorldPoint.maxLatitude), WorldPoint.maxLatitude)
+        let latRad = clampedLat * .pi / 180
+        let worldPt = tileSize * pow(2, zoom)
+        return max(Self.earthCircumferenceMeters * cos(latRad), 1.0) / worldPt
+    }
+
+    /// Selects two visually calm concentric distance rings around `point` (`~58..145 pt` outer radius).
+    func rangeRings(for point: WorldPoint, tileSize: Double, useImperial: Bool) -> RadarRangeRings? {
+        let mpp = metersPerPoint(latitude: point.latitude, tileSize: tileSize)
+        guard mpp > 0 else { return nil }
+
+        let pairs = useImperial ? Self.imperialRingPairsMi : Self.metricRingPairsKm
+        let unitMeters = useImperial ? 1_609.344 : 1_000.0
+        let suffix = useImperial ? "mi" : "km"
+        let targetOuterPt = 104.0
+
+        var best = pairs[0]
+        var bestDist = Double.infinity
+        for pair in pairs {
+            let outerPt = (Double(pair.1) * unitMeters) / mpp
+            let diff = abs(outerPt - targetOuterPt)
+            if outerPt >= 54 && outerPt <= 156 && diff < bestDist {
+                bestDist = diff
+                best = pair
+            }
+        }
+        if !bestDist.isFinite {
+            for pair in pairs {
+                let outerPt = (Double(pair.1) * unitMeters) / mpp
+                let diff = abs(outerPt - targetOuterPt)
+                if diff < bestDist {
+                    bestDist = diff
+                    best = pair
+                }
+            }
+        }
+
+        let innerMeters = Double(best.0) * unitMeters
+        let outerMeters = Double(best.1) * unitMeters
+        let innerPt = innerMeters / mpp
+        let outerPt = outerMeters / mpp
+        guard outerPt >= 28 && outerPt <= 240 else { return nil }
+
+        return RadarRangeRings(
+            innerMeters: innerMeters,
+            outerMeters: outerMeters,
+            innerLabel: "\(best.0) \(suffix)",
+            outerLabel: "\(best.1) \(suffix)",
+            innerRadiusPt: innerPt,
+            outerRadiusPt: outerPt
+        )
+    }
+}
+
+/// Estimated precipitation cell motion vector from consecutive RainViewer radar frames.
+struct StormTrack: Equatable, Sendable {
+    /// Direction storm cells are moving TOWARD in degrees (`0 = N`, `90 = E`, `180 = S`, `270 = W`).
+    let bearingToDegrees: Double
+    /// Estimated storm motion speed in m/s.
+    let speedMs: Double
+    /// Peak normalized cross-correlation in `[0, 1]`.
+    let correlation: Double
+
+    /// Compass direction the storm is heading toward (`"NE"`, `"E"`, etc.).
+    var compassDirection: String {
+        WindStream.compassPoint(bearingToDegrees)
+    }
+
+    /// Estimates storm-cell motion from two downsampled `gridSize x gridSize` reflectivity grids.
+    /// Parity-aligned with Android `RadarMath.estimateStormTrack`.
+    static func estimate(
+        prevGrid: [Double],
+        currGrid: [Double],
+        gridSize: Int,
+        metersPerCell: Double,
+        deltaSeconds: Double,
+        maxShiftCells: Int = 5
+    ) -> StormTrack? {
+        let total = gridSize * gridSize
+        guard gridSize >= 8, prevGrid.count >= total, currGrid.count >= total else { return nil }
+        guard metersPerCell > 0, deltaSeconds >= 120 else { return nil }
+
+        var prevActive = 0
+        var currActive = 0
+        for i in 0..<total {
+            if prevGrid[i] > 0.05 { prevActive += 1 }
+            if currGrid[i] > 0.05 { currActive += 1 }
+        }
+        let prevFrac = Double(prevActive) / Double(total)
+        let currFrac = Double(currActive) / Double(total)
+        guard prevFrac >= 0.015, currFrac >= 0.015, prevFrac <= 0.92, currFrac <= 0.92 else { return nil }
+
+        var bestDx = 0
+        var bestDy = 0
+        var bestCorr = -1.0
+        var zeroCorr = -1.0
+
+        let shift = min(max(maxShiftCells, 1), gridSize / 3)
+        for dy in -shift...shift {
+            for dx in -shift...shift {
+                var dot = 0.0
+                var normA = 0.0
+                var normB = 0.0
+                let yStart = max(0, -dy)
+                let yEnd = min(gridSize, gridSize - dy)
+                let xStart = max(0, -dx)
+                let xEnd = min(gridSize, gridSize - dx)
+                for y in yStart..<yEnd {
+                    let prevRow = y * gridSize
+                    let currRow = (y + dy) * gridSize
+                    for x in xStart..<xEnd {
+                        let a = prevGrid[prevRow + x]
+                        let b = currGrid[currRow + x + dx]
+                        dot += a * b
+                        normA += a * a
+                        normB += b * b
+                    }
+                }
+                let denom = sqrt(normA * normB)
+                let corr = denom > 1e-9 ? dot / denom : 0.0
+                if dx == 0 && dy == 0 { zeroCorr = corr }
+                if corr > bestCorr {
+                    bestCorr = corr
+                    bestDx = dx
+                    bestDy = dy
+                }
+            }
+        }
+
+        guard bestCorr >= 0.52, (bestDx != 0 || bestDy != 0) else { return nil }
+        guard bestCorr - zeroCorr >= 0.025 else { return nil }
+
+        let distanceMeters = hypot(Double(bestDx), Double(bestDy)) * metersPerCell
+        let speedMs = distanceMeters / deltaSeconds
+        guard speedMs >= 1.2, speedMs <= 55.0 else { return nil }
+
+        let rawBearing = atan2(Double(bestDx), Double(-bestDy)) * 180.0 / .pi
+        let bearing = positiveRemainder(rawBearing, 360.0)
+        return StormTrack(bearingToDegrees: bearing, speedMs: speedMs, correlation: bestCorr)
+    }
+}
+
 /// Lets at most `maxRequests` through during any period of `window` seconds. RainViewer allows 100 a minute for an IP
 /// address, which may be shared.
 struct RateLimiter: Sendable {

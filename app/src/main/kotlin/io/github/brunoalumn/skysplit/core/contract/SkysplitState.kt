@@ -3,6 +3,7 @@ package io.github.brunoalumn.skysplit.core.contract
 import android.graphics.Bitmap
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import io.github.brunoalumn.skysplit.core.engine.AccuracyExportFormat
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
 import io.github.brunoalumn.skysplit.core.model.AccuracySummary
 import io.github.brunoalumn.skysplit.core.model.ActiveSheet
@@ -99,12 +100,14 @@ interface SkysplitActions {
     fun seekRadarFrame(index: Int)
     fun cycleRadarSpeed()
     fun toggleRadarWindOverlay()
+    fun toggleRadarRangeRings()
     fun getCachedRadarTile(url: String): Bitmap?
     fun requestRadarTiles(urls: List<String>, optionalUrls: List<String> = emptyList())
 
     // Accuracy
     fun selectAccuracyMetric(metric: AccuracyMetric)
     fun verifyAccuracyNow()
+    fun exportAccuracy(format: AccuracyExportFormat)
 
     // Settings
     fun setTempUnit(unit: TempUnit)
@@ -171,10 +174,12 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun seekRadarFrame(index: Int) = Unit
     override fun cycleRadarSpeed() = Unit
     override fun toggleRadarWindOverlay() = Unit
+    override fun toggleRadarRangeRings() = Unit
     override fun getCachedRadarTile(url: String): Bitmap? = null
     override fun requestRadarTiles(urls: List<String>, optionalUrls: List<String>) = Unit
     override fun selectAccuracyMetric(metric: AccuracyMetric) = Unit
     override fun verifyAccuracyNow() = Unit
+    override fun exportAccuracy(format: AccuracyExportFormat) = Unit
     override fun setTempUnit(unit: TempUnit) = Unit
     override fun setWindUnit(unit: WindUnit) = Unit
     override fun setPrecipUnit(unit: PrecipUnit) = Unit

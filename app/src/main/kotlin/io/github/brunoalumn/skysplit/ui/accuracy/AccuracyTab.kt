@@ -27,11 +27,16 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.engine.AccuracyExportFormat
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
 import io.github.brunoalumn.skysplit.core.model.AccuracyTrend
@@ -60,6 +66,7 @@ import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WindUnit
+import io.github.brunoalumn.skysplit.ui.models.ShareGlyph
 import io.github.brunoalumn.skysplit.ui.sheets.MinimalSwitch
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import java.text.SimpleDateFormat
@@ -172,22 +179,86 @@ fun AccuracyTab(
                     )
                 }
 
-                // In warming state, AccuracyWarmingCard already renders the single primary "Verify now" CTA.
-                if (!isWarming) {
-                    Box(
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .clip(CircleShape)
-                            .border(1.dp, colors.strongLine, CircleShape)
-                            .clickable(role = Role.Button, onClick = actions::verifyAccuracyNow)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        contentAlignment = Alignment.Center,
+                val canExport = summary != null && (summary.scores.isNotEmpty() || summary.pendingCount > 0)
+                if (!isWarming || canExport) {
+                    var exportMenuExpanded by remember { mutableStateOf(false) }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "Verify now",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                            color = colors.ink,
-                        )
+                        if (canExport) {
+                            Box {
+                                Row(
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clip(CircleShape)
+                                        .border(1.dp, colors.strongLine, CircleShape)
+                                        .clickable(role = Role.Button) { exportMenuExpanded = true }
+                                        .semantics { contentDescription = "Export accuracy verification as CSV or JSON" }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ShareGlyph(color = colors.ink, size = 15.dp)
+                                    Text(
+                                        text = "Export",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.ink,
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = exportMenuExpanded,
+                                    onDismissRequest = { exportMenuExpanded = false },
+                                    containerColor = colors.paper,
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Export CSV",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.ink,
+                                            )
+                                        },
+                                        onClick = {
+                                            exportMenuExpanded = false
+                                            actions.exportAccuracy(AccuracyExportFormat.CSV)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Export JSON",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.ink,
+                                            )
+                                        },
+                                        onClick = {
+                                            exportMenuExpanded = false
+                                            actions.exportAccuracy(AccuracyExportFormat.JSON)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        // In warming state, AccuracyWarmingCard already renders the single primary "Verify now" CTA.
+                        if (!isWarming) {
+                            Box(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(CircleShape)
+                                    .border(1.dp, colors.strongLine, CircleShape)
+                                    .clickable(role = Role.Button, onClick = actions::verifyAccuracyNow)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Verify now",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                )
+                            }
+                        }
                     }
                 }
             }

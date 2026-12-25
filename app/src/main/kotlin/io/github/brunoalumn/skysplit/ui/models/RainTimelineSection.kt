@@ -6,6 +6,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,8 +29,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -43,9 +48,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.PrecipitationTotals24h
 import io.github.brunoalumn.skysplit.core.model.RainTimeline
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
+import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.sqrt
 
@@ -59,6 +67,7 @@ fun RainTimelineSection(
     comparison: ComparisonData,
     activeGlobalHourIndex: Int?,
     use24Hour: Boolean,
+    precipUnit: PrecipUnit = PrecipUnit.MM,
     onSelectHour: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -132,6 +141,196 @@ fun RainTimelineSection(
                 selectedHour = activeGlobalHourIndex?.takeIf { it in 0 until timeline.hourCount },
                 onSelectHour = onSelectHour,
             )
+
+            timeline.totals24h?.let { totals ->
+                PrecipitationTotalsSplitBar(
+                    totals = totals,
+                    precipUnit = precipUnit,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PrecipitationTotalsSplitBar(
+    totals: PrecipitationTotals24h,
+    precipUnit: PrecipUnit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val snowColor = if (colors.isDark) Color(0xFF9ACCF8) else Color(0xFF5D92C2)
+    val snowHatchColor = if (colors.isDark) Color(0xFF0A0D12).copy(alpha = 0.42f) else Color.White.copy(alpha = 0.55f)
+
+    val totalText = formatAccumulation(totals.medianTotalMm, precipUnit)
+    val rangeText = if (totals.modelCount >= 2 && totals.maxTotalMm - totals.minTotalMm >= 0.1) {
+        "(${formatAccumulationBare(totals.minTotalMm, precipUnit)}–${formatAccumulation(totals.maxTotalMm, precipUnit)})"
+    } else {
+        null
+    }
+
+    val rainText = if (totals.hasRain) "Rain ${formatAccumulation(totals.rainMm, precipUnit)}" else null
+    val snowText = if (totals.hasSnow) {
+        val depthText = formatSnowDepth(totals.estimatedSnowCm, precipUnit)
+        val liquidText = formatAccumulation(totals.snowWaterEqMm, precipUnit)
+        "Snow ~$depthText ($liquidText liquid)"
+    } else {
+        null
+    }
+
+    val spokenDescription = buildString {
+        append("24-hour accumulated precipitation: median $totalText")
+        if (rangeText != null) append(", model range ${rangeText.trim('(', ')')}")
+        if (rainText != null) append(". $rainText")
+        if (snowText != null) append(". $snowText")
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = spokenDescription
+            },
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = "24 h accumulation",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.softInk,
+            )
+            Text(
+                text = if (rangeText != null) "$totalText $rangeText" else totalText,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
+            )
+        }
+
+        if (totals.medianTotalMm >= 0.05) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+            ) {
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) return@Canvas
+
+                drawRect(color = colors.wash, size = size)
+
+                val gapPx = if (totals.hasRain && totals.hasSnow) 2.dp.toPx() else 0f
+                val usableW = (w - gapPx).coerceAtLeast(0f)
+                val rainW = usableW * totals.rainShare
+                val snowW = usableW * totals.snowShare
+
+                if (rainW > 0.5f) {
+                    drawRect(
+                        color = colors.rainColor,
+                        topLeft = Offset.Zero,
+                        size = Size(rainW, h),
+                    )
+                }
+                if (snowW > 0.5f) {
+                    val snowLeft = if (rainW > 0.5f) rainW + gapPx else 0f
+                    clipRect(left = snowLeft, top = 0f, right = (snowLeft + snowW).coerceAtMost(w), bottom = h) {
+                        drawRect(
+                            color = snowColor,
+                            topLeft = Offset(snowLeft, 0f),
+                            size = Size(snowW, h),
+                        )
+                        val step = 6.dp.toPx()
+                        var x = snowLeft - h
+                        while (x < snowLeft + snowW + h) {
+                            drawLine(
+                                color = snowHatchColor,
+                                start = Offset(x, h),
+                                end = Offset(x + h, 0f),
+                                strokeWidth = 1.1.dp.toPx(),
+                            )
+                            x += step
+                        }
+                    }
+                }
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (rainText != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(colors.rainColor),
+                    )
+                    Text(
+                        text = rainText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.softInk,
+                    )
+                }
+            }
+            if (snowText != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(RoundedCornerShape(1.5.dp))
+                            .background(snowColor),
+                    )
+                    Text(
+                        text = snowText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.softInk,
+                    )
+                }
+            }
+            if (totals.medianTotalMm < 0.05 && rangeText != null) {
+                Text(
+                    text = "Minority precipitation signal across ${totals.modelCount} models",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                )
+            }
+        }
+    }
+}
+
+private fun formatAccumulationBare(mm: Double, unit: PrecipUnit): String {
+    val locale = Locale.getDefault()
+    return when (unit) {
+        PrecipUnit.MM -> if (mm >= 10.0) String.format(locale, "%.0f", mm) else String.format(locale, "%.1f", mm)
+        PrecipUnit.INCHES -> String.format(locale, "%.2f", mm / 25.4)
+    }
+}
+
+private fun formatAccumulation(mm: Double, unit: PrecipUnit): String =
+    "${formatAccumulationBare(mm, unit)} ${unit.symbol}"
+
+private fun formatSnowDepth(cm: Double, unit: PrecipUnit): String {
+    val locale = Locale.getDefault()
+    return when (unit) {
+        PrecipUnit.MM -> if (cm >= 10.0) String.format(locale, "%.0f cm", cm) else String.format(locale, "%.1f cm", cm)
+        PrecipUnit.INCHES -> {
+            val inches = cm / 2.54
+            if (inches >= 10.0) String.format(locale, "%.0f in", inches) else String.format(locale, "%.1f in", inches)
         }
     }
 }

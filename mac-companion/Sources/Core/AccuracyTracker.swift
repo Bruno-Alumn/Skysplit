@@ -32,6 +32,11 @@ actor AccuracyTracker {
         AccuracyEngine.report(place(AccuracyStore.key(latitude: latitude, longitude: longitude)).history)
     }
 
+    /// Raw stored history (daily buckets + pending snapshots) for CSV/JSON export.
+    func history(latitude: Double, longitude: Double) -> AccuracyHistory {
+        place(AccuracyStore.key(latitude: latitude, longitude: longitude)).history
+    }
+
     /// Remembers what these forecasts say for the next hours, then verifies those for which the time has come.
     /// The latter does nothing most of the time.
     func update(

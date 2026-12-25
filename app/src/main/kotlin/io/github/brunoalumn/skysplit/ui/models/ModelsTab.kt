@@ -448,6 +448,7 @@ private fun CompactModelsContent(
                         comparison = comparison,
                         activeGlobalHourIndex = state.selectedHourIndex,
                         use24Hour = use24Hour,
+                        precipUnit = state.settings.precipUnit,
                         onSelectHour = { hour ->
                             if (state.selectedDayIndex != 0) actions.selectDay(0)
                             actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
@@ -668,6 +669,7 @@ private fun WideSplitModelsContent(
                         comparison = comparison,
                         activeGlobalHourIndex = state.selectedHourIndex,
                         use24Hour = use24Hour,
+                        precipUnit = state.settings.precipUnit,
                         onSelectHour = { hour ->
                             if (state.selectedDayIndex != 0) actions.selectDay(0)
                             actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
@@ -879,6 +881,7 @@ private fun TabletopModelsContent(
                         comparison = comparison,
                         activeGlobalHourIndex = state.selectedHourIndex,
                         use24Hour = use24Hour,
+                        precipUnit = state.settings.precipUnit,
                         onSelectHour = { hour ->
                             if (state.selectedDayIndex != 0) actions.selectDay(0)
                             actions.selectHour(if (state.selectedHourIndex == hour) null else hour)

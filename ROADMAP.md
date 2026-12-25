@@ -3,6 +3,7 @@
 Living roadmap guiding Skysplit's iterative releases across **Android** (`app/`, API 24–37) and **macOS** (`mac-companion/`, macOS 13–26). Each release should deliver one cohesive, high-value improvement while preserving Skysplit's minimalist ink-on-paper / true OLED `#000000` design language, fast startup, low battery footprint, and zero bloat.
 
 ## Shipped
+- **v2.10.0** — Live Radar Storm Track, Precipitation Totals & Per-City Accuracy Export (24h accumulated rainfall vs snowfall split bar inside Rain Timeline with frost-hatched Canvas bar and multi-model range using zero extra network calls; zoom-adaptive concentric Radar city distance rings in km/mi + live cross-correlated RainViewer storm-direction vector overlay with 1-tap map toggle; one-tap RFC-4180 CSV & structured JSON per-city Accuracy verification export on Android and macOS with zero new dependencies).
 - **v2.9.0** — Severe Weather & Official Warnings Strip + Golden Hour / Moon Phase (calm minimalist severe-weather advisory strip combining country-gated cached official warnings from NOAA NWS, MET Norway MetAlerts, and Bright Sky DWD with universal 24h multi-model consensus extreme thresholds for gusts/precip/thunderstorms/heat/cold/freezing rain, deduplicated with Quiet Hours & Tailscale Sync; offline astronomical Golden Hour, Blue Hour, and Meeus Moon phase & illumination with custom Canvas Moon glyph integrated cleanly into Atmosphere & Solar on Android and macOS with zero extra network calls).
 - **v2.8.0** — Interactive 48h Widget, Lock-Screen Glance & Model-Spread Export (interactive Android 4×2 `12 h` ↔ `48 h` pure-`RemoteViews` Canvas sparkline widget rendered from disk cache with multi-model spread band, per-model curves, rain capsules, and accuracy-weighted parity; `home_screen|keyguard` lock-screen widget support across both Android widgets; macOS 1080×1350 2× Retina CoreGraphics minimalist PNG forecast card matching Android in Light & OLED Dark with `⌘C` copy-to-clipboard, header Share/Save menu, and right-click menu export).
 - **v2.7.0** — Air Quality, Pollen & Wind Gusts Overlay (optional on-demand cached Open-Meteo Air Quality with European/US AQI inline switcher, custom Canvas AQI scale bar, PM2.5 / Ozone / CAMS pollen summary, and UV peak hour inside Atmosphere & Solar; interactive dashed wind-gust ceiling, whiskers, and severity-tinted diamond markers on the Wind chart + scrubbed readouts; enriched macOS menu-bar AQI & gust tooltips; backward-compatible Tailscale Sync `SyncPreferences` parity).
@@ -15,14 +16,14 @@ Living roadmap guiding Skysplit's iterative releases across **Android** (`app/`,
 - **v2.0.0** — Ground-up single-module Android rewrite (`-87%` to `-90%` APK size), 3-tab Liquid Glass navigation + 3 unified sheets, battery-smart native location/caching/WorkManager, Tailscale Sync parity, 1-button GitHub OTA updates.
 
 ## Up Next (Prioritized Queue)
-1. **v2.10.0 — Live Radar Storm Track, Precipitation Totals & Per-City Accuracy Export (Android + macOS)**
-   - Optional 24h accumulated rainfall & snowfall split bar inside Rain Timeline (separating liquid vs snow accumulation using freezing level / weather code), subtle Radar city distance rings + storm-direction vector overlay, and one-tap CSV/JSON accuracy verification export on Android and macOS with zero new dependencies.
-2. **v2.11.0 — Multi-City Radar Pins, Custom Outdoor Presets & Freshness Diagnostics (Android + macOS)**
+1. **v2.11.0 — Multi-City Radar Pins, Custom Outdoor Presets & Freshness Diagnostics (Android + macOS)**
    - Optional saved-city pins with live cached temperatures overlaid on the Radar map for 1-tap city hopping, customizable outdoor-window presets (Run / Cycle / Stargaze / Custom thresholds synced via Tailscale Sync), and a compact expandable model-freshness & cache diagnostic summary inside Settings with zero extra background traffic.
-3. **v2.12.0 — 7-Day Multi-Model Envelope Sparklines & Barometric Pressure History Chart (Android + macOS)**
+2. **v2.12.0 — 7-Day Multi-Model Envelope Sparklines & Barometric Pressure History Chart (Android + macOS)**
    - Interactive 7-day multi-model temperature & precipitation range expansion inside Days Ahead (showing per-day model agreement sparklines and snow/rain split without leaving the Models view), plus a toggleable 48h sea-level pressure curve with rapid-drop storm-front markers inside Atmosphere & Solar.
-4. **v2.13.0 — Smart Travel Briefing, Saved-City Reordering & Wear/Desktop Glance Widgets (Android + macOS)**
+3. **v2.13.0 — Smart Travel Briefing, Saved-City Reordering & Wear/Desktop Glance Widgets (Android + macOS)**
    - Drag-to-reorder saved cities synced via Tailscale Sync, a compact "Morning / Tomorrow Briefing" 1-line editorial summary inside the Hero and Android home-screen widgets, and native macOS Notification Center / Desktop WidgetKit readiness without expanding binary footprint.
+4. **v2.14.0 — Cloud Ceiling / Visibility Aviation Layer, Offline Forecast Notes & Adaptive Rain Alerts (Android + macOS)**
+   - Compact fog/visibility & freezing-level readout inside Atmosphere & Solar for mountain/driving safety, smart precipitation-intensity escalation alerts (distinguishing light drizzle from sudden heavy downpours in Quiet Hours–aware notifications), and optional 1-tap multi-city weather digest export.
 
 ## Guidelines for Every Autonomous Release
 - Never regress Android APK size needlessly, never add heavy SDKs/Play Services, and never reintroduce convoluted multi-level settings menus.

@@ -486,6 +486,68 @@ class ConsensusEngineTest {
         assertTrue(rainMsg.contains("3/3 models"))
     }
 
+    @Test
+    fun `snowFraction and 24h precipitation totals split liquid rain and snow accurately`() {
+        // Explicit WMO codes
+        assertEquals(1.0, ConsensusEngine.snowFraction(73, 1.5), 1e-9)
+        assertEquals(1.0, ConsensusEngine.snowFraction(85, 0.5), 1e-9)
+        assertEquals(0.5, ConsensusEngine.snowFraction(66, -0.5), 1e-9)
+        assertEquals(0.0, ConsensusEngine.snowFraction(61, 4.0), 1e-9)
+        assertEquals(0.5, ConsensusEngine.snowFraction(61, -0.5), 1e-9)
+        // Temperature ramp fallback when weather code is null or non-precip
+        assertEquals(1.0, ConsensusEngine.snowFraction(null, -1.0), 1e-9)
+        assertEquals(0.5, ConsensusEngine.snowFraction(3, 1.0), 1e-9)
+        assertEquals(0.0, ConsensusEngine.snowFraction(null, 3.0), 1e-9)
+
+        // Mixed rain + snow 24h totals across 3 models (2mm snow + 6mm rain = 8mm median)
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 24) { h ->
+                when (h) {
+                    2 -> ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = -1.0, precipitationMm = 2.0, weatherCode = 73)
+                    6 -> ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 5.0, precipitationMm = 4.0, weatherCode = 61)
+                    else -> ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 4.0, precipitationMm = 0.0, weatherCode = 3)
+                }
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 24) { h ->
+                when (h) {
+                    2 -> ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = -1.0, precipitationMm = 2.0, weatherCode = 73)
+                    6 -> ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 5.0, precipitationMm = 6.0, weatherCode = 63)
+                    else -> ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 4.0, precipitationMm = 0.0, weatherCode = 3)
+                }
+            },
+            WeatherModel.ICON to makeForecast(WeatherModel.ICON, 24) { h ->
+                when (h) {
+                    2 -> ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = -1.0, precipitationMm = 2.0, weatherCode = 73)
+                    6 -> ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 5.0, precipitationMm = 8.0, weatherCode = 63)
+                    else -> ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 4.0, precipitationMm = 0.0, weatherCode = 3)
+                }
+            },
+        )
+        val comp = ConsensusEngine.compute(lisbon, forecasts, forecasts.keys, nowMillis = summerMorningUtc)
+        val totals = comp.rainTimeline?.totals24h
+        assertNotNull(totals)
+        assertEquals(8.0, totals!!.medianTotalMm, 1e-6)
+        assertEquals(6.0, totals.minTotalMm, 1e-6)
+        assertEquals(10.0, totals.maxTotalMm, 1e-6)
+        assertEquals(2.0, totals.snowWaterEqMm, 1e-6)
+        assertEquals(6.0, totals.rainMm, 1e-6)
+        assertEquals(2.0, totals.estimatedSnowCm, 1e-6)
+        assertTrue(totals.hasRain)
+        assertTrue(totals.hasSnow)
+        assertEquals(1f, totals.rainShare + totals.snowShare, 1e-5f)
+
+        // Dry forecast produces null totals24h
+        val dryForecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 24) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 18.0, precipitationMm = 0.0)
+            },
+        )
+        val dryComp = ConsensusEngine.compute(lisbon, dryForecasts, dryForecasts.keys, nowMillis = summerMorningUtc)
+        val dryTimeline = dryComp.rainTimeline!!
+        assertTrue(dryTimeline.isDry)
+        assertNull(dryTimeline.totals24h)
+    }
+
     private fun makeDayHour(
         offset: Int,
         rainMm: Double = 0.0,
