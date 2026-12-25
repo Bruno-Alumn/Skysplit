@@ -547,6 +547,8 @@ enum RunTests {
         await syncTransportTests()
         print("Release v2.10.0 features")
         release210Tests()
+        print("AEMET & Tailnet Sync")
+        await aemetAndTailnetTests()
 
         print("")
         if failures.isEmpty {
@@ -1543,13 +1545,15 @@ enum RunTests {
             expect(!url.absoluteString.contains("& co"))
         }
 
-        test("the six models of Skysplit are all there") {
+        test("the seven models of Skysplit are all there") {
             expectEqual(
                 WeatherModel.catalog.map(\.id),
-                ["ecmwf_ifs025", "gfs_seamless", "icon_seamless", "meteofrance_seamless", "metno", "gem_seamless"]
+                ["ecmwf_ifs025", "gfs_seamless", "icon_seamless", "meteofrance_seamless", "metno", "gem_seamless", "aemet"]
             )
             expectEqual(WeatherModel.catalog.filter { $0.source == .metNorway }.map(\.id), ["metno"])
+            expectEqual(WeatherModel.catalog.filter { $0.source == .aemet }.map(\.id), ["aemet"])
             expectEqual(WeatherModel.named("gem_seamless")?.shortName, "GEM")
+            expectEqual(WeatherModel.named("aemet")?.shortName, "AEMET")
             expectEqual(WeatherModel.named("nope"), nil)
         }
     }
@@ -3713,11 +3717,13 @@ enum RunTests {
         }
 
         test("models have the same names on every device") {
-            expectEqual(SyncModelID.canonical, ["ecmwf_ifs", "gfs", "icon", "meteofrance", "metno", "gem"])
+            expectEqual(SyncModelID.canonical, ["ecmwf_ifs", "gfs", "icon", "meteofrance", "metno", "gem", "aemet"])
             expectEqual(WeatherModel.catalog.map { SyncModelID.canonical(forLocal: $0.id) }, SyncModelID.canonical)
             expectEqual(SyncModelID.canonical.map(SyncModelID.local(forCanonical:)), WeatherModel.catalog.map(\.id))
             expectEqual(SyncModelID.local(forCanonical: "ecmwf_ifs"), "ecmwf_ifs025")
             expectEqual(SyncModelID.local(forCanonical: "GFS"), "gfs_seamless")
+            expectEqual(SyncModelID.local(forCanonical: "aemet"), "aemet")
+            expectEqual(SyncModelID.local(forCanonical: "AEMET"), "aemet")
             // The name Open-Meteo gives is understood too.
             expectEqual(SyncModelID.local(forCanonical: "icon_seamless"), "icon_seamless")
             expectEqual(SyncModelID.local(forCanonical: "ukmo"), nil)
@@ -3783,7 +3789,7 @@ enum RunTests {
             settings.cities.append(syncOslo)
             let both = SyncReconciler.outgoing(record: &record, local: settings, apiKeys: nil, now: syncNow + 3000)
             expectEqual(both.compareModels, SyncCompareModels(
-                updatedAt: syncNow + 3000, selectedIds: ["ecmwf_ifs", "gfs", "meteofrance", "metno"]
+                updatedAt: syncNow + 3000, selectedIds: ["ecmwf_ifs", "gfs", "meteofrance", "metno", "aemet"]
             ))
             expectEqual(both.cities?.updatedAt, syncNow + 3000)
             expectEqual(both.cities?.items.map(\.name), ["Lisbon", "Oslo"])
@@ -3821,7 +3827,7 @@ enum RunTests {
 
             expectEqual(outcome.settings.temperatureUnit, .fahrenheit)
             expectEqual(outcome.settings.windUnit, .mph)
-            expectEqual(outcome.settings.disabledModelIDs, ["icon_seamless", "meteofrance_seamless", "metno", "gem_seamless"])
+            expectEqual(outcome.settings.disabledModelIDs, ["icon_seamless", "meteofrance_seamless", "metno", "gem_seamless", "aemet"])
             expectEqual(outcome.settings.cities.map(\.name), ["Madrid", "Lisbon"])
             // Lisbon is the city the Mac already had: it stays as it was.
             expectEqual(outcome.settings.cities.last, syncLisbon)
@@ -3917,7 +3923,7 @@ enum RunTests {
 
             expectEqual(
                 SyncReconciler.selectedIDs(disabled: ["gfs_seamless"], previous: ["ukmo", "gfs", "jma"]),
-                ["ecmwf_ifs", "icon", "meteofrance", "metno", "gem", "ukmo", "jma"]
+                ["ecmwf_ifs", "icon", "meteofrance", "metno", "gem", "aemet", "ukmo", "jma"]
             )
             expectEqual(SyncReconciler.selectedIDs(disabled: [], previous: []), SyncModelID.canonical)
         }
@@ -3993,22 +3999,24 @@ enum RunTests {
 
         secretFileTests()
 
-        test("preferences remember what sync needs, and it is off at first") {
+        test("preferences remember what sync needs, and sync + API key sharing are ON by default") {
             let preferences = Preferences(defaults: MemoryDefaults())
-            expect(!preferences.isSyncEnabled)
+            expect(preferences.isSyncEnabled)
             // API keys go along unless the user says otherwise.
             expect(preferences.syncsAPIKeys)
             expectEqual(preferences.syncRecord, SyncRecord())
             expectEqual(preferences.syncManualPeers, [])
             expectEqual(preferences.syncLastSynced, [:])
 
-            preferences.isSyncEnabled = true
+            preferences.isSyncEnabled = false
             preferences.syncsAPIKeys = false
             preferences.syncManualPeers = ["nas", "100.64.0.9"]
             preferences.syncLastSynced = ["ts:100.101.102.103": noon]
-            expect(preferences.isSyncEnabled)
+            expect(!preferences.isSyncEnabled)
             expect(!preferences.syncsAPIKeys)
+            preferences.isSyncEnabled = true
             preferences.syncsAPIKeys = true
+            expect(preferences.isSyncEnabled)
             expect(preferences.syncsAPIKeys)
             expectEqual(preferences.syncManualPeers, ["nas", "100.64.0.9"])
             expectEqual(preferences.syncLastSynced, ["ts:100.101.102.103": noon])
@@ -5717,6 +5725,295 @@ enum RunTests {
             let calmHistory = ConsensusEngine.pressureHistory48h(in: calmComp)
             expectEqual(calmHistory?.hasRapidDrop, false)
             expectEqual(calmHistory?.frontMarkers.count, 0)
+        }
+    }
+
+    // MARK: AEMET & Tailnet Sync
+
+    static func aemetAndTailnetTests() async {
+        test("WeatherModel.aemet has exact catalog metadata and wire ID mapping") {
+            expectEqual(WeatherModel.aemet.id, "aemet")
+            expectEqual(WeatherModel.aemet.name, "AEMET")
+            expectEqual(WeatherModel.aemet.shortName, "AEMET")
+            expectEqual(WeatherModel.aemet.stepHours, 1)
+            expectEqual(WeatherModel.aemet.lightColor, 0x7C4DFF)
+            expectEqual(WeatherModel.aemet.darkColor, 0xA47CFF)
+            expectEqual(WeatherModel.named("aemet"), WeatherModel.aemet)
+            expect(WeatherModel.catalog.contains(WeatherModel.aemet))
+            expectEqual(SyncModelID.canonical(forLocal: "aemet"), "aemet")
+            expectEqual(SyncModelID.local(forCanonical: "aemet"), "aemet")
+        }
+
+        test("AEMET.isInSpain covers Mainland, Balearics, Canary Islands, Ceuta/Melilla and excludes non-Spain cities") {
+            // Spanish cities (both with countryCode and coordinate-only)
+            expect(AEMET.isInSpain(latitude: 40.4168, longitude: -3.7038, countryCode: "ES")) // Madrid
+            expect(AEMET.isInSpain(latitude: 40.4168, longitude: -3.7038, countryCode: nil))
+            expect(AEMET.isInSpain(latitude: 41.3874, longitude: 2.1686, countryCode: "ES")) // Barcelona
+            expect(AEMET.isInSpain(latitude: 41.3874, longitude: 2.1686, countryCode: nil))
+            expect(AEMET.isInSpain(latitude: 28.4636, longitude: -16.2518, countryCode: "ES")) // Tenerife
+            expect(AEMET.isInSpain(latitude: 28.4636, longitude: -16.2518, countryCode: nil))
+            expect(AEMET.isInSpain(latitude: 39.5696, longitude: 2.6502, countryCode: "ES")) // Palma de Mallorca
+            expect(AEMET.isInSpain(latitude: 39.5696, longitude: 2.6502, countryCode: nil))
+            expect(AEMET.isInSpain(latitude: 35.8894, longitude: -5.3213, countryCode: nil)) // Ceuta
+            expect(AEMET.isInSpain(latitude: 35.2923, longitude: -2.9381, countryCode: nil)) // Melilla
+            expect(AEMET.isInSpain(latitude: 42.2406, longitude: -8.7207, countryCode: nil)) // Vigo (Galicia)
+
+            // Non-Spanish cities (both with countryCode and coordinate-only)
+            expect(!AEMET.isInSpain(latitude: 51.5074, longitude: -0.1278, countryCode: "GB")) // London
+            expect(!AEMET.isInSpain(latitude: 51.5074, longitude: -0.1278, countryCode: nil))
+            expect(!AEMET.isInSpain(latitude: 48.8566, longitude: 2.3522, countryCode: "FR")) // Paris
+            expect(!AEMET.isInSpain(latitude: 48.8566, longitude: 2.3522, countryCode: nil))
+            expect(!AEMET.isInSpain(latitude: 38.7223, longitude: -9.1393, countryCode: "PT")) // Lisbon
+            expect(!AEMET.isInSpain(latitude: 38.7223, longitude: -9.1393, countryCode: nil))
+            expect(!AEMET.isInSpain(latitude: 40.7128, longitude: -74.0060, countryCode: "US")) // NYC
+            expect(!AEMET.isInSpain(latitude: 40.7128, longitude: -74.0060, countryCode: nil))
+
+            // City-level helper (including synced cities with country name but nil countryCode)
+            let madridSynced = City(
+                id: -1, name: "Madrid", region: nil, country: "Spain", countryCode: nil,
+                latitude: 40.4168, longitude: -3.7038, timeZoneID: "Europe/Madrid"
+            )
+            let lisbonSynced = City(
+                id: -2, name: "Lisbon", region: nil, country: "Portugal", countryCode: nil,
+                latitude: 38.7223, longitude: -9.1393, timeZoneID: "Europe/Lisbon"
+            )
+            expect(AEMET.isInSpain(city: madridSynced))
+            expect(!AEMET.isInSpain(city: lisbonSynced))
+        }
+
+        test("AEMET geolocation HTML regex and maestro fallback extract 5-digit municipality codes") {
+            let html = """
+            <html><body>
+            <a href='/es/eltiempo/prediccion/municipios/madrid-id28079'>Madrid</a>
+            </body></html>
+            """
+            expectEqual(AEMET.parseMunicipalityID(fromGeolocationHTML: html), "28079")
+            expectEqual(AEMET.parseMunicipalityID(fromGeolocationHTML: "window.location='/municipios/palma-id07040'"), "07040")
+            expectEqual(AEMET.parseMunicipalityID(fromGeolocationHTML: "<html>no match</html>"), nil)
+
+            // Fallback maestro JSON (including Latin-1 accents and string/double coordinates)
+            let maestroLatin1 = """
+            [
+              {"id":"id28079","nombre":"Madrid","latitud_dec":"40.411898","longitud_dec":"-3.70256"},
+              {"id":"id29067","nombre":"Málaga","latitud_dec":"36.72016","longitud_dec":"-4.42034"},
+              {"id":"id38038","nombre":"Santa Cruz de Tenerife","latitud_dec":28.4636,"longitud_dec":-16.2518}
+            ]
+            """
+            let latin1Data = maestroLatin1.data(using: .isoLatin1)!
+            expectEqual(AEMET.nearestMunicipalityID(latitude: 40.4168, longitude: -3.7038, fromMaestroJSON: latin1Data), "28079")
+            expectEqual(AEMET.nearestMunicipalityID(latitude: 36.721, longitude: -4.421, fromMaestroJSON: latin1Data), "29067")
+            expectEqual(AEMET.nearestMunicipalityID(latitude: 28.46, longitude: -16.25, fromMaestroJSON: latin1Data), "38038")
+            // Far outside 50 km threshold returns nil
+            expectEqual(AEMET.nearestMunicipalityID(latitude: 51.5074, longitude: -0.1278, fromMaestroJSON: latin1Data), nil)
+        }
+
+        test("AEMET OpenData envelope validates status codes and HTTPS datos URL") {
+            let ok = #"{"descripcion":"exito","estado":200,"datos":"https://opendata.aemet.es/opendata/sh/abc123"}"#
+            expectEqual(try AEMET.parseEnvelope(Data(ok.utf8)).absoluteString, "https://opendata.aemet.es/opendata/sh/abc123")
+
+            let unauth = #"{"descripcion":"API key invalida","estado":401}"#
+            do {
+                _ = try AEMET.parseEnvelope(Data(unauth.utf8))
+                expect(false, "expected unauthorized")
+            } catch let error as AEMETError {
+                expectEqual(error, .unauthorized)
+            }
+
+            let limited = #"{"descripcion":"Limite superado","estado":429}"#
+            do {
+                _ = try AEMET.parseEnvelope(Data(limited.utf8))
+                expect(false, "expected rateLimited")
+            } catch let error as AEMETError {
+                expectEqual(error, .rateLimited)
+            }
+        }
+
+        test("AEMET hourly JSON parses Ip precipitation, Spanish winds, km/h->m/s, estadoCielo, and Mainland vs Canary timezones") {
+            let hourlyJSON = """
+            [
+              {
+                "nombre": "Madrid",
+                "prediccion": {
+                  "dia": [
+                    {
+                      "fecha": "2026-01-15T00:00:00",
+                      "estadoCielo": [
+                        {"value": "11", "periodo": "12", "descripcion": "Despejado"},
+                        {"value": "13n", "periodo": "13", "descripcion": "Intervalos nubosos"},
+                        {"value": "25", "periodo": "14", "descripcion": "Muy nuboso con lluvia"},
+                        {"value": "52", "periodo": "15", "descripcion": "Tormenta"}
+                      ],
+                      "precipitacion": [
+                        {"value": "0", "periodo": "12"},
+                        {"value": "Ip", "periodo": "13"},
+                        {"value": "2.4", "periodo": "14"},
+                        {"value": "5,5", "periodo": "15"}
+                      ],
+                      "probPrecipitacion": [
+                        {"value": "65", "periodo": "1218"}
+                      ],
+                      "temperatura": [
+                        {"value": "14", "periodo": "12"},
+                        {"value": "15", "periodo": "13"},
+                        {"value": "13", "periodo": "14"},
+                        {"value": "12", "periodo": "15"}
+                      ],
+                      "sensTermica": [
+                        {"value": "13", "periodo": "12"},
+                        {"value": "15", "periodo": "13"},
+                        {"value": "12", "periodo": "14"},
+                        {"value": "10", "periodo": "15"}
+                      ],
+                      "humedadRelativa": [
+                        {"value": "50", "periodo": "12"},
+                        {"value": "60", "periodo": "13"},
+                        {"value": "80", "periodo": "14"},
+                        {"value": "90", "periodo": "15"}
+                      ],
+                      "vientoAndRachaMax": [
+                        {"direccion": ["O"], "velocidad": ["18"], "periodo": "12"},
+                        {"value": "36", "periodo": "12"},
+                        {"direccion": ["SO"], "velocidad": ["27"], "periodo": "13"},
+                        {"value": "54", "periodo": "13"},
+                        {"direccion": ["NO"], "velocidad": ["9"], "periodo": "14"},
+                        {"direccion": ["C"], "velocidad": ["0"], "periodo": "15"}
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+            """
+            let madridTZ = AEMET.timeZone(forLatitude: 40.4168, longitude: -3.7038)
+            let canaryTZ = AEMET.timeZone(forLatitude: 28.4636, longitude: -16.2518)
+            expectEqual(madridTZ.identifier, "Europe/Madrid")
+            expectEqual(canaryTZ.identifier, "Atlantic/Canary")
+
+            let madridPoints = try AEMET.parseHourlyForecast(Data(hourlyJSON.utf8), timeZone: madridTZ)
+            let canaryPoints = try AEMET.parseHourlyForecast(Data(hourlyJSON.utf8), timeZone: canaryTZ)
+            expectEqual(madridPoints.count, 4)
+            expectEqual(canaryPoints.count, 4)
+
+            // Mainland (UTC+1 in Jan) vs Canary (UTC+0 in Jan): same local hour 12:00 is 3600s earlier in Madrid
+            expectEqual(canaryPoints[0].time.timeIntervalSince(madridPoints[0].time), 3600)
+
+            // Hour 12: clear sky, 0 mm, West (O -> 270°), 18 km/h -> 5.0 m/s, gusts 36 km/h -> 10.0 m/s
+            let p12 = madridPoints[0]
+            expectEqual(p12.temperature, 14)
+            expectEqual(p12.apparentTemperature, 13)
+            expectEqual(p12.humidity, 50)
+            expectEqual(p12.precipitation, 0)
+            expectEqual(p12.precipitationProbability, 65)
+            expectEqual(p12.windDirection, 270)
+            expectClose(p12.windSpeed, 5.0, accuracy: 0.01)
+            expectClose(p12.windGusts, 10.0, accuracy: 0.01)
+            expectEqual(p12.cloudCover, 0)
+            expectEqual(p12.weatherCode, 0)
+
+            // Hour 13: "Ip" -> 0.0 mm, SO -> 225°, 27 km/h -> 7.5 m/s, gusts 54 km/h -> 15.0 m/s, 13n -> 50% / WMO 2
+            let p13 = madridPoints[1]
+            expectEqual(p13.precipitation, 0.0)
+            expectEqual(p13.windDirection, 225)
+            expectClose(p13.windSpeed, 7.5, accuracy: 0.01)
+            expectClose(p13.windGusts, 15.0, accuracy: 0.01)
+            expectEqual(p13.cloudCover, 50)
+            expectEqual(p13.weatherCode, 2)
+
+            // Hour 14: NO -> 315°, 9 km/h -> 2.5 m/s, 2.4 mm rain, 25 -> 95% / WMO 63
+            let p14 = madridPoints[2]
+            expectEqual(p14.windDirection, 315)
+            expectClose(p14.windSpeed, 2.5, accuracy: 0.01)
+            expectEqual(p14.precipitation, 2.4)
+            expectEqual(p14.cloudCover, 95)
+            expectEqual(p14.weatherCode, 63)
+
+            // Hour 15: Calma ("C") -> nil direction, "5,5" -> 5.5 mm, 52 -> thunderstorm WMO 95
+            let p15 = madridPoints[3]
+            expectEqual(p15.windDirection, nil)
+            expectEqual(p15.precipitation, 5.5)
+            expectEqual(p15.weatherCode, 95)
+
+            // All Spanish cardinal/intercardinal codes
+            expectEqual(AEMET.windDirectionDegrees("N"), 0)
+            expectEqual(AEMET.windDirectionDegrees("NE"), 45)
+            expectEqual(AEMET.windDirectionDegrees("E"), 90)
+            expectEqual(AEMET.windDirectionDegrees("SE"), 135)
+            expectEqual(AEMET.windDirectionDegrees("S"), 180)
+            expectEqual(AEMET.windDirectionDegrees("SO"), 225)
+            expectEqual(AEMET.windDirectionDegrees("O"), 270)
+            expectEqual(AEMET.windDirectionDegrees("NO"), 315)
+            expectEqual(AEMET.windDirectionDegrees("C"), nil)
+        }
+
+        await asyncTest("AEMETMunicipalityCache persists municipality codes on disk with 30-day TTL") {
+            let dir = temporaryDirectory("aemet_cache")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let file = dir.appendingPathComponent("aemet_municipalities.json")
+
+            let cache1 = AEMETMunicipalityCache(file: file)
+            await cache1.store(municipalityID: "28079", forLatitude: 40.4168, longitude: -3.7038, now: noon)
+            expectEqual(
+                await cache1.municipalityID(forLatitude: 40.4168, longitude: -3.7038, now: noon.addingTimeInterval(29 * 86_400)),
+                "28079"
+            )
+
+            // Fresh instance reads from disk
+            let cache2 = AEMETMunicipalityCache(file: file)
+            expectEqual(
+                await cache2.municipalityID(forLatitude: 40.4168, longitude: -3.7038, now: noon.addingTimeInterval(10 * 86_400)),
+                "28079"
+            )
+            // Expired after 30 days
+            expectEqual(
+                await cache2.municipalityID(forLatitude: 40.4168, longitude: -3.7038, now: noon.addingTimeInterval(31 * 86_400)),
+                nil
+            )
+        }
+
+        await asyncTest("Tailscale Sync freely shares AEMET key with blank passphrase over Tailscale and round-trips aemet wire ID") {
+            // Policy allows 100.64.0.0/10, fd7a:115c:a1e0::/48, and .ts.net DNS without a passphrase
+            expect(SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "100.88.14.2", isTailscaleUp: true))
+            expect(SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "oppo-find-n5.tail1234.ts.net", isTailscaleUp: true))
+            expect(SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "studio.tail1234.ts.net.", isTailscaleUp: true))
+            expect(!SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: ".ts.net", isTailscaleUp: true))
+            expect(!SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "192.168.1.50", isTailscaleUp: true))
+
+            // Real loopback TCP exchange with blank passphrase ("") sharing AEMET key & "aemet" model selection
+            let mac = try SyncTestDevice(name: "mac", passphrase: "", settings: macSettings())
+            mac.setKey("aemet-tailnet-free-key", now: syncNow - 500)
+            let phone = try SyncTestDevice(
+                name: "pixel",
+                passphrase: "",
+                settings: SyncLocalSettings(
+                    cities: [syncLisbon],
+                    disabledModelIDs: [],
+                    temperatureUnit: .celsius,
+                    windUnit: .kmh
+                )
+            )
+            phone.change(now: syncNow - 2000) { _ in }
+            _ = try phone.request(type: SyncEnvelope.exchange)
+            phone.change(now: syncNow - 1500) { $0.disabledModelIDs = [WeatherModel.gem.id] }
+            _ = try phone.request(type: SyncEnvelope.exchange)
+            phone.change(now: syncNow) { _ in }
+
+            let listener = SyncListener()
+            let port = await listenOnLoopback(listener, device: mac)
+            defer { listener.stop() }
+            guard port != 0 else {
+                expect(false, "could not listen on the loopback")
+                return
+            }
+
+            let req = try phone.request(type: SyncEnvelope.exchange)
+            let rawReply = try await SyncClient.exchange(host: "127.0.0.1", port: port, frame: req.frame)
+            let reply = try phone.finish(rawReply, request: req.envelope)
+
+            expectEqual(phone.apiKeys["aemet"], "aemet-tailnet-free-key")
+            expectEqual(mac.apiKeys["aemet"], "aemet-tailnet-free-key")
+            expect(reply.bundle?.compareModels?.selectedIds.contains("aemet") == true)
+            expectEqual(mac.settings.disabledModelIDs, [WeatherModel.gem.id])
+            expect(!mac.settings.disabledModelIDs.contains(WeatherModel.aemet.id))
         }
     }
 }

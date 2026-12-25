@@ -228,9 +228,9 @@ struct Preferences {
 
     // MARK: - Tailscale Sync
 
-    /// Off until the user turns it on: nothing listens and nothing is sent before that.
+    /// On by default so tailnet devices discover and sync automatically without setup.
     var isSyncEnabled: Bool {
-        get { defaults.bool(forKey: Key.syncEnabled) }
+        get { defaults.object(forKey: Key.syncEnabled) as? Bool ?? true }
         nonmutating set { defaults.set(newValue, forKey: Key.syncEnabled) }
     }
 

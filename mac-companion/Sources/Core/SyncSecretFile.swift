@@ -169,8 +169,13 @@ enum SyncKeyPolicy {
         return isTailnet(host)
     }
 
-    /// 100.64.0.0/10, and the IPv6 addresses Tailscale gives: fd7a:115c:a1e0::/48.
+    /// 100.64.0.0/10, the IPv6 addresses Tailscale gives (`fd7a:115c:a1e0::/48`), and `.ts.net` MagicDNS hostnames.
     static func isTailnet(_ host: String) -> Bool {
-        TailscaleNetwork.isTailscaleAddress(host) || host.lowercased().hasPrefix("fd7a:115c:a1e0:")
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let clean = trimmed.hasSuffix(".") ? String(trimmed.dropLast()) : trimmed
+        if TailscaleNetwork.isTailscaleAddress(clean) || clean.hasPrefix("fd7a:115c:a1e0:") {
+            return true
+        }
+        return clean.hasSuffix(".ts.net") && clean.count > ".ts.net".count
     }
 }

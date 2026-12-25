@@ -123,6 +123,7 @@ enum ForecastAPI {
         switch model.source {
         case .openMeteo: return openMeteoURL(modelID: model.id, latitude: latitude, longitude: longitude)
         case .metNorway: return metNorwayURL(latitude: latitude, longitude: longitude)
+        case .aemet: return AEMET.geolocationURL(latitude: latitude, longitude: longitude)
         }
     }
 
@@ -149,6 +150,7 @@ enum ForecastParser {
         switch model.source {
         case .openMeteo: return try openMeteo(data, stepHours: model.stepHours)
         case .metNorway: return try metNorway(data)
+        case .aemet: return try AEMET.parseHourlyForecast(data, timeZone: TimeZone(identifier: "Europe/Madrid") ?? .gmt)
         }
     }
 

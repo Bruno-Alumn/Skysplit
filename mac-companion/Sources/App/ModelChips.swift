@@ -6,39 +6,63 @@ import SwiftUI
 struct ModelChips: View {
     @ObservedObject var store: WeatherStore
     @ObservedObject var scrubber: Scrubber
+    var openSync: () -> Void = {}
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
 
-    init(store: WeatherStore) {
+    init(store: WeatherStore, openSync: @escaping () -> Void = {}) {
         self.store = store
         self.scrubber = store.scrubber
+        self.openSync = openSync
     }
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 6) {
-            ForEach(WeatherModel.catalog) { model in
-                let isOn = store.isEnabled(model)
-                ModelChip(
-                    model: model,
-                    isOn: isOn,
-                    isFocused: isOn && scrubber.focusedModelID == model.id,
-                    status: store.status(of: model),
-                    value: value(of: model),
-                    onHoverModel: { hovering in
-                        if hovering && isOn {
-                            scrubber.hoveredModelID = model.id
-                        } else if !hovering && scrubber.hoveredModelID == model.id {
-                            scrubber.hoveredModelID = nil
+        VStack(alignment: .leading, spacing: 6) {
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(store.visibleModels) { model in
+                    let isOn = store.isEnabled(model)
+                    let status = store.status(of: model)
+                    ModelChip(
+                        model: model,
+                        isOn: isOn,
+                        isFocused: isOn && status != .needsKey && scrubber.focusedModelID == model.id,
+                        status: status,
+                        value: value(of: model),
+                        onHoverModel: { hovering in
+                            if hovering && isOn && status != .needsKey {
+                                scrubber.hoveredModelID = model.id
+                            } else if !hovering && scrubber.hoveredModelID == model.id {
+                                scrubber.hoveredModelID = nil
+                            }
+                        },
+                        onAction: {
+                            if status == .needsKey {
+                                openSync()
+                            } else if isOn && NSEvent.modifierFlags.contains(.option) {
+                                scrubber.toggleModelFocus(model.id)
+                            } else {
+                                store.toggle(model)
+                            }
                         }
-                    },
-                    onAction: {
-                        if isOn && NSEvent.modifierFlags.contains(.option) {
-                            scrubber.toggleModelFocus(model.id)
-                        } else {
-                            store.toggle(model)
-                        }
-                    }
-                )
+                    )
+                }
+            }
+            if store.needsAEMETKeyForCurrentCity {
+                HStack(spacing: 5) {
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                    Text("Add or sync an AEMET API key in Tailscale Sync to enable Spain's AEMET model.")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Set Key…", action: openSync)
+                        .buttonStyle(.link)
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                .padding(.horizontal, 4)
             }
         }
     }
@@ -139,6 +163,10 @@ private struct ModelChip: View {
         switch status {
         case .loading:
             ProgressView().controlSize(.mini)
+        case .needsKey:
+            Image(systemName: "key.fill")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 10))
@@ -162,6 +190,8 @@ private struct ModelChip: View {
         switch status {
         case .loading:
             return "\(model.name): loading"
+        case .needsKey:
+            return "\(model.name): Add or sync an AEMET API key in Tailscale Sync to enable official Spain forecasts."
         case let .failed(failure):
             return "\(model.name): \(failure.message)"
         case let .loaded(fetchedAt, isStale):

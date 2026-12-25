@@ -64,7 +64,13 @@ final class StatusController: NSObject, NSPopoverDelegate {
         popover.delegate = self
         popover.contentSize = Theme.popoverSize
         popover.contentViewController = NSHostingController(
-            rootView: PopoverView(store: store, updates: updates, loginItem: loginItem, appearance: appearance) { [weak self] in
+            rootView: PopoverView(
+                store: store,
+                updates: updates,
+                loginItem: loginItem,
+                appearance: appearance,
+                sync: sync
+            ) { [weak self] in
                 self?.showSync()
             }
         )
@@ -290,14 +296,18 @@ final class StatusController: NSObject, NSPopoverDelegate {
         login.state = loginItem.isEnabled ? .on : .off
         menu.addItem(login)
 
+        let syncNow = NSMenuItem(
+            title: sync.quickSyncMenuTitle(),
+            action: #selector(syncNow),
+            keyEquivalent: ""
+        )
+        syncNow.target = self
+        syncNow.isEnabled = !sync.isSyncingAll
+        menu.addItem(syncNow)
+
         let syncItem = NSMenuItem(title: "Tailscale Sync…", action: #selector(showSync), keyEquivalent: "")
         syncItem.target = self
         menu.addItem(syncItem)
-        if sync.isEnabled {
-            let syncNow = NSMenuItem(title: "Sync Now", action: #selector(syncNow), keyEquivalent: "")
-            syncNow.target = self
-            menu.addItem(syncNow)
-        }
         menu.addItem(.separator())
 
         if let release = updates.availableRelease {
@@ -453,7 +463,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
     }
 
     @objc private func syncNow() {
-        Task { await sync.syncAllPeers() }
+        sync.triggerQuickSync()
     }
 
     // MARK: - Login item and updates
@@ -516,6 +526,12 @@ final class StatusController: NSObject, NSPopoverDelegate {
 
     @objc private func didWake() {
         // The network needs a moment to come back.
-        perform(#selector(tick), with: nil, afterDelay: 5)
+        perform(#selector(handleWake), with: nil, afterDelay: 5)
+    }
+
+    @objc private func handleWake() {
+        store.tick()
+        updates.checkIfDue()
+        sync.didWake()
     }
 }

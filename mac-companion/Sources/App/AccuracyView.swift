@@ -90,7 +90,12 @@ struct AccuracySection: View {
                 if trend.days.count >= 2, !trend.series.isEmpty {
                     AccuracyTrendCard(trend: trend, metric: metric)
                 }
-                Leaderboard(ranking: ranking, metric: metric, formatter: store.formatter)
+                Leaderboard(
+                    ranking: ranking,
+                    visibleModels: store.visibleModels,
+                    metric: metric,
+                    formatter: store.formatter
+                )
                 Text(Self.explanation)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
@@ -244,13 +249,14 @@ private struct LeaderCard: View {
 
 private struct Leaderboard: View {
     let ranking: [ModelRanking]
+    let visibleModels: [WeatherModel]
     let metric: AccuracyMetric
     let formatter: UnitFormatter
 
     var body: some View {
-        // Models that were never verified are listed too, so that all of them are always there.
+        // Models that were never verified are listed too, so that all applicable ones are always there.
         let known = Set(ranking.map(\.modelID))
-        let waiting = WeatherModel.catalog.filter { !known.contains($0.id) }
+        let waiting = visibleModels.filter { !known.contains($0.id) }
         VStack(spacing: 0) {
             ForEach(Array(ranking.enumerated()), id: \.element.modelID) { index, model in
                 if index > 0 { Divider().opacity(0.5) }

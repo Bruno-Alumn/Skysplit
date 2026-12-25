@@ -8,6 +8,7 @@ enum ModelStatus: Equatable {
     case loading
     case loaded(fetchedAt: Date, isStale: Bool)
     case failed(FetchFailure)
+    case needsKey
 }
 
 enum ModelFreshnessStatus: Equatable {
@@ -240,6 +241,8 @@ final class WeatherStore: ObservableObject {
     @Published private(set) var lastUpdated: Date?
     /// Transient confirmation banner after copying or saving a PNG forecast card.
     @Published private(set) var exportNotice: String?
+    /// Active AEMET OpenData API key synced via Tailscale Sync (empty when not configured).
+    @Published private(set) var aemetAPIKey = ""
 
     // Set just before `comparison`, which is what tells views to update.
     private(set) var summary: ConsensusSummary?
@@ -272,6 +275,7 @@ final class WeatherStore: ObservableObject {
     private let tracker: AccuracyTracker
     private var forecasts: [String: ModelForecast] = [:]
     private var refreshTask: Task<Void, Never>?
+    private var aemetTask: Task<Void, Never>?
     private var airQualityTask: Task<Void, Never>?
     private var warningsTask: Task<Void, Never>?
     private var glancesTask: Task<Void, Never>?
@@ -285,6 +289,7 @@ final class WeatherStore: ObservableObject {
     init(
         preferences: Preferences = Preferences(),
         cache: ForecastCache,
+        aemetMunicipalities: AEMETMunicipalityCache = AEMETMunicipalityCache(),
         accuracy: AccuracyStore = AccuracyStore(directory: nil),
         radarTiles: TileDiskCache? = nil,
         location: LocationService? = nil,
@@ -295,7 +300,7 @@ final class WeatherStore: ObservableObject {
         self.notifications = notifications
         self.cache = cache
         self.accuracyStore = accuracy
-        let service = ForecastService(cache: cache)
+        let service = ForecastService(cache: cache, aemetMunicipalities: aemetMunicipalities)
         self.service = service
         tracker = AccuracyTracker(store: accuracy) { latitude, longitude, pastHours in
             try await service.observations(latitude: latitude, longitude: longitude, pastHours: pastHours)
@@ -357,6 +362,21 @@ final class WeatherStore: ObservableObject {
     /// Active index in `switchableCities`.
     var activeSwitchableIndex: Int? {
         CityShortcuts.activeIndex(in: switchableCities, activeCity: city)
+    }
+
+    /// Whether the active city lies inside AEMET's Spanish coverage area.
+    var isCityInSpain: Bool {
+        city.map(AEMET.isInSpain(city:)) ?? false
+    }
+
+    /// Models applicable to the active city (omits AEMET silently outside Spain).
+    var visibleModels: [WeatherModel] {
+        isCityInSpain ? WeatherModel.catalog : WeatherModel.catalog.filter { $0.source != .aemet }
+    }
+
+    /// True when viewing a Spanish city without an AEMET API key configured yet.
+    var needsAEMETKeyForCurrentCity: Bool {
+        isCityInSpain && aemetAPIKey.isEmpty && forecasts[WeatherModel.aemet.id] == nil
     }
 
     /// Models with a forecast, in display order.
@@ -590,7 +610,7 @@ final class WeatherStore: ObservableObject {
     /// What went wrong when there is nothing to show.
     var failure: FetchFailure? {
         guard comparison == nil, !isRefreshing else { return nil }
-        let failures: [FetchFailure] = WeatherModel.catalog.filter(isEnabled).compactMap { model in
+        let failures: [FetchFailure] = visibleModels.filter(isEnabled).compactMap { model in
             if case let .failed(failure) = status(of: model) { return failure }
             return nil
         }
@@ -627,6 +647,7 @@ final class WeatherStore: ObservableObject {
         if !city.isCurrentLocation { preferences.selectedCityID = city.id }
 
         refreshTask?.cancel()
+        aemetTask?.cancel()
         airQualityTask?.cancel()
         warningsTask?.cancel()
         forecasts = [:]
@@ -807,7 +828,7 @@ final class WeatherStore: ObservableObject {
     /// At least one model stays on.
     func toggle(_ model: WeatherModel) {
         if isEnabled(model) {
-            guard WeatherModel.catalog.filter(isEnabled).count > 1 else { return }
+            guard visibleModels.filter(isEnabled).count > 1 else { return }
             disabledModelIDs.insert(model.id)
             if scrubber.pinnedModelID == model.id { scrubber.pinnedModelID = nil }
             if scrubber.hoveredModelID == model.id { scrubber.hoveredModelID = nil }
@@ -817,6 +838,33 @@ final class WeatherStore: ObservableObject {
         preferences.disabledModelIDs = disabledModelIDs
         rebuild()
         refreshCityGlances()
+    }
+
+    /// Called whenever the local or tailnet-synced AEMET API key changes.
+    /// Immediately refreshes AEMET forecasts for Spanish cities without disturbing other models.
+    func setAEMETAPIKey(_ rawKey: String) {
+        let cleaned = SyncAPIKeys.cleaned(rawKey) ?? ""
+        guard cleaned != aemetAPIKey else { return }
+        aemetAPIKey = cleaned
+        guard let city, AEMET.isInSpain(city: city) else { return }
+        if cleaned.isEmpty {
+            aemetTask?.cancel()
+            forecasts[WeatherModel.aemet.id] = nil
+            statuses[WeatherModel.aemet.id] = .needsKey
+            rebuild()
+        } else if comparison != nil {
+            refreshAEMETOnly(for: city, apiKey: cleaned, force: true)
+        } else {
+            refresh(force: true)
+        }
+    }
+
+    /// Seeds a synthetic AEMET forecast for offline `--aemet-demo` visual QA snapshots.
+    func seedDemoAEMETForecast(_ forecast: ModelForecast) {
+        aemetAPIKey = "demo-aemet-key"
+        forecasts[WeatherModel.aemet.id] = forecast
+        statuses[WeatherModel.aemet.id] = .loaded(fetchedAt: forecast.fetchedAt, isStale: false)
+        rebuild()
     }
 
     // MARK: - Alerts
@@ -938,14 +986,24 @@ final class WeatherStore: ObservableObject {
     func refresh(force: Bool = false) {
         guard let city else { return }
         refreshTask?.cancel()
+        aemetTask?.cancel()
         isRefreshing = true
         lastAttempt = Date()
-        for model in WeatherModel.catalog where forecasts[model.id] == nil {
-            statuses[model.id] = .loading
+        let key = aemetAPIKey
+        for model in visibleModels {
+            if model.source == .aemet && key.isEmpty {
+                statuses[model.id] = .needsKey
+            } else if forecasts[model.id] == nil {
+                statuses[model.id] = .loading
+            }
+        }
+        if !AEMET.isInSpain(city: city) {
+            forecasts[WeatherModel.aemet.id] = nil
+            statuses[WeatherModel.aemet.id] = nil
         }
 
         refreshTask = Task {
-            await service.fetchAll(for: city, force: force) { [weak self] model, outcome in
+            await service.fetchAll(for: city, aemetAPIKey: key.isEmpty ? nil : key, force: force) { [weak self] model, outcome in
                 // The answer may come after another city was picked.
                 guard let self, !Task.isCancelled, self.city?.id == city.id else { return }
                 self.apply(outcome, to: model)
@@ -957,6 +1015,19 @@ final class WeatherStore: ObservableObject {
             refreshAirQuality(for: city, force: force)
         }
         refreshOfficialWarnings(for: city, force: force)
+    }
+
+    private func refreshAEMETOnly(for city: City, apiKey: String, force: Bool) {
+        aemetTask?.cancel()
+        statuses[WeatherModel.aemet.id] = .loading
+        aemetTask = Task {
+            let outcome = await service.fetchAEMET(for: city, apiKey: apiKey, force: force)
+            guard !Task.isCancelled, self.city?.id == city.id else { return }
+            self.apply(outcome, to: .aemet)
+            self.updateAccuracy()
+            self.refreshCityGlances()
+            self.evaluateAlerts()
+        }
     }
 
     private func refreshOfficialWarnings(for city: City, force: Bool) {
@@ -1111,7 +1182,7 @@ final class WeatherStore: ObservableObject {
     }
 
     private func rebuild(now: Date = Date()) {
-        let enabled = WeatherModel.catalog.filter(isEnabled).compactMap { forecasts[$0.id] }
+        let enabled = visibleModels.filter(isEnabled).compactMap { forecasts[$0.id] }
         guard let city, !enabled.isEmpty else {
             summary = nil
             outdoorWindow = nil
@@ -1187,7 +1258,7 @@ final class WeatherStore: ObservableObject {
     /// Computes per-model freshness & on-disk cache footprint without making any network requests.
     func refreshCacheDiagnostics(now: Date = Date()) {
         diagnosticsTask?.cancel()
-        let enabledModels = WeatherModel.catalog.filter(isEnabled)
+        let enabledModels = visibleModels.filter(isEnabled)
         let currentForecasts = forecasts
         let currentStatuses = statuses
         let cityName = city?.name ?? ""

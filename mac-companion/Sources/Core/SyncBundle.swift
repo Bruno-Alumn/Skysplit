@@ -357,6 +357,7 @@ enum SyncModelID {
         WeatherModel.meteoFrance.id: "meteofrance",
         WeatherModel.metNorway.id: "metno",
         WeatherModel.gem.id: "gem",
+        WeatherModel.aemet.id: "aemet",
     ]
 
     /// Every canonical id, in display order.

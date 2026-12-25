@@ -25,15 +25,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-        let forecasts = caches?
+        let bundleCache = caches?
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "io.github.brunoalumn.skysplit.mac")
-            .appendingPathComponent("forecasts")
+        let forecasts = bundleCache?.appendingPathComponent("forecasts")
+        let aemetMunicipalities = bundleCache?.appendingPathComponent(AEMETMunicipalityCache.fileName)
         let tiles = caches?
             .appendingPathComponent("SkysplitBar")
             .appendingPathComponent(TileDiskCache.directoryName)
         let notifications = NotificationService()
         let store = WeatherStore(
             cache: ForecastCache(directory: forecasts),
+            aemetMunicipalities: AEMETMunicipalityCache(file: aemetMunicipalities),
             accuracy: AccuracyStore(directory: AccuracyStore.defaultDirectory),
             radarTiles: tiles.map { TileDiskCache(directory: $0) },
             location: LocationService(),
