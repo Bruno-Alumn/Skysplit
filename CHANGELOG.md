@@ -4,6 +4,14 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.4.0
+
+**Android & Mac app — Multi-City Glance & Quick Swipe**
+- **Cached multi-city live weather previews (Android + macOS):** `CitySheet` on Android and `CitySearchView` (plus the header city menu) on macOS now show each saved city's and Current Location's consensus temperature, weather glyph, agreement dot, and 12-hour rain outlook or spread straight from already-cached forecasts — zero extra background radio or network requests
+- **Horizontal quick-switch gesture & header dots (Android + macOS):** swipe horizontally across the Android top bar (RTL-aware, with haptic feedback, smooth slide/fade transition, and TalkBack custom actions) to jump between Current Location and saved cities; both Android and macOS headers show an understated minimalist pager dot indicator (clickable on macOS) whenever 2+ cities are available
+- **Keyboard navigation & quick city hotkeys (macOS):** jump straight to saved cities with `⌘1`–`⌘9` (and `⌘0` for Current Location), cycle cities with `⌘[` / `⌘]`, open city search with `⌘K` / `⌘F`, and navigate `CitySearchView` rows with `↑` / `↓`, `Return`, and `Escape` across macOS 13–26
+
+
 # Skysplit 2.3.0
 
 **Android & Mac app — Next-Gen Radar & Rain Nowcast**

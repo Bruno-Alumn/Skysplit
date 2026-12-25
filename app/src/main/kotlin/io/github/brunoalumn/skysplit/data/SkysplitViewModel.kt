@@ -17,6 +17,7 @@ import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile
+import io.github.brunoalumn.skysplit.core.engine.CityGlanceEngine
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.engine.Formatters
@@ -25,6 +26,7 @@ import io.github.brunoalumn.skysplit.core.model.ActiveSheet
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.CityGlance
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.MetricKind
@@ -101,6 +103,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     private var accuracyVerifyJob: Job? = null
     private var tileVersionBumpJob: Job? = null
     private var locationJob: Job? = null
+    private var cityGlancesJob: Job? = null
 
     init {
         // Bridge SyncState and UpdateState flows into the unified SkysplitUiState.
@@ -148,10 +151,24 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         val currentWind = initialComparison?.current?.windSpeedMs?.median
         val currentWindDir = initialComparison?.current?.windDirectionDeg
 
+        val initialGlance = if (cachedMap.isNotEmpty()) {
+            CityGlanceEngine.computeGlance(
+                city = initialCity,
+                forecasts = cachedMap.values,
+                enabledModels = persisted.settings.enabledModels,
+                fetchedAtMillis = cachedForecast?.fetchedAtMillis ?: 0L,
+                nowMillis = nowMillis,
+            )
+        } else {
+            null
+        }
+
         _uiState.update { state ->
             state.copy(
                 activeCity = initialCity,
+                currentLocationCity = persisted.currentLocationCity,
                 savedCities = persisted.savedCities,
+                cityGlances = if (initialGlance != null) mapOf(initialCity.id to initialGlance) else emptyMap(),
                 isUsingCurrentLocation = persisted.isUsingCurrentLocation && initialCity.isCurrentLocation,
                 settings = persisted.settings,
                 comparisonData = initialComparison,
@@ -164,6 +181,9 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 ),
             )
         }
+
+        // Load cached multi-city previews asynchronously from disk (zero network requests).
+        refreshCityGlancesFromCache()
 
         // Only refresh over the network if disk cache is missing or stale (> 15 min old).
         val cacheAge = cachedForecast?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
@@ -232,6 +252,9 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
 
     override fun openSheet(sheet: ActiveSheet) {
         _uiState.update { it.copy(activeSheet = sheet) }
+        if (sheet == ActiveSheet.CITY) {
+            refreshCityGlancesFromCache()
+        }
     }
 
     override fun dismissSheet() {
@@ -351,6 +374,17 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    override fun stepCity(delta: Int) {
+        val state = _uiState.value
+        val switchable = CityGlanceEngine.switchableCities(
+            currentLocationCity = state.currentLocationCity,
+            savedCities = state.savedCities,
+            activeCity = state.activeCity,
+        )
+        val target = CityGlanceEngine.stepCity(switchable, state.activeCity, delta) ?: return
+        selectCity(target)
+    }
+
     override fun useCurrentLocation() {
         _uiState.update { it.copy(isUsingCurrentLocation = true, locationPermissionDenied = false) }
         resolveAndApplyCurrentLocation(dismissSheet = true)
@@ -415,6 +449,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 state.copy(
                     savedCities = persisted.savedCities,
                     activeCity = nextCity,
+                    cityGlances = state.cityGlances - city.id,
                     selectedDayIndex = if (wasActive) 0 else state.selectedDayIndex,
                     selectedHourIndex = if (wasActive) null else state.selectedHourIndex,
                 )
@@ -468,6 +503,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         if (next == current) return
         updateSettingsState { it.copy(enabledModels = next) }
         recomputeFromMemory()
+        refreshCityGlancesFromCache()
 
         // If a newly enabled model isn't in memory yet, fetch only the missing model(s).
         val missing = next.filter { it !in rawForecastsByModel }.toSet()
@@ -481,6 +517,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         val defaults = WeatherModel.defaultEnabled
         updateSettingsState { it.copy(enabledModels = defaults) }
         recomputeFromMemory()
+        refreshCityGlancesFromCache()
         val missing = defaults.filter { it !in rawForecastsByModel }.toSet()
         val city = _uiState.value.activeCity
         if (missing.isNotEmpty() && city != null) {
@@ -727,10 +764,27 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         activeAccuracyHistory = history
         val summary = summarizeAccuracy(history, city.name, _uiState.value.selectedAccuracyMetric, settings)
 
+        val activeGlance = if (cachedMap.isNotEmpty()) {
+            CityGlanceEngine.computeGlance(
+                city = city,
+                forecasts = cachedMap.values,
+                enabledModels = settings.enabledModels,
+                fetchedAtMillis = cached?.fetchedAtMillis ?: 0L,
+                nowMillis = nowMillis,
+            )
+        } else {
+            null
+        }
+
         _uiState.update { state ->
             state.copy(
                 comparisonData = comparison,
                 accuracySummary = summary,
+                cityGlances = if (activeGlance != null) {
+                    state.cityGlances + (city.id to activeGlance)
+                } else {
+                    state.cityGlances
+                },
                 errorMessage = null,
                 radarState = state.radarState.copy(
                     windSpeedMs = comparison?.current?.windSpeedMs?.median,
@@ -811,12 +865,25 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                     settings = _uiState.value.settings,
                 )
 
+                val updatedGlance = CityGlanceEngine.computeGlance(
+                    city = city,
+                    forecasts = merged.values,
+                    enabledModels = _uiState.value.settings.enabledModels,
+                    fetchedAtMillis = nowMillis,
+                    nowMillis = nowMillis,
+                )
+
                 _uiState.update { state ->
                     state.copy(
                         isRefreshing = false,
                         errorMessage = null,
                         comparisonData = comparison,
                         accuracySummary = accuracySummary,
+                        cityGlances = if (updatedGlance != null) {
+                            state.cityGlances + (city.id to updatedGlance)
+                        } else {
+                            state.cityGlances
+                        },
                         radarState = state.radarState.copy(
                             windSpeedMs = comparison.current?.windSpeedMs?.median,
                             windDirectionDeg = comparison.current?.windDirectionDeg,
@@ -857,7 +924,24 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 appStore.writeForecastCache(city.id, combined.values, nowMillis)
                 ConsensusWidgetProvider.requestUpdate(appContext)
                 val comparison = computeComparison(city, combined, _uiState.value.settings, nowMillis)
-                _uiState.update { it.copy(isRefreshing = false, comparisonData = comparison) }
+                val updatedGlance = CityGlanceEngine.computeGlance(
+                    city = city,
+                    forecasts = combined.values,
+                    enabledModels = _uiState.value.settings.enabledModels,
+                    fetchedAtMillis = nowMillis,
+                    nowMillis = nowMillis,
+                )
+                _uiState.update { state ->
+                    state.copy(
+                        isRefreshing = false,
+                        comparisonData = comparison,
+                        cityGlances = if (updatedGlance != null) {
+                            state.cityGlances + (city.id to updatedGlance)
+                        } else {
+                            state.cityGlances
+                        },
+                    )
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
@@ -897,6 +981,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { state ->
                 state.copy(
                     activeCity = resolved,
+                    currentLocationCity = resolved,
                     isUsingCurrentLocation = true,
                     locationPermissionDenied = false,
                     activeSheet = if (dismissSheet) ActiveSheet.NONE else state.activeSheet,
@@ -915,6 +1000,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { state ->
                 state.copy(
                     savedCities = persisted.savedCities,
+                    currentLocationCity = persisted.currentLocationCity ?: state.currentLocationCity,
                     activeCity = nextActive,
                     settings = persisted.settings,
                     radarState = state.radarState.copy(
@@ -924,6 +1010,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             recomputeFromMemory()
+            refreshCityGlancesFromCache()
             refreshAccuracySummaryFormatting()
             updateBackgroundSchedule(persisted.savedCities, nextActive, persisted.settings)
             ConsensusWidgetProvider.requestUpdate(appContext)
@@ -957,8 +1044,69 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         val state = _uiState.value
         val city = state.activeCity ?: return
         if (rawForecastsByModel.isEmpty()) return
-        val comparison = computeComparison(city, rawForecastsByModel, state.settings, System.currentTimeMillis())
-        _uiState.update { it.copy(comparisonData = comparison) }
+        val nowMillis = System.currentTimeMillis()
+        val comparison = computeComparison(city, rawForecastsByModel, state.settings, nowMillis)
+        val glance = CityGlanceEngine.computeGlance(
+            city = city,
+            forecasts = rawForecastsByModel.values,
+            enabledModels = state.settings.enabledModels,
+            fetchedAtMillis = comparison.lastUpdatedMillis,
+            nowMillis = nowMillis,
+        )
+        _uiState.update { current ->
+            current.copy(
+                comparisonData = comparison,
+                cityGlances = if (glance != null) current.cityGlances + (city.id to glance) else current.cityGlances,
+            )
+        }
+    }
+
+    /**
+     * Loads compact multi-city previews strictly from on-disk forecast caches (zero network calls).
+     */
+    private fun refreshCityGlancesFromCache() {
+        cityGlancesJob?.cancel()
+        cityGlancesJob = viewModelScope.launch {
+            val state = _uiState.value
+            val candidates = CityGlanceEngine.switchableCities(
+                currentLocationCity = state.currentLocationCity,
+                savedCities = state.savedCities,
+                activeCity = state.activeCity,
+            )
+            if (candidates.isEmpty()) return@launch
+            val enabledModels = state.settings.enabledModels
+            val nowMillis = System.currentTimeMillis()
+            val computed = withContext(Dispatchers.IO) {
+                val map = LinkedHashMap<String, CityGlance>(candidates.size)
+                for (city in candidates) {
+                    val cached = appStore.readForecastCache(city.id, nowMillis = nowMillis) ?: continue
+                    val glance = CityGlanceEngine.computeGlance(
+                        city = city,
+                        forecasts = cached.forecasts,
+                        enabledModels = enabledModels,
+                        fetchedAtMillis = cached.fetchedAtMillis,
+                        nowMillis = nowMillis,
+                    )
+                    if (glance != null) {
+                        map[city.id] = glance
+                    }
+                }
+                map
+            }
+            _uiState.update { current ->
+                // Preserve any fresher in-memory glance for the active city if a refresh finished concurrently.
+                val merged = LinkedHashMap(computed)
+                val activeId = current.activeCity?.id
+                if (activeId != null) {
+                    val existing = current.cityGlances[activeId]
+                    val fromDisk = merged[activeId]
+                    if (existing != null && (fromDisk == null || existing.fetchedAtMillis > fromDisk.fetchedAtMillis)) {
+                        merged[activeId] = existing
+                    }
+                }
+                current.copy(cityGlances = merged)
+            }
+        }
     }
 
     private fun refreshAccuracySummaryFormatting() {

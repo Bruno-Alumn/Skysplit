@@ -179,34 +179,81 @@ private struct HeaderBar: View {
     @ObservedObject var loginItem: LoginItem
     let openSync: () -> Void
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
+        let switchable = store.switchableCities
+        let activeIdx = store.activeSwitchableIndex
         HStack(spacing: 10) {
-            Menu {
-                Picker(selection: selectedCityID) {
-                    Label("Current Location", systemImage: "location.fill").tag(Self.currentLocationTag)
-                    ForEach(store.cities) { city in
-                        Text(title(of: city)).tag(city.id)
+            VStack(alignment: .leading, spacing: 2) {
+                Menu {
+                    Button {
+                        store.useCurrentLocation()
+                    } label: {
+                        menuLabel(
+                            title: currentLocationMenuTitle,
+                            isSelected: store.city?.isCurrentLocation == true,
+                            systemImage: "location.fill"
+                        )
                     }
+                    .keyboardShortcut("0", modifiers: .command)
+
+                    if !store.cities.isEmpty {
+                        Divider()
+                    }
+                    ForEach(Array(store.cities.enumerated()), id: \.element.id) { index, city in
+                        let isSelected = store.city?.id == city.id && store.city?.isCurrentLocation != true
+                        let labelText = menuTitle(of: city)
+                        if index < 9, let keyChar = "\(index + 1)".first {
+                            Button {
+                                store.select(city)
+                            } label: {
+                                menuLabel(title: labelText, isSelected: isSelected, systemImage: nil)
+                            }
+                            .keyboardShortcut(KeyEquivalent(keyChar), modifiers: .command)
+                        } else {
+                            Button {
+                                store.select(city)
+                            } label: {
+                                menuLabel(title: labelText, isSelected: isSelected, systemImage: nil)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Search for a City…") { store.isSearching = true }
+                        .keyboardShortcut("k", modifiers: .command)
                 } label: {
-                    EmptyView()
+                    HStack(spacing: 5) {
+                        Image(systemName: store.city?.isCurrentLocation == true ? "location.fill" : "mappin.and.ellipse")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(store.city?.name ?? "")
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
-                .pickerStyle(.inline)
-                Divider()
-                Button("Search for a City…") { store.isSearching = true }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: store.city?.isCurrentLocation == true ? "location.fill" : "mappin.and.ellipse")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text(store.city?.name ?? "")
-                        .font(.system(size: 14, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                .menuStyle(.borderlessButton)
+                .help("Choose a city (⌘K, ⌘1–⌘9, ⌘[ / ⌘])")
+
+                if switchable.count >= 2, let activeIdx {
+                    HeaderCityDots(
+                        cities: switchable,
+                        activeIndex: activeIdx,
+                        scheme: scheme,
+                        contrast: contrast
+                    ) { target in
+                        if target.isCurrentLocation {
+                            store.useCurrentLocation()
+                        } else {
+                            store.select(target)
+                        }
+                    }
+                    .padding(.leading, 17)
                 }
             }
-            .menuStyle(.borderlessButton)
             .frame(maxWidth: 235, alignment: .leading)
-            .help("Choose a city")
 
             Spacer(minLength: 4)
 
@@ -288,23 +335,77 @@ private struct HeaderBar: View {
         .frame(height: 40)
     }
 
-    /// The id of no city.
-    private static let currentLocationTag = Int.min
-
-    private var selectedCityID: Binding<Int> {
-        Binding(
-            get: { store.city.map { $0.isCurrentLocation ? Self.currentLocationTag : $0.id } ?? 0 },
-            set: { id in
-                if id == Self.currentLocationTag { store.useCurrentLocation() }
-                if let city = store.cities.first(where: { $0.id == id }) { store.select(city) }
-            }
-        )
+    private var currentLocationMenuTitle: String {
+        guard let located = store.locatedCity else { return "Current Location" }
+        var parts = ["Current Location"]
+        if located.name != City.currentLocationName {
+            parts.append(located.name)
+        }
+        if let temp = store.cityGlances[located.id]?.temperature?.median {
+            parts.append(store.formatter.temperature(temp))
+        }
+        return parts.joined(separator: " · ")
     }
 
-    /// Two cities can have the same name.
-    private func title(of city: City) -> String {
+    @ViewBuilder
+    private func menuLabel(title: String, isSelected: Bool, systemImage: String?) -> some View {
+        if isSelected {
+            Label(title, systemImage: "checkmark")
+        } else if let systemImage {
+            Label(title, systemImage: systemImage)
+        } else {
+            Text(title)
+        }
+    }
+
+    /// Two cities can have the same name; appends cached temperature when available.
+    private func menuTitle(of city: City) -> String {
         let isAmbiguous = store.cities.filter { $0.name == city.name }.count > 1
-        return isAmbiguous && !city.subtitle.isEmpty ? "\(city.name), \(city.subtitle)" : city.name
+        let base = isAmbiguous && !city.subtitle.isEmpty ? "\(city.name), \(city.subtitle)" : city.name
+        if let temp = store.cityGlances[city.id]?.temperature?.median {
+            return "\(base) · \(store.formatter.temperature(temp))"
+        }
+        return base
+    }
+}
+
+/// Subtle interactive pager indicator matching Android's header dots when 2+ cities are available.
+private struct HeaderCityDots: View {
+    let cities: [City]
+    let activeIndex: Int
+    let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
+    let onSelect: (City) -> Void
+
+    var body: some View {
+        if cities.count > 7 {
+            Text("\(activeIndex + 1) / \(cities.count)")
+                .font(.system(size: 9, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        } else {
+            HStack(spacing: 4) {
+                ForEach(Array(cities.enumerated()), id: \.element.id) { index, city in
+                    let isActive = index == activeIndex
+                    Button {
+                        onSelect(city)
+                    } label: {
+                        Capsule(style: .continuous)
+                            .fill(
+                                isActive
+                                    ? Color.primary.opacity(0.85)
+                                    : Color.primary.opacity(contrast == .increased ? 0.38 : (scheme == .dark ? 0.28 : 0.20))
+                            )
+                            .frame(width: isActive ? 10 : 3.5, height: 3.5)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(city.isCurrentLocation ? "Current Location (⌘0)" : city.name)
+                    .accessibilityLabel(city.isCurrentLocation ? "Current Location" : city.name)
+                }
+            }
+        }
     }
 }
 

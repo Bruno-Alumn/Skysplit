@@ -127,6 +127,26 @@ data class City(
 }
 
 /**
+ * Compact cached weather summary for one city shown in `CitySheet` without extra network requests.
+ */
+@Immutable
+data class CityGlance(
+    val cityId: String,
+    val temperatureC: Double? = null,
+    val spreadC: Double? = null,
+    val agreement: AgreementLevel? = null,
+    val rainyModelCount: Int = 0,
+    val rainReportingModelCount: Int = 0,
+    val isRainExpected: Boolean = false,
+    val rainStartMillis: Long? = null,
+    val isRainNow: Boolean = false,
+    val weatherCode: Int? = null,
+    val isDaylight: Boolean = true,
+    val fetchedAtMillis: Long = 0L,
+    val isStale: Boolean = false,
+)
+
+/**
  * Single forecast step in canonical SI units (°C, m/s, mm, %, degrees).
  */
 @Immutable

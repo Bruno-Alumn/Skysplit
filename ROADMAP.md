@@ -3,20 +3,20 @@
 Living roadmap guiding Skysplit's iterative releases across **Android** (`app/`, API 24–37) and **macOS** (`mac-companion/`, macOS 13–26). Each release should deliver one cohesive, high-value improvement while preserving Skysplit's minimalist ink-on-paper / true OLED `#000000` design language, fast startup, low battery footprint, and zero bloat.
 
 ## Shipped
+- **v2.4.0** — Multi-City Glance & Quick Swipe (horizontal city quick-switch swipe gesture with RTL/haptics/TalkBack and subtle pager dots on Android header, clickable header dots on macOS, cache-backed live temp/agreement/rain previews in Android `CitySheet` and macOS `CitySearchView` with zero extra network calls, and full macOS keyboard navigation with `⌘1`–`⌘9`, `⌘0`, `⌘[` / `⌘]`, `⌘K`, and `↑`/`↓`/`Return`).
 - **v2.3.0** — Next-Gen Radar & Rain Nowcast (RainViewer nowcast/forecast frames distinguished from past scans in the scrubber with a `Now` divider and relative timestamps, calibrated dBZ / mm/h Universal Blue intensity legend, smooth tile crossfade with Wi-Fi-only adjacent frame preloading, and a 1-tap "Rain approaching" inline nowcast chip when rain starts within 2 hours across Android and macOS).
 - **v2.2.0** — Richer Atmosphere & Solar insights (custom Canvas solar daylight arc with sunrise/noon/sunset/remaining daylight, feels-like, dew point, sea-level pressure + 3h trend arrow, UV scale bar) and interactive single-model vs consensus delta scrubbing across Android and macOS.
 - **v2.1.0** — Minimalist Android home-screen consensus widget (pure RemoteViews, light/OLED dark, cache-backed) & macOS customizable menu-bar styles + live appearance/accessibility reactivity.
 - **v2.0.0** — Ground-up single-module Android rewrite (`-87%` to `-90%` APK size), 3-tab Liquid Glass navigation + 3 unified sheets, battery-smart native location/caching/WorkManager, Tailscale Sync parity, 1-button GitHub OTA updates.
 
 ## Up Next (Prioritized Queue)
-1. **v2.4.0 — Multi-City Glance & Quick Swipe (Android + macOS)**
-   - Horizontal city quick-switch gesture / subtle dot indicator on Android header + compact multi-city live temp/rain preview inside `CitySheet` (Android) and `CitySearchView` (macOS) using cached forecasts (zero extra background radio drain).
-   - Keyboard navigation & quick city hotkeys (`⌘1`–`⌘9`) on macOS.
-2. **v2.5.0 — Smarter Alerts, Quiet Hours & Accuracy Deep-Dive (Android + macOS)**
+1. **v2.5.0 — Smarter Alerts, Quiet Hours & Accuracy Deep-Dive (Android + macOS)**
    - Quiet hours window and customizable rain/temp spread thresholds for Divergence Alerts; per-city Accuracy history trend sparkline & "weight consensus by accuracy" optional toggle (comparing median vs accuracy-weighted consensus).
    - macOS native `UNUserNotificationCenter` divergence & rain-starting notifications matching Android rules.
-3. **v2.6.0 — Performance, Battery & Accessibility Audit Pass (Android + macOS)**
+2. **v2.6.0 — Performance, Battery & Accessibility Audit Pass (Android + macOS)**
    - Profile cold-start time, frame timings, memory allocations, R8 shrink effectiveness, and network payload bytes; add Android Baseline Profile / startup optimizations, TalkBack & VoiceOver accessibility semantics audit across every custom Canvas chart/control, and RTL / 2× font / foldable posture stress pass.
+3. **v2.7.0 — Air Quality, Pollen & Wind Gusts Overlay (Android + macOS)**
+   - Optional lightweight Open-Meteo Air Quality & European/US AQI + PM2.5 / Ozone / UV-peak glance inside Atmosphere & Solar (on-demand cached, zero bloat), plus interactive wind gust envelope markers on the Wind chart and macOS menu-bar AQI/gust tooltip enrichment.
 
 ## Guidelines for Every Autonomous Release
 - Never regress Android APK size needlessly, never add heavy SDKs/Play Services, and never reintroduce convoluted multi-level settings menus.

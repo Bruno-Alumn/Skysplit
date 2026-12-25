@@ -2,6 +2,7 @@ package io.github.brunoalumn.skysplit.ui.sheets
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -34,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -44,8 +46,17 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.engine.Formatters
+import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.CityGlance
+import io.github.brunoalumn.skysplit.ui.models.RainDropGlyph
+import io.github.brunoalumn.skysplit.ui.models.WeatherConditionGlyph
+import io.github.brunoalumn.skysplit.ui.models.formatClockTime
+import io.github.brunoalumn.skysplit.ui.models.formatTemperature
+import io.github.brunoalumn.skysplit.ui.models.resolve24Hour
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import java.util.Locale
 
 @Composable
@@ -56,6 +67,10 @@ fun CitySheet(
 ) {
     val colors = LocalSkysplitColors.current
     val context = LocalContext.current
+    val is24HourSystem = remember(context) { DateFormat.is24HourFormat(context) }
+    val use24Hour = remember(state.settings.clockFormat, is24HourSystem) {
+        resolve24Hour(state.settings.clockFormat, is24HourSystem)
+    }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -185,6 +200,9 @@ fun CitySheet(
                         tint = colors.ink,
                         modifier = Modifier.size(18.dp),
                     )
+                    val currentLocationCity = state.currentLocationCity
+                        ?: state.activeCity?.takeIf { state.isUsingCurrentLocation }
+                    val currentLocationGlance = currentLocationCity?.let { state.cityGlances[it.id] }
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -193,18 +211,26 @@ fun CitySheet(
                             text = "Current location",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                             color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        val activeLocName = state.activeCity
-                            ?.takeIf { state.isUsingCurrentLocation }
-                            ?.let { city ->
-                                if (city.subtitle.isNotBlank()) "${city.name} · ${city.subtitle}" else city.name
-                            }
+                        val activeLocName = currentLocationCity?.let { city ->
+                            if (city.subtitle.isNotBlank()) "${city.name} · ${city.subtitle}" else city.name
+                        }
                         Text(
                             text = activeLocName ?: "Use device GPS or network location",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.softInk,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (currentLocationGlance != null) {
+                        CityGlancePreview(
+                            glance = currentLocationGlance,
+                            timeZoneId = currentLocationCity.timeZoneId,
+                            settings = state.settings,
+                            use24Hour = use24Hour,
                         )
                     }
                     if (state.isUsingCurrentLocation) {
@@ -334,14 +360,28 @@ fun CitySheet(
                                         fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
                                     color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 if (city.subtitle.isNotBlank()) {
                                     Text(
                                         text = city.subtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.softInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                            }
+
+                            val glance = state.cityGlances[city.id]
+                            if (glance != null) {
+                                CityGlancePreview(
+                                    glance = glance,
+                                    timeZoneId = city.timeZoneId,
+                                    settings = state.settings,
+                                    use24Hour = use24Hour,
+                                )
                             }
 
                             Box(
@@ -362,6 +402,92 @@ fun CitySheet(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Compact cached temperature, agreement dot, weather glyph, and 12-hour rain summary
+ * shown inline inside `CitySheet` with zero extra network calls.
+ */
+@Composable
+private fun CityGlancePreview(
+    glance: CityGlance,
+    timeZoneId: String,
+    settings: AppSettings,
+    use24Hour: Boolean,
+) {
+    val colors = LocalSkysplitColors.current
+    val tempText = glance.temperatureC?.let { formatTemperature(it, settings.tempUnit) } ?: return
+    val rainLabel = when {
+        glance.isRainExpected && glance.isRainNow -> "Rain now"
+        glance.isRainExpected && glance.rainStartMillis != null ->
+            "Rain ${formatClockTime(glance.rainStartMillis, timeZoneId, use24Hour)}"
+        glance.isRainExpected && glance.rainReportingModelCount >= 2 ->
+            "${glance.rainyModelCount}/${glance.rainReportingModelCount} rain"
+        glance.isRainExpected -> "Rain · 12 h"
+        else -> null
+    }
+    val spreadLabel = glance.spreadC?.let { Formatters.formatHalfSpread(it, settings.tempUnit) }
+
+    Column(
+        modifier = Modifier.alpha(if (glance.isStale) 0.72f else 1f),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (glance.weatherCode != null) {
+                WeatherConditionGlyph(
+                    weatherCode = glance.weatherCode,
+                    isDaylight = glance.isDaylight,
+                    size = 15.dp,
+                )
+            }
+            Text(
+                text = tempText,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+                softWrap = false,
+            )
+            if (glance.agreement != null) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(colors.agreementColor(glance.agreement)),
+                )
+            }
+        }
+        if (rainLabel != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                RainDropGlyph(
+                    color = colors.rainColor,
+                    filled = true,
+                    size = 8.dp,
+                )
+                Text(
+                    text = rainLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.rainColor,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        } else if (spreadLabel != null) {
+            Text(
+                text = spreadLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.softInk,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }

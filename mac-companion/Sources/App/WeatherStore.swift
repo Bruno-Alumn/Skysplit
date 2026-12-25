@@ -50,6 +50,24 @@ final class Scrubber: ObservableObject {
     }
 }
 
+/// Forwards keyboard navigation events (`↑`, `↓`, `Return`) from `StatusController` to `CitySearchView`
+/// without triggering menu-bar or main popover redraws.
+@MainActor
+final class CitySearchNavigator: ObservableObject {
+    struct Event: Equatable {
+        let id: Int
+        let command: CitySearchCommand
+    }
+
+    @Published private(set) var event: Event?
+    private var nextID = 0
+
+    func send(_ command: CitySearchCommand) {
+        nextID &+= 1
+        event = Event(id: nextID, command: command)
+    }
+}
+
 /// Everything the menu bar and the popover show.
 @MainActor
 final class WeatherStore: ObservableObject {
@@ -83,7 +101,15 @@ final class WeatherStore: ObservableObject {
     @Published var showMenuBarSymbol: Bool {
         didSet { preferences.showMenuBarSymbol = showMenuBarSymbol }
     }
-    @Published var isSearching = false
+    @Published var isSearching = false {
+        didSet {
+            if isSearching, !oldValue {
+                refreshCityGlances()
+            }
+        }
+    }
+    /// Cached multi-city temperature/rain previews keyed by `City.id` (zero extra network calls).
+    @Published private(set) var cityGlances: [Int: CityGlance] = [:]
     /// The radar only works while the popover is open.
     @Published var isPopoverOpen = false
     @Published private(set) var disabledModelIDs: Set<String>
@@ -113,6 +139,7 @@ final class WeatherStore: ObservableObject {
     @Published private var radarNowcastPeakMmH: Double?
 
     let scrubber = Scrubber()
+    let searchNavigator = CitySearchNavigator()
     let radar: RadarStore
 
     private let preferences: Preferences
@@ -123,6 +150,7 @@ final class WeatherStore: ObservableObject {
     private let tracker: AccuracyTracker
     private var forecasts: [String: ModelForecast] = [:]
     private var refreshTask: Task<Void, Never>?
+    private var glancesTask: Task<Void, Never>?
     private var lastAttempt: Date?
     private var failedAttempts = 0
 
@@ -177,6 +205,21 @@ final class WeatherStore: ObservableObject {
 
     var timeLabels: TimeLabels {
         TimeLabels(timeZone: city?.timeZone ?? .current)
+    }
+
+    /// Last known device-location city, if resolved.
+    var locatedCity: City? {
+        preferences.locatedCity
+    }
+
+    /// Ordered switchable cities (`[locatedCity?, ...savedCities]`) for header dots and `⌘[` / `⌘]`.
+    var switchableCities: [City] {
+        CityShortcuts.switchableCities(locatedCity: preferences.locatedCity, savedCities: cities, activeCity: city)
+    }
+
+    /// Active index in `switchableCities`.
+    var activeSwitchableIndex: Int? {
+        CityShortcuts.activeIndex(in: switchableCities, activeCity: city)
     }
 
     /// Models with a forecast, in display order.
@@ -276,6 +319,7 @@ final class WeatherStore: ObservableObject {
         Task {
             await cache.removeAll(olderThan: 24 * 3600)
             if city == nil { await suggestCity() }
+            refreshCityGlances()
             loadAccuracy()
             refresh()
         }
@@ -314,9 +358,70 @@ final class WeatherStore: ObservableObject {
     func remove(_ city: City) {
         guard cities.count > 1 else { return }
         cities.removeAll { $0.id == city.id }
+        cityGlances.removeValue(forKey: city.id)
         preferences.cities = cities
         if self.city?.id == city.id, let first = cities.first {
             show(first)
+        }
+    }
+
+    /// Selects saved city at 0-based `index` (`⌘1`–`⌘9`).
+    func selectCityByHotkey(index: Int) {
+        guard let target = CityShortcuts.savedCity(forHotkey: index + 1, in: cities) else { return }
+        select(target)
+    }
+
+    /// Steps to the previous (`-1`) or next (`+1`) city in `switchableCities` (`⌘[` / `⌘]`).
+    func stepCity(by delta: Int) {
+        guard let target = CityShortcuts.step(in: switchableCities, from: city, by: delta) else { return }
+        if target.isCurrentLocation {
+            setFollowsLocation(true)
+            locationState = .idle
+            show(target)
+        } else {
+            select(target)
+        }
+    }
+
+    /// Populates `cityGlances` strictly from on-disk/memory `ForecastCache` (zero network requests).
+    func refreshCityGlances(now: Date = Date()) {
+        let candidates = switchableCities
+        guard !candidates.isEmpty else { return }
+        let enabledModels = WeatherModel.catalog.filter(isEnabled)
+        guard !enabledModels.isEmpty else { return }
+
+        glancesTask?.cancel()
+        glancesTask = Task { [weak self] in
+            guard let self else { return }
+            var loaded: [Int: CityGlance] = [:]
+            for candidate in candidates {
+                if Task.isCancelled { return }
+                let cached = await self.cache.cachedForecasts(for: candidate, models: enabledModels, now: now)
+                if let glance = CityGlance.compute(for: candidate, forecasts: cached, now: now) {
+                    loaded[candidate.id] = glance
+                }
+            }
+            if Task.isCancelled { return }
+            for (id, glance) in loaded {
+                if let existing = self.cityGlances[id], existing.fetchedAt > glance.fetchedAt {
+                    continue
+                }
+                self.cityGlances[id] = glance
+            }
+        }
+    }
+
+    /// Seeds saved cities and cached glances for deterministic `--snapshot --cities-demo` QA renders.
+    func seedDemoCities(_ demoCities: [City], glances: [Int: CityGlance], located: City? = nil) {
+        if let located {
+            preferences.locatedCity = located
+        }
+        for c in demoCities where !cities.contains(where: { $0.id == c.id }) {
+            cities.append(c)
+        }
+        preferences.cities = cities
+        for (id, glance) in glances {
+            cityGlances[id] = glance
         }
     }
 
@@ -421,6 +526,7 @@ final class WeatherStore: ObservableObject {
         }
         preferences.disabledModelIDs = disabledModelIDs
         rebuild()
+        refreshCityGlances()
     }
 
     // MARK: - Sync
@@ -449,6 +555,7 @@ final class WeatherStore: ObservableObject {
         guard settings.cities != cities, !settings.cities.isEmpty else { return }
         cities = settings.cities
         preferences.cities = cities
+        refreshCityGlances()
         // The position of the Mac is its own.
         if let current = city, current.isCurrentLocation || cities.contains(where: { $0.id == current.id }) { return }
         if let first = cities.first { show(first) }
@@ -520,6 +627,7 @@ final class WeatherStore: ObservableObject {
         if let latest = fresh.max() { lastUpdated = latest }
         isRefreshing = false
         updateAccuracy()
+        refreshCityGlances()
     }
 
     // MARK: - Accuracy
@@ -564,6 +672,30 @@ final class WeatherStore: ObservableObject {
             }
         case .togglePlayback:
             radar.togglePlayback()
+        case let .selectCity(index):
+            selectCityByHotkey(index: index)
+        case .selectCurrentLocation:
+            useCurrentLocation()
+        case let .stepCity(delta):
+            stepCity(by: delta)
+        case .openCitySearch:
+            isSearching = true
+        }
+    }
+
+    func performSearch(_ command: CitySearchCommand) {
+        switch command {
+        case let .selectCity(index):
+            guard CityShortcuts.savedCity(forHotkey: index + 1, in: cities) != nil else { return }
+            selectCityByHotkey(index: index)
+            isSearching = false
+        case .selectCurrentLocation:
+            useCurrentLocation()
+            isSearching = false
+        case .dismiss:
+            if city != nil { isSearching = false }
+        case .move, .confirm:
+            searchNavigator.send(command)
         }
     }
 
@@ -609,5 +741,16 @@ final class WeatherStore: ObservableObject {
         extendedDaylight = daysGrid.indices.map { isDaylight(daysGrid.time(at: $0)) }
         extendedComparison = fullComparison
         self.comparison = comparison
+        if let summary {
+            let latestFetch = enabled.map(\.fetchedAt).max() ?? now
+            cityGlances[city.id] = CityGlance(
+                temperature: summary.temperature,
+                confidence: summary.confidence,
+                rainOutlook: summary.rainOutlook,
+                rainStart: summary.rainStart,
+                symbolName: summary.symbolName,
+                fetchedAt: latestFetch
+            )
+        }
     }
 }

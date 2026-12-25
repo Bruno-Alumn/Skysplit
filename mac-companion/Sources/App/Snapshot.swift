@@ -19,6 +19,8 @@ struct SnapshotOptions {
     var hasAccuracyDemo = false
     /// Injects approaching-rain nowcast state (and synthetic forecast radar frames when needed) for visual QA.
     var hasNowcastDemo = false
+    /// Seeds multiple saved cities with cached glances (and header dots) for visual QA.
+    var hasCitiesDemo = false
     /// Draws the window of Tailscale Sync with made-up devices, instead of the popover.
     var syncDemo: TailscaleSyncService.Demo?
     /// Shows the city search with this text typed in, instead of the forecast.
@@ -44,6 +46,7 @@ struct SnapshotOptions {
         tab = value(of: "--tab").flatMap(PopoverTab.init(rawValue:))
         hasAccuracyDemo = arguments.contains("--accuracy-demo")
         hasNowcastDemo = arguments.contains("--nowcast-demo")
+        hasCitiesDemo = arguments.contains("--cities-demo")
         if arguments.contains("--sync-demo") {
             syncDemo = value(of: "--sync-demo").flatMap(TailscaleSyncService.Demo.init(rawValue:)) ?? .blank
         }
@@ -210,12 +213,16 @@ enum Snapshot {
         let frame = NSRect(origin: .zero, size: size)
         // The popover brings its own background, which a bare view doesn't have.
         let background = options.isDark ? Color(hex: 0x121417) : Color(hex: 0xF4F5F7)
+        if options.hasCitiesDemo {
+            seedCitiesDemo(into: store)
+        }
         let hosting: NSView
         if let query = options.searchQuery {
             hosting = NSHostingView(
                 rootView: CitySearchView(store: store, isPresented: .constant(true), query: query)
                     .frame(width: size.width, height: size.height)
                     .background(background)
+                    .environment(\.controlActiveState, .key)
             )
         } else {
             hosting = NSHostingView(
@@ -265,6 +272,84 @@ enum Snapshot {
         }
 
         return write(hosting, frame: frame, to: options.output)
+    }
+
+    private static func seedCitiesDemo(into store: WeatherStore) {
+        let now = Date()
+        let located = City.located(
+            latitude: 38.722,
+            longitude: -9.139,
+            name: "Lisbon",
+            region: "Lisbon",
+            country: "Portugal",
+            countryCode: "PT",
+            timeZoneID: "Europe/Lisbon"
+        )
+        let london = City(
+            id: 2643743,
+            name: "London",
+            region: "England",
+            country: "United Kingdom",
+            countryCode: "GB",
+            latitude: 51.5085,
+            longitude: -0.1257,
+            timeZoneID: "Europe/London"
+        )
+        let tokyo = City(
+            id: 1850147,
+            name: "Tokyo",
+            region: "Tokyo",
+            country: "Japan",
+            countryCode: "JP",
+            latitude: 35.6895,
+            longitude: 139.6917,
+            timeZoneID: "Asia/Tokyo"
+        )
+        let zurich = City(
+            id: 2657896,
+            name: "Zurich",
+            region: "Zurich",
+            country: "Switzerland",
+            countryCode: "CH",
+            latitude: 47.3667,
+            longitude: 8.55,
+            timeZoneID: "Europe/Zurich"
+        )
+        let glances: [Int: CityGlance] = [
+            located.id: CityGlance(
+                temperature: Envelope(median: 16.9, min: 16.2, max: 17.4, count: 5),
+                confidence: .high,
+                rainOutlook: RainAgreement(rainyModels: 0, totalModels: 5),
+                rainStart: nil,
+                symbolName: "sun.max.fill",
+                fetchedAt: now
+            ),
+            london.id: CityGlance(
+                temperature: Envelope(median: 9.8, min: 8.4, max: 11.4, count: 5),
+                confidence: .medium,
+                rainOutlook: RainAgreement(rainyModels: 4, totalModels: 5),
+                rainStart: now.addingTimeInterval(2 * 3600),
+                symbolName: "cloud.rain.fill",
+                fetchedAt: now
+            ),
+            tokyo.id: CityGlance(
+                temperature: Envelope(median: 11.5, min: 11.0, max: 12.0, count: 5),
+                confidence: .high,
+                rainOutlook: RainAgreement(rainyModels: 0, totalModels: 5),
+                rainStart: nil,
+                symbolName: "moon.stars.fill",
+                fetchedAt: now
+            ),
+            zurich.id: CityGlance(
+                temperature: Envelope(median: 1.2, min: -1.5, max: 4.9, count: 5),
+                confidence: .low,
+                rainOutlook: RainAgreement(rainyModels: 3, totalModels: 5),
+                rainStart: now,
+                symbolName: "cloud.snow.fill",
+                fetchedAt: now.addingTimeInterval(-105 * 60)
+            ),
+        ]
+        store.seedDemoCities([london, tokyo, zurich], glances: glances, located: located)
     }
 
     /// - Returns: what went wrong, if anything.
