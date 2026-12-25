@@ -87,6 +87,23 @@ struct ForecastService: Sendable {
         }
     }
 
+    /// Fetches optional lightweight Open-Meteo Air Quality & Pollen hourly data (1h fresh, 6h stale fallback).
+    func fetchAirQuality(for city: City, force: Bool) async -> AirQualityForecast? {
+        let key = ForecastCache.airQualityKey(latitude: city.latitude, longitude: city.longitude)
+        let maxAge = force ? ForecastCache.freshFor : ForecastCache.airQualityFreshFor
+        if let cached = await cache.airQuality(for: key, maxAge: maxAge) {
+            return cached
+        }
+        do {
+            let url = ForecastAPI.airQualityURL(latitude: city.latitude, longitude: city.longitude)
+            let forecast = try ForecastParser.airQuality(try await data(from: url))
+            await cache.storeAirQuality(forecast, for: key)
+            return forecast
+        } catch {
+            return await cache.airQuality(for: key, maxAge: Self.staleFor)
+        }
+    }
+
     /// What the weather was during the last hours, to verify what models said about them.
     func observations(latitude: Double, longitude: Double, pastHours: Int) async throws -> [HourlyObservation] {
         let url = ForecastAPI.pastHoursURL(latitude: latitude, longitude: longitude, pastHours: pastHours)

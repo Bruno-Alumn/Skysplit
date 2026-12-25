@@ -1,6 +1,9 @@
 package io.github.brunoalumn.skysplit.ui.models
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -29,7 +34,9 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -39,11 +46,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.AirQualityMetrics
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.engine.SolarCalculator
+import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
+import io.github.brunoalumn.skysplit.core.model.AirQualityPoint
 import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.PollenLevel
 import io.github.brunoalumn.skysplit.core.model.PressureTrend
 import io.github.brunoalumn.skysplit.core.model.PressureTrendDirection
 import io.github.brunoalumn.skysplit.core.model.SolarDay
@@ -65,6 +77,8 @@ fun AtmosphereSolarSection(
     settings: AppSettings,
     use24Hour: Boolean,
     modifier: Modifier = Modifier,
+    airQuality: AirQualityForecast? = null,
+    onSetAqiScale: (AqiScale) -> Unit = {},
 ) {
     val colors = LocalSkysplitColors.current
     val hourIndex = (activeGlobalHourIndex ?: 0).coerceIn(0, (comparison.hourly.size - 1).coerceAtLeast(0))
@@ -120,16 +134,24 @@ fun AtmosphereSolarSection(
 
     val todayPeakUv = remember(comparison.hourly, solarDay.dayStartMillis, solarDay.dayEndMillis, comparison.city) {
         var peak: Double? = null
+        var peakMillis: Long? = null
         for (h in comparison.hourly) {
             if (h.epochMillis in solarDay.dayStartMillis until solarDay.dayEndMillis) {
                 val u = h.uvIndex ?: SolarCalculator.estimateUvIndex(
                     SolarCalculator.elevationDegrees(h.epochMillis, comparison.city.latitude, comparison.city.longitude),
                     h.cloudCoverPct?.median,
                 )
-                if (peak == null || u > peak) peak = u
+                if (peak == null || u > peak) {
+                    peak = u
+                    peakMillis = h.epochMillis
+                }
             }
         }
-        peak
+        peak?.let { it to peakMillis }
+    }
+
+    val activeAirQualityPoint = remember(airQuality, hour.epochMillis, settings.showAirQuality) {
+        if (settings.showAirQuality) airQuality?.pointAt(hour.epochMillis) else null
     }
 
     val actualTempC = hour.temperatureC?.median
@@ -236,13 +258,28 @@ fun AtmosphereSolarSection(
 
                 UvIndexCell(
                     uvIndex = resolvedUv,
-                    peakUvToday = todayPeakUv,
+                    peakUvToday = todayPeakUv?.first,
+                    peakUvTimeLabel = todayPeakUv?.second?.takeIf { (todayPeakUv.first) >= 1.0 }?.let {
+                        formatClockTime(it, tzId, use24Hour)
+                    },
                     isEstimated = uvIsEstimated,
                     modifier = Modifier
                         .weight(1f)
                         .padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
                 )
             }
+        }
+
+        if (activeAirQualityPoint != null) {
+            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            AirQualityPollenBlock(
+                point = activeAirQualityPoint,
+                preferredScale = settings.aqiScale,
+                onToggleScale = {
+                    val next = if (settings.aqiScale == AqiScale.EUROPEAN) AqiScale.US else AqiScale.EUROPEAN
+                    onSetAqiScale(next)
+                },
+            )
         }
     }
 }
@@ -816,6 +853,7 @@ fun PressureTrendArrowGlyph(
 private fun UvIndexCell(
     uvIndex: Double,
     peakUvToday: Double?,
+    peakUvTimeLabel: String?,
     isEstimated: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -827,6 +865,9 @@ private fun UvIndexCell(
         append(category)
         if (peakUvToday != null && peakUvToday >= 0.5) {
             append(" · Peak ${formatUvValue(peakUvToday)}")
+            if (!peakUvTimeLabel.isNullOrBlank()) {
+                append(" $peakUvTimeLabel")
+            }
         }
         if (isEstimated) {
             append(" · Est.")
@@ -927,4 +968,205 @@ private fun uvAccentColor(uv: Double, colors: SkysplitColors): Color = when {
     uv < 6.0 -> colors.caution
     uv < 8.0 -> if (colors.isDark) Color(0xFFFF8148) else Color(0xFFEC6A2C)
     else -> colors.danger
+}
+
+@Composable
+private fun AirQualityPollenBlock(
+    point: AirQualityPoint,
+    preferredScale: AqiScale,
+    onToggleScale: () -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    val resolvedScale = point.resolvedScale(preferredScale)
+    val aqiValue = point.aqiValue(preferredScale)
+    val canSwitchScale = point.europeanAqi != null && point.usAqi != null
+    val category = aqiValue?.let { AirQualityMetrics.categoryLabel(it, resolvedScale) }
+    val tier = aqiValue?.let { AirQualityMetrics.severityTier(it, resolvedScale) } ?: 0
+    val accent = aqiTierColor(tier, colors)
+    val pollen = remember(point) { AirQualityMetrics.summarizePollen(point) }
+    val locale = LocalLocale.current.platformLocale
+
+    val detailLine = buildString {
+        point.pm25?.let {
+            append("PM2.5 ${String.format(locale, "%.1f", it)} µg/m³")
+        }
+        point.ozone?.let {
+            if (isNotEmpty()) append(" · ")
+            append("O₃ ${it.roundToInt()} µg/m³")
+        }
+        if (pollen.isAvailable) {
+            if (isNotEmpty()) append(" · ")
+            if (pollen.dominantType != null && pollen.level != PollenLevel.NONE) {
+                append("${pollen.dominantType} pollen: ${pollen.level.label}")
+            } else {
+                append("Pollen: None")
+            }
+        } else {
+            point.pm10?.let {
+                if (isNotEmpty()) append(" · ")
+                append("PM10 ${it.roundToInt()} µg/m³")
+            }
+        }
+    }
+
+    val spokenSummary = buildString {
+        append("Air quality ")
+        if (aqiValue != null) {
+            append("$aqiValue, ${category.orEmpty()}, ${resolvedScale.displayName}. ")
+        }
+        point.pm25?.let { append("PM 2.5 ${String.format(locale, "%.1f", it)} micrograms per cubic meter. ") }
+        point.ozone?.let { append("Ozone ${it.roundToInt()} micrograms per cubic meter. ") }
+        if (pollen.isAvailable) {
+            if (pollen.dominantType != null && pollen.level != PollenLevel.NONE) {
+                append("${pollen.dominantType} pollen ${pollen.level.label}.")
+            } else {
+                append("Pollen none.")
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stringResource(R.string.air_quality).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.6.sp,
+                ),
+                color = colors.softInk,
+                maxLines = 1,
+            )
+
+            if (canSwitchScale) {
+                Text(
+                    text = resolvedScale.shortLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.wash)
+                        .border(0.75.dp, colors.hairline, CircleShape)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = "Switch AQI scale",
+                            onClick = onToggleScale,
+                        )
+                        .semantics {
+                            contentDescription = "${resolvedScale.displayName}. Tap to switch between European and US AQI."
+                        }
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                )
+            } else {
+                Text(
+                    text = resolvedScale.shortLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) { contentDescription = spokenSummary },
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = aqiValue?.toString() ?: "–",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 1,
+                )
+                if (category != null) {
+                    Text(
+                        text = category,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = accent,
+                        maxLines = 1,
+                    )
+                }
+                if (aqiValue != null) {
+                    AqiScaleBar(
+                        fraction = AirQualityMetrics.scaleFraction(aqiValue, resolvedScale),
+                        accentColor = accent,
+                        haloColor = colors.paper,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(10.dp),
+                    )
+                }
+            }
+
+            if (detailLine.isNotEmpty()) {
+                Text(
+                    text = detailLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.softInk,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AqiScaleBar(
+    fraction: Float,
+    accentColor: Color,
+    haloColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val good = colors.positive
+    val fair = colors.caution
+    val moderate = if (colors.isDark) Color(0xFFFF8148) else Color(0xFFEC6A2C)
+    val poor = colors.danger
+    val extreme = if (colors.isDark) Color(0xFFB36BFF) else Color(0xFF7B2CBF)
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 4f) return@Canvas
+        val barH = 3.5.dp.toPx()
+        val barY = (h - barH) / 2f
+        val r = CornerRadius(barH / 2f, barH / 2f)
+
+        drawRoundRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(good, fair, moderate, poor, extreme),
+            ),
+            topLeft = Offset(0f, barY),
+            size = Size(w, barH),
+            cornerRadius = r,
+            alpha = if (colors.isDark) 0.72f else 0.65f,
+        )
+
+        val dotX = (w * fraction.coerceIn(0f, 1f)).coerceIn(4.dp.toPx(), (w - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+        val cy = h / 2f
+        drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = Offset(dotX, cy))
+        drawCircle(color = accentColor, radius = 2.8.dp.toPx(), center = Offset(dotX, cy))
+    }
+}
+
+private fun aqiTierColor(tier: Int, colors: SkysplitColors): Color = when (tier) {
+    0 -> colors.positive
+    1 -> colors.caution
+    2 -> if (colors.isDark) Color(0xFFFF8148) else Color(0xFFEC6A2C)
+    3 -> colors.danger
+    else -> if (colors.isDark) Color(0xFFB36BFF) else Color(0xFF7B2CBF)
 }

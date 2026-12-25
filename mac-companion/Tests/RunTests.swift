@@ -1855,6 +1855,26 @@ enum RunTests {
             expectEqual(await cache.forecast(for: key, maxAge: .infinity, now: noon), nil)
             expectEqual(await ForecastCache(directory: directory).forecast(for: key, maxAge: .infinity, now: noon), nil)
         }
+
+        await asyncTest("air quality cache stores, respects 1h freshness, survives restart, and expires") {
+            let aqDir = directory.appendingPathComponent("aq")
+            let aqKey = ForecastCache.airQualityKey(latitude: 38.72231, longitude: -9.13934)
+            expectEqual(aqKey, "aq_38.7223_-9.1393")
+            let aq = AirQualityForecast(
+                fetchedAt: noon,
+                points: [AirQualityPoint(time: noon, europeanAQI: 24, usAQI: 36, pm25: 8.2, ozone: 61.0)]
+            )
+            let cache = ForecastCache(directory: aqDir)
+            await cache.storeAirQuality(aq, for: aqKey)
+            expectEqual(await cache.airQuality(for: aqKey, now: noon.addingTimeInterval(30 * 60)), aq)
+            expectEqual(await cache.airQuality(for: aqKey, now: noon.addingTimeInterval(61 * 60)), nil)
+            expectEqual(await cache.airQuality(for: aqKey, maxAge: ForecastCache.offlineReadableFor, now: noon.addingTimeInterval(3 * 3600)), aq)
+
+            let reopened = ForecastCache(directory: aqDir)
+            expectEqual(await reopened.airQuality(for: aqKey, now: noon.addingTimeInterval(120)), aq)
+            await reopened.removeAll(olderThan: 3600, now: noon.addingTimeInterval(7200))
+            expectEqual(await reopened.airQuality(for: aqKey, maxAge: .infinity, now: noon), nil)
+        }
         try? FileManager.default.removeItem(at: directory)
 
         // Nothing is written to the preferences of the Mac.
@@ -4930,6 +4950,125 @@ enum RunTests {
             let secondUs = TimeLabels.prefers24Hours(usLocale)
             expectEqual(firstUs, secondUs)
             expect(!firstUs)
+        }
+
+        test("Open-Meteo Air Quality URL, parser, AQI classification, and pollen summary work cleanly") {
+            let url = ForecastAPI.airQualityURL(latitude: 38.72231, longitude: -9.13934, forecastDays: 3).absoluteString
+            expect(url.hasPrefix("https://air-quality-api.open-meteo.com/v1/air-quality?"))
+            expect(url.contains("latitude=38.7223"))
+            expect(url.contains("longitude=-9.1393"))
+            expect(url.contains("european_aqi"))
+            expect(url.contains("grass_pollen"))
+
+            let t0 = Int(noon.timeIntervalSince1970)
+            let json = """
+            {
+              "hourly": {
+                "time": [\(t0), \(t0 + 3600)],
+                "european_aqi": [24.2, 65.0],
+                "us_aqi": [35.0, 118.0],
+                "pm2_5": [8.4, 21.5],
+                "pm10": [15.0, 34.0],
+                "ozone": [62.4, 88.0],
+                "grass_pollen": [28.0, 80.0],
+                "birch_pollen": [4.0, 10.0]
+              }
+            }
+            """
+            let aq = try ForecastParser.airQuality(Data(json.utf8), fetchedAt: noon)
+            expectEqual(aq.points.count, 2)
+            expectEqual(aq.points[0].europeanAQI, 24)
+            expectEqual(aq.points[0].usAQI, 35)
+            expectEqual(aq.points[0].pollenSummary.dominantType, "Grass")
+            expectEqual(aq.points[0].pollenSummary.level, .moderate)
+            expectEqual(aq.points[1].pollenSummary.level, .high)
+            expectEqual(aq.point(nearestTo: noon.addingTimeInterval(10 * 60)), aq.points[0])
+            expectEqual(aq.point(nearestTo: noon.addingTimeInterval(5 * 3600)), nil)
+
+            expectEqual(AirQualityMetrics.categoryLabel(aqi: 15, scale: .european), "Good")
+            expectEqual(AirQualityMetrics.categoryLabel(aqi: 24, scale: .european), "Fair")
+            expectEqual(AirQualityMetrics.categoryLabel(aqi: 65, scale: .european), "Poor")
+            expectEqual(AirQualityMetrics.categoryLabel(aqi: 35, scale: .us), "Good")
+            expectEqual(AirQualityMetrics.categoryLabel(aqi: 118, scale: .us), "Sensitive")
+            expectClose(AirQualityMetrics.scaleFraction(aqi: 150, scale: .us), 0.5)
+
+            // Non-European response with null pollen
+            let usJson = """
+            {"hourly":{"time":[\(t0)],"european_aqi":[18],"us_aqi":[42],"pm2_5":[6.1],"grass_pollen":[null]}}
+            """
+            let usAq = try ForecastParser.airQuality(Data(usJson.utf8), fetchedAt: noon)
+            expect(!usAq.points[0].pollenSummary.isAvailable)
+            expectThrows(.rejected("bad coords")) {
+                _ = try ForecastParser.airQuality(Data(#"{"error":true,"reason":"bad coords"}"#.utf8))
+            }
+        }
+
+        test("menu-bar tooltip enriches consensus with wind gusts, AQI, and elevated pollen") {
+            let comp = compare([[sample(18.0, wind: 7.0, gusts: 14.0), sample(18.5, wind: 7.5, gusts: 15.0)]])
+            let summary = ConsensusSummary(comparison: comp, isDaylight: true)
+            let formatter = UnitFormatter(temperature: .celsius, wind: .kmh)
+            let aqPt = AirQualityPoint(
+                time: noon,
+                europeanAQI: 28,
+                usAQI: 42,
+                pm25: 9.0,
+                ozone: 60.0,
+                grassPollen: 45.0
+            )
+            let tip = AirQualityMetrics.menuBarTooltip(
+                cityName: "Lisbon",
+                summary: summary,
+                formatter: formatter,
+                currentWindMs: 7.2,
+                currentGustsMs: 14.5,
+                airQualityPoint: aqPt,
+                aqiScale: .european
+            )
+            expect(tip.contains("Lisbon: 18° from 2 models, High agreement"))
+            expect(tip.contains("Wind 26 km/h (gusts 52 km/h)"))
+            expect(tip.contains("EAQI 28 (Fair)"))
+            expect(tip.contains("Grass pollen Moderate"))
+
+            // Calm wind and no AQ produces the clean single-line tooltip
+            let calmTip = AirQualityMetrics.menuBarTooltip(
+                cityName: "Lisbon",
+                summary: summary,
+                formatter: formatter,
+                currentWindMs: 2.0,
+                currentGustsMs: 3.0,
+                airQualityPoint: nil,
+                aqiScale: .european
+            )
+            expectEqual(calmTip, "Lisbon: 18° from 2 models, High agreement")
+        }
+
+        test("SyncPreferences v2.7.0 round-trips air quality fields and stays compatible with legacy JSON") {
+            let legacyJSON = """
+            {"updatedAt":1797940795000,"outdoorPreset":"GENERAL","radarWindOverlay":false,"radarSpeed":1,"divergenceAlerts":false,"divergenceStrict":false}
+            """
+            let decodedLegacy = try JSONDecoder().decode(SyncPreferences.self, from: Data(legacyJSON.utf8))
+            expect(decodedLegacy.effectiveShowAirQuality)
+            expectEqual(decodedLegacy.resolvedAQIScale, nil)
+
+            var record = SyncRecord()
+            var local = macSettings()
+            local.alertSettings = AlertSettings()
+            local.weightConsensusByAccuracy = false
+            local.showAirQuality = false
+            local.aqiScale = .us
+            let outgoing = SyncReconciler.outgoing(record: &record, local: local, apiKeys: nil, now: syncNow)
+            expectEqual(outgoing.preferences?.showAirQuality, false)
+            expectEqual(outgoing.preferences?.aqiScale, "US")
+
+            var peerRecord = SyncRecord()
+            var peerLocal = macSettings()
+            peerLocal.alertSettings = AlertSettings()
+            peerLocal.weightConsensusByAccuracy = false
+            peerLocal.showAirQuality = true
+            peerLocal.aqiScale = .european
+            let outcome = SyncReconciler.incorporate(outgoing, record: &peerRecord, local: peerLocal)
+            expectEqual(outcome.settings.showAirQuality, false)
+            expectEqual(outcome.settings.aqiScale, .us)
         }
     }
 }

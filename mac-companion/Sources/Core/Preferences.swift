@@ -17,6 +17,8 @@ struct Preferences {
         static let menuBarStyle = "menuBarStyle"
         static let showMenuBarSymbol = "showMenuBarSymbol"
         static let weightConsensusByAccuracy = "weightConsensusByAccuracy"
+        static let showAirQuality = "showAirQuality"
+        static let aqiScale = "aqiScale"
         static let divergenceAlertsEnabled = "divergenceAlertsEnabled"
         static let divergenceStrictMode = "divergenceStrictMode"
         static let rainStartingAlertsEnabled = "rainStartingAlertsEnabled"
@@ -125,6 +127,21 @@ struct Preferences {
     var weightConsensusByAccuracy: Bool {
         get { defaults.object(forKey: Key.weightConsensusByAccuracy) as? Bool ?? false }
         nonmutating set { defaults.set(newValue, forKey: Key.weightConsensusByAccuracy) }
+    }
+
+    /// Optional on-demand Open-Meteo Air Quality & Pollen panel inside Atmosphere & Solar.
+    var showAirQuality: Bool {
+        get { defaults.object(forKey: Key.showAirQuality) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Key.showAirQuality) }
+    }
+
+    /// Preferred Air Quality Index scale (defaults to US AQI in US locale, European AQI elsewhere).
+    var aqiScale: AQIScale {
+        get {
+            defaults.string(forKey: Key.aqiScale).flatMap(AQIScale.fromWireCode)
+                ?? (Self.usesImperialUnits ? .us : .european)
+        }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Key.aqiScale) }
     }
 
     var alertSettings: AlertSettings {

@@ -1,6 +1,7 @@
 package io.github.brunoalumn.skysplit.core.sync
 
 import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
@@ -279,8 +280,15 @@ data class SyncPreferences(
     val quietHoursStartHour: Int = 22,
     val quietHoursEndHour: Int = 7,
     val weightConsensusByAccuracy: Boolean = false,
+    val showAirQuality: Boolean? = null,
+    val aqiScale: String? = null,
 ) {
     fun toOutdoorPreset(): OutdoorPreset = OutdoorPreset.fromWireId(outdoorPreset)
+
+    val effectiveShowAirQuality: Boolean
+        get() = showAirQuality ?: true
+
+    fun toAqiScale(): AqiScale? = AqiScale.fromWireCode(aqiScale)
 
     companion object {
         fun fromSettings(settings: AppSettings, updatedAt: Long): SyncPreferences = SyncPreferences(
@@ -297,6 +305,8 @@ data class SyncPreferences(
             quietHoursStartHour = settings.quietHoursStartHour,
             quietHoursEndHour = settings.quietHoursEndHour,
             weightConsensusByAccuracy = settings.weightConsensusByAccuracy,
+            showAirQuality = settings.showAirQuality,
+            aqiScale = settings.aqiScale.wireCode,
         )
     }
 }

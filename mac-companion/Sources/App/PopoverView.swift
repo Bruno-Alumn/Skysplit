@@ -384,6 +384,7 @@ private struct HeaderBar: View {
                     .disabled(!store.alertSettings.divergenceAlertsEnabled)
                 }
                 Toggle("Weight Consensus by Accuracy", isOn: $store.weightConsensusByAccuracy)
+                Toggle("Air Quality & Pollen", isOn: $store.showAirQuality)
                 Divider()
                 Toggle("Launch at Login", isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set($0) }))
                 Button("Tailscale Sync…", action: openSync)

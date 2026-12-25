@@ -4,6 +4,7 @@ import android.content.Context
 import android.system.Os
 import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile
+import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
@@ -136,6 +137,32 @@ class AppStore(
         forecastCacheFile(cityId).delete()
     }
 
+    // MARK: - Air Quality Cache (1h fresh, up to 6h offline readable)
+
+    suspend fun readAirQualityCache(
+        cityId: String,
+        maxAgeMillis: Long = MAX_OFFLINE_CACHE_AGE_MILLIS,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): AirQualityForecast? = withContext(ioDispatcher) {
+        val file = airQualityCacheFile(cityId)
+        if (!file.isFile) return@withContext null
+        val cached = runCatching {
+            JSON.decodeFromString(AirQualityForecast.serializer(), file.readText(Charsets.UTF_8))
+        }.getOrNull() ?: return@withContext null
+        val age = nowMillis - cached.fetchedAtMillis
+        if (age < 0L || age > maxAgeMillis) return@withContext null
+        cached
+    }
+
+    suspend fun writeAirQualityCache(forecast: AirQualityForecast) = withContext(ioDispatcher) {
+        val encoded = JSON.encodeToString(AirQualityForecast.serializer(), forecast)
+        atomicWriteText(airQualityCacheFile(forecast.cityId), encoded, ownerOnly = false)
+    }
+
+    suspend fun deleteAirQualityCache(cityId: String) = withContext(ioDispatcher) {
+        airQualityCacheFile(cityId).delete()
+    }
+
     // MARK: - Accuracy History
 
     suspend fun readAccuracyHistory(cityId: String): AccuracyHistoryFile = withContext(ioDispatcher) {
@@ -186,6 +213,8 @@ class AppStore(
     // MARK: - Helpers
 
     internal fun forecastCacheFile(cityId: String): File = File(cacheDir, "forecast_${safeKey(cityId)}.json")
+
+    internal fun airQualityCacheFile(cityId: String): File = File(cacheDir, "air_quality_${safeKey(cityId)}.json")
 
     internal fun accuracyFile(cityId: String): File = File(accuracyDir, "accuracy_${safeKey(cityId)}.json")
 
@@ -271,6 +300,7 @@ class AppStore(
     companion object {
         const val MAX_OFFLINE_CACHE_AGE_MILLIS: Long = 6L * 3_600_000L
         const val FRESH_CACHE_AGE_MILLIS: Long = 15L * 60_000L
+        const val AIR_QUALITY_FRESH_AGE_MILLIS: Long = 60L * 60_000L
         const val ACCURACY_FILE_MAX_AGE_MILLIS: Long = 30L * 86_400_000L
 
         internal val JSON: Json = Json {

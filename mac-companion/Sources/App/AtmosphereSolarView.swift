@@ -54,7 +54,7 @@ struct AtmosphereSolarSection: View {
                 elevation: solarDay.currentElevation,
                 cloudCover: consensus[.clouds]?.median
             )
-            let peakUV = SolarCurveCache.peakUV(
+            let peakUVInfo = SolarCurveCache.peakUV(
                 cityID: city.id,
                 dayStart: solarDay.dayStart,
                 dayEnd: solarDay.dayEnd,
@@ -62,6 +62,9 @@ struct AtmosphereSolarSection: View {
                 latitude: city.latitude,
                 longitude: city.longitude
             )
+            let airQualityPoint: AirQualityPoint? = store.showAirQuality
+                ? store.airQuality?.point(nearestTo: hourDate)
+                : nil
             let hairlineColor = Theme.border(scheme, contrast: effectiveContrast)
             let hairlineSize: CGFloat = effectiveContrast == .increased ? 1 : 0.5
 
@@ -123,11 +126,24 @@ struct AtmosphereSolarSection: View {
                             .fill(hairlineColor)
                             .frame(width: hairlineSize)
 
-                        uvCell(uv: resolvedUV, peakUV: peakUV, isEstimated: modelUV == nil)
+                        uvCell(
+                            uv: resolvedUV,
+                            peakUV: peakUVInfo?.peak,
+                            peakUVTime: peakUVInfo.flatMap { $0.peak >= 1.0 ? store.timeLabels.time($0.time) : nil },
+                            isEstimated: modelUV == nil
+                        )
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.leading, 10)
                             .padding(.top, 8)
                     }
+                }
+
+                if let airQualityPoint {
+                    Rectangle()
+                        .fill(hairlineColor)
+                        .frame(height: hairlineSize)
+
+                    airQualityBlock(point: airQualityPoint)
                 }
             }
             .padding(11)
@@ -254,11 +270,15 @@ struct AtmosphereSolarSection: View {
         .accessibilityLabel("Pressure \(value), \(subtitle)")
     }
 
-    private func uvCell(uv: Double, peakUV: Double?, isEstimated: Bool) -> some View {
+    private func uvCell(uv: Double, peakUV: Double?, peakUVTime: String?, isEstimated: Bool) -> some View {
         let value = UnitFormatter.uvValue(uv)
         var parts = [UnitFormatter.uvCategory(uv)]
         if let peakUV, peakUV >= 0.5 {
-            parts.append("Peak \(UnitFormatter.uvValue(peakUV))")
+            if let peakUVTime {
+                parts.append("Peak \(UnitFormatter.uvValue(peakUV)) · \(peakUVTime)")
+            } else {
+                parts.append("Peak \(UnitFormatter.uvValue(peakUV))")
+            }
         }
         if isEstimated {
             parts.append("Est.")
@@ -283,6 +303,120 @@ struct AtmosphereSolarSection: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("UV index \(value), \(subtitle)")
+    }
+
+    private func airQualityBlock(point: AirQualityPoint) -> some View {
+        let resolvedScale = point.resolvedScale(preferring: store.aqiScale)
+        let aqi = point.aqiValue(for: store.aqiScale)
+        let canSwitch = point.europeanAQI != nil && point.usAQI != nil
+        let category = aqi.map { AirQualityMetrics.categoryLabel(aqi: $0, scale: resolvedScale) }
+        let tier = aqi.map { AirQualityMetrics.severityTier(aqi: $0, scale: resolvedScale) } ?? 0
+        let accent = aqiTierColor(tier)
+        let pollen = point.pollenSummary
+
+        var details: [String] = []
+        if let pm25 = point.pm25 {
+            details.append("PM2.5 \(UnitFormatter.fixed(pm25, 1)) µg/m³")
+        }
+        if let ozone = point.ozone {
+            details.append("O₃ \(Int(ozone.rounded())) µg/m³")
+        }
+        if pollen.isAvailable {
+            if let kind = pollen.dominantType, pollen.level != .none {
+                details.append("\(kind) pollen: \(pollen.level.label)")
+            } else {
+                details.append("Pollen: None")
+            }
+        } else if let pm10 = point.pm10 {
+            details.append("PM10 \(Int(pm10.rounded())) µg/m³")
+        }
+        let detailLine = details.joined(separator: " · ")
+
+        let a11ySummary: String = {
+            var parts: [String] = []
+            if let aqi, let category {
+                parts.append("Air quality \(aqi), \(category), \(resolvedScale.displayName)")
+            } else {
+                parts.append("Air quality")
+            }
+            if !detailLine.isEmpty { parts.append(detailLine) }
+            return parts.joined(separator: ". ")
+        }()
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 6) {
+                cellEyebrow("Air quality")
+                Spacer(minLength: 4)
+                if canSwitch {
+                    Button {
+                        store.aqiScale = store.aqiScale == .european ? .us : .european
+                    } label: {
+                        Text(resolvedScale.shortLabel)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.12 : 0.07)))
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    Theme.border(scheme, contrast: effectiveContrast),
+                                    lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                                )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Switch between European AQI and US AQI")
+                    .accessibilityLabel("AQI scale: \(resolvedScale.displayName). Switch scale")
+                } else {
+                    Text(resolvedScale.shortLabel)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(aqi.map(String.init) ?? "–")
+                        .font(.system(size: 16, weight: .semibold))
+                        .monospacedDigit()
+                    if let category {
+                        Text(category)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(accent)
+                            .lineLimit(1)
+                    }
+                    if let aqi {
+                        AQIScaleBarCanvas(
+                            fraction: AirQualityMetrics.scaleFraction(aqi: aqi, scale: resolvedScale),
+                            accent: accent,
+                            scheme: scheme
+                        )
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 10)
+                    }
+                }
+                if !detailLine.isEmpty {
+                    Text(detailLine)
+                        .font(.system(size: 10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(a11ySummary)
+        }
+    }
+
+    private func aqiTierColor(_ tier: Int) -> Color {
+        switch tier {
+        case 0: return Theme.color(for: .high, scheme: scheme)
+        case 1: return Theme.color(for: .medium, scheme: scheme)
+        case 2: return scheme == .dark ? Color(hex: 0xFF8148) : Color(hex: 0xEC6A2C)
+        case 3: return Theme.color(for: .low, scheme: scheme)
+        default: return scheme == .dark ? Color(hex: 0xB36BFF) : Color(hex: 0x7B2CBF)
+        }
     }
 
     private func cellEyebrow(_ title: String) -> some View {
@@ -320,8 +454,13 @@ private enum SolarCurveCache {
         let modelCount: Int
     }
 
+    struct PeakUVResult {
+        let peak: Double
+        let time: Date
+    }
+
     private static var curves: [CurveKey: [Double]] = [:]
-    private static var peaks: [UVKey: Double] = [:]
+    private static var peaks: [UVKey: PeakUVResult] = [:]
 
     static func curve(
         cityID: Int,
@@ -345,7 +484,7 @@ private enum SolarCurveCache {
         source: Comparison,
         latitude: Double,
         longitude: Double
-    ) -> Double? {
+    ) -> PeakUVResult? {
         let key = UVKey(
             cityID: cityID,
             dayStart: dayStart.timeIntervalSince1970,
@@ -355,6 +494,7 @@ private enum SolarCurveCache {
         )
         if let cached = peaks[key] { return cached }
         var peak: Double?
+        var peakTime: Date?
         for i in source.grid.indices {
             let t = source.grid.time(at: i)
             guard t >= dayStart, t < dayEnd else { continue }
@@ -363,13 +503,18 @@ private enum SolarCurveCache {
                 elevation: Solar.elevation(at: t, latitude: latitude, longitude: longitude),
                 cloudCover: c[.clouds]?.median
             )
-            if peak == nil || u > peak! { peak = u }
+            if peak == nil || u > peak! {
+                peak = u
+                peakTime = t
+            }
         }
-        if let peak {
+        if let peak, let peakTime {
+            let result = PeakUVResult(peak: peak, time: peakTime)
             if peaks.count >= 16 { peaks.removeAll() }
-            peaks[key] = peak
+            peaks[key] = result
+            return result
         }
-        return peak
+        return nil
     }
 }
 
@@ -657,6 +802,45 @@ private struct UVScaleBarCanvas: View {
             let dot = Path(ellipseIn: CGRect(x: dotX - 2.6, y: cy - 2.6, width: 5.2, height: 5.2))
             let dotColor: Color = uv < 3 ? .primary : (uv < 6 ? mod : (uv < 8 ? high : extreme))
             context.fill(dot, with: .color(dotColor))
+        }
+    }
+}
+
+private struct AQIScaleBarCanvas: View {
+    let fraction: Double
+    let accent: Color
+    let scheme: ColorScheme
+
+    var body: some View {
+        Canvas { context, size in
+            guard size.width > 4 else { return }
+            let barH: CGFloat = 3.5
+            let barY = (size.height - barH) / 2
+            let rect = CGRect(x: 0, y: barY, width: size.width, height: barH)
+            let barPath = Path(roundedRect: rect, cornerRadius: barH / 2)
+
+            let good = Theme.color(for: .high, scheme: scheme)
+            let fair = Theme.color(for: .medium, scheme: scheme)
+            let mod = scheme == .dark ? Color(hex: 0xFF8148) : Color(hex: 0xEC6A2C)
+            let poor = Theme.color(for: .low, scheme: scheme)
+            let extreme = scheme == .dark ? Color(hex: 0xB36BFF) : Color(hex: 0x7B2CBF)
+
+            context.fill(
+                barPath,
+                with: .linearGradient(
+                    Gradient(colors: [good, fair, mod, poor, extreme]),
+                    startPoint: CGPoint(x: 0, y: barY),
+                    endPoint: CGPoint(x: size.width, y: barY)
+                )
+            )
+
+            let clamped = CGFloat(min(max(fraction, 0), 1))
+            let dotX = min(max(size.width * clamped, 4), max(size.width - 4, 4))
+            let cy = size.height / 2
+            let halo = Path(ellipseIn: CGRect(x: dotX - 4, y: cy - 4, width: 8, height: 8))
+            context.fill(halo, with: .color(Theme.canvasHalo(scheme)))
+            let dot = Path(ellipseIn: CGRect(x: dotX - 2.6, y: cy - 2.6, width: 5.2, height: 5.2))
+            context.fill(dot, with: .color(accent))
         }
     }
 }

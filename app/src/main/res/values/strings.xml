@@ -23,6 +23,8 @@
     <string name="dew_point">Dew point</string>
     <string name="surface_pressure">Pressure</string>
     <string name="uv_index">UV index</string>
+    <string name="air_quality">Air quality</string>
+    <string name="wind_gusts_legend">Dashed gusts</string>
     <string name="sunrise_label">Sunrise</string>
     <string name="sunset_label">Sunset</string>
     <string name="solar_noon_label">Solar noon</string>

@@ -4,6 +4,14 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.7.0
+
+**Android & Mac app — Air Quality, Pollen & Wind Gusts Overlay**
+- **On-demand Air Quality & Pollen inside Atmosphere & Solar (Android + macOS):** optional lightweight Open-Meteo Air Quality integration (1-hour disk cache, 6-hour offline fallback, zero extra background wakeups) displaying European AQI (`EAQI`) or US AQI (`US AQI`) with a 1-tap inline scale switcher, custom Canvas AQI scale bar, PM2.5, Ozone (`O₃`), European CAMS pollen severity & dominant species (or PM10 outside Europe), and live hour-scrubbing synchronization — plus daily **UV peak hour** right beside UV index
+- **Interactive Wind Gust Envelope Markers on the Wind chart (Android + macOS):** visualizes consensus wind gusts directly on the Wind chart with a dashed gust-ceiling curve, subtle vertical whiskers, severity-tinted geometric diamond markers, and an emphasized gust stem + diamond at the scrubbed hour; Android's pinned hero readout and macOS's chart tooltip & VoiceOver/TalkBack summaries now display consensus gusts and multi-model gust spread
+- **Enriched macOS menu-bar tooltip & Tailscale Sync parity:** hovering the Skysplit menu-bar item now surfaces notable wind gusts, current AQI category, and elevated pollen alongside consensus temperature & agreement, while `SyncPreferences` (`SKS1:` port `47835`) backward-compatibly syncs Air Quality visibility and `EAQI`/`US AQI` scale preference between Android and macOS
+
+
 # Skysplit 2.6.0
 
 **Android & Mac app — Performance, Battery & Accessibility Audit Pass**

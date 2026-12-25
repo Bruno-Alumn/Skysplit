@@ -62,6 +62,22 @@ enum ForecastAPI {
         ])
     }
 
+    private static let openMeteoAirQualityHourly = [
+        "european_aqi", "us_aqi", "pm2_5", "pm10", "ozone",
+        "alder_pollen", "birch_pollen", "grass_pollen", "mugwort_pollen", "olive_pollen", "ragweed_pollen",
+    ]
+
+    static func airQualityURL(latitude: Double, longitude: Double, forecastDays: Int = 3) -> URL {
+        url("https://air-quality-api.open-meteo.com/v1/air-quality", [
+            ("latitude", coordinate(latitude)),
+            ("longitude", coordinate(longitude)),
+            ("hourly", openMeteoAirQualityHourly.joined(separator: ",")),
+            ("forecast_days", String(min(max(forecastDays, 1), 5))),
+            ("timeformat", "unixtime"),
+            ("timezone", "GMT"),
+        ])
+    }
+
     static func geocodingURL(query: String, language: String = "en", count: Int = 8) -> URL {
         url("https://geocoding-api.open-meteo.com/v1/search", [
             ("name", query),
@@ -295,6 +311,80 @@ enum ForecastParser {
             )
         }
         return try withoutEmptyEnd(points.sorted { $0.time < $1.time })
+    }
+
+    // MARK: - Open-Meteo Air Quality & Pollen
+
+    private struct OpenMeteoAirQualityResponse: Decodable {
+        struct Hourly: Decodable {
+            let time: [Double]
+            let europeanAQI: [Double?]?
+            let usAQI: [Double?]?
+            let pm25: [Double?]?
+            let pm10: [Double?]?
+            let ozone: [Double?]?
+            let alderPollen: [Double?]?
+            let birchPollen: [Double?]?
+            let grassPollen: [Double?]?
+            let mugwortPollen: [Double?]?
+            let olivePollen: [Double?]?
+            let ragweedPollen: [Double?]?
+
+            enum CodingKeys: String, CodingKey {
+                case time
+                case europeanAQI = "european_aqi"
+                case usAQI = "us_aqi"
+                case pm25 = "pm2_5"
+                case pm10
+                case ozone
+                case alderPollen = "alder_pollen"
+                case birchPollen = "birch_pollen"
+                case grassPollen = "grass_pollen"
+                case mugwortPollen = "mugwort_pollen"
+                case olivePollen = "olive_pollen"
+                case ragweedPollen = "ragweed_pollen"
+            }
+        }
+
+        let hourly: Hourly?
+        let error: Bool?
+        let reason: String?
+    }
+
+    static func airQuality(_ data: Data, fetchedAt: Date = Date()) throws -> AirQualityForecast {
+        let response = try JSONDecoder().decode(OpenMeteoAirQualityResponse.self, from: data)
+        if response.error == true { throw ForecastParseError.rejected(response.reason ?? "Unknown error") }
+        guard let hourly = response.hourly, !hourly.time.isEmpty else { throw ForecastParseError.noForecast }
+
+        func value(_ values: [Double?]?, _ index: Int) -> Double? {
+            guard let values, values.indices.contains(index) else { return nil }
+            return values[index]
+        }
+
+        let points: [AirQualityPoint] = hourly.time.enumerated().compactMap { index, ts in
+            let eu = value(hourly.europeanAQI, index).map { Int($0.rounded()) }
+            let us = value(hourly.usAQI, index).map { Int($0.rounded()) }
+            let pm25 = value(hourly.pm25, index)
+            let pm10 = value(hourly.pm10, index)
+            let ozone = value(hourly.ozone, index)
+            if eu == nil && us == nil && pm25 == nil && ozone == nil { return nil }
+            return AirQualityPoint(
+                time: Date(timeIntervalSince1970: ts),
+                europeanAQI: eu,
+                usAQI: us,
+                pm25: pm25,
+                pm10: pm10,
+                ozone: ozone,
+                alderPollen: value(hourly.alderPollen, index),
+                birchPollen: value(hourly.birchPollen, index),
+                grassPollen: value(hourly.grassPollen, index),
+                mugwortPollen: value(hourly.mugwortPollen, index),
+                olivePollen: value(hourly.olivePollen, index),
+                ragweedPollen: value(hourly.ragweedPollen, index)
+            )
+        }
+        guard !points.isEmpty else { throw ForecastParseError.noForecast }
+        return AirQualityForecast(fetchedAt: fetchedAt, points: points)
     }
 
     // MARK: - Geocoding

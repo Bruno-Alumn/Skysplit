@@ -107,6 +107,21 @@ final class WeatherStore: ObservableObject {
             rebuild()
         }
     }
+    @Published var showAirQuality: Bool {
+        didSet {
+            preferences.showAirQuality = showAirQuality
+            if !showAirQuality {
+                airQualityTask?.cancel()
+                airQuality = nil
+            } else if let city, airQuality == nil {
+                refreshAirQuality(for: city, force: false)
+            }
+        }
+    }
+    @Published var aqiScale: AQIScale {
+        didSet { preferences.aqiScale = aqiScale }
+    }
+    @Published private(set) var airQuality: AirQualityForecast?
     @Published var alertSettings: AlertSettings {
         didSet { preferences.alertSettings = alertSettings }
     }
@@ -162,6 +177,7 @@ final class WeatherStore: ObservableObject {
     private let tracker: AccuracyTracker
     private var forecasts: [String: ModelForecast] = [:]
     private var refreshTask: Task<Void, Never>?
+    private var airQualityTask: Task<Void, Never>?
     private var glancesTask: Task<Void, Never>?
     private var lastAttempt: Date?
     private var failedAttempts = 0
@@ -191,6 +207,8 @@ final class WeatherStore: ObservableObject {
         menuBarStyle = preferences.menuBarStyle
         showMenuBarSymbol = preferences.showMenuBarSymbol
         weightConsensusByAccuracy = preferences.weightConsensusByAccuracy
+        showAirQuality = preferences.showAirQuality
+        aqiScale = preferences.aqiScale
         alertSettings = preferences.alertSettings
         cities = preferences.cities
         let followsLocation = location != nil && preferences.followsLocation == true
@@ -299,6 +317,13 @@ final class WeatherStore: ObservableObject {
         comparison.flatMap { ConsensusEngine.biggestSplit(in: $0, metric: metric) }
     }
 
+    /// Current hour air-quality point for the menu-bar tooltip when Air Quality is enabled.
+    var currentAirQualityPoint: AirQualityPoint? {
+        guard showAirQuality, let airQuality else { return nil }
+        let targetDate = comparison?.grid.start ?? Date()
+        return airQuality.point(nearestTo: targetDate)
+    }
+
     /// Rain approaching within 2 hours detected by models and/or RainViewer nowcast frames.
     var rainNowcast: RainNowcast? {
         if let demoRainNowcast { return demoRainNowcast }
@@ -359,8 +384,10 @@ final class WeatherStore: ObservableObject {
         if !city.isCurrentLocation { preferences.selectedCityID = city.id }
 
         refreshTask?.cancel()
+        airQualityTask?.cancel()
         forecasts = [:]
         statuses = [:]
+        airQuality = nil
         lastUpdated = nil
         failedAttempts = 0
         accuracy = nil
@@ -605,7 +632,9 @@ final class WeatherStore: ObservableObject {
             temperatureUnit: temperatureUnit,
             windUnit: windUnit,
             alertSettings: alertSettings,
-            weightConsensusByAccuracy: weightConsensusByAccuracy
+            weightConsensusByAccuracy: weightConsensusByAccuracy,
+            showAirQuality: showAirQuality,
+            aqiScale: aqiScale
         )
     }
 
@@ -618,6 +647,12 @@ final class WeatherStore: ObservableObject {
         }
         if let syncedWeighted = settings.weightConsensusByAccuracy, syncedWeighted != weightConsensusByAccuracy {
             weightConsensusByAccuracy = syncedWeighted
+        }
+        if let syncedShowAQ = settings.showAirQuality, syncedShowAQ != showAirQuality {
+            showAirQuality = syncedShowAQ
+        }
+        if let syncedScale = settings.aqiScale, syncedScale != aqiScale {
+            aqiScale = syncedScale
         }
 
         // At least one model stays on.
@@ -658,6 +693,20 @@ final class WeatherStore: ObservableObject {
             }
             guard !Task.isCancelled, self.city?.id == city.id else { return }
             finishRefresh()
+        }
+        if showAirQuality {
+            refreshAirQuality(for: city, force: force)
+        }
+    }
+
+    private func refreshAirQuality(for city: City, force: Bool) {
+        airQualityTask?.cancel()
+        airQualityTask = Task {
+            let fetched = await service.fetchAirQuality(for: city, force: force)
+            guard !Task.isCancelled, self.city?.id == city.id, self.showAirQuality else { return }
+            if let fetched {
+                self.airQuality = fetched
+            }
         }
     }
 
