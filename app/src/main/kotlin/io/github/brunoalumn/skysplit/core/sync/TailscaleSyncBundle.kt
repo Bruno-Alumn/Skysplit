@@ -436,6 +436,31 @@ object TailscaleNetwork {
         return bytes[0] == 100 && (bytes[1] and 0b1100_0000) == 0b0100_0000
     }
 
+    /**
+     * True iff [host] is a Tailscale CGNAT address (`100.64.0.0/10`) or a MagicDNS `.ts.net` hostname.
+     */
+    fun isTailscalePeerHost(host: String?): Boolean {
+        if (host.isNullOrBlank()) return false
+        val normalized = host.trim().lowercase(Locale.ROOT).trimEnd('.')
+        if (isTailscaleAddress(normalized)) return true
+        return normalized.endsWith(".ts.net")
+    }
+
+    /**
+     * Policy for sharing and accepting private weather API keys (such as AEMET).
+     * On Tailscale peers (`100.64.0.0/10` or `.ts.net`), keys are freely shared even with a blank
+     * passphrase because the WireGuard tailnet authenticates and encrypts device membership.
+     * Outside Tailscale, an explicit non-blank passphrase is required.
+     */
+    fun allowsApiKeySharing(
+        syncApiKeys: Boolean,
+        peerHost: String?,
+        hasPassphrase: Boolean = false,
+    ): Boolean {
+        if (!syncApiKeys) return false
+        return isTailscalePeerHost(peerHost) || hasPassphrase
+    }
+
     /** Returns the first Tailscale IPv4 address in [addresses], or null. */
     fun tailscaleAddress(addresses: Iterable<String>): String? {
         return addresses.firstOrNull { isTailscaleAddress(it) }

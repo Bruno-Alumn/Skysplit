@@ -109,9 +109,24 @@ class AppStoreAndTileDiskTest {
         assertFalse(staleHistoryFile.exists())
         assertTrue(store.accuracyFile(madrid.id).exists())
 
-        // Sync secrets round-trip
-        store.writeSyncSecrets(SyncSecrets(passphrase = "abcde-fghij-klmno-pqrst-uvwxy"))
-        assertEquals("abcde-fghij-klmno-pqrst-uvwxy", store.readSyncSecrets().passphrase)
+        // Sync secrets round-trip (passphrase + AEMET API key)
+        store.writeSyncSecrets(
+            SyncSecrets(
+                passphrase = "abcde-fghij-klmno-pqrst-uvwxy",
+                aemetApiKey = "test-aemet-key-123",
+                aemetKeyUpdatedAt = now,
+                aemetKeySourcePeer = "MacBook",
+            ),
+        )
+        val loadedSecrets = store.readSyncSecrets()
+        assertEquals("abcde-fghij-klmno-pqrst-uvwxy", loadedSecrets.passphrase)
+        assertEquals("test-aemet-key-123", loadedSecrets.aemetApiKey)
+        assertEquals("MacBook", loadedSecrets.aemetKeySourcePeer)
+
+        // AEMET municipality 30-day cache round-trip & expiry
+        store.writeAemetMunicipalityId("40.42,-3.70", "28079", nowMillis = now)
+        assertEquals("28079", store.readAemetMunicipalityId("40.42,-3.70", nowMillis = now + 10L * 86_400_000L))
+        assertNull(store.readAemetMunicipalityId("40.42,-3.70", nowMillis = now + AppStore.AEMET_MUNICIPALITY_TTL_MILLIS + 1L))
     }
 
     @Test

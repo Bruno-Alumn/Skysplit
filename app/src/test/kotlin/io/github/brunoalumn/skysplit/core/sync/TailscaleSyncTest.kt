@@ -283,4 +283,37 @@ class TailscaleSyncTest {
         assertEquals(22.0, custom.maxTempC, 1e-9)
         assertEquals(io.github.brunoalumn.skysplit.core.model.OutdoorDaylightMode.NIGHT, custom.daylightMode)
     }
+
+    @Test
+    fun `Tailscale peers freely share and accept AEMET API keys even with blank passphrase`() {
+        assertTrue(TailscaleNetwork.isTailscalePeerHost("100.88.14.2"))
+        assertTrue(TailscaleNetwork.isTailscalePeerHost("::ffff:100.100.100.100"))
+        assertTrue(TailscaleNetwork.isTailscalePeerHost("macbook.tail1234.ts.net."))
+        assertFalse(TailscaleNetwork.isTailscalePeerHost("192.168.1.42"))
+
+        // Tailscale peer + blank passphrase -> allowed when syncApiKeys is ON
+        assertTrue(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "100.88.14.2", hasPassphrase = false))
+        assertTrue(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "mac.tail99.ts.net", hasPassphrase = false))
+        // Non-Tailscale LAN host + blank passphrase -> blocked; with passphrase -> allowed
+        assertFalse(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "192.168.1.42", hasPassphrase = false))
+        assertTrue(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "192.168.1.42", hasPassphrase = true))
+        // Disabled toggle -> blocked everywhere
+        assertFalse(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = false, peerHost = "100.88.14.2", hasPassphrase = true))
+
+        // Wire round-trip of "aemet" model ID and "aemet" API key with blank passphrase session
+        val blankSession = SyncSession(passphrase = "", deviceName = "Pixel")
+        val macSession = SyncSession(passphrase = "", deviceName = "MacBook")
+        val bundle = SyncBundle(
+            compareModels = SyncCompareModels.fromWeatherModels(setOf(WeatherModel.ECMWF, WeatherModel.AEMET), syncNow),
+            apiKeys = SyncApiKeys(updatedAt = syncNow, keys = mapOf(SyncApiKeys.KEY_AEMET to "tailnet-shared-aemet-key")),
+        )
+        val (frame, req) = blankSession.createRequest(SyncEnvelope.TYPE_SYNC_EXCHANGE, bundle, syncNow)
+        val replyFrame = macSession.answer(frame, syncNow) { remote, _ ->
+            SyncBundle.merge(local = SyncBundle(), remote = remote, acceptApiKeys = true).bundle
+        }
+        assertNotNull(replyFrame)
+        val reply = blankSession.openReply(replyFrame!!, req, syncNow)
+        assertEquals(setOf(WeatherModel.ECMWF, WeatherModel.AEMET), reply.bundle?.compareModels?.toWeatherModels())
+        assertEquals("tailnet-shared-aemet-key", reply.bundle?.apiKeys?.keys?.get(SyncApiKeys.KEY_AEMET))
+    }
 }

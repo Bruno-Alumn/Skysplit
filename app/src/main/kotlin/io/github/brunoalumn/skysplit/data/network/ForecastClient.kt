@@ -4,6 +4,7 @@ import io.github.brunoalumn.skysplit.BuildConfig
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.engine.HourlyObservation
+import io.github.brunoalumn.skysplit.core.model.AemetCoverage
 import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
 import io.github.brunoalumn.skysplit.core.model.AirQualityPoint
 import io.github.brunoalumn.skysplit.core.model.City
@@ -82,20 +83,33 @@ data class RadarManifest(
  */
 class ForecastClient(
     private val httpClient: OkHttpClient = SkysplitHttp.client,
+    private val aemetClient: AemetClient = AemetClient(httpClient = httpClient),
 ) {
     /**
      * Fetches all [models] for [city] in parallel with isolated error handling so one
      * failing or rate-limited provider never breaks the remaining models.
+     *
+     * [WeatherModel.AEMET] is only fetched when [city] is in Spain AND [aemetApiKey] is non-blank;
+     * outside Spain or without a key it is cleanly omitted with zero network traffic or error chips.
      */
     suspend fun fetchForecasts(
         city: City,
         models: Set<WeatherModel>,
         nowMillis: Long = System.currentTimeMillis(),
+        aemetApiKey: String = "",
     ): Map<WeatherModel, ModelForecast> = coroutineScope {
-        val ordered = WeatherModel.entries.filter { it in models }
+        val cleanAemetKey = aemetApiKey.trim()
+        val ordered = WeatherModel.entries.filter { model ->
+            if (model !in models) return@filter false
+            if (model == WeatherModel.AEMET) {
+                AemetCoverage.isInSpain(city) && cleanAemetKey.isNotEmpty()
+            } else {
+                true
+            }
+        }
         val results = ordered.map { model ->
             async(Dispatchers.IO) {
-                model to fetchModelForecast(city, model, nowMillis)
+                model to fetchModelForecast(city, model, nowMillis, cleanAemetKey)
             }
         }.awaitAll()
         LinkedHashMap<WeatherModel, ModelForecast>(results.size).apply {
@@ -113,7 +127,11 @@ class ForecastClient(
         city: City,
         model: WeatherModel,
         nowMillis: Long = System.currentTimeMillis(),
+        aemetApiKey: String = "",
     ): ModelForecast {
+        if (model == WeatherModel.AEMET) {
+            return aemetClient.fetchHourlyForecast(city, apiKey = aemetApiKey, nowMillis = nowMillis)
+        }
         val url = ForecastEndpoints.forecastUrl(model, city.latitude, city.longitude)
         return try {
             val body = executeGet(url)

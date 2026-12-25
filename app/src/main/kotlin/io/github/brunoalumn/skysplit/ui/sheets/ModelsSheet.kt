@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.model.AemetCoverage
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 
@@ -115,6 +116,21 @@ fun ModelsSheet(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.softInk,
                             )
+                            if (model == WeatherModel.AEMET) {
+                                val aemetHint = when {
+                                    !state.syncState.hasAemetKey -> "Needs AEMET key — syncs over Tailscale"
+                                    state.activeCity != null && !AemetCoverage.isInSpain(state.activeCity) ->
+                                        "Active automatically for cities in Spain"
+                                    !state.syncState.aemetKeySyncedFromPeer.isNullOrBlank() ->
+                                        "Active · synced over Tailscale"
+                                    else -> "Active · AEMET key saved"
+                                }
+                                Text(
+                                    text = aemetHint,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (state.syncState.hasAemetKey) colors.positive else colors.caution,
+                                )
+                            }
                         }
                         MinimalSwitch(
                             checked = isEnabled,
