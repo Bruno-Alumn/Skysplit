@@ -72,6 +72,7 @@ final class AppearanceMonitor: ObservableObject {
     private var workspaceObserver: NSObjectProtocol?
     private var themeObserver: NSObjectProtocol?
     private var pendingNotify: DispatchWorkItem?
+    private var lastAppearanceName: NSAppearance.Name?
     private var isStarted = false
 
     deinit {
@@ -90,6 +91,7 @@ final class AppearanceMonitor: ObservableObject {
     /// while rendering menu-bar replicant snapshots and would otherwise create a redraw feedback loop.
     func start(observing _: NSStatusBarButton? = nil) {
         accessibility = .current
+        lastAppearanceName = NSApplication.shared.effectiveAppearance.name
         guard !isStarted else { return }
         isStarted = true
 
@@ -141,7 +143,11 @@ final class AppearanceMonitor: ObservableObject {
 
     private func applyChange() {
         pendingNotify = nil
-        accessibility = .current
+        let nextAccessibility = DisplayAccessibility.current
+        let nextAppearanceName = NSApplication.shared.effectiveAppearance.name
+        guard nextAccessibility != accessibility || nextAppearanceName != lastAppearanceName else { return }
+        accessibility = nextAccessibility
+        lastAppearanceName = nextAppearanceName
         revision &+= 1
         onChange?()
     }

@@ -453,8 +453,9 @@ final class RadarStore: ObservableObject {
         let start = camera
         guard start != target else { return }
         let offset = start.offset(of: target.center, tileSize: tileSize)
-        // Far away, there would be nothing to see on the way.
-        guard hypot(offset.x, offset.y) < 4 * max(viewSize.width, viewSize.height, 1) else {
+        // Snap immediately when Reduce Motion is enabled or target is far away.
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              hypot(offset.x, offset.y) < 4 * max(viewSize.width, viewSize.height, 1) else {
             camera = target
             scheduleLoading()
             return

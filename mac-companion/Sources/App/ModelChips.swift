@@ -36,7 +36,7 @@ struct ModelChips: View {
                             }
                         },
                         onAction: {
-                            if status == .needsKey {
+                            if status == .needsKey || status == .failed(.invalidKey) {
                                 openSync()
                             } else if isOn && NSEvent.modifierFlags.contains(.option) {
                                 scrubber.toggleModelFocus(model.id)
@@ -48,23 +48,38 @@ struct ModelChips: View {
                 }
             }
             if store.needsAEMETKeyForCurrentCity {
-                HStack(spacing: 5) {
-                    Image(systemName: "key.fill")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                    Text("Add or sync an AEMET API key in Tailscale Sync to enable Spain's AEMET model.")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button("Set Key…", action: openSync)
-                        .buttonStyle(.link)
-                        .font(.system(size: 10.5, weight: .medium))
-                }
-                .padding(.horizontal, 4)
+                aemetNoticeRow(
+                    symbol: "key.fill",
+                    text: "Add or sync an AEMET API key in Tailscale Sync to enable Spain's AEMET model.",
+                    actionTitle: "Set Key…"
+                )
+            } else if store.isCityInSpain && store.status(of: .aemet) == .failed(.invalidKey) {
+                aemetNoticeRow(
+                    symbol: "exclamationmark.triangle.fill",
+                    text: "AEMET rejected the API key. Update or re-sync it in Tailscale Sync.",
+                    actionTitle: "Fix Key…"
+                )
             }
         }
+    }
+
+    private func aemetNoticeRow(symbol: String, text: String, actionTitle: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button(actionTitle, action: openSync)
+                .buttonStyle(.link)
+                .font(.system(size: 10.5, weight: .medium))
+        }
+        .padding(.horizontal, 4)
     }
 
     private func value(of model: WeatherModel) -> String? {
@@ -144,9 +159,33 @@ private struct ModelChip: View {
         }
         .help(tooltip)
         .accessibilityLabel(model.name)
-        .accessibilityValue(isOn ? (value ?? "No data") : "Hidden")
-        .accessibilityHint(isOn ? "Click to hide model. Option-click to compare against consensus." : "Click to show model.")
+        .accessibilityValue(accessibilityValueText)
+        .accessibilityHint(accessibilityHintText)
         .accessibilityAddTraits(isFocused ? .isSelected : [])
+    }
+
+    private var accessibilityValueText: String {
+        switch status {
+        case .needsKey:
+            return "Needs AEMET API key"
+        case .loading:
+            return "Loading"
+        case let .failed(failure):
+            return "Unavailable: \(failure.message)"
+        case .loaded:
+            return isOn ? (value ?? "No data") : "Hidden"
+        }
+    }
+
+    private var accessibilityHintText: String {
+        switch status {
+        case .needsKey, .failed(.invalidKey):
+            return "Click to open Tailscale Sync and configure the AEMET API key."
+        default:
+            return isOn
+                ? "Click to hide model. Option-click to compare against consensus."
+                : "Click to show model."
+        }
     }
 
     private var chipFill: Color {

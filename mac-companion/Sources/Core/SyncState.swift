@@ -205,8 +205,15 @@ enum SyncReconciler {
 
     /// Takes in a bundle that was merged with the one of another device.
     ///
-    /// - Parameter merged: without API keys when those are not synced.
-    static func incorporate(_ merged: SyncBundle, record: inout SyncRecord, local: SyncLocalSettings) -> Outcome {
+    /// - Parameters:
+    ///   - merged: without API keys when those are not synced.
+    ///   - existingAPIKeys: keys currently stored locally (allows adopting a remote key when `updatedAt` ties and local is empty).
+    static func incorporate(
+        _ merged: SyncBundle,
+        record: inout SyncRecord,
+        local: SyncLocalSettings,
+        existingAPIKeys: [String: String]? = nil
+    ) -> Outcome {
         var settings = local
         if let cities = merged.cities, cities != record.bundle.cities {
             settings.cities = localCities(cities.items, known: local.cities)
@@ -259,9 +266,24 @@ enum SyncReconciler {
         adopt(settings, in: &record)
 
         var apiKeys: [String: String]?
-        if let section = merged.apiKeys, section.updatedAt > record.apiKeysUpdatedAt {
-            apiKeys = section.keys
-            record.apiKeysUpdatedAt = section.updatedAt
+        if let section = merged.apiKeys {
+            var sanitized: [String: String] = [:]
+            for (name, rawValue) in section.keys {
+                if let clean = SyncAPIKeys.cleaned(rawValue), !clean.isEmpty {
+                    sanitized[name] = clean
+                }
+            }
+            let isNewer = section.updatedAt > record.apiKeysUpdatedAt
+            let fillsEmptyOnTie = section.updatedAt == record.apiKeysUpdatedAt
+                && existingAPIKeys?.isEmpty == true
+                && !sanitized.isEmpty
+            if isNewer || fillsEmptyOnTie {
+                // Never overwrite non-empty local keys with an empty sanitized map.
+                if !sanitized.isEmpty || existingAPIKeys?.isEmpty != false {
+                    apiKeys = sanitized
+                    record.apiKeysUpdatedAt = section.updatedAt
+                }
+            }
         }
         return Outcome(settings: settings, apiKeys: apiKeys)
     }

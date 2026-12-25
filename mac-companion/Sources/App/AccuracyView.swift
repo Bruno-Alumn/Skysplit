@@ -7,8 +7,11 @@ struct AccuracySection: View {
 
     @State private var metric = AccuracyMetric.overall
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         ScrollView(.vertical) {
             VStack(spacing: 10) {
                 let report = store.accuracy ?? AccuracyReport()
@@ -57,7 +60,10 @@ struct AccuracySection: View {
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Theme.border(scheme), lineWidth: 0.5)
+                                .strokeBorder(
+                                    Theme.border(scheme, contrast: effectiveContrast),
+                                    lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                                )
                         )
                         .contentShape(Rectangle())
                     }

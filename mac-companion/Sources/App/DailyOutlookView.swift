@@ -148,7 +148,9 @@ private struct DayRow: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .help(([dayName] + details + [isExpanded ? "Click to collapse" : "Click to expand multi-model sparkline"]).joined(separator: "\n"))
-        .accessibilityLabel(([dayName] + details + [isExpanded ? "Expanded" : "Collapsed"]).joined(separator: ", "))
+        .accessibilityLabel(([dayName] + details).joined(separator: ", "))
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        .accessibilityHint(isExpanded ? "Click to collapse day breakdown" : "Click to expand multi-model sparkline")
         .accessibilityAddTraits(isChartFocused ? .isSelected : [])
     }
 
@@ -312,6 +314,7 @@ private struct DayExpandedEnvelopePanel: View {
                 }
                 .buttonStyle(.plain)
                 .help(isChartFocused ? "Return main chart to next 48 hours" : "Focus main chart and hourly table on this day")
+                .accessibilityLabel(isChartFocused ? "Return main chart to next 48 hours" : "Focus main chart on \(fullTitle)")
             }
 
             if day.sparkline.count >= 2 {

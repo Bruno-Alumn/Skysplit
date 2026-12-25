@@ -11,12 +11,17 @@ struct SevereAdvisoryStrip: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var isExpanded = false
     @State private var isHovered = false
 
     private var effectiveContrast: ColorSchemeContrast {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    private var effectiveReduceTransparency: Bool {
+        displayAccessibility?.reduceTransparency ?? reduceTransparency
     }
 
     var body: some View {
@@ -78,6 +83,8 @@ struct SevereAdvisoryStrip: View {
                 .buttonStyle(.plain)
                 .onHover { isHovered = $0 }
                 .accessibilityLabel(accessibilityLabel(primary: primary, extraCount: extraCount))
+                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+                .accessibilityHint(isExpanded ? "Click to collapse advisories" : "Click to expand advisories")
 
                 if isExpanded {
                     VStack(alignment: .leading, spacing: 8) {
@@ -99,8 +106,14 @@ struct SevereAdvisoryStrip: View {
                 }
             }
             .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(accent.opacity(fillOpacity))
+                ZStack {
+                    if effectiveReduceTransparency {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Theme.cardFill(scheme, reduceTransparency: true))
+                    }
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(accent.opacity(fillOpacity))
+                }
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)

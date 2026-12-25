@@ -3,6 +3,7 @@
 // Standalone test runner: no XCTest, no package. Run it with ./test.sh
 import CryptoKit
 import Foundation
+import Network
 
 // MARK: - Harness
 
@@ -5807,9 +5808,27 @@ enum RunTests {
             expectEqual(AEMET.nearestMunicipalityID(latitude: 51.5074, longitude: -0.1278, fromMaestroJSON: latin1Data), nil)
         }
 
-        test("AEMET OpenData envelope validates status codes and HTTPS datos URL") {
+        test("AEMET OpenData envelope validates status codes, HTTPS scheme, and opendata.aemet.es host") {
             let ok = #"{"descripcion":"exito","estado":200,"datos":"https://opendata.aemet.es/opendata/sh/abc123"}"#
             expectEqual(try AEMET.parseEnvelope(Data(ok.utf8)).absoluteString, "https://opendata.aemet.es/opendata/sh/abc123")
+
+            // Reject non-AEMET HTTPS hosts (SSRF / API-key exfiltration guard)
+            let evil = #"{"descripcion":"exito","estado":200,"datos":"https://evil.example.com/opendata/sh/abc123"}"#
+            do {
+                _ = try AEMET.parseEnvelope(Data(evil.utf8))
+                expect(false, "expected invalidEnvelope for foreign host")
+            } catch let error as AEMETError {
+                expectEqual(error, .invalidEnvelope)
+            }
+
+            // Reject cleartext HTTP
+            let httpOnly = #"{"descripcion":"exito","estado":200,"datos":"http://opendata.aemet.es/opendata/sh/abc123"}"#
+            do {
+                _ = try AEMET.parseEnvelope(Data(httpOnly.utf8))
+                expect(false, "expected invalidEnvelope for http")
+            } catch let error as AEMETError {
+                expectEqual(error, .invalidEnvelope)
+            }
 
             let unauth = #"{"descripcion":"API key invalida","estado":401}"#
             do {
@@ -5824,8 +5843,70 @@ enum RunTests {
                 _ = try AEMET.parseEnvelope(Data(limited.utf8))
                 expect(false, "expected rateLimited")
             } catch let error as AEMETError {
-                expectEqual(error, .rateLimited)
+                expectEqual(error, .rateLimited(retryAfter: nil))
             }
+        }
+
+        test("AEMET.isInSpain handles Portugal, Andorra, Gibraltar, French Pyrenees, Morocco/Algeria, and Canary border edge cases") {
+            // Spanish border towns & islands (coordinate-only, countryCode: nil)
+            expect(AEMET.isInSpain(latitude: 37.214, longitude: -7.405, countryCode: nil))   // Ayamonte
+            expect(AEMET.isInSpain(latitude: 38.879, longitude: -6.971, countryCode: nil))   // Badajoz
+            expect(AEMET.isInSpain(latitude: 40.598, longitude: -6.534, countryCode: nil))   // Ciudad Rodrigo
+            expect(AEMET.isInSpain(latitude: 41.941, longitude: -7.436, countryCode: nil))   // Verín
+            expect(AEMET.isInSpain(latitude: 42.047, longitude: -8.644, countryCode: nil))   // Tui
+            expect(AEMET.isInSpain(latitude: 42.241, longitude: -8.721, countryCode: nil))   // Vigo
+            expect(AEMET.isInSpain(latitude: 43.338, longitude: -1.789, countryCode: nil))   // Irún
+            expect(AEMET.isInSpain(latitude: 42.813, longitude: -1.646, countryCode: nil))   // Pamplona
+            expect(AEMET.isInSpain(latitude: 42.570, longitude: -0.550, countryCode: nil))   // Jaca
+            expect(AEMET.isInSpain(latitude: 42.702, longitude: 0.795, countryCode: nil))    // Vielha (Val d'Aran)
+            expect(AEMET.isInSpain(latitude: 42.357, longitude: 1.461, countryCode: nil))    // La Seu d'Urgell
+            expect(AEMET.isInSpain(latitude: 42.432, longitude: 1.928, countryCode: nil))    // Puigcerdà
+            expect(AEMET.isInSpain(latitude: 42.267, longitude: 2.962, countryCode: nil))    // Figueres
+            expect(AEMET.isInSpain(latitude: 42.289, longitude: 3.280, countryCode: nil))    // Cadaqués
+            expect(AEMET.isInSpain(latitude: 36.168, longitude: -5.348, countryCode: nil))   // La Línea
+            expect(AEMET.isInSpain(latitude: 36.141, longitude: -5.456, countryCode: nil))   // Algeciras
+            expect(AEMET.isInSpain(latitude: 36.014, longitude: -5.604, countryCode: nil))   // Tarifa
+            expect(AEMET.isInSpain(latitude: 39.889, longitude: 4.266, countryCode: nil))    // Maó (Menorca)
+            expect(AEMET.isInSpain(latitude: 38.907, longitude: 1.421, countryCode: nil))    // Ibiza
+            expect(AEMET.isInSpain(latitude: 27.741, longitude: -18.010, countryCode: nil))  // El Hierro
+            expect(AEMET.isInSpain(latitude: 28.963, longitude: -13.548, countryCode: nil))  // Lanzarote
+            expect(AEMET.isInSpain(latitude: 29.231, longitude: -13.503, countryCode: nil))  // La Graciosa
+
+            // Portugal border towns (must be excluded)
+            expect(!AEMET.isInSpain(latitude: 37.019, longitude: -7.930, countryCode: nil))  // Faro
+            expect(!AEMET.isInSpain(latitude: 37.194, longitude: -7.416, countryCode: nil))  // Vila Real de Santo António
+            expect(!AEMET.isInSpain(latitude: 38.881, longitude: -7.163, countryCode: nil))  // Elvas
+            expect(!AEMET.isInSpain(latitude: 39.297, longitude: -7.431, countryCode: nil))  // Portalegre
+            expect(!AEMET.isInSpain(latitude: 40.537, longitude: -7.267, countryCode: nil))  // Guarda
+            expect(!AEMET.isInSpain(latitude: 41.497, longitude: -6.273, countryCode: nil))  // Miranda do Douro
+            expect(!AEMET.isInSpain(latitude: 41.806, longitude: -6.757, countryCode: nil))  // Bragança
+            expect(!AEMET.isInSpain(latitude: 41.740, longitude: -7.469, countryCode: nil))  // Chaves
+            expect(!AEMET.isInSpain(latitude: 42.028, longitude: -8.644, countryCode: nil))  // Valença
+            expect(!AEMET.isInSpain(latitude: 32.667, longitude: -16.924, countryCode: nil)) // Funchal (Madeira)
+
+            // Andorra & Gibraltar (must be excluded)
+            expect(!AEMET.isInSpain(latitude: 42.506, longitude: 1.522, countryCode: nil))   // Andorra la Vella
+            expect(!AEMET.isInSpain(latitude: 42.543, longitude: 1.734, countryCode: nil))   // Pas de la Casa
+            expect(!AEMET.isInSpain(latitude: 36.141, longitude: -5.354, countryCode: nil))  // Gibraltar
+
+            // French Pyrenees & SW France (must be excluded)
+            expect(!AEMET.isInSpain(latitude: 43.483, longitude: -1.559, countryCode: nil))  // Biarritz
+            expect(!AEMET.isInSpain(latitude: 43.295, longitude: -0.371, countryCode: nil))  // Pau
+            expect(!AEMET.isInSpain(latitude: 43.092, longitude: -0.046, countryCode: nil))  // Lourdes
+            expect(!AEMET.isInSpain(latitude: 43.605, longitude: 1.444, countryCode: nil))   // Toulouse
+            expect(!AEMET.isInSpain(latitude: 43.213, longitude: 2.349, countryCode: nil))   // Carcassonne
+            expect(!AEMET.isInSpain(latitude: 42.689, longitude: 2.895, countryCode: nil))   // Perpignan
+            expect(!AEMET.isInSpain(latitude: 43.611, longitude: 3.877, countryCode: nil))   // Montpellier
+
+            // Northern Morocco & Algeria vs Ceuta/Melilla (must be excluded)
+            expect(!AEMET.isInSpain(latitude: 35.760, longitude: -5.834, countryCode: nil))  // Tangier
+            expect(!AEMET.isInSpain(latitude: 35.589, longitude: -5.363, countryCode: nil))  // Tétouan
+            expect(!AEMET.isInSpain(latitude: 35.849, longitude: -5.356, countryCode: nil))  // Fnideq
+            expect(!AEMET.isInSpain(latitude: 35.252, longitude: -3.937, countryCode: nil))  // Al Hoceima
+            expect(!AEMET.isInSpain(latitude: 35.168, longitude: -2.934, countryCode: nil))  // Nador
+            expect(!AEMET.isInSpain(latitude: 27.939, longitude: -12.926, countryCode: nil)) // Tarfaya
+            expect(!AEMET.isInSpain(latitude: 36.754, longitude: 3.059, countryCode: nil))   // Algiers
+            expect(!AEMET.isInSpain(latitude: 35.697, longitude: -0.631, countryCode: nil))  // Oran
         }
 
         test("AEMET hourly JSON parses Ip precipitation, Spanish winds, km/h->m/s, estadoCielo, and Mainland vs Canary timezones") {
@@ -5919,12 +6000,12 @@ enum RunTests {
             expectEqual(p13.cloudCover, 50)
             expectEqual(p13.weatherCode, 2)
 
-            // Hour 14: NO -> 315°, 9 km/h -> 2.5 m/s, 2.4 mm rain, 25 -> 95% / WMO 63
+            // Hour 14: NO -> 315°, 9 km/h -> 2.5 m/s, 2.4 mm rain, 25 -> 92% / WMO 63 (canonical parity with Android)
             let p14 = madridPoints[2]
             expectEqual(p14.windDirection, 315)
             expectClose(p14.windSpeed, 2.5, accuracy: 0.01)
             expectEqual(p14.precipitation, 2.4)
-            expectEqual(p14.cloudCover, 95)
+            expectEqual(p14.cloudCover, 92)
             expectEqual(p14.weatherCode, 63)
 
             // Hour 15: Calma ("C") -> nil direction, "5,5" -> 5.5 mm, 52 -> thunderstorm WMO 95
@@ -5932,6 +6013,18 @@ enum RunTests {
             expectEqual(p15.windDirection, nil)
             expectEqual(p15.precipitation, 5.5)
             expectEqual(p15.weatherCode, 95)
+
+            // Canonical estadoCielo parity checks
+            expectEqual(AEMET.skyState("12")?.cloudCover, 25)
+            expectEqual(AEMET.skyState("12")?.weatherCode, 1)
+            expectEqual(AEMET.skyState("17")?.cloudCover, 35)
+            expectEqual(AEMET.skyState("17")?.weatherCode, 2)
+            expectEqual(AEMET.skyState("43")?.weatherCode, 51)
+            expectEqual(AEMET.skyState("45")?.weatherCode, 53)
+            expectEqual(AEMET.skyState("27")?.weatherCode, 80)
+            expectEqual(AEMET.skyState("35")?.weatherCode, 75)
+            expectEqual(AEMET.skyState("82")?.cloudCover, 60)
+            expectEqual(AEMET.skyState("83")?.cloudCover, 30)
 
             // All Spanish cardinal/intercardinal codes
             expectEqual(AEMET.windDirectionDegrees("N"), 0)
@@ -5945,10 +6038,147 @@ enum RunTests {
             expectEqual(AEMET.windDirectionDegrees("C"), nil)
         }
 
-        await asyncTest("AEMETMunicipalityCache persists municipality codes on disk with 30-day TTL") {
+        test("AEMET hourly JSON handles spring-forward and fall-back DST transitions monotonically in Madrid and Canary") {
+            let madridTZ = TimeZone(identifier: "Europe/Madrid")!
+            let canaryTZ = TimeZone(identifier: "Atlantic/Canary")!
+
+            // 1. Europe/Madrid spring-forward: 2026-03-29 (02:00 does not exist; 01:00 CET = 00:00Z, 03:00 CEST = 01:00Z)
+            let springMadridJSON = """
+            [{"prediccion":{"dia":[{"fecha":"2026-03-29T00:00:00",
+              "temperatura":[
+                {"value":"10","periodo":"00"},
+                {"value":"9","periodo":"01"},
+                {"value":"99","periodo":"02"},
+                {"value":"8","periodo":"03"},
+                {"value":"11","periodo":"04"}
+              ]
+            }]}}]
+            """
+            let springMadrid = try AEMET.parseHourlyForecast(Data(springMadridJSON.utf8), timeZone: madridTZ)
+            expectEqual(springMadrid.count, 4) // Nonexistent 02:00 skipped without clobbering 03:00!
+            expectEqual(springMadrid.map(\.temperature), [10, 9, 8, 11])
+            for idx in 1..<springMadrid.count {
+                expectEqual(springMadrid[idx].time.timeIntervalSince(springMadrid[idx - 1].time), 3600)
+            }
+
+            // 2. Europe/Madrid fall-back: 2026-10-25 (02:00 repeats: 00:00Z CEST then 01:00Z CET)
+            let fallMadridJSON = """
+            [{"prediccion":{"dia":[{"fecha":"2026-10-25T00:00:00",
+              "temperatura":[
+                {"value":"15","periodo":"01"},
+                {"value":"14","periodo":"02"},
+                {"value":"13","periodo":"02"},
+                {"value":"12","periodo":"03"}
+              ],
+              "vientoAndRachaMax":[
+                {"direccion":["N"],"velocidad":["18"],"periodo":"02"},
+                {"value":"36","periodo":"02"},
+                {"direccion":["S"],"velocidad":["9"],"periodo":"02"},
+                {"value":"27","periodo":"02"}
+              ],
+              "probPrecipitacion":[
+                {"value":"45","periodo":"01-07"}
+              ]
+            }]}}]
+            """
+            let fallMadrid = try AEMET.parseHourlyForecast(Data(fallMadridJSON.utf8), timeZone: madridTZ)
+            expectEqual(fallMadrid.count, 4)
+            expectEqual(fallMadrid.map(\.temperature), [15, 14, 13, 12])
+            for idx in 1..<fallMadrid.count {
+                expectEqual(fallMadrid[idx].time.timeIntervalSince(fallMadrid[idx - 1].time), 3600)
+            }
+            // Both repeated 02:00 hours keep distinct wind/gusts and share the 01-07 precip probability
+            expectEqual(fallMadrid[1].windDirection, 0)
+            expectClose(fallMadrid[1].windSpeed, 5.0, accuracy: 0.01)
+            expectClose(fallMadrid[1].windGusts, 10.0, accuracy: 0.01)
+            expectEqual(fallMadrid[1].precipitationProbability, 45)
+            expectEqual(fallMadrid[2].windDirection, 180)
+            expectClose(fallMadrid[2].windSpeed, 2.5, accuracy: 0.01)
+            expectClose(fallMadrid[2].windGusts, 7.5, accuracy: 0.01)
+            expectEqual(fallMadrid[2].precipitationProbability, 45)
+
+            // 3. Atlantic/Canary spring-forward (missing 01:00) & fall-back (repeated 01:00)
+            let springCanaryJSON = """
+            [{"prediccion":{"dia":[{"fecha":"2026-03-29T00:00:00",
+              "temperatura":[
+                {"value":"18","periodo":"00"},
+                {"value":"99","periodo":"01"},
+                {"value":"17","periodo":"02"}
+              ]
+            }]}}]
+            """
+            let springCanary = try AEMET.parseHourlyForecast(Data(springCanaryJSON.utf8), timeZone: canaryTZ)
+            expectEqual(springCanary.count, 2)
+            expectEqual(springCanary.map(\.temperature), [18, 17])
+            expectEqual(springCanary[1].time.timeIntervalSince(springCanary[0].time), 3600)
+
+            let fallCanaryJSON = """
+            [{"prediccion":{"dia":[{"fecha":"2026-10-25T00:00:00",
+              "temperatura":[
+                {"value":"21","periodo":"00"},
+                {"value":"20","periodo":"01"},
+                {"value":"19","periodo":"01"},
+                {"value":"18","periodo":"02"}
+              ]
+            }]}}]
+            """
+            let fallCanary = try AEMET.parseHourlyForecast(Data(fallCanaryJSON.utf8), timeZone: canaryTZ)
+            expectEqual(fallCanary.count, 4)
+            expectEqual(fallCanary.map(\.temperature), [21, 20, 19, 18])
+            for idx in 1..<fallCanary.count {
+                expectEqual(fallCanary[idx].time.timeIntervalSince(fallCanary[idx - 1].time), 3600)
+            }
+        }
+
+        test("AEMET overnight probPrecipitacion 1901, nieve fallback, clamping, UTF-8 BOM, and Retry-After parsing") {
+            let madridTZ = TimeZone(identifier: "Europe/Madrid")!
+            let rawJSON = """
+            [{"prediccion":{"dia":[
+              {"fecha":"2026-01-15T00:00:00",
+                "temperatura":[{"value":"2","periodo":"19"},{"value":"1","periodo":"23"}],
+                "humedadRelativa":[{"value":"105","periodo":"19"}],
+                "nieve":[{"value":"1.5","periodo":"19"}],
+                "probPrecipitacion":[{"value":"80","periodo":"1901"}]
+              },
+              {"fecha":"2026-01-16T00:00:00",
+                "temperatura":[{"value":"0","periodo":"00"}]
+              }
+            ]}}]
+            """
+            // Prefix UTF-8 BOM to ensure BOM stripping works
+            var bomData = Data([0xEF, 0xBB, 0xBF])
+            bomData.append(Data(rawJSON.utf8))
+            let points = try AEMET.parseHourlyForecast(bomData, timeZone: madridTZ)
+            expectEqual(points.count, 3)
+            expectEqual(points[0].humidity, 100) // clamped from 105
+            expectEqual(points[0].precipitation, 1.5) // fallback from nieve
+            expectEqual(points[0].precipitationProbability, 80) // hour 19
+            expectEqual(points[1].precipitationProbability, 80) // hour 23
+            expectEqual(points[2].precipitationProbability, 80) // next-day hour 00 from "1901"!
+
+            // Retry-After parsing (seconds, clamping, HTTP-date)
+            expectEqual(AEMET.parseRetryAfter("90", now: noon), 90)
+            expectEqual(AEMET.parseRetryAfter("3", now: noon), 15)    // clamped lower bound
+            expectEqual(AEMET.parseRetryAfter("9999", now: noon), 600) // clamped upper bound
+            expectEqual(AEMET.parseRetryAfter("Tue, 22 Dec 2026 12:02:00 GMT", now: noon), 120)
+            expectEqual(AEMET.parseRetryAfter("not-a-date", now: noon), nil)
+        }
+
+        await asyncTest("AEMETMunicipalityCache persists 30-day TTL, recovers corrupted JSON, throttles negative lookups, and backs off on 429") {
             let dir = temporaryDirectory("aemet_cache")
             defer { try? FileManager.default.removeItem(at: dir) }
             let file = dir.appendingPathComponent("aemet_municipalities.json")
+
+            // Corrupted JSON file on disk recovers cleanly without crashing
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("{not valid json!!!".utf8).write(to: file)
+            let corruptedCache = AEMETMunicipalityCache(file: file)
+            expectEqual(await corruptedCache.municipalityID(forLatitude: 40.4168, longitude: -3.7038, now: noon), nil)
+            expect(!FileManager.default.fileExists(atPath: file.path))
+
+            // Invalid municipality IDs are refused
+            await corruptedCache.store(municipalityID: "abc", forLatitude: 40.4168, longitude: -3.7038, now: noon)
+            expectEqual(await corruptedCache.municipalityID(forLatitude: 40.4168, longitude: -3.7038, now: noon), nil)
 
             let cache1 = AEMETMunicipalityCache(file: file)
             await cache1.store(municipalityID: "28079", forLatitude: 40.4168, longitude: -3.7038, now: noon)
@@ -5968,15 +6198,87 @@ enum RunTests {
                 await cache2.municipalityID(forLatitude: 40.4168, longitude: -3.7038, now: noon.addingTimeInterval(31 * 86_400)),
                 nil
             )
+
+            // Negative lookup throttling (30 min TTL)
+            expectEqual(await cache2.isNegativelyCached(forLatitude: 36.14, longitude: -5.35, now: noon), false)
+            await cache2.recordNegativeLookup(forLatitude: 36.14, longitude: -5.35, now: noon)
+            expectEqual(await cache2.isNegativelyCached(forLatitude: 36.14, longitude: -5.35, now: noon.addingTimeInterval(600)), true)
+            expectEqual(await cache2.isNegativelyCached(forLatitude: 36.14, longitude: -5.35, now: noon.addingTimeInterval(2000)), false)
+
+            // HTTP 429 cooldown backoff
+            expectEqual(await cache2.isRateLimited(now: noon), false)
+            await cache2.recordRateLimit(retryAfter: 45, now: noon)
+            expectEqual(await cache2.isRateLimited(now: noon.addingTimeInterval(30)), true)
+            expectEqual(await cache2.isRateLimited(now: noon.addingTimeInterval(46)), false)
+            await cache2.recordSuccess()
+            expectEqual(await cache2.isRateLimited(now: noon), false)
         }
 
-        await asyncTest("Tailscale Sync freely shares AEMET key with blank passphrase over Tailscale and round-trips aemet wire ID") {
-            // Policy allows 100.64.0.0/10, fd7a:115c:a1e0::/48, and .ts.net DNS without a passphrase
+        await asyncTest("Tailscale Sync enforces verified Tailscale IPv4/IPv6 key policy, 512 KB DoS limit, replay cache bounds, and secret redaction") {
+            // Strict IP-only blank-passphrase policy: requires local Tailscale UP + actual Tailscale IPv4/IPv6
             expect(SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "100.88.14.2", isTailscaleUp: true))
-            expect(SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "oppo-find-n5.tail1234.ts.net", isTailscaleUp: true))
-            expect(SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "studio.tail1234.ts.net.", isTailscaleUp: true))
+            expect(SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "::ffff:100.88.14.2", isTailscaleUp: true))
+            expect(SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "fd7a:115c:a1e0::1", isTailscaleUp: true))
+            expect(SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "[fd7a:115c:a1e0:ab12::34]", isTailscaleUp: true))
+            // Must reject when Tailscale is DOWN even if peer IP looks like CGNAT
+            expect(!SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "100.88.14.2", isTailscaleUp: false))
+            expect(!SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "fd7a:115c:a1e0::1", isTailscaleUp: false))
+            // Must reject unresolved .ts.net hostnames (prevents DNS spoofing / captive portal key exfiltration)
+            expect(!SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "oppo-find-n5.tail1234.ts.net", isTailscaleUp: true))
+            expect(!SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "studio.tail1234.ts.net.", isTailscaleUp: true))
             expect(!SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: ".ts.net", isTailscaleUp: true))
             expect(!SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "192.168.1.50", isTailscaleUp: true))
+            expect(!SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "fd7a:115c:a1e0:evil.com", isTailscaleUp: true))
+            // Explicit passphrase permits key sharing over any peer
+            expect(SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: true, host: "192.168.1.50", isTailscaleUp: false))
+
+            // 512 KB frame size DoS bound
+            expectEqual(SyncTransport.maxFrameBytes, 512 * 1024)
+            expectEqual(SyncCrypto.maxFrameBytes, 512 * 1024)
+            let oversizedLine = Data(repeating: UInt8(ascii: "A"), count: SyncTransport.maxFrameBytes + 1) + Data([SyncTransport.newline])
+            expectEqual(SyncTransport.splitBoundedLine(oversizedLine), .tooLarge)
+            expect(SyncTransport.splitLine(oversizedLine) == nil)
+            let key = try SyncCrypto.deriveKey(passphrase: "")
+            let hugeFrame = "SKS1:" + String(repeating: "A", count: SyncCrypto.maxFrameBytes)
+            expectSyncError(.malformedFrame) { _ = try SyncCrypto.open(hugeFrame, key: key) }
+
+            // Replay guard: rejects empty & over-128-char IDs, enforces bounded eviction
+            var guardSmall = SyncReplayGuard(maxRemembered: 3)
+            expectSyncError(.malformedEnvelope) {
+                try guardSmall.admit(SyncEnvelope(id: "", ts: syncNow, from: "a", type: SyncEnvelope.ping), now: syncNow)
+            }
+            expectSyncError(.malformedEnvelope) {
+                try guardSmall.admit(SyncEnvelope(id: String(repeating: "x", count: 129), ts: syncNow, from: "a", type: SyncEnvelope.ping), now: syncNow)
+            }
+            try guardSmall.admit(SyncEnvelope(id: "id-1", ts: syncNow - 30, from: "a", type: SyncEnvelope.ping), now: syncNow)
+            try guardSmall.admit(SyncEnvelope(id: "id-2", ts: syncNow - 20, from: "a", type: SyncEnvelope.ping), now: syncNow)
+            try guardSmall.admit(SyncEnvelope(id: "id-3", ts: syncNow - 10, from: "a", type: SyncEnvelope.ping), now: syncNow)
+            expectEqual(guardSmall.count, 3)
+            // Admitting a 4th evicts the oldest ("id-1") while keeping count bounded at 3
+            try guardSmall.admit(SyncEnvelope(id: "id-4", ts: syncNow, from: "a", type: SyncEnvelope.ping), now: syncNow)
+            expectEqual(guardSmall.count, 3)
+            expectSyncError(.replayed) {
+                try guardSmall.admit(SyncEnvelope(id: "id-2", ts: syncNow, from: "a", type: SyncEnvelope.ping), now: syncNow)
+            }
+
+            // Android `re` reply field parity & secret redaction in SyncAPIKeys description
+            let secretSection = SyncAPIKeys(updatedAt: syncNow, keys: ["aemet": "super-secret-token-12345"])
+            expect(!String(describing: secretSection).contains("super-secret-token-12345"))
+            expect(!String(reflecting: secretSection).contains("super-secret-token-12345"))
+
+            let session = try SyncSession(passphrase: "", deviceName: "mac")
+            let (_, reqEnv) = try session.request(type: SyncEnvelope.ping, now: syncNow)
+            let androidStylePong = SyncEnvelope(id: "alt-reply-id", ts: syncNow, from: "pixel", type: SyncEnvelope.pong, re: reqEnv.id)
+            let sealedPong = try session.seal(androidStylePong)
+            let openedPong = try session.reply(sealedPong, to: reqEnv, now: syncNow)
+            expectEqual(openedPong.from, "pixel")
+
+            // Equal-updatedAt tie-break adopts non-empty remote key over empty local keys + sanitizes control chars
+            var tieRecord = SyncRecord()
+            tieRecord.apiKeysUpdatedAt = syncNow
+            let incomingBundle = SyncBundle(apiKeys: SyncAPIKeys(updatedAt: syncNow, keys: ["aemet": " clean-key\n\t "]))
+            let tieOutcome = SyncReconciler.incorporate(incomingBundle, record: &tieRecord, local: macSettings(), existingAPIKeys: [:])
+            expectEqual(tieOutcome.apiKeys?["aemet"], "clean-key")
 
             // Real loopback TCP exchange with blank passphrase ("") sharing AEMET key & "aemet" model selection
             let mac = try SyncTestDevice(name: "mac", passphrase: "", settings: macSettings())
@@ -6005,9 +6307,27 @@ enum RunTests {
                 return
             }
 
+            // Oversized frame sent over real TCP is rejected cleanly without crashing listener
+            do {
+                _ = try await SyncClient.exchange(
+                    host: "127.0.0.1",
+                    port: port,
+                    frame: "SKS1:" + String(repeating: "B", count: SyncTransport.maxFrameBytes + 100)
+                )
+                expect(false, "expected frameTooLarge")
+            } catch let error as SyncTransportError {
+                expectEqual(error, .frameTooLarge)
+            }
+
+            // Valid exchange with verified peer host still succeeds immediately after DoS attempt
             let req = try phone.request(type: SyncEnvelope.exchange)
-            let rawReply = try await SyncClient.exchange(host: "127.0.0.1", port: port, frame: req.frame)
-            let reply = try phone.finish(rawReply, request: req.envelope)
+            let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!)
+            let verifiedResp = try await SyncClient.exchangeWithVerifiedPeer(with: endpoint) { connectedHost in
+                expectEqual(connectedHost, "127.0.0.1")
+                return req.frame
+            }
+            expectEqual(verifiedResp.connectedHost, "127.0.0.1")
+            let reply = try phone.finish(verifiedResp.reply, request: req.envelope)
 
             expectEqual(phone.apiKeys["aemet"], "aemet-tailnet-free-key")
             expectEqual(mac.apiKeys["aemet"], "aemet-tailnet-free-key")

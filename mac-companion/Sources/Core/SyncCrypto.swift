@@ -26,6 +26,8 @@ enum SyncCrypto {
     static let port: UInt16 = 47835
     static let bonjourType = "_skysplit-sync._tcp"
     static let framePrefix = "SKS1:"
+    /// Hard byte bound on incoming and outgoing wire frames (512 KB) to prevent OOM DoS.
+    static let maxFrameBytes = 512 * 1024
 
     /// What the key is made from when no passphrase is set, so that devices of a tailnet sync without typing
     /// anything. It is the same in every copy of Skysplit, on Android too: it hides nothing by itself, and what
@@ -72,6 +74,7 @@ enum SyncCrypto {
     }
 
     static func open(_ frame: String, key: SymmetricKey) throws -> Data {
+        guard frame.utf8.count <= maxFrameBytes else { throw SyncCryptoError.malformedFrame }
         let line = frame.trimmingCharacters(in: .whitespacesAndNewlines)
         guard line.hasPrefix(framePrefix) else { throw SyncCryptoError.malformedFrame }
         guard
@@ -132,15 +135,25 @@ struct SyncEnvelope: Codable, Equatable, Sendable {
     /// Name of the device that sent it.
     var from: String
     var type: String
+    /// Optional request id reference accepted from Android peers alongside `id == "re:" + request.id`.
+    var re: String?
     /// Left out of `PING` and `PONG`.
     var bundle: SyncBundle?
 
-    init(id: String = SyncCrypto.randomID(), ts: Int64, from: String, type: String, bundle: SyncBundle? = nil) {
+    init(
+        id: String = SyncCrypto.randomID(),
+        ts: Int64,
+        from: String,
+        type: String,
+        re: String? = nil,
+        bundle: SyncBundle? = nil
+    ) {
         v = Self.version
         self.id = id
         self.ts = ts
         self.from = from
         self.type = type
+        self.re = re
         self.bundle = bundle
     }
 
@@ -151,6 +164,7 @@ struct SyncEnvelope: Codable, Equatable, Sendable {
         ts = try container.decode(Int64.self, forKey: .ts)
         from = (try? container.decodeIfPresent(String.self, forKey: .from)) ?? ""
         type = try container.decode(String.self, forKey: .type)
+        re = try? container.decodeIfPresent(String.self, forKey: .re)
         bundle = try? container.decodeIfPresent(SyncBundle.self, forKey: .bundle)
     }
 }
@@ -162,18 +176,30 @@ struct SyncReplayGuard: Sendable {
     /// 15 minutes, as on Android.
     static let maxClockSkew: Int64 = 900_000
     /// A flood of valid frames can't make it grow without end.
-    private static let maxRemembered = 4096
+    static let defaultMaxRemembered = 4096
+    /// Maximum length of an envelope id in UTF-8 characters (prevents memory bloat in `seen`).
+    static let maxIDLength = 128
 
+    private let maxRemembered: Int
     /// When each id was sent.
     private var seen: [String: Int64] = [:]
 
+    init(maxRemembered: Int = SyncReplayGuard.defaultMaxRemembered) {
+        self.maxRemembered = max(1, maxRemembered)
+    }
+
+    var count: Int { seen.count }
+
     /// Remembers the id when the envelope is accepted.
     mutating func admit(_ envelope: SyncEnvelope, now: Int64) throws {
+        guard !envelope.id.isEmpty, envelope.id.count <= Self.maxIDLength else {
+            throw SyncCryptoError.malformedEnvelope
+        }
         guard abs(now - envelope.ts) <= Self.maxClockSkew else { throw SyncCryptoError.clockSkew }
         // Past twice the window, a frame is refused for its age: its id is no longer needed.
         seen = seen.filter { abs(now - $0.value) <= 2 * Self.maxClockSkew }
         guard seen[envelope.id] == nil else { throw SyncCryptoError.replayed }
-        if seen.count >= Self.maxRemembered, let oldest = seen.min(by: { $0.value < $1.value }) {
+        if seen.count >= maxRemembered, let oldest = seen.min(by: { $0.value < $1.value }) {
             seen[oldest.key] = nil
         }
         seen[envelope.id] = envelope.ts
@@ -226,7 +252,8 @@ struct SyncSession: Sendable {
         let envelope = try open(frame)
         guard abs(now - envelope.ts) <= SyncReplayGuard.maxClockSkew else { throw SyncCryptoError.clockSkew }
         let expectedType = request.type == SyncEnvelope.ping ? SyncEnvelope.pong : SyncEnvelope.acknowledgement
-        guard envelope.id == SyncEnvelope.replyPrefix + request.id, envelope.type == expectedType else {
+        let matchesID = envelope.id == SyncEnvelope.replyPrefix + request.id || envelope.re == request.id
+        guard matchesID, envelope.type == expectedType else {
             throw SyncCryptoError.unexpectedReply
         }
         return envelope

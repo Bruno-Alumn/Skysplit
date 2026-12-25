@@ -82,6 +82,13 @@ struct TailscaleSyncView: View {
                 Spacer(minLength: 8)
                 listenerStatus
             }
+            if let last = service.lastSyncDate {
+                TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                    Text("Last synced \(TailscaleSyncService.relativeAge(last, now: timeline.date))")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
             if let failure = service.failure {
                 Text(failure)
                     .font(.system(size: 11))
@@ -104,10 +111,12 @@ struct TailscaleSyncView: View {
             }
         }()
         return HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 7, height: 7)
+            Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
             Text(text).font(.system(size: 11.5, weight: .medium))
         }
         .help(listenerHelp)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Sync listener: \(text). \(listenerHelp)")
     }
 
     private var listenerHelp: String {
@@ -200,9 +209,13 @@ struct TailscaleSyncView: View {
             .toggleStyle(.checkbox)
             .tint(Theme.accent(colorScheme))
             VStack(alignment: .leading, spacing: 4) {
-                Text("AEMET API key")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text("AEMET API key")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    aemetKeyStatusPill
+                    Spacer(minLength: 4)
+                }
                 HStack(spacing: 6) {
                     secretField("Paste your key here", text: $keyDraft, isVisible: isKeyVisible) {
                         service.setAEMETKey(keyDraft)
@@ -210,6 +223,13 @@ struct TailscaleSyncView: View {
                     revealButton($isKeyVisible).disabled(keyDraft.isEmpty)
                     Button("Save") { service.setAEMETKey(keyDraft) }
                         .disabled(SyncAPIKeys.cleaned(keyDraft) == service.aemetKey)
+                    if !service.aemetKey.isEmpty {
+                        Button("Clear") {
+                            keyDraft = ""
+                            service.setAEMETKey("")
+                        }
+                        .help("Remove the AEMET API key from this Mac")
+                    }
                 }
             }
             .disabled(!service.isReady)
@@ -222,10 +242,45 @@ struct TailscaleSyncView: View {
         .card()
     }
 
+    @ViewBuilder
+    private var aemetKeyStatusPill: some View {
+        if !service.aemetKey.isEmpty {
+            let tint = Theme.color(for: .high, scheme: colorScheme)
+            let label = service.aemetKeySourcePeer.map { "Synced from \($0)" } ?? "Active"
+            HStack(spacing: 4) {
+                Image(systemName: service.aemetKeySourcePeer != nil ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill")
+                    .font(.system(size: 8.5, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(tint.opacity(colorScheme == .dark ? 0.18 : 0.11)))
+            .accessibilityLabel("AEMET key status: \(label)")
+        } else {
+            Text("Not set")
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(Capsule().fill(Theme.innerWash(colorScheme)))
+                .accessibilityLabel("AEMET key status: Not set")
+        }
+    }
+
     private var keysNote: String {
-        service.syncsAPIKeys
-            ? "Freely shared across your tailnet & used for Spain forecasts."
-            : "Used on this Mac for Spain forecasts. Check the box to freely share across your tailnet."
+        if !service.syncsAPIKeys {
+            return "Used on this Mac for Spain forecasts. Check the box to share across verified Tailscale peers."
+        }
+        if !service.passphrase.isEmpty {
+            return "Encrypted with your passphrase and shared across your synced devices for Spain forecasts."
+        }
+        if service.localAddress != nil {
+            return "Protected by Tailscale WireGuard — shared only with verified Tailscale IPs (100.64/10, fd7a:115c:a1e0::/48)."
+        }
+        return "Connect Tailscale (or set a passphrase) to share API keys with other devices."
     }
 
     // MARK: - Devices
@@ -408,6 +463,8 @@ private struct PeerRow: View {
         }
         .controlSize(.small)
         .padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(peer.name), \(detail), \(status.text)")
     }
 
     private var isBusy: Bool {
@@ -446,6 +503,9 @@ private struct PeerRow: View {
         case .syncing?:
             return ("Syncing…", .secondary)
         case let .reachable(milliseconds)?:
+            if let date = service.lastSynced[peer.id] {
+                return ("\(milliseconds) ms · \(TailscaleSyncService.relativeAge(date, now: now))", Theme.color(for: .high, scheme: colorScheme))
+            }
             return ("Answers in \(milliseconds) ms", Theme.color(for: .high, scheme: colorScheme))
         case let .failed(reason)?:
             return (reason, Theme.warning(colorScheme))
@@ -461,10 +521,15 @@ private struct SyncSwitch: View {
     @Binding var isOn: Bool
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.16)) { isOn.toggle() }
+            if reduceMotion {
+                isOn.toggle()
+            } else {
+                withAnimation(.easeInOut(duration: 0.16)) { isOn.toggle() }
+            }
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
                 Capsule()
@@ -487,14 +552,16 @@ private struct SyncSwitch: View {
 
 // MARK: - Window
 
-/// Opens the window. A sheet would close with the popover, which goes away as soon as something else is clicked.
+/// Opens the window and tears down its SwiftUI hosting view on close so `TimelineView` and Bonjour
+/// discovery never tick in the background when the window is closed.
 @MainActor
-final class SyncWindowController {
+final class SyncWindowController: NSObject, NSWindowDelegate {
     private let service: TailscaleSyncService
     private var window: NSWindow?
 
     init(service: TailscaleSyncService) {
         self.service = service
+        super.init()
     }
 
     func show() {
@@ -506,6 +573,15 @@ final class SyncWindowController {
         window.makeKeyAndOrderFront(nil)
     }
 
+    func windowWillClose(_ notification: Notification) {
+        service.windowDidClose()
+        if let closing = notification.object as? NSWindow, closing === window {
+            closing.contentViewController = nil
+            closing.delegate = nil
+            window = nil
+        }
+    }
+
     private func makeWindow() -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: TailscaleSyncView.size),
@@ -514,8 +590,8 @@ final class SyncWindowController {
             defer: false
         )
         window.title = "Tailscale Sync"
-        // The window is opened again and again: it must outlive its closing.
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.contentViewController = NSHostingController(rootView: TailscaleSyncView(service: service))
         window.setContentSize(TailscaleSyncView.size)
         window.contentMinSize = CGSize(width: TailscaleSyncView.size.width, height: 620)

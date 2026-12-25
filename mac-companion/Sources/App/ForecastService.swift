@@ -116,6 +116,14 @@ struct ForecastService: Sendable {
             return .loaded(cached, isStale: false)
         }
 
+        // Respect HTTP 429 cooldown backoff without hammering OpenData.
+        if await aemetMunicipalities.isRateLimited() {
+            if let old = await cache.forecast(for: cacheKey, maxAge: Self.staleFor) {
+                return .loaded(old, isStale: true)
+            }
+            return .failed(.rateLimited)
+        }
+
         do {
             let municipalityID = try await resolveAEMETMunicipality(for: city, apiKey: apiKey)
             let envelopeData = try await aemetData(
@@ -130,10 +138,16 @@ struct ForecastService: Sendable {
                 cityTimeZoneID: city.timeZoneID
             )
             let points = try AEMET.parseHourlyForecast(hourlyData, timeZone: tz)
+            await aemetMunicipalities.recordSuccess()
             let forecast = ModelForecast(modelID: WeatherModel.aemet.id, fetchedAt: Date(), points: points)
             await cache.store(forecast, for: cacheKey)
             return .loaded(forecast, isStale: false)
         } catch {
+            if case let AEMETError.rateLimited(retryAfter) = error {
+                await aemetMunicipalities.recordRateLimit(retryAfter: retryAfter)
+            } else if case FetchFailure.rateLimited = error {
+                await aemetMunicipalities.recordRateLimit(retryAfter: nil)
+            }
             let failure = Self.failure(for: error)
             if failure != .notAvailable && failure != .invalidKey,
                let old = await cache.forecast(for: cacheKey, maxAge: Self.staleFor) {
@@ -150,6 +164,12 @@ struct ForecastService: Sendable {
         ) {
             return cached
         }
+        if await aemetMunicipalities.isNegativelyCached(
+            forLatitude: city.latitude,
+            longitude: city.longitude
+        ) {
+            throw AEMETError.noMunicipality
+        }
 
         // Primary: AEMET web geolocation endpoint (fast, lightweight HTML).
         if let htmlData = try? await data(from: AEMET.geolocationURL(latitude: city.latitude, longitude: city.longitude)),
@@ -162,19 +182,40 @@ struct ForecastService: Sendable {
             return code
         }
 
-        // Fallback: AEMET OpenData /api/maestro/municipios nearest-municipality lookup.
-        let maestroRaw = try await aemetData(from: AEMET.maestroMunicipiosURL, apiKey: apiKey)
-        let maestroJSON: Data
-        if let datosURL = try? AEMET.parseEnvelope(maestroRaw) {
-            maestroJSON = try await aemetData(from: datosURL, apiKey: apiKey)
+        // Fallback: AEMET OpenData /api/maestro/municipios nearest-municipality lookup (cached 30 days in memory).
+        let municipalities: [AEMET.MaestroMunicipality]
+        if let cachedList = await aemetMunicipalities.cachedMaestroList() {
+            municipalities = cachedList
         } else {
-            maestroJSON = maestroRaw
+            let maestroRaw = try await aemetData(from: AEMET.maestroMunicipiosURL, apiKey: apiKey)
+            let normalized = AEMET.utf8Data(from: maestroRaw)
+            let firstByte = normalized.first { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }
+            let maestroJSON: Data
+            if firstByte == UInt8(ascii: "{") {
+                // Propagate envelope 401/403/429 errors explicitly instead of swallowing them into noMunicipality.
+                let datosURL = try AEMET.parseEnvelope(normalized)
+                maestroJSON = try await aemetData(from: datosURL, apiKey: apiKey)
+            } else {
+                maestroJSON = normalized
+            }
+            let parsed = AEMET.parseMaestroMunicipios(maestroJSON)
+            if !parsed.isEmpty {
+                await aemetMunicipalities.storeMaestroList(parsed)
+            }
+            municipalities = parsed
         }
+
         guard let code = AEMET.nearestMunicipalityID(
             latitude: city.latitude,
             longitude: city.longitude,
-            fromMaestroJSON: maestroJSON
+            in: municipalities
         ) else {
+            if !municipalities.isEmpty {
+                await aemetMunicipalities.recordNegativeLookup(
+                    forLatitude: city.latitude,
+                    longitude: city.longitude
+                )
+            }
             throw AEMETError.noMunicipality
         }
         await aemetMunicipalities.store(
@@ -190,11 +231,13 @@ struct ForecastService: Sendable {
         request.setValue(apiKey, forHTTPHeaderField: "api_key")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await session.data(for: request)
-        guard let status = (response as? HTTPURLResponse)?.statusCode else { return data }
-        switch status {
+        guard let http = response as? HTTPURLResponse else { return data }
+        switch http.statusCode {
         case 200..<300: return data
         case 401, 403: throw AEMETError.unauthorized
-        case 429: throw FetchFailure.rateLimited
+        case 429:
+            let retryAfter = AEMET.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
+            throw AEMETError.rateLimited(retryAfter: retryAfter)
         case 400..<500: throw FetchFailure.notAvailable
         default: throw FetchFailure.server
         }

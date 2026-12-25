@@ -43,6 +43,14 @@ final class StatusController: NSObject, NSPopoverDelegate {
         super.init()
     }
 
+    deinit {
+        timer?.invalidate()
+        observation?.cancel()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NSObject.cancelPreviousPerformRequests(withTarget: self)
+    }
+
     func start() {
         // Stable autosaveName so macOS MenuBarAgent and menu-bar managers (like Tuckaway)
         // persist its exact visible-section slot across drags, collapses, and relaunches.
@@ -524,7 +532,8 @@ final class StatusController: NSObject, NSPopoverDelegate {
     }
 
     @objc private func didWake() {
-        // The network needs a moment to come back.
+        // Coalesce rapid wake notifications and give the network a moment to come back.
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(handleWake), object: nil)
         perform(#selector(handleWake), with: nil, afterDelay: 5)
     }
 

@@ -701,8 +701,10 @@ private struct SyncQuickMenuItems: View {
 
     var body: some View {
         Button {
-            sync.triggerQuickSync()
             store.showExportNotice("Syncing tailnet…")
+            sync.triggerQuickSync { message in
+                store.showExportNotice(message)
+            }
         } label: {
             Label(sync.quickSyncMenuTitle(), systemImage: "arrow.triangle.2.circlepath")
         }

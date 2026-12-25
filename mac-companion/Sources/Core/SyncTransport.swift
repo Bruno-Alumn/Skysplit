@@ -13,16 +13,41 @@ enum SyncTransportError: Error, Equatable {
 }
 
 enum SyncTransport {
-    /// A bundle is a few kilobytes. Anything near this is not one.
-    static let maxFrameBytes = 1 << 20
+    /// A bundle is a few kilobytes. Strict 512 KB bound prevents OOM DoS and matches Android.
+    static let maxFrameBytes = SyncCrypto.maxFrameBytes
     static let newline = UInt8(ascii: "\n")
 
-    /// - Returns: the first line of the buffer without its end, and what follows it. Nil when no line is complete.
+    enum SplitResult: Equatable {
+        case incomplete
+        case line(String, rest: Data)
+        case tooLarge
+    }
+
+    /// Splits the first line while enforcing `maxFrameBytes` before decoding any string.
+    static func splitBoundedLine(_ buffer: Data, maxBytes: Int = maxFrameBytes) -> SplitResult {
+        if let end = buffer.firstIndex(of: newline) {
+            let lineLen = buffer.distance(from: buffer.startIndex, to: end)
+            var sliceEnd = end
+            if lineLen > 0, buffer[buffer.index(before: end)] == UInt8(ascii: "\r") {
+                sliceEnd = buffer.index(before: end)
+            }
+            let effectiveLen = buffer.distance(from: buffer.startIndex, to: sliceEnd)
+            guard effectiveLen <= maxBytes else { return .tooLarge }
+            let line = String(decoding: buffer[buffer.startIndex..<sliceEnd], as: UTF8.self)
+            return .line(line, rest: Data(buffer[buffer.index(after: end)...]))
+        }
+        if buffer.count > maxBytes {
+            return .tooLarge
+        }
+        return .incomplete
+    }
+
+    /// - Returns: the first line of the buffer without its end, and what follows it. Nil when no line is complete or over limit.
     static func splitLine(_ buffer: Data) -> (line: String, rest: Data)? {
-        guard let end = buffer.firstIndex(of: newline) else { return nil }
-        var line = String(decoding: buffer[buffer.startIndex..<end], as: UTF8.self)
-        if line.hasSuffix("\r") { line.removeLast() }
-        return (line, Data(buffer[buffer.index(after: end)...]))
+        if case let .line(line, rest) = splitBoundedLine(buffer) {
+            return (line, rest)
+        }
+        return nil
     }
 
     /// "100.101.102.103" for a connection from 100.101.102.103%utun4 or ::ffff:100.101.102.103.
@@ -34,6 +59,9 @@ enum SyncTransport {
         case let .ipv6(address): text = "\(address)"
         case let .name(name, _): text = name
         @unknown default: return nil
+        }
+        if text.hasPrefix("["), text.hasSuffix("]"), text.count >= 2 {
+            text = String(text.dropFirst().dropLast())
         }
         if let scope = text.firstIndex(of: "%") { text = String(text[..<scope]) }
         if text.lowercased().hasPrefix("::ffff:"), TailscaleNetwork.ipv4Bytes(String(text.dropFirst(7))) != nil {
@@ -64,6 +92,8 @@ final class SyncListener: @unchecked Sendable {
     typealias Handler = @Sendable (_ frame: String, _ remoteHost: String?) async -> String?
 
     private static let maxConnections = 16
+    /// Maximum frames processed on a single TCP connection (prevents slot-exhaustion abuse).
+    private static let maxFramesPerConnection = 32
     /// A sync takes well under a second. A connection that stays open longer is closed.
     private static let connectionLifetime: TimeInterval = 20
 
@@ -72,6 +102,11 @@ final class SyncListener: @unchecked Sendable {
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     /// Counts the calls to `start` and `stop`: only the last one gets its way.
     private var generation = 0
+
+    deinit {
+        connections.values.forEach { $0.cancel() }
+        listener?.cancel()
+    }
 
     /// - Parameters:
     ///   - port: 0 lets the system choose one, which `onState` then tells.
@@ -195,12 +230,31 @@ final class SyncListener: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + Self.connectionLifetime) { [weak connection] in
             connection?.cancel()
         }
-        pump(connection, buffer: Data(), isFinished: false, handler: handler)
+        pump(connection, buffer: Data(), isFinished: false, framesHandled: 0, handler: handler)
     }
 
     /// Answers the lines that are complete, then waits for more.
-    private func pump(_ connection: NWConnection, buffer: Data, isFinished: Bool, handler: @escaping Handler) {
-        if let (line, rest) = SyncTransport.splitLine(buffer) {
+    private func pump(
+        _ connection: NWConnection,
+        buffer: Data,
+        isFinished: Bool,
+        framesHandled: Int,
+        handler: @escaping Handler
+    ) {
+        switch SyncTransport.splitBoundedLine(buffer) {
+        case .tooLarge:
+            connection.cancel()
+            return
+        case let .line(line, rest):
+            let nextCount = framesHandled + 1
+            guard nextCount <= Self.maxFramesPerConnection else {
+                connection.cancel()
+                return
+            }
+            if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                pump(connection, buffer: rest, isFinished: isFinished, framesHandled: nextCount, handler: handler)
+                return
+            }
             let remoteHost = SyncTransport.host(of: connection.currentPath?.remoteEndpoint ?? connection.endpoint)
             Task { [weak self] in
                 guard let reply = await handler(line, remoteHost) else {
@@ -213,11 +267,13 @@ final class SyncListener: @unchecked Sendable {
                         return
                     }
                     self.queue.async {
-                        self.pump(connection, buffer: rest, isFinished: isFinished, handler: handler)
+                        self.pump(connection, buffer: rest, isFinished: isFinished, framesHandled: nextCount, handler: handler)
                     }
                 })
             }
             return
+        case .incomplete:
+            break
         }
         guard !isFinished, buffer.count <= SyncTransport.maxFrameBytes else {
             connection.cancel()
@@ -229,8 +285,16 @@ final class SyncListener: @unchecked Sendable {
                 return
             }
             var buffer = buffer
-            if let data { buffer.append(data) }
-            self.pump(connection, buffer: buffer, isFinished: isComplete || error != nil, handler: handler)
+            if let data {
+                if buffer.count + data.count > SyncTransport.maxFrameBytes + 2,
+                   buffer.firstIndex(of: SyncTransport.newline) == nil,
+                   data.firstIndex(of: SyncTransport.newline) == nil {
+                    connection.cancel()
+                    return
+                }
+                buffer.append(data)
+            }
+            self.pump(connection, buffer: buffer, isFinished: isComplete || error != nil, framesHandled: framesHandled, handler: handler)
         }
     }
 }
@@ -240,19 +304,24 @@ final class SyncListener: @unchecked Sendable {
 enum SyncClient {
     static let defaultTimeout: TimeInterval = 6
 
-    /// Sends one frame and waits for the one that answers it.
-    ///
-    /// - Parameter timeout: for all of it. A phone that sleeps doesn't answer, and doesn't refuse either.
-    static func exchange(
+    struct ExchangeResponse: Sendable {
+        let reply: String
+        let connectedHost: String?
+    }
+
+    /// Connects first, inspects the actual connected peer IP (`currentPath?.remoteEndpoint`), builds the
+    /// outgoing frame with `frameForConnectedHost`, sends it, and waits for the reply line.
+    /// This guarantees blank-passphrase API keys are NEVER transmitted until the connected TCP socket IP is verified.
+    static func exchangeWithVerifiedPeer(
         with endpoint: NWEndpoint,
-        frame: String,
-        timeout: TimeInterval = defaultTimeout
-    ) async throws -> String {
+        timeout: TimeInterval = defaultTimeout,
+        frameForConnectedHost: @escaping @Sendable (String?) throws -> String
+    ) async throws -> ExchangeResponse {
         let connection = NWConnection(to: endpoint, using: SyncTransport.tcpParameters(connectionTimeout: timeout))
         let queue = DispatchQueue(label: "io.github.brunoalumn.skysplit.sync.client")
-        let outcome = SyncOutcome()
+        let outcome = SyncOutcome<ExchangeResponse>()
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ExchangeResponse, Error>) in
                 outcome.onResult = { result in
                     connection.stateUpdateHandler = nil
                     connection.cancel()
@@ -261,11 +330,23 @@ enum SyncClient {
                 connection.stateUpdateHandler = { state in
                     switch state {
                     case .ready:
+                        let connectedHost = SyncTransport.host(of: connection.currentPath?.remoteEndpoint ?? connection.endpoint)
+                        let frame: String
+                        do {
+                            frame = try frameForConnectedHost(connectedHost)
+                        } catch {
+                            outcome.finish(.failure(error))
+                            return
+                        }
+                        guard frame.utf8.count <= SyncTransport.maxFrameBytes else {
+                            outcome.finish(.failure(SyncTransportError.frameTooLarge))
+                            return
+                        }
                         connection.send(content: Data((frame + "\n").utf8), completion: .contentProcessed { error in
                             if let error {
                                 outcome.finish(.failure(SyncTransportError.unreachable(error.localizedDescription)))
                             } else {
-                                receiveLine(from: connection, buffer: Data(), outcome: outcome)
+                                receiveLine(from: connection, connectedHost: connectedHost, buffer: Data(), outcome: outcome)
                             }
                         })
                     case let .waiting(error), let .failed(error):
@@ -287,6 +368,18 @@ enum SyncClient {
         }
     }
 
+    /// Sends one frame and waits for the one that answers it.
+    ///
+    /// - Parameter timeout: for all of it. A phone that sleeps doesn't answer, and doesn't refuse either.
+    static func exchange(
+        with endpoint: NWEndpoint,
+        frame: String,
+        timeout: TimeInterval = defaultTimeout
+    ) async throws -> String {
+        let response = try await exchangeWithVerifiedPeer(with: endpoint, timeout: timeout) { _ in frame }
+        return response.reply
+    }
+
     static func exchange(
         host: String,
         port: UInt16 = SyncCrypto.port,
@@ -297,32 +390,48 @@ enum SyncClient {
         return try await exchange(with: endpoint, frame: frame, timeout: timeout)
     }
 
-    private static func receiveLine(from connection: NWConnection, buffer: Data, outcome: SyncOutcome) {
+    private static func receiveLine(
+        from connection: NWConnection,
+        connectedHost: String?,
+        buffer: Data,
+        outcome: SyncOutcome<ExchangeResponse>
+    ) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
             var buffer = buffer
-            if let data { buffer.append(data) }
-            if let (line, _) = SyncTransport.splitLine(buffer) {
-                outcome.finish(.success(line))
-            } else if buffer.count > SyncTransport.maxFrameBytes {
+            if let data {
+                if buffer.count + data.count > SyncTransport.maxFrameBytes + 2,
+                   buffer.firstIndex(of: SyncTransport.newline) == nil,
+                   data.firstIndex(of: SyncTransport.newline) == nil {
+                    outcome.finish(.failure(SyncTransportError.frameTooLarge))
+                    return
+                }
+                buffer.append(data)
+            }
+            switch SyncTransport.splitBoundedLine(buffer) {
+            case let .line(line, _):
+                outcome.finish(.success(ExchangeResponse(reply: line, connectedHost: connectedHost)))
+            case .tooLarge:
                 outcome.finish(.failure(SyncTransportError.frameTooLarge))
-            } else if isComplete || error != nil {
-                outcome.finish(.failure(SyncTransportError.noReply))
-            } else {
-                receiveLine(from: connection, buffer: buffer, outcome: outcome)
+            case .incomplete:
+                if isComplete || error != nil {
+                    outcome.finish(.failure(SyncTransportError.noReply))
+                } else {
+                    receiveLine(from: connection, connectedHost: connectedHost, buffer: buffer, outcome: outcome)
+                }
             }
         }
     }
 }
 
 /// The answer, the failure or the timeout: whichever comes first, and only that one.
-private final class SyncOutcome: @unchecked Sendable {
+private final class SyncOutcome<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var handler: ((Result<String, Error>) -> Void)?
-    private var pending: Result<String, Error>?
+    private var handler: ((Result<Value, Error>) -> Void)?
+    private var pending: Result<Value, Error>?
     private var isFinished = false
 
     /// Called once. If the outcome is already known, right away.
-    var onResult: ((Result<String, Error>) -> Void)? {
+    var onResult: ((Result<Value, Error>) -> Void)? {
         get { nil }
         set {
             lock.lock()
@@ -334,7 +443,7 @@ private final class SyncOutcome: @unchecked Sendable {
         }
     }
 
-    func finish(_ result: Result<String, Error>) {
+    func finish(_ result: Result<Value, Error>) {
         lock.lock()
         guard !isFinished else {
             lock.unlock()

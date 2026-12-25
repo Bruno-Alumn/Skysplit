@@ -350,8 +350,9 @@ struct AtmosphereSolarSection: View {
                 .accessibilityLabel(
                     "Pressure \(value), \(subtitle)."
                         + (hasRapidDrop ? " Rapid pressure drop storm front detected." : "")
-                        + (isChartExpanded ? " 48-hour chart expanded." : " 48-hour chart collapsed.")
                 )
+                .accessibilityValue(isChartExpanded ? "48-hour chart expanded" : "48-hour chart collapsed")
+                .accessibilityHint(isChartExpanded ? "Click to hide 48-hour barometric pressure chart" : "Click to show 48-hour barometric pressure chart")
             } else {
                 content
                     .accessibilityElement(children: .combine)
@@ -1240,6 +1241,8 @@ private struct BarometricPressureChartView: View {
                             }
                             .buttonStyle(.plain)
                             .help("Jump to \(labels.dayTime(marker.time)) in the forecast chart")
+                            .accessibilityLabel("\(marker.label) around \(labels.dayTime(marker.time))")
+                            .accessibilityHint("Click to jump to this hour in the forecast chart")
                         }
                     }
                 }

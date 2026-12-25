@@ -4,7 +4,7 @@ import Foundation
 /// Errors raised while querying or parsing AEMET OpenData responses.
 enum AEMETError: Error, Equatable, Sendable {
     case unauthorized
-    case rateLimited
+    case rateLimited(retryAfter: TimeInterval?)
     case rejected(String)
     case invalidEnvelope
     case noMunicipality
@@ -15,6 +15,8 @@ enum AEMETError: Error, Equatable, Sendable {
 enum AEMET {
     /// AEMET OpenData API base URL.
     static let openDataBase = "https://opendata.aemet.es/opendata"
+    /// Allowed host for AEMET OpenData `datos` redirect URLs.
+    static let allowedOpenDataHost = "opendata.aemet.es"
     /// AEMET OpenData master list of Spanish municipalities (fallback when geolocation HTML fails).
     static let maestroMunicipiosURL = URL(string: "\(openDataBase)/api/maestro/municipios")!
 
@@ -26,11 +28,15 @@ enum AEMET {
             return code.uppercased() == "ES"
         }
         if let country = city.country?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !country.isEmpty {
-            let spainNames: Set<String> = ["spain", "españa", "espana", "espagne", "spanien", "spagna", "espanha"]
+            let spainNames: Set<String> = [
+                "spain", "españa", "espana", "espagne", "spanien", "spagna", "espanha", "spanje", "hiszpania",
+            ]
             if spainNames.contains(country) { return true }
             let neighborExclusions: Set<String> = [
-                "portugal", "france", "andorra", "gibraltar", "morocco", "marruecos", "maroc",
-                "united kingdom", "uk", "united states", "usa",
+                "portugal", "france", "francia", "frankreich", "andorra", "andorre", "gibraltar",
+                "morocco", "marruecos", "maroc", "marokko", "algeria", "argelia", "algérie", "algerie",
+                "united kingdom", "reino unido", "uk", "united states", "usa", "italy", "italia",
+                "tunisia", "túnez", "mauritania", "western sahara",
             ]
             if neighborExclusions.contains(country) { return false }
         }
@@ -39,33 +45,128 @@ enum AEMET {
 
     /// Pure coordinate & ISO-2 country-code check for Spanish territory.
     ///
-    /// - Covers Mainland Spain + Balearic Islands (`35.8...43.9`, `-9.5...4.5`), Ceuta/Melilla
-    ///   (`35.1...36.0`, `-5.6...-2.8`), Canary Islands (`27.5...29.5`, `-18.3...-13.3`), or `countryCode == "ES"`.
-    /// - When a non-empty `countryCode` other than `"ES"` is provided, returns `false`.
-    /// - When `countryCode` is nil, excludes mainland Portugal's Atlantic strip (`36.9...41.8`, `-9.55...-7.45`)
-    ///   so Lisbon/Porto/Faro don't false-positive inside the Iberian bounding box.
+    /// - When a non-empty `countryCode` is provided, strictly checks `countryCode == "ES"`.
+    /// - Otherwise verifies Canary Islands, Ceuta, Melilla, Balearic Islands, or Mainland Spain
+    ///   while accurately excluding Portugal border towns, Andorra, Gibraltar, the French Pyrenees / SW France,
+    ///   northern Morocco, and coastal Algeria.
     static func isInSpain(latitude: Double, longitude: Double, countryCode: String? = nil) -> Bool {
         if let code = countryCode?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty {
             return code.uppercased() == "ES"
         }
         guard latitude.isFinite, longitude.isFinite else { return false }
         if isInCanaryIslands(latitude: latitude, longitude: longitude) { return true }
-        // Ceuta and Melilla
-        if (35.1...36.0).contains(latitude) && (-5.6...(-2.8)).contains(longitude) { return true }
-        // Mainland Spain + Balearic Islands
-        if (35.8...43.9).contains(latitude) && (-9.5...4.5).contains(longitude) {
-            // Exclude mainland Portugal (Lisbon, Porto, Coimbra, Faro) while keeping Galicia (lat > 41.8)
-            // and Extremadura / western Andalusia (lon > -7.45).
-            if (36.9...41.8).contains(latitude) && (-9.55...(-7.45)).contains(longitude) {
-                return false
-            }
-            return true
-        }
-        return false
+        if isInCeutaOrMelilla(latitude: latitude, longitude: longitude) { return true }
+        if isInBalearicIslands(latitude: latitude, longitude: longitude) { return true }
+        return isInMainlandSpain(latitude: latitude, longitude: longitude)
     }
 
     static func isInCanaryIslands(latitude: Double, longitude: Double) -> Bool {
-        (27.5...29.5).contains(latitude) && (-18.3...(-13.3)).contains(longitude)
+        (27.60...29.46).contains(latitude) && (-18.22...(-13.30)).contains(longitude)
+    }
+
+    private static func isInCeutaOrMelilla(latitude: Double, longitude: Double) -> Bool {
+        let inCeuta = (35.86...35.93).contains(latitude) && (-5.39...(-5.27)).contains(longitude)
+        let inMelilla = (35.26...35.33).contains(latitude) && (-2.98...(-2.91)).contains(longitude)
+        return inCeuta || inMelilla
+    }
+
+    private static func isInBalearicIslands(latitude: Double, longitude: Double) -> Bool {
+        (38.60...40.15).contains(latitude) && (1.15...4.38).contains(longitude)
+    }
+
+    private static func isInMainlandSpain(latitude: Double, longitude: Double) -> Bool {
+        guard (35.95...43.85).contains(latitude), (-9.35...3.40).contains(longitude) else { return false }
+
+        // Exclude Gibraltar (keeps La Línea, Algeciras, and Tarifa in Spain).
+        if (36.105...36.156).contains(latitude) && (-5.368...(-5.334)).contains(longitude) {
+            return false
+        }
+        // Exclude Andorra (keeps La Seu d'Urgell and Puigcerdà in Spain).
+        if (42.425...42.660).contains(latitude) && (1.405...1.790).contains(longitude) {
+            return false
+        }
+        // Exclude southern France / French Pyrenees north of the Spain–France border.
+        if longitude > -1.80 {
+            let maxLat = piecewiseLinear(
+                x: longitude,
+                segments: [
+                    (-1.80, 43.38),
+                    (-0.75, 43.08),
+                    (0.00, 42.75),
+                    (0.80, 42.85),
+                    (1.45, 42.65),
+                    (1.85, 42.46),
+                    (3.40, 42.45),
+                ]
+            )
+            if latitude > maxLat { return false }
+        }
+        // Exclude open Mediterranean / northern Algeria south of the Levante coast (Balearics matched above).
+        if longitude > -1.80 {
+            let minLat = piecewiseLinear(
+                x: longitude,
+                segments: [
+                    (-1.80, 36.60),
+                    (0.20, 38.55),
+                    (3.40, 40.50),
+                ]
+            )
+            if latitude < minLat { return false }
+        }
+        // Exclude mainland Portugal along the western Guadiana/Alentejo/Beira/Douro border and northern Minho/Trás-os-Montes border.
+        if longitude < -6.20 {
+            if latitude < 37.20 {
+                if longitude < -7.412 { return false }
+            } else if latitude < 41.88 {
+                let minLon = piecewiseLinear(
+                    x: latitude,
+                    segments: [
+                        (37.20, -7.412),
+                        (37.25, -7.410),
+                        (38.00, -7.05),
+                        (38.88, -7.08),
+                        (39.30, -7.32),
+                        (39.75, -7.00),
+                        (40.55, -6.85),
+                        (41.05, -6.80),
+                        (41.50, -6.22),
+                        (41.88, -6.68),
+                    ]
+                )
+                if longitude < minLon { return false }
+            } else if latitude < 42.15 && longitude < -6.55 {
+                let minGaliciaLat = piecewiseLinear(
+                    x: longitude,
+                    segments: [
+                        (-8.90, 41.89),
+                        (-8.64, 42.035),
+                        (-8.18, 42.10),
+                        (-8.15, 41.85),
+                        (-7.45, 41.84),
+                        (-6.55, 41.96),
+                    ]
+                )
+                if latitude < minGaliciaLat { return false }
+            }
+        }
+        return true
+    }
+
+    private static func piecewiseLinear(x: Double, segments: [(Double, Double)]) -> Double {
+        guard let first = segments.first, let last = segments.last else { return 0 }
+        if x <= first.0 { return first.1 }
+        if x >= last.0 { return last.1 }
+        for idx in 1..<segments.count {
+            let lo = segments[idx - 1]
+            let hi = segments[idx]
+            if x <= hi.0 {
+                let span = hi.0 - lo.0
+                guard span > 0 else { return hi.1 }
+                let t = (x - lo.0) / span
+                return lo.1 + (hi.1 - lo.1) * t
+            }
+        }
+        return last.1
     }
 
     /// Official Spanish civil time zone (`Atlantic/Canary` for Canary Islands, `Europe/Madrid` elsewhere).
@@ -98,16 +199,60 @@ enum AEMET {
         URL(string: "\(openDataBase)/api/prediccion/especifica/municipio/horaria/\(municipalityID)")!
     }
 
+    /// Strict HTTPS + host check for AEMET OpenData `datos` redirect URLs (prevents API-key exfiltration).
+    static func isAllowedDatosURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host?.lowercased() == allowedOpenDataHost
+    }
+
+    /// Parses an HTTP `Retry-After` header (delta-seconds or RFC 7231 HTTP-date) clamped to `15s...600s`.
+    static func parseRetryAfter(_ header: String?, now: Date = Date()) -> TimeInterval? {
+        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if let seconds = Double(raw), seconds.isFinite {
+            return min(max(seconds, 15), 600)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in [
+            "EEE, dd MMM yyyy HH:mm:ss zzz",
+            "EEEE, dd-MMM-yy HH:mm:ss zzz",
+            "EEE MMM d HH:mm:ss yyyy",
+        ] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: raw) {
+                let delta = date.timeIntervalSince(now)
+                if delta > 0 {
+                    return min(max(delta, 15), 600)
+                }
+                return 15
+            }
+        }
+        return nil
+    }
+
+    /// True iff `id` is strictly a 5-digit ASCII INE municipality code (e.g. `"28079"`).
+    static func isValidMunicipalityID(_ id: String) -> Bool {
+        id.count == 5 && id.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
     // MARK: - Encoding helper
 
-    /// AEMET OpenData often sends ISO-8859-15 / Latin-1 JSON containing accented Spanish names.
-    /// Converts non-UTF-8 payloads to UTF-8 so `JSONDecoder` never fails on Spanish accents.
+    /// AEMET OpenData often sends ISO-8859-15 / Latin-1 JSON containing accented Spanish names,
+    /// and occasionally includes a UTF-8 BOM. Normalizes to clean UTF-8 for `JSONDecoder`.
     static func utf8Data(from data: Data) -> Data {
-        if String(data: data, encoding: .utf8) != nil { return data }
-        if let latin1 = String(data: data, encoding: .isoLatin1) {
+        var bytes = data
+        if bytes.count >= 3 && bytes[bytes.startIndex] == 0xEF
+            && bytes[bytes.index(bytes.startIndex, offsetBy: 1)] == 0xBB
+            && bytes[bytes.index(bytes.startIndex, offsetBy: 2)] == 0xBF {
+            bytes = Data(bytes.dropFirst(3))
+        }
+        if String(data: bytes, encoding: .utf8) != nil { return bytes }
+        if let latin1 = String(data: bytes, encoding: .isoLatin1) {
             return Data(latin1.utf8)
         }
-        return data
+        return bytes
     }
 
     // MARK: - Geolocation & Maestro Municipality Parsers
@@ -125,16 +270,23 @@ enum AEMET {
                   match.numberOfRanges >= 2,
                   let range = Range(match.range(at: 1), in: html)
             else { continue }
-            return String(html[range])
+            let code = String(html[range])
+            if isValidMunicipalityID(code) { return code }
         }
         return nil
     }
 
     static func parseMunicipalityID(fromGeolocationData data: Data) -> String? {
-        guard let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+        guard let html = String(data: utf8Data(from: data), encoding: .utf8) else {
             return nil
         }
         return parseMunicipalityID(fromGeolocationHTML: html)
+    }
+
+    struct MaestroMunicipality: Codable, Equatable, Sendable {
+        let id: String
+        let latitude: Double
+        let longitude: Double
     }
 
     private struct MaestroMunicipio: Decodable {
@@ -168,6 +320,47 @@ enum AEMET {
         }
     }
 
+    /// Parses AEMET `/api/maestro/municipios` JSON into compact validated municipality coordinates.
+    static func parseMaestroMunicipios(_ data: Data) -> [MaestroMunicipality] {
+        let normalized = utf8Data(from: data)
+        guard let municipios = try? JSONDecoder().decode([MaestroMunicipio].self, from: normalized) else {
+            return []
+        }
+        var parsed: [MaestroMunicipality] = []
+        parsed.reserveCapacity(municipios.count)
+        for item in municipios {
+            guard let rawID = item.id,
+                  let lat = item.latitudDec?.value,
+                  let lon = item.longitudDec?.value,
+                  lat.isFinite, lon.isFinite,
+                  (-90.0...90.0).contains(lat),
+                  (-180.0...180.0).contains(lon) else { continue }
+            let code = normalizeMunicipalityID(rawID)
+            guard isValidMunicipalityID(code) else { continue }
+            parsed.append(MaestroMunicipality(id: code, latitude: lat, longitude: lon))
+        }
+        return parsed
+    }
+
+    /// Fallback nearest-municipality lookup from pre-parsed maestro entries.
+    static func nearestMunicipalityID(
+        latitude: Double,
+        longitude: Double,
+        in municipalities: [MaestroMunicipality],
+        maxDistanceKm: Double = 50.0
+    ) -> String? {
+        var bestID: String?
+        var bestDistanceKm = maxDistanceKm
+        for item in municipalities {
+            let dist = haversineKm(lat1: latitude, lon1: longitude, lat2: item.latitude, lon2: item.longitude)
+            if dist <= bestDistanceKm {
+                bestDistanceKm = dist
+                bestID = item.id
+            }
+        }
+        return bestID
+    }
+
     /// Fallback nearest-municipality lookup from AEMET `/api/maestro/municipios` JSON.
     static func nearestMunicipalityID(
         latitude: Double,
@@ -175,41 +368,28 @@ enum AEMET {
         fromMaestroJSON data: Data,
         maxDistanceKm: Double = 50.0
     ) -> String? {
-        let normalized = utf8Data(from: data)
-        guard let municipios = try? JSONDecoder().decode([MaestroMunicipio].self, from: normalized) else {
-            return nil
-        }
-        var bestID: String?
-        var bestDistanceKm = maxDistanceKm
-        for item in municipios {
-            guard let rawID = item.id,
-                  let lat = item.latitudDec?.value,
-                  let lon = item.longitudDec?.value else { continue }
-            let code = normalizeMunicipalityID(rawID)
-            guard code.count == 5 else { continue }
-            let dist = haversineKm(lat1: latitude, lon1: longitude, lat2: lat, lon2: lon)
-            if dist <= bestDistanceKm {
-                bestDistanceKm = dist
-                bestID = code
-            }
-        }
-        return bestID
+        nearestMunicipalityID(
+            latitude: latitude,
+            longitude: longitude,
+            in: parseMaestroMunicipios(data),
+            maxDistanceKm: maxDistanceKm
+        )
     }
 
     private static func normalizeMunicipalityID(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let stripped = trimmed.lowercased().hasPrefix("id") ? String(trimmed.dropFirst(2)) : trimmed
-        guard stripped.count == 5, stripped.allSatisfy({ $0.isASCII && $0.isNumber }) else { return "" }
+        guard isValidMunicipalityID(stripped) else { return "" }
         return stripped
     }
 
     private static func haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double) -> Double {
-        let r = 6371.0
+        let r = 6371.0088
         let dLat = (lat2 - lat1) * .pi / 180.0
         let dLon = (lon2 - lon1) * .pi / 180.0
         let a = sin(dLat / 2) * sin(dLat / 2)
             + cos(lat1 * .pi / 180.0) * cos(lat2 * .pi / 180.0) * sin(dLon / 2) * sin(dLon / 2)
-        return 2 * r * atan2(sqrt(a), sqrt(max(0, 1 - a)))
+        return 2 * r * atan2(sqrt(max(0, min(1, a))), sqrt(max(0, 1 - min(1, a))))
     }
 
     // MARK: - OpenData Envelope Parser
@@ -220,7 +400,7 @@ enum AEMET {
         let datos: String?
     }
 
-    /// Parses the AEMET OpenData first-step envelope `{ "estado": 200, "datos": "https://..." }`.
+    /// Parses the AEMET OpenData first-step envelope `{ "estado": 200, "datos": "https://opendata.aemet.es/..." }`.
     static func parseEnvelope(_ data: Data) throws -> URL {
         let normalized = utf8Data(from: data)
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: normalized) else {
@@ -229,14 +409,14 @@ enum AEMET {
         if let estado = envelope.estado, estado != 200 {
             switch estado {
             case 401, 403: throw AEMETError.unauthorized
-            case 429: throw AEMETError.rateLimited
+            case 429: throw AEMETError.rateLimited(retryAfter: nil)
             default: throw AEMETError.rejected(envelope.descripcion ?? "HTTP \(estado)")
             }
         }
         guard let rawURL = envelope.datos?.trimmingCharacters(in: .whitespacesAndNewlines),
               !rawURL.isEmpty,
               let url = URL(string: rawURL),
-              url.scheme?.lowercased() == "https" else {
+              isAllowedDatosURL(url) else {
             throw AEMETError.invalidEnvelope
         }
         return url
@@ -256,6 +436,7 @@ enum AEMET {
         let fecha: String
         let estadoCielo: [ForecastEntry]?
         let precipitacion: [ForecastEntry]?
+        let nieve: [ForecastEntry]?
         let probPrecipitacion: [ForecastEntry]?
         let temperatura: [ForecastEntry]?
         let sensTermica: [ForecastEntry]?
@@ -283,18 +464,94 @@ enum AEMET {
             } else {
                 value = nil
             }
-            direccion = try? container.decodeIfPresent([String].self, forKey: .direccion)
-            velocidad = try? container.decodeIfPresent([String].self, forKey: .velocidad)
+            if let dirs = try? container.decodeIfPresent([String].self, forKey: .direccion) {
+                direccion = dirs
+            } else if let single = try? container.decodeIfPresent(String.self, forKey: .direccion) {
+                direccion = [single]
+            } else {
+                direccion = nil
+            }
+            if let spds = try? container.decodeIfPresent([String].self, forKey: .velocidad) {
+                velocidad = spds
+            } else if let nums = try? container.decodeIfPresent([Double].self, forKey: .velocidad) {
+                velocidad = nums.map { String($0) }
+            } else if let single = try? container.decodeIfPresent(String.self, forKey: .velocidad) {
+                velocidad = [single]
+            } else if let singleNum = try? container.decodeIfPresent(Double.self, forKey: .velocidad) {
+                velocidad = [String(singleNum)]
+            } else {
+                velocidad = nil
+            }
         }
     }
 
-    /// Parses AEMET OpenData hourly municipality JSON (`prediccion.dia[]`) into `ForecastPoint`s.
+    /// Resolves all valid UTC instants for a local civil date (`year-month-day`) and hour offset (`0...30`)
+    /// in `timeZone`, handling EU spring-forward gaps and fall-back repeated hours monotonically:
+    /// - Spring-forward nonexistent hour (e.g. `02:00` in `Europe/Madrid` or `01:00` in `Atlantic/Canary`) returns `[]`.
+    /// - Normal local hour returns `[date]`.
+    /// - Fall-back repeated hour returns `[dstDate, standardDate]` in strictly increasing UTC order.
+    static func resolveLocalHourDates(
+        year: Int,
+        month: Int,
+        day: Int,
+        hourOffset: Int,
+        in timeZone: TimeZone
+    ) -> [Date] {
+        guard (1...12).contains(month), (1...31).contains(day), (0...30).contains(hourOffset) else {
+            return []
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+
+        let extraDays = hourOffset / 24
+        let targetHour = hourOffset % 24
+
+        // Anchor at local midnight of the requested civil date (never a DST transition hour in Spain),
+        // then advance by `extraDays` to find the target civil day.
+        var midnightComps = DateComponents()
+        midnightComps.calendar = calendar
+        midnightComps.timeZone = timeZone
+        midnightComps.year = year
+        midnightComps.month = month
+        midnightComps.day = day
+        midnightComps.hour = 0
+        midnightComps.minute = 0
+        midnightComps.second = 0
+        guard let baseMidnight = calendar.date(from: midnightComps) else { return [] }
+        let targetMidnight: Date
+        if extraDays > 0 {
+            guard let shifted = calendar.date(byAdding: .day, value: extraDays, to: baseMidnight) else { return [] }
+            targetMidnight = shifted
+        } else {
+            targetMidnight = baseMidnight
+        }
+        let targetDayComps = calendar.dateComponents([.year, .month, .day], from: targetMidnight)
+        guard let tYear = targetDayComps.year,
+              let tMonth = targetDayComps.month,
+              let tDay = targetDayComps.day else { return [] }
+
+        // Probe UTC hours across the civil day (up to 25 hours for fall-back days) and collect exact wall-clock matches.
+        var matches: [Date] = []
+        for step in 0...25 {
+            let candidate = targetMidnight.addingTimeInterval(Double(step) * 3600)
+            let c = calendar.dateComponents([.year, .month, .day, .hour], from: candidate)
+            if c.year == tYear && c.month == tMonth && c.day == tDay && c.hour == targetHour {
+                matches.append(candidate)
+            }
+        }
+        return matches
+    }
+
+    /// Parses AEMET OpenData hourly municipality JSON (`prediccion.dia[]`) into strictly monotonic UTC `ForecastPoint`s.
     static func parseHourlyForecast(_ data: Data, timeZone: TimeZone) throws -> [ForecastPoint] {
         let normalized = utf8Data(from: data)
         let results = try JSONDecoder().decode([HourlyResult].self, from: normalized)
 
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
+        struct DayKey: Hashable {
+            let year: Int
+            let month: Int
+            let day: Int
+        }
 
         struct HourBucket {
             var temperature: Double?
@@ -310,90 +567,141 @@ enum AEMET {
         }
 
         var buckets: [Date: HourBucket] = [:]
+        var probPrecipByDate: [Date: Double] = [:]
+        var hourCache: [String: [Date]] = [:]
 
-        func dateFor(dayString: String, hour: Int) -> Date? {
+        func parseDayKey(_ dayString: String) -> DayKey? {
             let datePart = String(dayString.prefix(10))
             let parts = datePart.split(separator: "-")
             guard parts.count == 3,
                   let year = Int(parts[0]),
                   let month = Int(parts[1]),
                   let day = Int(parts[2]) else { return nil }
-            var comps = DateComponents()
-            comps.calendar = calendar
-            comps.timeZone = timeZone
-            comps.year = year
-            comps.month = month
-            comps.day = day
-            comps.hour = hour
-            comps.minute = 0
-            comps.second = 0
-            return calendar.date(from: comps)
+            return DayKey(year: year, month: month, day: day)
+        }
+
+        func datesFor(dayKey: DayKey, hourOffset: Int) -> [Date] {
+            let key = "\(dayKey.year)-\(dayKey.month)-\(dayKey.day)#\(hourOffset)"
+            if let cached = hourCache[key] { return cached }
+            let resolved = resolveLocalHourDates(
+                year: dayKey.year,
+                month: dayKey.month,
+                day: dayKey.day,
+                hourOffset: hourOffset,
+                in: timeZone
+            )
+            hourCache[key] = resolved
+            return resolved
+        }
+
+        func nextDate(dayKey: DayKey, hourOffset: Int, seenCounts: inout [Int: Int]) -> Date? {
+            let matches = datesFor(dayKey: dayKey, hourOffset: hourOffset)
+            guard !matches.isEmpty else { return nil }
+            let occurrence = seenCounts[hourOffset, default: 0]
+            seenCounts[hourOffset] = occurrence + 1
+            return matches[min(occurrence, matches.count - 1)]
         }
 
         func hourFromPeriodo(_ periodo: String?) -> Int? {
-            guard let periodo, periodo.count >= 2, let hour = Int(periodo.prefix(2)) else { return nil }
+            guard let periodo else { return nil }
+            let trimmed = periodo.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count >= 2, let hour = Int(trimmed.prefix(2)), (0...24).contains(hour) else { return nil }
             return hour
         }
 
         func hoursFromRangePeriodo(_ periodo: String?) -> [Int] {
             guard let periodo else { return [] }
-            let trimmed = periodo.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.count == 4,
-               let start = Int(trimmed.prefix(2)),
-               let end = Int(trimmed.suffix(2)),
-               start < end, start >= 0, end <= 24 {
-                return Array(start..<end)
-            }
-            if let hour = hourFromPeriodo(trimmed) {
+            let clean = periodo.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "-", with: "")
+            if clean.count == 2, let hour = Int(clean), (0...24).contains(hour) {
                 return [hour]
+            }
+            if clean.count == 4,
+               let start = Int(clean.prefix(2)),
+               let rawEnd = Int(clean.suffix(2)),
+               (0...23).contains(start), (0...24).contains(rawEnd) {
+                let end = rawEnd <= start ? rawEnd + 24 : rawEnd
+                return Array(start..<end)
             }
             return []
         }
 
         for result in results {
             for day in result.prediccion?.dia ?? [] {
+                guard let dayKey = parseDayKey(day.fecha) else { continue }
+
+                var tempSeen: [Int: Int] = [:]
                 for entry in day.temperatura ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
-                          let date = dateFor(dayString: day.fecha, hour: h),
+                          let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &tempSeen),
                           let val = parseDouble(entry.value) else { continue }
                     buckets[date, default: HourBucket()].temperature = val
                 }
+
+                var feelsSeen: [Int: Int] = [:]
                 for entry in day.sensTermica ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
-                          let date = dateFor(dayString: day.fecha, hour: h),
+                          let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &feelsSeen),
                           let val = parseDouble(entry.value) else { continue }
                     buckets[date, default: HourBucket()].apparentTemperature = val
                 }
+
+                var humiditySeen: [Int: Int] = [:]
                 for entry in day.humedadRelativa ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
-                          let date = dateFor(dayString: day.fecha, hour: h),
+                          let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &humiditySeen),
                           let val = parseDouble(entry.value) else { continue }
-                    buckets[date, default: HourBucket()].humidity = val
+                    buckets[date, default: HourBucket()].humidity = min(max(val, 0), 100)
                 }
+
+                var precipSeen: [Int: Int] = [:]
                 for entry in day.precipitacion ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
-                          let date = dateFor(dayString: day.fecha, hour: h),
+                          let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &precipSeen),
                           let val = parsePrecipitation(entry.value) else { continue }
-                    buckets[date, default: HourBucket()].precipitation = val
+                    buckets[date, default: HourBucket()].precipitation = max(val, 0)
                 }
-                for entry in day.vientoAndRachaMax ?? [] {
+
+                var snowSeen: [Int: Int] = [:]
+                for entry in day.nieve ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
-                          let date = dateFor(dayString: day.fecha, hour: h) else { continue }
-                    var bucket = buckets[date, default: HourBucket()]
-                    if let dirCode = entry.direccion?.first, let degrees = windDirectionDegrees(dirCode) {
-                        bucket.windDirection = degrees
+                          let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &snowSeen),
+                          let val = parsePrecipitation(entry.value) else { continue }
+                    if buckets[date]?.precipitation == nil {
+                        buckets[date, default: HourBucket()].precipitation = max(val, 0)
                     }
-                    if let speedStr = entry.velocidad?.first, let speedKmh = parseDouble(speedStr) {
-                        bucket.windSpeed = speedKmh / 3.6
-                    }
-                    if let gustKmh = parseDouble(entry.value) {
-                        bucket.windGusts = gustKmh / 3.6
-                    }
-                    buckets[date] = bucket
                 }
+
+                var windSeen: [Int: Int] = [:]
+                var gustSeen: [Int: Int] = [:]
+                for entry in day.vientoAndRachaMax ?? [] {
+                    guard let h = hourFromPeriodo(entry.periodo) else { continue }
+                    let hasWind = entry.direccion != nil || entry.velocidad != nil
+                    let hasGust = parseDouble(entry.value) != nil
+
+                    if hasWind {
+                        guard let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &windSeen) else { continue }
+                        var bucket = buckets[date, default: HourBucket()]
+                        if let dirCode = entry.direccion?.first, let degrees = windDirectionDegrees(dirCode) {
+                            bucket.windDirection = degrees
+                        }
+                        if let speedStr = entry.velocidad?.first, let speedKmh = parseDouble(speedStr) {
+                            bucket.windSpeed = max(speedKmh, 0) / 3.6
+                        }
+                        if hasGust, let gustKmh = parseDouble(entry.value) {
+                            bucket.windGusts = max(gustKmh, 0) / 3.6
+                        }
+                        buckets[date] = bucket
+                    } else if hasGust {
+                        guard let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &gustSeen),
+                              let gustKmh = parseDouble(entry.value) else { continue }
+                        buckets[date, default: HourBucket()].windGusts = max(gustKmh, 0) / 3.6
+                    }
+                }
+
+                var skySeen: [Int: Int] = [:]
                 for entry in day.estadoCielo ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
-                          let date = dateFor(dayString: day.fecha, hour: h),
+                          let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &skySeen),
                           let code = entry.value,
                           let sky = skyState(code) else { continue }
                     var bucket = buckets[date, default: HourBucket()]
@@ -401,16 +709,21 @@ enum AEMET {
                     bucket.weatherCode = sky.weatherCode
                     buckets[date] = bucket
                 }
+
                 for entry in day.probPrecipitacion ?? [] {
-                    guard let prob = parseDouble(entry.value) else { continue }
+                    guard let rawProb = parseDouble(entry.value) else { continue }
+                    let prob = min(max(rawProb, 0), 100)
                     for h in hoursFromRangePeriodo(entry.periodo) {
-                        guard let date = dateFor(dayString: day.fecha, hour: h) else { continue }
-                        if buckets[date] != nil {
-                            buckets[date]?.precipitationProbability = prob
+                        for date in datesFor(dayKey: dayKey, hourOffset: h) {
+                            probPrecipByDate[date] = prob
                         }
                     }
                 }
             }
+        }
+
+        for (date, prob) in probPrecipByDate where buckets[date] != nil {
+            buckets[date]?.precipitationProbability = prob
         }
 
         let sortedDates = buckets.keys.sorted()
@@ -456,14 +769,18 @@ enum AEMET {
         if trimmed.caseInsensitiveCompare("Ip") == .orderedSame {
             return 0.0
         }
-        return parseDouble(trimmed)
+        guard let val = parseDouble(trimmed) else { return nil }
+        return max(val, 0)
     }
 
     private static func parseDouble(_ raw: String?) -> Double? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }
-        return Double(trimmed.replacingOccurrences(of: ",", with: "."))
+        guard let value = Double(trimmed.replacingOccurrences(of: ",", with: ".")), value.isFinite else {
+            return nil
+        }
+        return value
     }
 
     /// Converts Spanish (`N`, `NE`, `E`, `SE`, `S`, `SO`, `O`, `NO`) and English compass directions to degrees.
@@ -490,58 +807,64 @@ enum AEMET {
         }
     }
 
-    /// Maps AEMET `estadoCielo` codes (e.g., `"11"`, `"13n"`, `"25"`, `"51n"`) to cloud cover % and WMO weather code.
+    /// Canonical AEMET `estadoCielo` table (100% parity with Android `AemetParsers.mapEstadoCielo`).
+    /// Maps codes (e.g., `"11"`, `"13n"`, `"25"`, `"27"`, `"43"`, `"51n"`) to cloud cover % and WMO weather code.
     static func skyState(_ rawCode: String) -> (cloudCover: Double, weatherCode: Int)? {
         var code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if code.hasSuffix("n") { code.removeLast() }
         guard !code.isEmpty else { return nil }
 
         switch code {
-        case "11": return (0, 0)     // Despejado
-        case "12": return (20, 1)    // Poco nuboso
-        case "13": return (50, 2)    // Intervalos nubosos
-        case "14": return (75, 3)    // Nuboso
-        case "15": return (90, 3)    // Muy nuboso
-        case "16": return (100, 3)   // Cubierto
-        case "17": return (30, 1)    // Nubes altas
-        case "43": return (65, 61)   // Intervalos nubosos con lluvia escasa
-        case "44": return (80, 61)   // Nuboso con lluvia escasa
-        case "45": return (90, 61)   // Muy nuboso con lluvia escasa
-        case "46": return (100, 61)  // Cubierto con lluvia escasa
-        case "23": return (70, 63)   // Intervalos nubosos con lluvia
-        case "24": return (85, 63)   // Nuboso con lluvia
-        case "25": return (95, 63)   // Muy nuboso con lluvia
-        case "26": return (100, 63)  // Cubierto con lluvia
-        case "71": return (65, 71)   // Intervalos nubosos con nieve escasa
-        case "72": return (80, 71)   // Nuboso con nieve escasa
-        case "73": return (90, 71)   // Muy nuboso con nieve escasa
-        case "74": return (100, 71)  // Cubierto con nieve escasa
-        case "33": return (75, 73)   // Intervalos nubosos con nieve
-        case "34": return (85, 73)   // Nuboso con nieve
-        case "35": return (95, 73)   // Muy nuboso con nieve
-        case "36": return (100, 73)  // Cubierto con nieve
-        case "51", "52", "53", "54": return (90, 95) // Tormenta
-        case "61", "62", "63", "64": return (90, 95) // Tormenta con lluvia escasa
-        case "81": return (90, 45)   // Niebla
-        case "82": return (70, 45)   // Bruma
-        case "83": return (50, 45)   // Calima
+        case "11": return (0, 0)      // Despejado
+        case "12": return (25, 1)     // Poco nuboso
+        case "13": return (50, 2)     // Intervalos nubosos
+        case "14": return (75, 3)     // Nuboso
+        case "15": return (90, 3)     // Muy nuboso
+        case "16": return (100, 3)    // Cubierto
+        case "17": return (35, 2)     // Nubes altas
+        case "43": return (55, 51)    // Intervalos nubosos con lluvia escasa
+        case "44": return (75, 51)    // Nuboso con lluvia escasa
+        case "45": return (90, 53)    // Muy nuboso con lluvia escasa
+        case "46": return (100, 53)   // Cubierto con lluvia escasa
+        case "23": return (60, 61)    // Intervalos nubosos con lluvia
+        case "24": return (80, 61)    // Nuboso con lluvia
+        case "25": return (92, 63)    // Muy nuboso con lluvia
+        case "26": return (100, 63)   // Cubierto con lluvia
+        case "27": return (80, 80)    // Chubascos
+        case "71": return (60, 71)    // Intervalos nubosos con nieve escasa
+        case "72": return (80, 71)    // Nuboso con nieve escasa
+        case "73": return (92, 71)    // Muy nuboso con nieve escasa
+        case "74": return (100, 71)   // Cubierto con nieve escasa
+        case "33": return (60, 73)    // Intervalos nubosos con nieve
+        case "34": return (80, 73)    // Nuboso con nieve
+        case "35": return (92, 75)    // Muy nuboso con nieve
+        case "36": return (100, 75)   // Cubierto con nieve
+        case "51", "61": return (70, 95)   // Tormenta
+        case "52", "62": return (85, 95)
+        case "53", "63": return (95, 95)
+        case "54", "64": return (100, 95)
+        case "81": return (90, 45)    // Niebla
+        case "82": return (60, 45)    // Bruma
+        case "83": return (30, 45)    // Calima
         default:
-            if code.hasPrefix("4") { return (80, 61) }
-            if code.hasPrefix("2") { return (90, 63) }
-            if code.hasPrefix("7") { return (85, 71) }
-            if code.hasPrefix("3") { return (90, 73) }
-            if code.hasPrefix("5") || code.hasPrefix("6") { return (90, 95) }
-            if code.hasPrefix("8") { return (80, 45) }
+            if code.hasPrefix("2") { return (80, 61) }
+            if code.hasPrefix("3") { return (85, 73) }
+            if code.hasPrefix("4") { return (75, 51) }
+            if code.hasPrefix("5") || code.hasPrefix("6") { return (85, 95) }
+            if code.hasPrefix("7") { return (80, 71) }
+            if code.hasPrefix("8") { return (60, 45) }
             return nil
         }
     }
 }
 
-// MARK: - Municipality disk cache
+// MARK: - Municipality disk cache & resilience state
 
-/// Disk-backed cache mapping truncated coordinates to AEMET 5-digit INE municipality codes (30-day TTL).
+/// Disk-backed cache mapping truncated coordinates to AEMET 5-digit INE municipality codes (30-day TTL),
+/// with corrupted-file recovery, negative-lookup throttling, maestro list caching, and HTTP 429 cooldown backoff.
 actor AEMETMunicipalityCache {
     static let timeToLive: TimeInterval = 30 * 24 * 3600
+    static let negativeLookupTTL: TimeInterval = 30 * 60
     static let fileName = "aemet_municipalities.json"
 
     static var defaultFile: URL? {
@@ -558,6 +881,10 @@ actor AEMETMunicipalityCache {
     private let file: URL?
     private var loaded = false
     private var entries: [String: Entry] = [:]
+    private var negativeLookups: [String: Date] = [:]
+    private var maestroList: (items: [AEMET.MaestroMunicipality], cachedAt: Date)?
+    private var rateLimitUntil: Date?
+    private var consecutiveRateLimits = 0
 
     /// - Parameter file: nil keeps everything in memory (for tests and snapshots).
     init(file: URL? = AEMETMunicipalityCache.defaultFile) {
@@ -574,11 +901,11 @@ actor AEMETMunicipalityCache {
     }
 
     func municipalityID(forLatitude latitude: Double, longitude: Double, now: Date = Date()) -> String? {
-        loadIfNeeded()
+        loadIfNeeded(now: now)
         let k = Self.key(latitude: latitude, longitude: longitude)
         guard let entry = entries[k] else { return nil }
         let age = now.timeIntervalSince(entry.cachedAt)
-        guard age >= 0 && age < Self.timeToLive else {
+        guard AEMET.isValidMunicipalityID(entry.id), age >= 0 && age < Self.timeToLive else {
             entries[k] = nil
             persist()
             return nil
@@ -587,21 +914,97 @@ actor AEMETMunicipalityCache {
     }
 
     func store(municipalityID: String, forLatitude latitude: Double, longitude: Double, now: Date = Date()) {
-        loadIfNeeded()
+        guard AEMET.isValidMunicipalityID(municipalityID) else { return }
+        loadIfNeeded(now: now)
         entries = entries.filter { _, entry in
             let age = now.timeIntervalSince(entry.cachedAt)
-            return age >= 0 && age < Self.timeToLive
+            return AEMET.isValidMunicipalityID(entry.id) && age >= 0 && age < Self.timeToLive
         }
-        entries[Self.key(latitude: latitude, longitude: longitude)] = Entry(id: municipalityID, cachedAt: now)
+        let k = Self.key(latitude: latitude, longitude: longitude)
+        entries[k] = Entry(id: municipalityID, cachedAt: now)
+        negativeLookups[k] = nil
         persist()
     }
 
-    private func loadIfNeeded() {
+    /// True when a recent lookup for these coordinates found no AEMET municipality and cooldown is still active.
+    func isNegativelyCached(forLatitude latitude: Double, longitude: Double, now: Date = Date()) -> Bool {
+        let k = Self.key(latitude: latitude, longitude: longitude)
+        guard let recordedAt = negativeLookups[k] else { return false }
+        let age = now.timeIntervalSince(recordedAt)
+        if age >= 0 && age < Self.negativeLookupTTL {
+            return true
+        }
+        negativeLookups[k] = nil
+        return false
+    }
+
+    func recordNegativeLookup(forLatitude latitude: Double, longitude: Double, now: Date = Date()) {
+        negativeLookups = negativeLookups.filter { _, ts in
+            let age = now.timeIntervalSince(ts)
+            return age >= 0 && age < Self.negativeLookupTTL
+        }
+        negativeLookups[Self.key(latitude: latitude, longitude: longitude)] = now
+    }
+
+    func cachedMaestroList(now: Date = Date()) -> [AEMET.MaestroMunicipality]? {
+        guard let maestroList else { return nil }
+        let age = now.timeIntervalSince(maestroList.cachedAt)
+        guard age >= 0 && age < Self.timeToLive else {
+            self.maestroList = nil
+            return nil
+        }
+        return maestroList.items
+    }
+
+    func storeMaestroList(_ items: [AEMET.MaestroMunicipality], now: Date = Date()) {
+        guard !items.isEmpty else { return }
+        maestroList = (items, now)
+    }
+
+    /// True while AEMET HTTP 429 cooldown backoff is active.
+    func isRateLimited(now: Date = Date()) -> Bool {
+        guard let until = rateLimitUntil else { return false }
+        if now < until { return true }
+        rateLimitUntil = nil
+        return false
+    }
+
+    /// Records an HTTP 429 rate-limit response using `Retry-After` if present, otherwise exponential backoff (60s -> 120s -> 240s -> 600s max).
+    func recordRateLimit(retryAfter: TimeInterval?, now: Date = Date()) {
+        consecutiveRateLimits = min(consecutiveRateLimits + 1, 6)
+        let backoff = retryAfter ?? min(60.0 * pow(2.0, Double(consecutiveRateLimits - 1)), 600.0)
+        let nextUntil = now.addingTimeInterval(min(max(backoff, 15.0), 600.0))
+        if let existing = rateLimitUntil, existing > nextUntil {
+            return
+        }
+        rateLimitUntil = nextUntil
+    }
+
+    /// Resets 429 exponential backoff after a successful OpenData response.
+    func recordSuccess() {
+        consecutiveRateLimits = 0
+        rateLimitUntil = nil
+    }
+
+    private func loadIfNeeded(now: Date) {
         guard !loaded else { return }
         loaded = true
-        guard let file, let data = try? Data(contentsOf: file),
-              let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) else { return }
-        entries = decoded
+        guard let file, FileManager.default.fileExists(atPath: file.path) else { return }
+        guard let data = try? Data(contentsOf: file),
+              let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) else {
+            // Recover automatically from corrupted or truncated cache files.
+            try? FileManager.default.removeItem(at: file)
+            entries = [:]
+            return
+        }
+        let valid = decoded.filter { _, entry in
+            let age = now.timeIntervalSince(entry.cachedAt)
+            return AEMET.isValidMunicipalityID(entry.id) && age >= 0 && age < Self.timeToLive
+        }
+        entries = valid
+        if valid.count != decoded.count {
+            persist()
+        }
     }
 
     private func persist() {

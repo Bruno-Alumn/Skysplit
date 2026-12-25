@@ -157,25 +157,34 @@ final class FileSecretStore: SyncSecretStore, @unchecked Sendable {
 /// Whether private API keys may go to a device, or be taken from it.
 enum SyncKeyPolicy {
     /// Without a passphrase, the key that encrypts is the same in every copy of Skysplit. What keeps a sync private
-    /// is then Tailscale, so API keys stay off the local network, where anyone nearby could ask for them.
+    /// is then Tailscale, so API keys stay strictly restricted to verified connected Tailscale peer IPs
+    /// (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`) while a local Tailscale interface is actually up.
+    ///
+    /// Unresolved hostnames (including `.ts.net` DNS names) are NEVER trusted blindly without verifying the actual
+    /// connected socket IP address first.
     ///
     /// - Parameters:
-    ///   - host: the address of the other device. Nil for one that is only known by its Bonjour name.
-    ///   - isTailscaleUp: without Tailscale, an address that looks like one of a tailnet can be anybody's.
+    ///   - host: the verified connected peer IP address (e.g. from `NWConnection.currentPath?.remoteEndpoint`).
+    ///   - isTailscaleUp: must reflect an active local Tailscale interface (`TailscaleNetwork.localAddress() != nil`).
     static func allowsKeys(isOn: Bool, hasPassphrase: Bool, host: String?, isTailscaleUp: Bool) -> Bool {
         guard isOn else { return false }
         if hasPassphrase { return true }
         guard isTailscaleUp, let host else { return false }
-        return isTailnet(host)
+        return isTailnetIP(host)
     }
 
-    /// 100.64.0.0/10, the IPv6 addresses Tailscale gives (`fd7a:115c:a1e0::/48`), and `.ts.net` MagicDNS hostnames.
-    static func isTailnet(_ host: String) -> Bool {
+    /// Strictly checks whether `host` is a literal Tailscale IP (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`).
+    /// Rejects unresolved hostnames (including `.ts.net`) so DNS spoofing or captive portals cannot leak API keys.
+    static func isTailnetIP(_ host: String) -> Bool {
+        TailscaleNetwork.isTailscaleIP(host)
+    }
+
+    /// True for Tailscale IPs (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) or MagicDNS `.ts.net` names (UI display only;
+    /// never used to authorize blank-passphrase API key transmission without verifying the connected socket IP).
+    static func isTailnetHostNameOrIP(_ host: String) -> Bool {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let clean = trimmed.hasSuffix(".") ? String(trimmed.dropLast()) : trimmed
-        if TailscaleNetwork.isTailscaleAddress(clean) || clean.hasPrefix("fd7a:115c:a1e0:") {
-            return true
-        }
+        if isTailnetIP(clean) { return true }
         return clean.hasSuffix(".ts.net") && clean.count > ".ts.net".count
     }
 }

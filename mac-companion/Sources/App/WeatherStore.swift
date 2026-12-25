@@ -707,7 +707,9 @@ final class WeatherStore: ObservableObject {
             var loaded: [Int: CityGlance] = [:]
             for candidate in candidates {
                 if Task.isCancelled { return }
-                let cached = await self.cache.cachedForecasts(for: candidate, models: enabledModels, now: now)
+                // Guarantee zero AEMET cache touches for cities outside Spain.
+                let candidateModels = enabledModels.filter { $0.source != .aemet || AEMET.isInSpain(city: candidate) }
+                let cached = await self.cache.cachedForecasts(for: candidate, models: candidateModels, now: now)
                 if let glance = CityGlance.compute(for: candidate, forecasts: cached, now: now) {
                     loaded[candidate.id] = glance
                 }

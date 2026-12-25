@@ -314,10 +314,16 @@ struct SyncPreferences: Codable, Equatable, Sendable {
 
 /// Private keys of weather services, such as the one of AEMET under "aemet". Never written anywhere but in
 /// `FileSecretStore`, and never logged.
-struct SyncAPIKeys: Codable, Equatable, Sendable {
+struct SyncAPIKeys: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     static let aemet = "aemet"
     /// Longer than this, Skysplit for Android doesn't take it for a key.
     static let maxKeyLength = 1024
+
+    var description: String {
+        "SyncAPIKeys(count: \(keys.count), updatedAt: \(updatedAt))"
+    }
+
+    var debugDescription: String { description }
 
     /// A key as it was pasted, without the spaces and line breaks that come with it.
     ///
@@ -426,12 +432,26 @@ struct TailscalePeer: Equatable, Sendable {
     var isAndroid: Bool { os.lowercased() == "android" }
 }
 
-/// Tailscale gives each device an address in 100.64.0.0/10, the range of carrier-grade NAT.
+/// Tailscale gives each device an IPv4 address in `100.64.0.0/10` (CGNAT) and/or an IPv6 address in `fd7a:115c:a1e0::/48`.
 enum TailscaleNetwork {
-    /// - Returns: the four bytes of a dotted IPv4 address. Nil for anything else, IPv6 included.
+    /// Strips surrounding brackets, interface scopes (`%utun4`), and IPv4-mapped IPv6 prefix (`::ffff:`).
+    private static func cleanHost(_ address: String) -> String {
+        var host = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        if host.hasPrefix("["), host.hasSuffix("]"), host.count >= 2 {
+            host = String(host.dropFirst().dropLast())
+        }
+        if let scope = host.firstIndex(of: "%") {
+            host = String(host[..<scope])
+        }
+        return host
+    }
+
+    /// - Returns: the four bytes of a dotted IPv4 address (including `::ffff:a.b.c.d`). Nil for anything else.
     static func ipv4Bytes(_ address: String) -> [UInt8]? {
-        // "100.101.102.103%utun4" names the interface too.
-        let host = address.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        var host = cleanHost(address)
+        if host.lowercased().hasPrefix("::ffff:") {
+            host = String(host.dropFirst(7))
+        }
         let parts = host.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 4 else { return nil }
         var bytes: [UInt8] = []
@@ -443,19 +463,56 @@ enum TailscaleNetwork {
         return bytes
     }
 
-    /// 100.64.0.0/10 is 100.64.0.0 to 100.127.255.255.
+    /// - Returns: the 16 bytes of a valid IPv6 address, or nil if not a valid IPv6 literal.
+    static func ipv6Bytes(_ address: String) -> [UInt8]? {
+        let host = cleanHost(address)
+        guard host.contains(":") else { return nil }
+        var addr = in6_addr()
+        let result = host.withCString { cstr in
+            inet_pton(AF_INET6, cstr, &addr)
+        }
+        guard result == 1 else { return nil }
+        return withUnsafeBytes(of: &addr) { Array($0) }
+    }
+
+    /// 100.64.0.0/10 is 100.64.0.0 to 100.127.255.255 (Tailscale IPv4 CGNAT).
     static func isTailscaleAddress(_ address: String) -> Bool {
         guard let bytes = ipv4Bytes(address) else { return false }
         return bytes[0] == 100 && bytes[1] & 0b1100_0000 == 0b0100_0000
     }
 
-    /// The address of this device on the tailnet, among those of its network interfaces.
+    /// True iff `address` is a valid Tailscale IPv6 address in `fd7a:115c:a1e0::/48` (or IPv4-mapped `::ffff:100.64.0.0/10`).
+    static func isTailscaleIPv6(_ address: String) -> Bool {
+        guard let v6 = ipv6Bytes(address), v6.count == 16 else { return false }
+        let isMappedV4 = v6[0..<10].allSatisfy { $0 == 0 } && v6[10] == 0xFF && v6[11] == 0xFF
+        if isMappedV4 {
+            return v6[12] == 100 && v6[13] & 0b1100_0000 == 0b0100_0000
+        }
+        return v6[0] == 0xFD && v6[1] == 0x7A && v6[2] == 0x11
+            && v6[3] == 0x5C && v6[4] == 0xA1 && v6[5] == 0xE0
+    }
+
+    /// True iff `address` is a valid Tailscale IPv4 (`100.64.0.0/10`) or Tailscale IPv6 (`fd7a:115c:a1e0::/48`) address.
+    static func isTailscaleIP(_ address: String) -> Bool {
+        isTailscaleAddress(address) || isTailscaleIPv6(address)
+    }
+
+    /// The IPv4 address of this device on the tailnet, among those of its network interfaces.
     static func tailscaleAddress(among addresses: [String]) -> String? {
         addresses.first(where: isTailscaleAddress)
     }
 
     /// The IPv4 addresses of the network interfaces that are up.
     static func interfaceAddresses() -> [String] {
+        interfaceAddresses(family: AF_INET)
+    }
+
+    /// The IPv6 addresses of the network interfaces that are up.
+    static func interfaceAddressesIPv6() -> [String] {
+        interfaceAddresses(family: AF_INET6)
+    }
+
+    private static func interfaceAddresses(family: Int32) -> [String] {
         var first: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&first) == 0, let first else { return [] }
         defer { freeifaddrs(first) }
@@ -464,21 +521,26 @@ enum TailscaleNetwork {
         for interface in sequence(first: first, next: { $0.pointee.ifa_next }) {
             guard
                 let address = interface.pointee.ifa_addr,
-                address.pointee.sa_family == sa_family_t(AF_INET),
+                Int32(address.pointee.sa_family) == family,
                 Int32(interface.pointee.ifa_flags) & IFF_UP != 0
             else { continue }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             let failed = getnameinfo(
                 address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST
             )
-            if failed == 0 { addresses.append(String(cString: host)) }
+            if failed == 0 { addresses.append(cleanHost(String(cString: host))) }
         }
         return addresses
     }
 
-    /// Nil when Tailscale is not connected.
+    /// Nil when Tailscale IPv4 is not connected.
     static func localAddress() -> String? {
         tailscaleAddress(among: interfaceAddresses())
+    }
+
+    /// Returns this Mac's active Tailscale IPv4 (`100.64.0.0/10`) or IPv6 (`fd7a:115c:a1e0::/48`) address, or nil if Tailscale is down.
+    static func localTailscaleIP() -> String? {
+        localAddress() ?? interfaceAddressesIPv6().first(where: isTailscaleIPv6)
     }
 
     /// Reads the answer of `tailscale status --json`.

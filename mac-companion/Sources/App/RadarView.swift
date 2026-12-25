@@ -34,6 +34,8 @@ private struct RadarMap: View {
     @ObservedObject var radar: RadarStore
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lastTranslation = CGSize.zero
@@ -43,6 +45,7 @@ private struct RadarMap: View {
     @State private var crossfade: Double = 1.0
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         GeometryReader { proxy in
             ZStack {
                 RadarCanvas(
@@ -101,7 +104,10 @@ private struct RadarMap: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Theme.border(scheme), lineWidth: 0.5)
+                .strokeBorder(
+                    Theme.border(scheme, contrast: effectiveContrast),
+                    lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                )
         )
     }
 
@@ -886,8 +892,11 @@ private struct PlaybackPanel: View {
     let labels: TimeLabels
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         HStack(spacing: 10) {
             Button {
                 radar.togglePlayback()
@@ -941,7 +950,10 @@ private struct PlaybackPanel: View {
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Theme.border(scheme), lineWidth: 0.5)
+                            .strokeBorder(
+                                Theme.border(scheme, contrast: effectiveContrast),
+                                lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                            )
                     )
                     .contentShape(Rectangle())
             }
@@ -1128,9 +1140,12 @@ private struct RadarLegend: View {
     let hasMissingTiles: Bool
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var showDbz = false
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         VStack(spacing: 4) {
             HStack(spacing: 8) {
                 VStack(spacing: 2.5) {
@@ -1168,7 +1183,12 @@ private struct RadarLegend: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
                         .background(Capsule().fill(Theme.innerWash(scheme)))
-                        .overlay(Capsule().strokeBorder(Theme.border(scheme), lineWidth: 0.5))
+                        .overlay(
+                            Capsule().strokeBorder(
+                                Theme.border(scheme, contrast: effectiveContrast),
+                                lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                            )
+                        )
                 }
                 .buttonStyle(.plain)
                 .help("Click to toggle calibrated radar intensity scale between mm/h and dBZ")

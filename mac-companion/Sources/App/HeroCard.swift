@@ -617,6 +617,8 @@ private struct CustomOutdoorThresholdsPanel: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func windLabel(_ kmh: Double) -> String {
