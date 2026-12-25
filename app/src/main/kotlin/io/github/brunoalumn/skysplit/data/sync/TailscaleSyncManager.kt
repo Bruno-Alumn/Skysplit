@@ -1,6 +1,10 @@
 package io.github.brunoalumn.skysplit.data.sync
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
@@ -47,24 +51,35 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Result of a verified peer TCP frame exchange, carrying the actual connected socket peer IP. */
+data class VerifiedExchangeResult(
+    val replyFrame: String,
+    val remoteSocketIp: String?,
+)
 
 /**
  * Pure line-delimited TCP transport for `SKS1:` Tailscale Sync frames (wire-compatible with mac-companion).
+ * Enforces a strict 512 KB frame limit before decoding and bounded connection/DNS timeouts.
  */
 object SyncTcpTransport {
-    const val MAX_FRAME_BYTES: Int = 1 shl 20
+    const val MAX_FRAME_BYTES: Int = TailscaleSyncCrypto.MAX_FRAME_BYTES
     const val DEFAULT_TIMEOUT_MILLIS: Int = 6_000
     const val CONNECTION_READ_TIMEOUT_MILLIS: Int = 20_000
+    private const val DNS_OVERHEAD_MILLIS: Long = 2_000L
 
     /** Sends one `SKS1:` line and reads the single reply line from [host]:[port]. */
     suspend fun exchange(
@@ -72,19 +87,52 @@ object SyncTcpTransport {
         port: Int = TailscaleSyncCrypto.PORT,
         frame: String,
         timeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS,
-    ): String = withContext(Dispatchers.IO) {
+    ): String = exchangeWithVerifiedPeer(
+        host = host,
+        port = port,
+        timeoutMillis = timeoutMillis,
+        buildFrame = { frame },
+    ).replyFrame
+
+    /**
+     * Connects to [host]:[port] FIRST, resolves the actual connected TCP peer socket IP
+     * (`socket.inetAddress`), invokes [buildFrame] with that verified IP (so blank-passphrase
+     * API key sharing can be gated strictly on the real connected IP rather than an unresolved
+     * hostname), writes the frame, and reads the bounded reply line.
+     */
+    suspend fun exchangeWithVerifiedPeer(
+        host: String,
+        port: Int = TailscaleSyncCrypto.PORT,
+        timeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS,
+        buildFrame: suspend (remoteSocketIp: String?) -> String,
+    ): VerifiedExchangeResult = withContext(Dispatchers.IO) {
         val socket = Socket()
         try {
-            socket.tcpNoDelay = true
-            socket.soTimeout = timeoutMillis
-            socket.connect(InetSocketAddress(host, port), timeoutMillis)
+            withTimeout(timeoutMillis.toLong() + DNS_OVERHEAD_MILLIS) {
+                socket.tcpNoDelay = true
+                socket.soTimeout = timeoutMillis
+                socket.connect(InetSocketAddress(host, port), timeoutMillis)
 
-            val output = socket.getOutputStream()
-            output.write((frame + "\n").toByteArray(Charsets.UTF_8))
-            output.flush()
+                val remoteIp = socket.inetAddress?.hostAddress?.let(SyncBundleBridge::normalizePeerHost)
+                val frame = buildFrame(remoteIp)
+                val frameBytes = (frame + "\n").toByteArray(Charsets.UTF_8)
+                if (frameBytes.size > MAX_FRAME_BYTES + 1) {
+                    throw SyncCryptoException(
+                        SyncCryptoException.Reason.FRAME_TOO_LARGE,
+                        "Outgoing sync frame exceeded $MAX_FRAME_BYTES bytes",
+                    )
+                }
 
-            readFrameLine(BufferedInputStream(socket.getInputStream()))
-                ?: throw IOException("No reply from peer")
+                val output = socket.getOutputStream()
+                output.write(frameBytes)
+                output.flush()
+
+                val reply = readFrameLine(BufferedInputStream(socket.getInputStream()))
+                    ?: throw IOException("No reply from peer")
+                VerifiedExchangeResult(replyFrame = reply, remoteSocketIp = remoteIp)
+            }
+        } catch (te: kotlinx.coroutines.TimeoutCancellationException) {
+            throw SocketTimeoutException("Sync connection timed out")
         } finally {
             try {
                 socket.close()
@@ -104,7 +152,10 @@ object SyncTcpTransport {
                 return buffer.toString(Charsets.UTF_8.name()).trimEnd('\r')
             }
             if (buffer.size() >= MAX_FRAME_BYTES) {
-                throw IOException("Sync frame exceeded $MAX_FRAME_BYTES bytes")
+                throw SyncCryptoException(
+                    SyncCryptoException.Reason.FRAME_TOO_LARGE,
+                    "Sync frame exceeded $MAX_FRAME_BYTES bytes",
+                )
             }
             buffer.write(byte)
         }
@@ -113,7 +164,9 @@ object SyncTcpTransport {
 
 /**
  * Bounded coroutine TCP server socket that answers line-delimited `SKS1:` sync frames.
- * Starts ONLY when explicitly started and closes its listening socket immediately on [stop].
+ * Starts ONLY when explicitly started, bounds concurrent sockets (16), total connection
+ * lifetime (20s), max frames per connection (32), and max frame size (512 KB), and closes its
+ * listening socket immediately on [stop].
  */
 class SyncTcpServer(
     private val port: Int = TailscaleSyncCrypto.PORT,
@@ -158,6 +211,12 @@ class SyncTcpServer(
     }
 
     @Synchronized
+    fun restart(): Result<Int> {
+        stop()
+        return start()
+    }
+
+    @Synchronized
     fun stop() {
         acceptJob?.cancel()
         acceptJob = null
@@ -172,17 +231,26 @@ class SyncTcpServer(
     private suspend fun handleClient(client: Socket) {
         try {
             client.tcpNoDelay = true
-            client.soTimeout = SyncTcpTransport.CONNECTION_READ_TIMEOUT_MILLIS
-            val remoteHost = client.inetAddress?.hostAddress
+            val deadlineNanos = System.nanoTime() + CONNECTION_LIFETIME_MILLIS * 1_000_000L
+            val remoteHost = client.inetAddress?.hostAddress?.let(SyncBundleBridge::normalizePeerHost)
             val input = BufferedInputStream(client.getInputStream())
             val output = client.getOutputStream()
 
-            while (!client.isClosed) {
+            var linesRead = 0
+            while (!client.isClosed && linesRead < MAX_FRAMES_PER_CONNECTION) {
+                val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L).toInt()
+                if (remainingMs <= 0) break
+                client.soTimeout = remainingMs.coerceAtLeast(1)
+
                 val line = try {
                     SyncTcpTransport.readFrameLine(input)
                 } catch (_: IOException) {
                     null
+                } catch (_: SyncCryptoException) {
+                    null
                 } ?: break
+
+                linesRead++
                 if (line.isBlank()) continue
 
                 val reply = onFrame(line, remoteHost) ?: break
@@ -201,6 +269,8 @@ class SyncTcpServer(
 
     companion object {
         private const val MAX_CONCURRENT_CONNECTIONS: Int = 16
+        private const val CONNECTION_LIFETIME_MILLIS: Long = SyncTcpTransport.CONNECTION_READ_TIMEOUT_MILLIS.toLong()
+        internal const val MAX_FRAMES_PER_CONNECTION: Int = 32
     }
 }
 
@@ -317,19 +387,26 @@ object SyncBundleBridge {
         val nextSections = LinkedHashMap<String, SyncSectionState>(baseSections)
 
         if (SyncSection.CITIES in adopted && merged.cities != null) {
-            nextCities = merged.cities.items.map { syncCity ->
-                // Preserve existing city ID if coordinates already match a saved city.
-                val existing = current.savedCities.firstOrNull {
-                    it.name.equals(syncCity.name, ignoreCase = true) &&
-                        kotlin.math.abs(it.latitude - syncCity.latitude) < 0.01 &&
-                        kotlin.math.abs(it.longitude - syncCity.longitude) < 0.01
-                }
-                existing ?: syncCity.toCity()
-            }.distinctBy { it.id }
-            val fp = merged.cities.items.joinToString("|") {
-                "${it.name}|${it.country}|${String.format(Locale.US, "%.4f,%.4f", it.latitude, it.longitude)}"
+            val validItems = merged.cities.items.filter { syncCity ->
+                syncCity.name.isNotBlank() &&
+                    syncCity.latitude.isFinite() && syncCity.latitude in -90.0..90.0 &&
+                    syncCity.longitude.isFinite() && syncCity.longitude in -180.0..180.0
             }
-            nextSections[SyncSection.CITIES.id] = SyncSectionState(fp, merged.cities.updatedAt)
+            if (validItems.isNotEmpty() || merged.cities.items.isEmpty()) {
+                nextCities = validItems.map { syncCity ->
+                    // Preserve existing city ID if coordinates already match a saved city.
+                    val existing = current.savedCities.firstOrNull {
+                        it.name.equals(syncCity.name, ignoreCase = true) &&
+                            kotlin.math.abs(it.latitude - syncCity.latitude) < 0.01 &&
+                            kotlin.math.abs(it.longitude - syncCity.longitude) < 0.01
+                    }
+                    existing ?: syncCity.toCity()
+                }.distinctBy { it.id }
+                val fp = validItems.joinToString("|") {
+                    "${it.name}|${it.country}|${String.format(Locale.US, "%.4f,%.4f", it.latitude, it.longitude)}"
+                }
+                nextSections[SyncSection.CITIES.id] = SyncSectionState(fp, merged.cities.updatedAt)
+            }
         }
 
         if (SyncSection.COMPARE_MODELS in adopted && merged.compareModels != null) {
@@ -385,22 +462,58 @@ object SyncBundleBridge {
 
     fun normalizePeerHost(raw: String): String {
         var host = raw.trim()
-        val scopeIdx = host.indexOf('%')
-        if (scopeIdx >= 0) host = host.substring(0, scopeIdx)
-        if (host.startsWith("::ffff:", ignoreCase = true)) {
-            host = host.substring(7)
-        }
         if (host.startsWith("http://", ignoreCase = true)) host = host.substring(7)
         if (host.startsWith("https://", ignoreCase = true)) host = host.substring(8)
         host = host.substringBefore('/')
-        val colonIdx = host.lastIndexOf(':')
-        if (colonIdx > 0 && host.indexOf(':') == colonIdx) {
-            val portPart = host.substring(colonIdx + 1)
-            if (portPart.all(Char::isDigit)) {
-                host = host.substring(0, colonIdx)
+        if (host.startsWith('[')) {
+            val closeIdx = host.indexOf(']')
+            if (closeIdx > 1) {
+                host = host.substring(1, closeIdx)
+            }
+        } else {
+            val colonIdx = host.lastIndexOf(':')
+            if (colonIdx > 0 && host.indexOf(':') == colonIdx) {
+                val portPart = host.substring(colonIdx + 1)
+                if (portPart.all(Char::isDigit)) {
+                    host = host.substring(0, colonIdx)
+                }
+            }
+        }
+        val scopeIdx = host.indexOf('%')
+        if (scopeIdx >= 0) host = host.substring(0, scopeIdx)
+        if (host.startsWith("::ffff:", ignoreCase = true)) {
+            val v4 = host.substring(7)
+            if (TailscaleNetwork.ipv4Bytes(v4) != null) {
+                host = v4
             }
         }
         return host.trim()
+    }
+
+    /**
+     * Checks whether any local section has changed relative to [state.syncSections] without
+     * mutating timestamps, used to avoid redundant echo syncs after receiving remote state.
+     */
+    fun hasPendingLocalChanges(
+        state: PersistedAppState,
+        resolvedClock24h: Boolean,
+    ): Boolean {
+        val (bundle, nextSections) = buildOutgoing(
+            state = state,
+            resolvedClock24h = resolvedClock24h,
+            nowMillis = 1L,
+            includeApiKeys = false,
+        )
+        // If no sections were tracked yet, any non-default section counts as pending.
+        if (state.syncSections.isEmpty()) {
+            return bundle.cities?.items?.isNotEmpty() == true ||
+                state.settings.enabledModels != WeatherModel.defaultEnabled
+        }
+        for ((key, next) in nextSections) {
+            val prev = state.syncSections[key] ?: return true
+            if (prev.fingerprint != next.fingerprint) return true
+        }
+        return false
     }
 
     /**
@@ -470,10 +583,26 @@ class TailscaleSyncManager(
 
     private val deviceName: String = buildDeviceName()
     private val sessionMutex = Mutex()
+    private val mergeMutex = Mutex()
     private val syncOperationMutex = Mutex()
+    private val syncInProgress = AtomicBoolean(false)
+    private val syncPending = AtomicBoolean(false)
+    private val isClosed = AtomicBoolean(false)
     private var session: SyncSession? = null
     private var autoSyncJob: Job? = null
     private var launchDiscoveryJob: Job? = null
+    private var networkChangeJob: Job? = null
+
+    private val connectivityManager: ConnectivityManager? by lazy {
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }
+    private val networkCallbackRegistered = AtomicBoolean(false)
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = scheduleNetworkReevaluate()
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
+            scheduleNetworkReevaluate()
+        override fun onLost(network: Network) = scheduleNetworkReevaluate()
+    }
 
     private val tcpServer = SyncTcpServer(
         port = TailscaleSyncCrypto.PORT,
@@ -519,13 +648,16 @@ class TailscaleSyncManager(
             )
         }
 
-        if (effectiveEnabled && localIp != null) {
-            ensureSession(secrets.passphrase)
-            startListener()
-            if (persisted.syncPeers.isNotEmpty()) {
-                syncNow()
-            } else {
-                startLaunchDiscoveryBurst()
+        if (effectiveEnabled) {
+            registerNetworkCallback()
+            if (localIp != null) {
+                ensureSession(secrets.passphrase)
+                startListener()
+                if (persisted.syncPeers.isNotEmpty()) {
+                    syncNow()
+                } else {
+                    startLaunchDiscoveryBurst()
+                }
             }
         }
     }
@@ -549,6 +681,7 @@ class TailscaleSyncManager(
                         lastError = null,
                     )
                 }
+                registerNetworkCallback()
                 ensureSession(passphrase)
                 if (localIp != null) {
                     startListener()
@@ -557,8 +690,10 @@ class TailscaleSyncManager(
                     }
                 }
             } else {
+                unregisterNetworkCallback()
                 autoSyncJob?.cancel()
                 launchDiscoveryJob?.cancel()
+                networkChangeJob?.cancel()
                 stopPeerDiscovery()
                 stopListener()
                 _syncState.update {
@@ -618,13 +753,15 @@ class TailscaleSyncManager(
         }
         scope.launch {
             val now = System.currentTimeMillis()
-            val updated = appStore.updateSyncSecrets { current ->
-                val stamped = maxOf(now, current.aemetKeyUpdatedAt + 1L)
-                current.copy(
-                    aemetApiKey = sanitized,
-                    aemetKeyUpdatedAt = stamped,
-                    aemetKeySourcePeer = null,
-                )
+            val updated = mergeMutex.withLock {
+                appStore.updateSyncSecrets { current ->
+                    val stamped = maxOf(now, current.aemetKeyUpdatedAt + 1L)
+                    current.copy(
+                        aemetApiKey = sanitized,
+                        aemetKeyUpdatedAt = stamped,
+                        aemetKeySourcePeer = null,
+                    )
+                }
             }
             _syncState.update {
                 it.copy(
@@ -643,7 +780,8 @@ class TailscaleSyncManager(
 
     /**
      * Debounced automatic tailnet sync triggered when cities, models, or units change locally.
-     * Skips silently when sync is off, no peers are remembered yet, or Tailscale is inactive.
+     * Skips silently when sync is off, no peers are remembered yet, Tailscale is inactive,
+     * or no local section actually changed (preventing ping-pong echo loops).
      */
     fun scheduleAutoSync() {
         val current = _syncState.value
@@ -651,6 +789,10 @@ class TailscaleSyncManager(
         autoSyncJob?.cancel()
         autoSyncJob = scope.launch {
             delay(AUTO_SYNC_DEBOUNCE_MILLIS)
+            val persisted = appStore.readSettings()
+            if (!SyncBundleBridge.hasPendingLocalChanges(persisted, resolveClock24h(persisted.settings.clockFormat))) {
+                return@launch
+            }
             val localIp = withContext(Dispatchers.IO) { TailscaleNetwork.localTailscaleAddress() }
             if (localIp != null) {
                 if (!tcpServer.isListening && _syncState.value.isEnabled) {
@@ -730,80 +872,100 @@ class TailscaleSyncManager(
     }
 
     fun syncNow() {
+        if (isClosed.get()) return
+        // Coalesce rapid concurrent sync requests so we never build up a sync storm queue.
+        if (!syncInProgress.compareAndSet(false, true)) {
+            syncPending.set(true)
+            return
+        }
         scope.launch {
-            syncOperationMutex.withLock {
-                if (!_syncState.value.isEnabled) return@withLock
-                val localIp = withContext(Dispatchers.IO) { TailscaleNetwork.localTailscaleAddress() }
-                if (localIp != null && !tcpServer.isListening) {
-                    ensureSession(_syncState.value.passphrase)
-                    startListener()
+            try {
+                do {
+                    syncPending.set(false)
+                    runSingleSyncSweep()
+                } while (syncPending.getAndSet(false) && !isClosed.get() && _syncState.value.isEnabled)
+            } finally {
+                syncInProgress.set(false)
+                if (syncPending.getAndSet(false) && !isClosed.get() && _syncState.value.isEnabled) {
+                    syncNow()
                 }
-                val peers = _syncState.value.peers
-                if (peers.isEmpty()) {
-                    _syncState.update {
-                        it.copy(
-                            localAddress = localIp,
-                            lastSummary = if (localIp != null) {
-                                "Listening on $localIp · waiting for a tailnet peer"
-                            } else {
-                                "Waiting for Tailscale"
-                            },
-                            lastError = null,
-                        )
-                    }
-                    return@withLock
-                }
+            }
+        }
+    }
 
+    private suspend fun runSingleSyncSweep() {
+        syncOperationMutex.withLock {
+            if (!_syncState.value.isEnabled) return@withLock
+            val localIp = withContext(Dispatchers.IO) { TailscaleNetwork.localTailscaleAddress() }
+            if (localIp != null && !tcpServer.isListening) {
+                ensureSession(_syncState.value.passphrase)
+                startListener()
+            }
+            val peers = _syncState.value.peers
+            if (peers.isEmpty()) {
                 _syncState.update {
                     it.copy(
-                        isSyncing = true,
                         localAddress = localIp,
+                        lastSummary = if (localIp != null) {
+                            "Listening on $localIp · waiting for a tailnet peer"
+                        } else {
+                            "Waiting for Tailscale"
+                        },
                         lastError = null,
                     )
                 }
+                return@withLock
+            }
 
-                val activeSession = ensureSession(_syncState.value.passphrase)
-                var syncedCount = 0
-                var adoptedSectionsTotal = 0
-                var firstError: String? = null
+            _syncState.update {
+                it.copy(
+                    isSyncing = true,
+                    localAddress = localIp,
+                    lastError = null,
+                )
+            }
 
-                try {
-                    val outcomes = coroutineScope {
-                        peers.map { peer ->
-                            async(Dispatchers.IO) {
-                                syncSinglePeer(peer, activeSession)
-                            }
-                        }.awaitAll()
-                    }
-                    for (outcome in outcomes) {
-                        if (outcome.error == null) {
-                            syncedCount++
-                            adoptedSectionsTotal += outcome.adoptedCount
-                        } else if (firstError == null) {
-                            firstError = outcome.error
+            val activeSession = ensureSession(_syncState.value.passphrase)
+            var syncedCount = 0
+            var adoptedSectionsTotal = 0
+            var firstError: String? = null
+
+            try {
+                val outcomes = coroutineScope {
+                    peers.map { peer ->
+                        async(Dispatchers.IO) {
+                            syncSinglePeer(peer, activeSession, localTailscaleIp = localIp)
                         }
+                    }.awaitAll()
+                }
+                for (outcome in outcomes) {
+                    if (outcome.error == null) {
+                        syncedCount++
+                        adoptedSectionsTotal += outcome.adoptedCount
+                    } else if (firstError == null) {
+                        firstError = outcome.error
                     }
-                    val summary = when {
-                        syncedCount == 0 -> null
-                        adoptedSectionsTotal > 0 -> "Synced with $syncedCount ${if (syncedCount == 1) "peer" else "peers"}"
-                        else -> "Up to date ($syncedCount ${if (syncedCount == 1) "peer" else "peers"})"
-                    }
-                    _syncState.update {
-                        it.copy(
-                            isSyncing = false,
-                            lastSummary = summary,
-                            lastError = if (syncedCount == 0) firstError else null,
-                        )
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    _syncState.update {
-                        it.copy(
-                            isSyncing = false,
-                            lastError = describeSyncError(e),
-                        )
-                    }
+                }
+                val summary = when {
+                    syncedCount == 0 -> null
+                    adoptedSectionsTotal > 0 -> "Synced with $syncedCount ${if (syncedCount == 1) "peer" else "peers"}"
+                    else -> "Up to date ($syncedCount ${if (syncedCount == 1) "peer" else "peers"})"
+                }
+                _syncState.update {
+                    it.copy(
+                        isSyncing = false,
+                        lastSummary = summary,
+                        lastError = if (syncedCount == 0) firstError else null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _syncState.update {
+                    it.copy(
+                        isSyncing = false,
+                        lastError = describeSyncError(e),
+                    )
                 }
             }
         }
@@ -912,12 +1074,65 @@ class TailscaleSyncManager(
     }
 
     fun close() {
+        isClosed.set(true)
+        unregisterNetworkCallback()
         autoSyncJob?.cancel()
         launchDiscoveryJob?.cancel()
+        networkChangeJob?.cancel()
         stopPeerDiscovery()
         stopListener()
         if (nsdExecutorLazy.isInitialized()) {
             nsdExecutorLazy.value.shutdownNow()
+        }
+    }
+
+    private fun registerNetworkCallback() {
+        if (isClosed.get()) return
+        val cm = connectivityManager ?: return
+        if (!networkCallbackRegistered.compareAndSet(false, true)) return
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+            .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(request, networkCallback)
+        }.onFailure {
+            networkCallbackRegistered.set(false)
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        if (!networkCallbackRegistered.compareAndSet(true, false)) return
+        try {
+            connectivityManager?.unregisterNetworkCallback(networkCallback)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun scheduleNetworkReevaluate() {
+        if (isClosed.get() || !_syncState.value.isEnabled) return
+        networkChangeJob?.cancel()
+        networkChangeJob = scope.launch(Dispatchers.IO) {
+            delay(NETWORK_CHANGE_DEBOUNCE_MILLIS)
+            if (isClosed.get() || !_syncState.value.isEnabled) return@launch
+            val previousIp = _syncState.value.localAddress
+            val currentIp = TailscaleNetwork.localTailscaleAddress()
+            if (currentIp != previousIp) {
+                _syncState.update { it.copy(localAddress = currentIp) }
+            }
+            if (currentIp != null) {
+                ensureSession(_syncState.value.passphrase)
+                if (!tcpServer.isListening || (previousIp != null && previousIp != currentIp)) {
+                    restartListener()
+                }
+                if (previousIp == null && _syncState.value.peers.isNotEmpty()) {
+                    syncNow()
+                }
+            } else if (tcpServer.isListening) {
+                stopListener()
+            }
         }
     }
 
@@ -928,37 +1143,56 @@ class TailscaleSyncManager(
         val error: String?,
     )
 
-    private suspend fun syncSinglePeer(peer: SyncPeer, activeSession: SyncSession): PeerSyncOutcome {
-        val now = System.currentTimeMillis()
-        val persisted = appStore.readSettings()
-        val secrets = appStore.readSyncSecrets()
-        val resolved24h = resolveClock24h(persisted.settings.clockFormat)
-        val allowKeys = TailscaleNetwork.allowsApiKeySharing(
-            syncApiKeys = _syncState.value.syncApiKeys,
-            peerHost = peer.host,
-            hasPassphrase = secrets.passphrase.isNotBlank(),
-        )
-        val (outgoingBundle, updatedSections) = SyncBundleBridge.buildOutgoing(
-            state = persisted,
-            resolvedClock24h = resolved24h,
-            nowMillis = now,
-            aemetApiKey = secrets.aemetApiKey,
-            aemetKeyUpdatedAt = secrets.aemetKeyUpdatedAt,
-            includeApiKeys = allowKeys,
-        )
-        if (updatedSections != persisted.syncSections) {
-            appStore.updateSettings { it.copy(syncSections = updatedSections) }
-        }
-
-        val (frame, request) = activeSession.createRequest(
-            type = SyncEnvelope.TYPE_SYNC_EXCHANGE,
-            bundle = outgoingBundle,
-            nowMillis = now,
-        )
+    private suspend fun syncSinglePeer(
+        peer: SyncPeer,
+        activeSession: SyncSession,
+        localTailscaleIp: String?,
+    ): PeerSyncOutcome {
         return try {
-            val replyFrame = SyncTcpTransport.exchange(host = peer.host, frame = frame)
+            var requestEnvelope: SyncEnvelope? = null
+            var allowKeysForVerifiedPeer = false
+
+            val exchangeResult = SyncTcpTransport.exchangeWithVerifiedPeer(
+                host = peer.host,
+                buildFrame = { remoteSocketIp ->
+                    val now = System.currentTimeMillis()
+                    val (outgoingBundle, allowKeys) = mergeMutex.withLock {
+                        val persisted = appStore.readSettings()
+                        val secrets = appStore.readSyncSecrets()
+                        val resolved24h = resolveClock24h(persisted.settings.clockFormat)
+                        val permitted = TailscaleNetwork.allowsApiKeySharing(
+                            syncApiKeys = _syncState.value.syncApiKeys,
+                            peerHost = remoteSocketIp,
+                            hasPassphrase = secrets.passphrase.isNotBlank(),
+                            isLocalTailscaleUp = localTailscaleIp != null,
+                        )
+                        val (bundle, updatedSections) = SyncBundleBridge.buildOutgoing(
+                            state = persisted,
+                            resolvedClock24h = resolved24h,
+                            nowMillis = now,
+                            aemetApiKey = secrets.aemetApiKey,
+                            aemetKeyUpdatedAt = secrets.aemetKeyUpdatedAt,
+                            includeApiKeys = permitted,
+                        )
+                        if (updatedSections != persisted.syncSections) {
+                            appStore.updateSettings { it.copy(syncSections = updatedSections) }
+                        }
+                        bundle to permitted
+                    }
+                    allowKeysForVerifiedPeer = allowKeys
+                    val (frame, req) = activeSession.createRequest(
+                        type = SyncEnvelope.TYPE_SYNC_EXCHANGE,
+                        bundle = outgoingBundle,
+                        nowMillis = now,
+                    )
+                    requestEnvelope = req
+                    frame
+                },
+            )
+
+            val sentReq = requestEnvelope ?: throw IOException("Missing sync request")
             val receivedAt = System.currentTimeMillis()
-            val reply = activeSession.openReply(replyFrame, request, receivedAt)
+            val reply = activeSession.openReply(exchangeResult.replyFrame, sentReq, receivedAt)
             if (!_syncState.value.isEnabled) {
                 return PeerSyncOutcome(0, "Sync disabled")
             }
@@ -966,7 +1200,7 @@ class TailscaleSyncManager(
             val adoptedCount = mergeRemoteBundle(
                 remote = reply.bundle ?: SyncBundle(),
                 nowMillis = receivedAt,
-                allowApiKeys = allowKeys,
+                allowApiKeys = allowKeysForVerifiedPeer,
                 peerLabel = senderLabel,
             )
             updatePeerStatus(peer.host) { existing ->
@@ -995,10 +1229,12 @@ class TailscaleSyncManager(
         val request = runCatching { activeSession.receiveRequest(frame, now) }.getOrNull() ?: return null
         val normalizedHost = remoteHost?.let(SyncBundleBridge::normalizePeerHost)
         val senderLabel = request.from.ifBlank { normalizedHost ?: "Tailscale peer" }
+        val localTailscaleUp = withContext(Dispatchers.IO) { TailscaleNetwork.localTailscaleAddress() != null }
         val allowKeys = TailscaleNetwork.allowsApiKeySharing(
             syncApiKeys = _syncState.value.syncApiKeys,
             peerHost = normalizedHost,
             hasPassphrase = _syncState.value.passphrase.isNotBlank(),
+            isLocalTailscaleUp = localTailscaleUp,
         )
 
         val replyEnvelope = when (request.type) {
@@ -1071,34 +1307,42 @@ class TailscaleSyncManager(
     ): Int {
         var adoptedCount = 0
         var appliedState: PersistedAppState? = null
-        var adoptedApiKeys: SyncApiKeys? = null
-        val secrets = appStore.readSyncSecrets()
+        var keyChangedTo: String? = null
 
-        appStore.updateSettings { current ->
-            val resolved24h = resolveClock24h(current.settings.clockFormat)
-            val (localBundle, baseSections) = SyncBundleBridge.buildOutgoing(
-                state = current,
-                resolvedClock24h = resolved24h,
-                nowMillis = nowMillis,
-                aemetApiKey = secrets.aemetApiKey,
-                aemetKeyUpdatedAt = secrets.aemetKeyUpdatedAt,
-                includeApiKeys = allowApiKeys,
-            )
-            val mergeResult = SyncBundle.merge(
-                local = localBundle,
-                remote = if (allowApiKeys) remote else remote.withoutApiKeys(),
-                acceptApiKeys = allowApiKeys,
-            )
-            adoptedCount = mergeResult.adopted.size
-            if (allowApiKeys && SyncSection.API_KEYS in mergeResult.adopted) {
-                adoptedApiKeys = mergeResult.bundle.apiKeys
+        mergeMutex.withLock {
+            var adoptedApiKeys: SyncApiKeys? = null
+            val secrets = appStore.readSyncSecrets()
+
+            appStore.updateSettings { current ->
+                val resolved24h = resolveClock24h(current.settings.clockFormat)
+                val (localBundle, baseSections) = SyncBundleBridge.buildOutgoing(
+                    state = current,
+                    resolvedClock24h = resolved24h,
+                    nowMillis = nowMillis,
+                    aemetApiKey = secrets.aemetApiKey,
+                    aemetKeyUpdatedAt = secrets.aemetKeyUpdatedAt,
+                    includeApiKeys = allowApiKeys,
+                )
+                val mergeResult = SyncBundle.merge(
+                    local = localBundle,
+                    remote = if (allowApiKeys) remote else remote.withoutApiKeys(),
+                    acceptApiKeys = allowApiKeys,
+                )
+                adoptedCount = mergeResult.adopted.size
+                if (allowApiKeys && SyncSection.API_KEYS in mergeResult.adopted) {
+                    adoptedApiKeys = mergeResult.bundle.apiKeys
+                }
+                val next = SyncBundleBridge.applyMerged(current, mergeResult.bundle, mergeResult.adopted, baseSections)
+                appliedState = next
+                next
             }
-            val next = SyncBundleBridge.applyMerged(current, mergeResult.bundle, mergeResult.adopted, baseSections)
-            appliedState = next
-            next
+
+            adoptedApiKeys?.let { section ->
+                keyChangedTo = applyAdoptedApiKeysLocked(section, peerLabel)
+            }
         }
 
-        adoptedApiKeys?.let { applyAdoptedApiKeys(it, peerLabel) }
+        keyChangedTo?.let(onAemetKeyChanged)
         if (adoptedCount > 0) {
             appliedState?.let(onRemoteStateApplied)
         }
@@ -1114,45 +1358,53 @@ class TailscaleSyncManager(
         var resultBundle = SyncBundle()
         var adoptedCount = 0
         var appliedState: PersistedAppState? = null
-        var adoptedApiKeys: SyncApiKeys? = null
-        val secrets = appStore.readSyncSecrets()
+        var keyChangedTo: String? = null
 
-        appStore.updateSettings { current ->
-            val resolved24h = resolveClock24h(current.settings.clockFormat)
-            val (localBundle, baseSections) = SyncBundleBridge.buildOutgoing(
-                state = current,
-                resolvedClock24h = resolved24h,
-                nowMillis = nowMillis,
-                aemetApiKey = secrets.aemetApiKey,
-                aemetKeyUpdatedAt = secrets.aemetKeyUpdatedAt,
-                includeApiKeys = allowApiKeys,
-            )
-            val mergeResult = SyncBundle.merge(
-                local = localBundle,
-                remote = if (allowApiKeys) remote else remote.withoutApiKeys(),
-                acceptApiKeys = allowApiKeys,
-            )
-            resultBundle = mergeResult.bundle
-            adoptedCount = mergeResult.adopted.size
-            if (allowApiKeys && SyncSection.API_KEYS in mergeResult.adopted) {
-                adoptedApiKeys = mergeResult.bundle.apiKeys
+        mergeMutex.withLock {
+            var adoptedApiKeys: SyncApiKeys? = null
+            val secrets = appStore.readSyncSecrets()
+
+            appStore.updateSettings { current ->
+                val resolved24h = resolveClock24h(current.settings.clockFormat)
+                val (localBundle, baseSections) = SyncBundleBridge.buildOutgoing(
+                    state = current,
+                    resolvedClock24h = resolved24h,
+                    nowMillis = nowMillis,
+                    aemetApiKey = secrets.aemetApiKey,
+                    aemetKeyUpdatedAt = secrets.aemetKeyUpdatedAt,
+                    includeApiKeys = allowApiKeys,
+                )
+                val mergeResult = SyncBundle.merge(
+                    local = localBundle,
+                    remote = if (allowApiKeys) remote else remote.withoutApiKeys(),
+                    acceptApiKeys = allowApiKeys,
+                )
+                resultBundle = mergeResult.bundle
+                adoptedCount = mergeResult.adopted.size
+                if (allowApiKeys && SyncSection.API_KEYS in mergeResult.adopted) {
+                    adoptedApiKeys = mergeResult.bundle.apiKeys
+                }
+                val next = SyncBundleBridge.applyMerged(current, mergeResult.bundle, mergeResult.adopted, baseSections)
+                appliedState = next
+                next
             }
-            val next = SyncBundleBridge.applyMerged(current, mergeResult.bundle, mergeResult.adopted, baseSections)
-            appliedState = next
-            next
+
+            adoptedApiKeys?.let { section ->
+                keyChangedTo = applyAdoptedApiKeysLocked(section, peerLabel)
+            }
         }
 
-        adoptedApiKeys?.let { applyAdoptedApiKeys(it, peerLabel) }
+        keyChangedTo?.let(onAemetKeyChanged)
         if (adoptedCount > 0) {
             appliedState?.let(onRemoteStateApplied)
         }
         return resultBundle
     }
 
-    private suspend fun applyAdoptedApiKeys(section: SyncApiKeys, peerLabel: String) {
+    private suspend fun applyAdoptedApiKeysLocked(section: SyncApiKeys, peerLabel: String): String? {
         val rawAemet = section.keys[SyncApiKeys.KEY_AEMET].orEmpty()
         val cleanAemet = SyncApiKeys.sanitize(rawAemet).orEmpty()
-        if (cleanAemet.isEmpty()) return
+        if (cleanAemet.isEmpty()) return null
 
         var changed = false
         val updated = appStore.updateSyncSecrets { current ->
@@ -1174,9 +1426,7 @@ class TailscaleSyncManager(
                 aemetKeySyncedFromPeer = updated.aemetKeySourcePeer,
             )
         }
-        if (changed) {
-            onAemetKeyChanged(updated.aemetApiKey)
-        }
+        return if (changed) updated.aemetApiKey else null
     }
 
     private suspend fun ensureSession(passphrase: String): SyncSession {
@@ -1199,6 +1449,23 @@ class TailscaleSyncManager(
 
     private fun startListener() {
         val result = tcpServer.start()
+        if (result.isSuccess) {
+            val boundPort = result.getOrDefault(TailscaleSyncCrypto.PORT)
+            _syncState.update { it.copy(isListening = true, lastError = null) }
+            registerNsdService(boundPort)
+        } else {
+            _syncState.update {
+                it.copy(
+                    isListening = false,
+                    lastError = result.exceptionOrNull()?.message ?: "Could not open sync port",
+                )
+            }
+        }
+    }
+
+    private fun restartListener() {
+        unregisterNsdService()
+        val result = tcpServer.restart()
         if (result.isSuccess) {
             val boundPort = result.getOrDefault(TailscaleSyncCrypto.PORT)
             _syncState.update { it.copy(isListening = true, lastError = null) }
@@ -1266,27 +1533,49 @@ class TailscaleSyncManager(
     }
 
     private fun resolveDiscoveredService(manager: NsdManager, serviceInfo: NsdServiceInfo) {
+        if (isClosed.get()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            var callbackRef: NsdManager.ServiceInfoCallback? = null
             val callback = object : NsdManager.ServiceInfoCallback {
-                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                    synchronized(nsdLock) { callbackRef?.let(activeServiceInfoCallbacks::remove) }
+                }
+
                 override fun onServiceUpdated(info: NsdServiceInfo) {
-                    val hostAddr = info.hostAddresses
+                    val v4 = info.hostAddresses
                         .filterIsInstance<Inet4Address>()
                         .mapNotNull { it.hostAddress }
-                        .firstOrNull { TailscaleNetwork.isTailscaleAddress(it) }
-                        ?: info.hostAddresses.firstOrNull()?.hostAddress
+                        .firstOrNull { TailscaleNetwork.isTailscaleIpv4(it) }
+                    val v6 = info.hostAddresses
+                        .filterIsInstance<Inet6Address>()
+                        .mapNotNull { it.hostAddress }
+                        .firstOrNull { TailscaleNetwork.isTailscaleIpv6(it) }
+                    val hostAddr = v4 ?: v6 ?: info.hostAddresses.firstOrNull()?.hostAddress
                     if (!hostAddr.isNullOrBlank()) {
                         addNearbyPeer(host = hostAddr, name = info.serviceName.orEmpty())
                     }
                 }
 
                 override fun onServiceLost() = Unit
-                override fun onServiceInfoCallbackUnregistered() = Unit
+
+                override fun onServiceInfoCallbackUnregistered() {
+                    synchronized(nsdLock) { callbackRef?.let(activeServiceInfoCallbacks::remove) }
+                }
             }
-            synchronized(nsdLock) { activeServiceInfoCallbacks.add(callback) }
+            callbackRef = callback
+            val shouldRegister = synchronized(nsdLock) {
+                if (isClosed.get() || discoveryListener == null || activeServiceInfoCallbacks.size >= MAX_NSD_CALLBACKS) {
+                    false
+                } else {
+                    activeServiceInfoCallbacks.add(callback)
+                    true
+                }
+            }
+            if (!shouldRegister) return
             try {
                 manager.registerServiceInfoCallback(serviceInfo, nsdExecutor, callback)
             } catch (_: Exception) {
+                synchronized(nsdLock) { activeServiceInfoCallbacks.remove(callback) }
             }
         } else {
             @Suppress("DEPRECATION")
@@ -1358,6 +1647,7 @@ class TailscaleSyncManager(
     private fun describeSyncError(error: Throwable): String = when (error) {
         is SocketTimeoutException -> "No answer"
         is SyncCryptoException -> when (error.reason) {
+            SyncCryptoException.Reason.FRAME_TOO_LARGE -> "Frame too large"
             SyncCryptoException.Reason.AUTHENTICATION_FAILED,
             SyncCryptoException.Reason.MALFORMED_FRAME,
             -> "Passphrase mismatch"
@@ -1380,5 +1670,7 @@ class TailscaleSyncManager(
     companion object {
         private const val AUTO_SYNC_DEBOUNCE_MILLIS: Long = 1_500L
         private const val LAUNCH_DISCOVERY_BURST_MILLIS: Long = 8_000L
+        private const val NETWORK_CHANGE_DEBOUNCE_MILLIS: Long = 750L
+        private const val MAX_NSD_CALLBACKS: Int = 32
     }
 }

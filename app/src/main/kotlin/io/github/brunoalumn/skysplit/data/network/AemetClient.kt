@@ -11,6 +11,8 @@ import io.github.brunoalumn.skysplit.data.store.AppStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -24,13 +26,17 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.asin
@@ -41,21 +47,37 @@ import kotlin.math.sqrt
 /**
  * Native AEMET OpenData client for Spain (Mainland, Balearics, Ceuta/Melilla, Canary Islands).
  *
- * 1. Resolves the 5-digit municipality code (cached on disk for 30 days):
+ * 1. Immediately returns without network traffic or cache writes outside Spain or without a key.
+ * 2. Resolves the 5-digit INE municipality code (cached on disk for 30 days under `%.4f,%.4f`):
  *    - Primary: `www.aemet.es/.../geolocalizacion?munhome=no_mun&y=<lat>&x=<lon>` (`id(\d{5})`).
- *    - Fallback: `opendata.aemet.es/opendata/api/maestro/municipios` nearest Haversine match.
- * 2. Executes AEMET's 2-step hourly forecast endpoint (`/prediccion/especifica/municipio/horaria/{id}`
- *    -> `datos` URL), decoding ISO-8859-1 / UTF-8 responses safely into canonical SI [ModelForecast] points.
+ *    - Fallback: `opendata.aemet.es/opendata/api/maestro/municipios` nearest Haversine match (<= 50 km),
+ *      with negative-lookup throttling and maestro failure cooldown.
+ * 3. Executes AEMET's 2-step hourly forecast endpoint (`/prediccion/especifica/municipio/horaria/{id}`
+ *    -> `datos` URL on `opendata.aemet.es`), honoring HTTP 429 `Retry-After` cooldowns and decoding
+ *    ISO-8859-1/15 or UTF-8 responses into canonical SI [ModelForecast] points with DST-safe timestamps.
  */
 class AemetClient(
     private val httpClient: OkHttpClient = SkysplitHttp.client,
     private val appStore: AppStore? = null,
 ) {
+    private val maestroMutex = Mutex()
+    private val rateLimitedUntilMillis = AtomicLong(0L)
+    private val maestroFailureUntilMillis = AtomicLong(0L)
+    private val negativeLookupCache = ConcurrentHashMap<String, Long>()
+
     suspend fun fetchHourlyForecast(
         city: City,
         apiKey: String,
         nowMillis: Long = System.currentTimeMillis(),
     ): ModelForecast = withContext(Dispatchers.IO) {
+        if (!AemetCoverage.isInSpain(city)) {
+            return@withContext ModelForecast(
+                model = WeatherModel.AEMET,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = "Location outside Spain",
+            )
+        }
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
             return@withContext ModelForecast(
@@ -65,6 +87,15 @@ class AemetClient(
                 error = "Needs AEMET API key",
             )
         }
+        if (nowMillis < rateLimitedUntilMillis.get()) {
+            return@withContext ModelForecast(
+                model = WeatherModel.AEMET,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = "AEMET rate limited",
+            )
+        }
+
         try {
             val municipioId = resolveMunicipalityId(city, cleanKey, nowMillis)
                 ?: return@withContext ModelForecast(
@@ -86,17 +117,14 @@ class AemetClient(
                 )
             }
             if (envelope.estado != 200 || envelope.datos.isNullOrBlank()) {
-                val message = when (envelope.estado) {
-                    401, 403 -> "Invalid AEMET API key"
-                    429 -> "AEMET rate limited"
-                    404 -> "AEMET forecast unavailable"
-                    else -> envelope.descripcion?.takeIf { it.isNotBlank() } ?: "AEMET error (${envelope.estado})"
+                if (envelope.estado == 429) {
+                    recordRateLimit(retryAfterHeader = null, nowMillis = nowMillis)
                 }
                 return@withContext ModelForecast(
                     model = WeatherModel.AEMET,
                     fetchedAtMillis = nowMillis,
                     points = emptyList(),
-                    error = message,
+                    error = mapEnvelopeError(envelope.estado, envelope.descripcion),
                 )
             }
             val datosUrl = envelope.datos.trim()
@@ -114,7 +142,20 @@ class AemetClient(
             AemetParsers.parseHourlyForecast(hourlyText, timeZone = timeZone, fetchedAtMillis = nowMillis)
         } catch (ce: CancellationException) {
             throw ce
+        } catch (e: AemetEnvelopeException) {
+            if (e.estado == 429) {
+                recordRateLimit(retryAfterHeader = null, nowMillis = nowMillis)
+            }
+            ModelForecast(
+                model = WeatherModel.AEMET,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = mapEnvelopeError(e.estado, e.description),
+            )
         } catch (e: HttpStatusException) {
+            if (e.code == 429) {
+                recordRateLimit(retryAfterHeader = e.retryAfterHeader, nowMillis = nowMillis)
+            }
             val message = when (e.code) {
                 401, 403 -> "Invalid AEMET API key"
                 429 -> "AEMET rate limited"
@@ -127,12 +168,26 @@ class AemetClient(
                 points = emptyList(),
                 error = message,
             )
-        } catch (e: Exception) {
+        } catch (_: SocketTimeoutException) {
             ModelForecast(
                 model = WeatherModel.AEMET,
                 fetchedAtMillis = nowMillis,
                 points = emptyList(),
-                error = e.message?.takeIf { it.isNotBlank() } ?: "Network error",
+                error = "AEMET request timed out",
+            )
+        } catch (_: IOException) {
+            ModelForecast(
+                model = WeatherModel.AEMET,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = "Network error",
+            )
+        } catch (_: Exception) {
+            ModelForecast(
+                model = WeatherModel.AEMET,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = "AEMET forecast unavailable",
             )
         }
     }
@@ -142,8 +197,15 @@ class AemetClient(
         apiKey: String,
         nowMillis: Long,
     ): String? {
-        val coordKey = city.coordKey
-        appStore?.readAemetMunicipalityId(coordKey, nowMillis)?.let { return it }
+        if (!AemetCoverage.isInSpain(city)) return null
+        val cacheKey = AemetEndpoints.municipalityCacheKey(city.latitude, city.longitude)
+        appStore?.readAemetMunicipalityId(cacheKey, nowMillis)?.let { return it }
+
+        // Throttle repeated lookups for coordinates that recently resolved to no municipality.
+        val negativeUntil = negativeLookupCache[cacheKey]
+        if (negativeUntil != null && nowMillis < negativeUntil) {
+            return null
+        }
 
         // 1. Primary: lightweight AEMET geolocation HTML lookup
         val geoId = runCatching {
@@ -152,33 +214,15 @@ class AemetClient(
             AemetParsers.parseGeolocationMunicipalityId(html)
         }.getOrNull()
         if (geoId != null) {
-            appStore?.writeAemetMunicipalityId(coordKey, geoId, nowMillis)
+            negativeLookupCache.remove(cacheKey)
+            appStore?.writeAemetMunicipalityId(cacheKey, geoId, nowMillis)
             return geoId
         }
 
-        // 2. Fallback: AEMET OpenData master municipalities list (cached 30 days)
-        val cachedList = appStore?.readAemetMaestroCache(nowMillis)
-        val municipalities = if (cachedList != null) {
-            cachedList
-        } else {
-            val maestroText = executeGetText(AemetEndpoints.MAESTRO_MUNICIPIOS_URL, apiKey = apiKey)
-            val trimmed = maestroText.trimStart()
-            val listText = if (trimmed.startsWith("{")) {
-                val envelope = AemetParsers.parseEnvelope(maestroText)
-                val datosUrl = envelope?.datos?.trim()
-                if (envelope?.estado == 200 && datosUrl != null && AemetEndpoints.isAllowedDatosUrl(datosUrl)) {
-                    executeGetText(datosUrl, apiKey = apiKey)
-                } else {
-                    ""
-                }
-            } else {
-                maestroText
-            }
-            val parsed = AemetParsers.parseMaestroMunicipios(listText)
-            if (parsed.isNotEmpty()) {
-                appStore?.writeAemetMaestroCache(parsed, nowMillis)
-            }
-            parsed
+        // 2. Fallback: AEMET OpenData master municipalities list (cached 30 days, mutex-deduplicated)
+        val municipalities = loadMaestroMunicipalities(apiKey = apiKey, nowMillis = nowMillis)
+        if (municipalities.isEmpty()) {
+            return null
         }
 
         val nearest = AemetParsers.findNearestMunicipality(
@@ -187,9 +231,102 @@ class AemetClient(
             municipalities = municipalities,
         )
         if (nearest != null) {
-            appStore?.writeAemetMunicipalityId(coordKey, nearest, nowMillis)
+            negativeLookupCache.remove(cacheKey)
+            appStore?.writeAemetMunicipalityId(cacheKey, nearest, nowMillis)
+        } else {
+            recordNegativeLookup(cacheKey, nowMillis)
         }
         return nearest
+    }
+
+    private suspend fun loadMaestroMunicipalities(
+        apiKey: String,
+        nowMillis: Long,
+    ): List<AemetMaestroMunicipality> {
+        appStore?.readAemetMaestroCache(nowMillis)?.let { return it }
+        return maestroMutex.withLock {
+            appStore?.readAemetMaestroCache(nowMillis)?.let { return@withLock it }
+            if (nowMillis < maestroFailureUntilMillis.get()) {
+                return@withLock emptyList()
+            }
+            if (nowMillis < rateLimitedUntilMillis.get()) {
+                throw HttpStatusException(429, "HTTP 429")
+            }
+            try {
+                val maestroText = executeGetText(AemetEndpoints.MAESTRO_MUNICIPIOS_URL, apiKey = apiKey)
+                val trimmed = maestroText.trimStart()
+                val listText = if (trimmed.startsWith("{")) {
+                    val envelope = AemetParsers.parseEnvelope(maestroText)
+                        ?: throw IOException("Invalid maestro envelope")
+                    if (envelope.estado != 200) {
+                        throw AemetEnvelopeException(envelope.estado, envelope.descripcion)
+                    }
+                    val datosUrl = envelope.datos?.trim()
+                    if (datosUrl != null && AemetEndpoints.isAllowedDatosUrl(datosUrl)) {
+                        executeGetText(datosUrl, apiKey = apiKey)
+                    } else {
+                        throw IOException("Invalid maestro datos URL")
+                    }
+                } else {
+                    maestroText
+                }
+                val parsed = AemetParsers.parseMaestroMunicipios(listText)
+                if (parsed.isNotEmpty()) {
+                    appStore?.writeAemetMaestroCache(parsed, nowMillis)
+                } else {
+                    maestroFailureUntilMillis.set(nowMillis + MAESTRO_FAILURE_COOLDOWN_MILLIS)
+                }
+                parsed
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: AemetEnvelopeException) {
+                // Propagate auth & rate-limit errors immediately; cool down on other envelope failures.
+                if (e.estado != 401 && e.estado != 403 && e.estado != 429) {
+                    maestroFailureUntilMillis.set(nowMillis + MAESTRO_FAILURE_COOLDOWN_MILLIS)
+                }
+                throw e
+            } catch (e: HttpStatusException) {
+                if (e.code != 401 && e.code != 403 && e.code != 429) {
+                    maestroFailureUntilMillis.set(nowMillis + MAESTRO_FAILURE_COOLDOWN_MILLIS)
+                }
+                throw e
+            } catch (e: Exception) {
+                maestroFailureUntilMillis.set(nowMillis + MAESTRO_FAILURE_COOLDOWN_MILLIS)
+                throw e
+            }
+        }
+    }
+
+    private fun recordRateLimit(retryAfterHeader: String?, nowMillis: Long) {
+        val delayMillis = AemetParsers.parseRetryAfterMillis(retryAfterHeader, nowMillis)
+            ?: DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS
+        val clamped = delayMillis.coerceIn(MIN_RATE_LIMIT_COOLDOWN_MILLIS, MAX_RATE_LIMIT_COOLDOWN_MILLIS)
+        val until = nowMillis + clamped
+        while (true) {
+            val prev = rateLimitedUntilMillis.get()
+            if (until <= prev) break
+            if (rateLimitedUntilMillis.compareAndSet(prev, until)) break
+        }
+    }
+
+    private fun recordNegativeLookup(cacheKey: String, nowMillis: Long) {
+        if (negativeLookupCache.size >= MAX_NEGATIVE_CACHE_ENTRIES) {
+            val iter = negativeLookupCache.entries.iterator()
+            while (iter.hasNext()) {
+                if (nowMillis >= iter.next().value) iter.remove()
+            }
+            if (negativeLookupCache.size >= MAX_NEGATIVE_CACHE_ENTRIES) {
+                negativeLookupCache.clear()
+            }
+        }
+        negativeLookupCache[cacheKey] = nowMillis + NEGATIVE_LOOKUP_COOLDOWN_MILLIS
+    }
+
+    private fun mapEnvelopeError(estado: Int, descripcion: String?): String = when (estado) {
+        401, 403 -> "Invalid AEMET API key"
+        429 -> "AEMET rate limited"
+        404 -> "AEMET forecast unavailable"
+        else -> descripcion?.takeIf { it.isNotBlank() } ?: "AEMET error ($estado)"
     }
 
     private suspend fun executeGetText(url: String, apiKey: String?): String {
@@ -203,7 +340,21 @@ class AemetClient(
         val (bytes, charset) = httpClient.newCall(builder.build()).awaitBytesAndCharset()
         return AemetParsers.decodeResponseBytes(bytes, charset)
     }
+
+    companion object {
+        const val DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS: Long = 60_000L
+        const val MIN_RATE_LIMIT_COOLDOWN_MILLIS: Long = 15_000L
+        const val MAX_RATE_LIMIT_COOLDOWN_MILLIS: Long = 10L * 60_000L
+        const val NEGATIVE_LOOKUP_COOLDOWN_MILLIS: Long = 30L * 60_000L
+        const val MAESTRO_FAILURE_COOLDOWN_MILLIS: Long = 5L * 60_000L
+        private const val MAX_NEGATIVE_CACHE_ENTRIES: Int = 256
+    }
 }
+
+private class AemetEnvelopeException(
+    val estado: Int,
+    val description: String?,
+) : IOException("AEMET envelope error $estado")
 
 internal suspend fun Call.awaitBytesAndCharset(): Pair<ByteArray, Charset?> = suspendCancellableCoroutine { cont ->
     cont.invokeOnCancellation { cancel() }
@@ -222,7 +373,13 @@ internal suspend fun Call.awaitBytesAndCharset(): Pair<ByteArray, Charset?> = su
                 }
                 if (!res.isSuccessful) {
                     if (cont.isActive) {
-                        cont.resumeWithException(HttpStatusException(res.code, "HTTP ${res.code}"))
+                        cont.resumeWithException(
+                            HttpStatusException(
+                                code = res.code,
+                                message = "HTTP ${res.code}",
+                                retryAfterHeader = res.header("Retry-After"),
+                            ),
+                        )
                     }
                 } else if (cont.isActive) {
                     val declaredCharset = res.body.contentType()?.charset()
@@ -239,6 +396,10 @@ object AemetEndpoints {
     const val OPENDATA_BASE_URL: String = "https://opendata.aemet.es/opendata/"
     const val MAESTRO_MUNICIPIOS_URL: String =
         "https://opendata.aemet.es/opendata/api/maestro/municipios"
+
+    /** ~11 m coordinate cache key matching macOS `AEMETMunicipalityCache.key` to prevent border/coastal collisions. */
+    fun municipalityCacheKey(latitude: Double, longitude: Double): String =
+        "${ForecastEndpoints.formatCoord(latitude)},${ForecastEndpoints.formatCoord(longitude)}"
 
     fun geolocationUrl(latitude: Double, longitude: Double): String =
         GEOLOCATION_URL.toHttpUrl().newBuilder()
@@ -267,12 +428,17 @@ data class AemetApiEnvelope(
 
 /**
  * Pure, API-24-safe parsers for AEMET geolocation HTML, OpenData maestro municipalities,
- * OpenData envelope JSON, and hourly forecast payloads.
+ * OpenData envelope JSON, HTTP `Retry-After` headers, and DST-safe hourly forecast payloads.
  */
 object AemetParsers {
     private const val KMH_TO_MS: Double = 1.0 / 3.6
-    private const val MAX_FALLBACK_DISTANCE_KM: Double = 100.0
+    private const val MAX_FALLBACK_DISTANCE_KM: Double = 50.0
     private const val EARTH_RADIUS_KM: Double = 6371.0088
+    private const val HOUR_MILLIS: Long = 3_600_000L
+
+    private val UTC_TIME_ZONE: TimeZone = TimeZone.getTimeZone("UTC")
+    private val LATIN_FALLBACK_CHARSET: Charset =
+        runCatching { Charset.forName("ISO-8859-15") }.getOrElse { Charsets.ISO_8859_1 }
 
     private val GEO_ANCHOR_REGEX = Regex("""municipios/[^'"\s>]+-id(\d{5})\b""", RegexOption.IGNORE_CASE)
     private val GEO_ID_REGEX = Regex("""\bid(\d{5})\b""", RegexOption.IGNORE_CASE)
@@ -285,22 +451,45 @@ object AemetParsers {
     }
 
     /**
+     * Parses HTTP `Retry-After` header values (either integer delta-seconds or RFC-1123 HTTP-date)
+     * into a positive delay in milliseconds relative to [nowMillis], or `null` if absent/invalid.
+     */
+    fun parseRetryAfterMillis(header: String?, nowMillis: Long): Long? {
+        val text = header?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        text.toLongOrNull()?.let { seconds ->
+            return if (seconds > 0L) seconds * 1_000L else null
+        }
+        val dateMillis = runCatching {
+            val fmt = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("GMT")
+                isLenient = false
+            }
+            fmt.parse(text)?.time
+        }.getOrNull() ?: return null
+        val delta = dateMillis - nowMillis
+        return if (delta > 0L) delta else null
+    }
+
+    /**
      * Safely decodes AEMET payloads that may arrive as ISO-8859-1 / ISO-8859-15 or UTF-8
-     * (sometimes without a charset header).
+     * (sometimes without a charset header or misdeclared as UTF-8), stripping any leading UTF-8 BOM.
      */
     fun decodeResponseBytes(bytes: ByteArray, declaredCharset: Charset? = null): String {
         if (bytes.isEmpty()) return ""
-        if (declaredCharset != null) {
-            return String(bytes, declaredCharset)
+        val decoded = if (declaredCharset != null && declaredCharset != Charsets.UTF_8) {
+            String(bytes, declaredCharset)
+        } else {
+            try {
+                val decoder = Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                decoder.decode(ByteBuffer.wrap(bytes)).toString()
+            } catch (_: CharacterCodingException) {
+                String(bytes, LATIN_FALLBACK_CHARSET)
+            }
         }
-        return try {
-            val decoder = Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-            decoder.decode(ByteBuffer.wrap(bytes)).toString()
-        } catch (_: CharacterCodingException) {
-            String(bytes, Charsets.ISO_8859_1)
-        }
+        return decoded.removePrefix("\uFEFF")
     }
 
     /**
@@ -333,8 +522,8 @@ object AemetParsers {
         for (entry in entries) {
             val rawId = entry.id ?: continue
             val id = ID_DIGITS_REGEX.find(rawId)?.groupValues?.getOrNull(1) ?: continue
-            val lat = (entry.latitud_dec as? JsonPrimitive)?.contentOrNull?.trim()?.toDoubleOrNull() ?: continue
-            val lon = (entry.longitud_dec as? JsonPrimitive)?.contentOrNull?.trim()?.toDoubleOrNull() ?: continue
+            val lat = parseLocalizedDouble(entry.latitud_dec) ?: continue
+            val lon = parseLocalizedDouble(entry.longitud_dec) ?: continue
             if (lat in -90.0..90.0 && lon in -180.0..180.0) {
                 result.add(AemetMaestroMunicipality(id = id, latitude = lat, longitude = lon))
             }
@@ -398,9 +587,9 @@ object AemetParsers {
     @Serializable
     private data class ForecastDataDto(
         val periodo: String? = null,
-        val value: String? = null,
+        val value: JsonElement? = null,
         val direccion: List<String>? = null,
-        val velocidad: List<String>? = null,
+        val velocidad: List<JsonElement>? = null,
     )
 
     fun parseHourlyForecast(
@@ -438,72 +627,103 @@ object AemetParsers {
                 val dateYmd = day.fecha?.substringBefore('T')?.trim().orEmpty()
                 if (dateYmd.length != 10) continue
 
+                val skySeen = HashMap<Int, Int>()
                 day.estadoCielo?.forEach { entry ->
-                    val ts = parseHourPeriodoMillis(dateYmd, entry.periodo, timeZone) ?: return@forEach
-                    val code = entry.value?.trim().orEmpty()
+                    val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, skySeen) ?: return@forEach
+                    val code = jsonElementText(entry.value)?.trim().orEmpty()
                     if (code.isNotEmpty()) {
                         skyMap[ts] = code
                         allTimes.add(ts)
                     }
                 }
+
+                val tempSeen = HashMap<Int, Int>()
                 day.temperatura?.forEach { entry ->
-                    val ts = parseHourPeriodoMillis(dateYmd, entry.periodo, timeZone) ?: return@forEach
-                    val value = entry.value?.trim()?.toDoubleOrNull() ?: return@forEach
+                    val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, tempSeen) ?: return@forEach
+                    val value = parseLocalizedDouble(entry.value) ?: return@forEach
                     tempMap[ts] = value
                     allTimes.add(ts)
                 }
+
+                val feelsSeen = HashMap<Int, Int>()
                 day.sensTermica?.forEach { entry ->
-                    val ts = parseHourPeriodoMillis(dateYmd, entry.periodo, timeZone) ?: return@forEach
-                    val value = entry.value?.trim()?.toDoubleOrNull() ?: return@forEach
+                    val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, feelsSeen) ?: return@forEach
+                    val value = parseLocalizedDouble(entry.value) ?: return@forEach
                     feelsMap[ts] = value
                     allTimes.add(ts)
                 }
+
+                val precipSeen = HashMap<Int, Int>()
                 day.precipitacion?.forEach { entry ->
-                    val ts = parseHourPeriodoMillis(dateYmd, entry.periodo, timeZone) ?: return@forEach
-                    val value = parsePrecipitationMm(entry.value) ?: return@forEach
+                    val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, precipSeen) ?: return@forEach
+                    val value = parsePrecipitationMm(jsonElementText(entry.value)) ?: return@forEach
                     precipMap[ts] = value
                     allTimes.add(ts)
                 }
+
+                val snowSeen = HashMap<Int, Int>()
                 day.nieve?.forEach { entry ->
-                    val ts = parseHourPeriodoMillis(dateYmd, entry.periodo, timeZone) ?: return@forEach
-                    val value = parsePrecipitationMm(entry.value) ?: return@forEach
-                    if (!precipMap.containsKey(ts)) {
+                    val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, snowSeen) ?: return@forEach
+                    val value = parsePrecipitationMm(jsonElementText(entry.value)) ?: return@forEach
+                    val existing = precipMap[ts]
+                    if (existing == null || value > existing) {
                         precipMap[ts] = value
                         allTimes.add(ts)
                     }
                 }
+
                 day.probPrecipitacion?.forEach { entry ->
-                    val value = entry.value?.trim()?.toDoubleOrNull() ?: return@forEach
+                    val value = parseLocalizedDouble(entry.value) ?: return@forEach
+                    val clamped = value.coerceIn(0.0, 100.0)
                     val periodHours = expandPeriodHours(entry.periodo)
                     for (hour in periodHours) {
-                        val ts = localHourToUtcMillis(dateYmd, hour, timeZone) ?: continue
-                        probPrecipMap[ts] = value.coerceIn(0.0, 100.0)
+                        for (ts in resolveLocalHourUtcMillisList(dateYmd, hour, timeZone)) {
+                            probPrecipMap[ts] = clamped
+                        }
                     }
                 }
+
+                val humiditySeen = HashMap<Int, Int>()
                 day.humedadRelativa?.forEach { entry ->
-                    val ts = parseHourPeriodoMillis(dateYmd, entry.periodo, timeZone) ?: return@forEach
-                    val value = entry.value?.trim()?.toDoubleOrNull() ?: return@forEach
+                    val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, humiditySeen) ?: return@forEach
+                    val value = parseLocalizedDouble(entry.value) ?: return@forEach
                     humidityMap[ts] = value.coerceIn(0.0, 100.0)
                     allTimes.add(ts)
                 }
+
+                // Track wind and gust occurrence counters separately because AEMET emits two objects
+                // with the same `periodo` per hour: one for wind (`direccion`/`velocidad`) and one for gust (`value`).
+                val windSeen = HashMap<Int, Int>()
+                val gustSeen = HashMap<Int, Int>()
                 day.vientoAndRachaMax?.forEach { entry ->
-                    val ts = parseHourPeriodoMillis(dateYmd, entry.periodo, timeZone) ?: return@forEach
-                    var touched = false
-                    entry.direccion?.firstOrNull()?.let { dir ->
-                        parseSpanishWindDirectionDeg(dir)?.let { deg ->
-                            windDirMap[ts] = deg
-                            touched = true
+                    val hasWindFields = !entry.direccion.isNullOrEmpty() || !entry.velocidad.isNullOrEmpty()
+                    val gustKmh = parseLocalizedDouble(entry.value)?.takeIf { it >= 0.0 }
+                    if (hasWindFields) {
+                        val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, windSeen)
+                        if (ts != null) {
+                            var touched = false
+                            entry.direccion?.firstOrNull()?.let { dir ->
+                                parseSpanishWindDirectionDeg(dir)?.let { deg ->
+                                    windDirMap[ts] = deg
+                                    touched = true
+                                }
+                            }
+                            entry.velocidad?.firstOrNull()?.let { spdElem ->
+                                parseLocalizedDouble(spdElem)?.takeIf { it >= 0.0 }?.let { speedKmh ->
+                                    windSpeedMap[ts] = speedKmh * KMH_TO_MS
+                                    touched = true
+                                }
+                            }
+                            if (touched) allTimes.add(ts)
                         }
                     }
-                    entry.velocidad?.firstOrNull()?.trim()?.toDoubleOrNull()?.let { speedKmh ->
-                        windSpeedMap[ts] = speedKmh * KMH_TO_MS
-                        touched = true
+                    if (gustKmh != null) {
+                        val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, gustSeen)
+                        if (ts != null) {
+                            windGustMap[ts] = gustKmh * KMH_TO_MS
+                            allTimes.add(ts)
+                        }
                     }
-                    entry.value?.trim()?.toDoubleOrNull()?.let { gustKmh ->
-                        windGustMap[ts] = gustKmh * KMH_TO_MS
-                        touched = true
-                    }
-                    if (touched) allTimes.add(ts)
                 }
             }
         }
@@ -548,12 +768,45 @@ object AemetParsers {
             )
         }
 
+        while (points.isNotEmpty()) {
+            val last = points.last()
+            val hasData = last.temperatureC != null ||
+                last.windSpeedMs != null ||
+                last.windGustsMs != null ||
+                last.precipitationMm != null ||
+                last.cloudCoverPct != null ||
+                last.humidityPct != null
+            if (!hasData) points.removeAt(points.lastIndex) else break
+        }
+
+        if (points.isEmpty()) {
+            return ModelForecast(
+                model = WeatherModel.AEMET,
+                fetchedAtMillis = fetchedAtMillis,
+                points = emptyList(),
+                error = "No AEMET forecast data",
+            )
+        }
+
         return ModelForecast(
             model = WeatherModel.AEMET,
             fetchedAtMillis = fetchedAtMillis,
             points = points,
             error = null,
         )
+    }
+
+    private fun jsonElementText(element: JsonElement?): String? =
+        (element as? JsonPrimitive)?.contentOrNull
+
+    private fun parseLocalizedDouble(element: JsonElement?): Double? =
+        parseLocalizedDouble(jsonElementText(element))
+
+    internal fun parseLocalizedDouble(raw: String?): Double? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        val parsed = text.replace(',', '.').toDoubleOrNull() ?: return null
+        return if (parsed.isFinite()) parsed else null
     }
 
     /**
@@ -563,7 +816,7 @@ object AemetParsers {
         val text = raw?.trim().orEmpty()
         if (text.isEmpty()) return null
         if (text.equals("Ip", ignoreCase = true)) return 0.0
-        return text.replace(',', '.').toDoubleOrNull()?.coerceAtLeast(0.0)
+        return parseLocalizedDouble(text)?.coerceAtLeast(0.0)
     }
 
     /**
@@ -602,6 +855,7 @@ object AemetParsers {
     /**
      * Maps AEMET `estadoCielo` codes (e.g. `"11"`, `"11n"`, `"14"`, `"25"`, `"43"`, `"51"`, `"81"`)
      * to estimated cloud cover percentage (`0..100`) and WMO weather interpretation code.
+     * Matches `mac-companion/Sources/Core/AEMET.swift` identically.
      */
     fun mapEstadoCielo(rawCode: String?): SkyMapping? {
         val code = rawCode?.trim()?.lowercase(Locale.ROOT)?.removeSuffix("n").orEmpty()
@@ -644,16 +898,26 @@ object AemetParsers {
                 code.startsWith("4") -> SkyMapping(cloudCoverPct = 75.0, wmoCode = 51)
                 code.startsWith("5") || code.startsWith("6") -> SkyMapping(cloudCoverPct = 85.0, wmoCode = 95)
                 code.startsWith("7") -> SkyMapping(cloudCoverPct = 80.0, wmoCode = 71)
+                code.startsWith("8") -> SkyMapping(cloudCoverPct = 60.0, wmoCode = 45)
                 else -> null
             }
         }
     }
 
-    private fun parseHourPeriodoMillis(dateYmd: String, periodo: String?, timeZone: TimeZone): Long? {
+    private fun resolveSeriesTimestamp(
+        dateYmd: String,
+        periodo: String?,
+        timeZone: TimeZone,
+        seenCounts: MutableMap<Int, Int>,
+    ): Long? {
         val text = periodo?.trim().orEmpty()
         if (text.length < 2) return null
         val hour = text.substring(0, 2).toIntOrNull() ?: return null
-        return localHourToUtcMillis(dateYmd, hour, timeZone)
+        val candidates = resolveLocalHourUtcMillisList(dateYmd, hour, timeZone)
+        if (candidates.isEmpty()) return null
+        val occurrence = seenCounts[hour] ?: 0
+        seenCounts[hour] = occurrence + 1
+        return candidates[occurrence.coerceAtMost(candidates.lastIndex)]
     }
 
     /**
@@ -680,24 +944,58 @@ object AemetParsers {
         return emptyList()
     }
 
-    internal fun localHourToUtcMillis(dateYmd: String, hourOffset: Int, timeZone: TimeZone): Long? {
+    /**
+     * Resolves a local wall-clock `(dateYmd, hourOffset)` in [timeZone] to all valid UTC epoch
+     * millisecond instants in strictly increasing order:
+     * - Normal hour: 1 instant.
+     * - Spring-forward nonexistent gap hour (e.g., `02:00` in `Europe/Madrid` or `01:00` in
+     *   `Atlantic/Canary`): empty list (skipped so it never overwrites the following hour).
+     * - Fall-back repeated hour (e.g., `02:00` in `Europe/Madrid` or `01:00` in `Atlantic/Canary`):
+     *   2 instants `[dstInstant, standardInstant]` separated by 1 hour.
+     */
+    internal fun resolveLocalHourUtcMillisList(
+        dateYmd: String,
+        hourOffset: Int,
+        timeZone: TimeZone,
+    ): List<Long> {
         val parts = dateYmd.split('-')
-        if (parts.size != 3) return null
-        val year = parts[0].toIntOrNull() ?: return null
-        val month = parts[1].toIntOrNull() ?: return null
-        val day = parts[2].toIntOrNull() ?: return null
-        if (month !in 1..12 || day !in 1..31 || hourOffset < 0 || hourOffset > 30) return null
+        if (parts.size != 3) return emptyList()
+        val year = parts[0].toIntOrNull() ?: return emptyList()
+        val month = parts[1].toIntOrNull() ?: return emptyList()
+        val day = parts[2].toIntOrNull() ?: return emptyList()
+        if (month !in 1..12 || day !in 1..31 || hourOffset < 0 || hourOffset > 30) return emptyList()
 
-        val extraDays = hourOffset / 24
-        val localHour = hourOffset % 24
-        val cal = Calendar.getInstance(timeZone, Locale.ROOT).apply {
+        val utcCal = Calendar.getInstance(UTC_TIME_ZONE, Locale.ROOT).apply {
+            isLenient = false
             clear()
-            set(year, month - 1, day, localHour, 0, 0)
+            set(year, month - 1, day, 0, 0, 0)
             set(Calendar.MILLISECOND, 0)
-            if (extraDays > 0) {
-                add(Calendar.DAY_OF_MONTH, extraDays)
+        }
+        val baseDayUtc = try {
+            utcCal.timeInMillis
+        } catch (_: IllegalArgumentException) {
+            return emptyList()
+        }
+        val wallAsUtcMillis = baseDayUtc + hourOffset.toLong() * HOUR_MILLIS
+
+        val offBefore = timeZone.getOffset(wallAsUtcMillis - 12L * HOUR_MILLIS)
+        val offAfter = timeZone.getOffset(wallAsUtcMillis + 12L * HOUR_MILLIS)
+        val candidateOffsets = when {
+            offBefore == offAfter -> intArrayOf(offBefore)
+            offBefore > offAfter -> intArrayOf(offBefore, offAfter)
+            else -> intArrayOf(offAfter, offBefore)
+        }
+
+        val results = ArrayList<Long>(2)
+        for (offset in candidateOffsets) {
+            val candidateUtc = wallAsUtcMillis - offset.toLong()
+            if (timeZone.getOffset(candidateUtc) == offset) {
+                results.add(candidateUtc)
             }
         }
-        return cal.timeInMillis
+        return results
     }
+
+    internal fun localHourToUtcMillis(dateYmd: String, hourOffset: Int, timeZone: TimeZone): Long? =
+        resolveLocalHourUtcMillisList(dateYmd, hourOffset, timeZone).firstOrNull()
 }

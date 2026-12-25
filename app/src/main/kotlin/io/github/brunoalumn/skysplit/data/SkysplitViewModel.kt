@@ -117,6 +117,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     private var cachedAemetApiKey: String = ""
 
     private var forecastRefreshJob: Job? = null
+    private var missingModelsJob: Job? = null
     private var airQualityJob: Job? = null
     private var officialWarningsJob: Job? = null
     private var citySearchJob: Job? = null
@@ -373,14 +374,18 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun selectDay(dayIndex: Int) {
+        val current = _uiState.value
+        if (current.selectedDayIndex == dayIndex && current.selectedHourIndex == null) return
         _uiState.update { it.copy(selectedDayIndex = dayIndex, selectedHourIndex = null) }
     }
 
     override fun selectHour(hourIndex: Int?) {
+        if (_uiState.value.selectedHourIndex == hourIndex) return
         _uiState.update { it.copy(selectedHourIndex = hourIndex) }
     }
 
     override fun selectMetric(metric: MetricKind) {
+        if (_uiState.value.selectedMetric == metric) return
         _uiState.update { state ->
             val updatedComparison = state.comparisonData?.let { comparison ->
                 comparison.copy(biggestSplit = ConsensusEngine.biggestSplit(comparison, metric))
@@ -393,7 +398,9 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun setMatrixStepHours(stepHours: Int) {
-        _uiState.update { it.copy(matrixStepHours = stepHours.coerceIn(1, 6)) }
+        val clamped = stepHours.coerceIn(1, 6)
+        if (_uiState.value.matrixStepHours == clamped) return
+        _uiState.update { it.copy(matrixStepHours = clamped) }
     }
 
     override fun selectOutdoorPreset(preset: OutdoorPreset) {
@@ -617,10 +624,10 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         refreshCityGlancesFromCache()
         syncManager.scheduleAutoSync()
 
-        // If a newly enabled model isn't in memory yet, fetch only the missing model(s).
-        val missing = next.filter { it !in rawForecastsByModel }.toSet()
-        val city = _uiState.value.activeCity
-        if (missing.isNotEmpty() && city != null) {
+        // If a newly enabled model isn't in memory yet, fetch only eligible missing model(s).
+        val city = _uiState.value.activeCity ?: return
+        val missing = eligibleMissingModels(city, next)
+        if (missing.isNotEmpty()) {
             fetchMissingModels(city, missing)
         }
     }
@@ -631,10 +638,21 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         recomputeFromMemory()
         refreshCityGlancesFromCache()
         syncManager.scheduleAutoSync()
-        val missing = defaults.filter { it !in rawForecastsByModel }.toSet()
-        val city = _uiState.value.activeCity
-        if (missing.isNotEmpty() && city != null) {
+        val city = _uiState.value.activeCity ?: return
+        val missing = eligibleMissingModels(city, defaults)
+        if (missing.isNotEmpty()) {
             fetchMissingModels(city, missing)
+        }
+    }
+
+    private fun eligibleMissingModels(city: City, enabled: Set<WeatherModel>): Set<WeatherModel> {
+        return enabled.filterTo(LinkedHashSet()) { model ->
+            if (model in rawForecastsByModel) return@filterTo false
+            if (model == WeatherModel.AEMET) {
+                AemetCoverage.isInSpain(city) && cachedAemetApiKey.isNotEmpty()
+            } else {
+                true
+            }
         }
     }
 
@@ -694,15 +712,19 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun setRadarPlaying(playing: Boolean) {
+        if (_uiState.value.radarState.isPlaying == playing) return
         _uiState.update { state ->
             state.copy(radarState = state.radarState.copy(isPlaying = playing))
         }
     }
 
     override fun seekRadarFrame(index: Int) {
+        val radar = _uiState.value.radarState
+        val maxIndex = (radar.frames.size - 1).coerceAtLeast(0)
+        val clamped = index.coerceIn(0, maxIndex)
+        if (radar.activeFrameIndex == clamped) return
         _uiState.update { state ->
-            val maxIndex = (state.radarState.frames.size - 1).coerceAtLeast(0)
-            state.copy(radarState = state.radarState.copy(activeFrameIndex = index.coerceIn(0, maxIndex)))
+            state.copy(radarState = state.radarState.copy(activeFrameIndex = clamped))
         }
     }
 
@@ -768,6 +790,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
 
     override fun selectAccuracyMetric(metric: AccuracyMetric) {
         val state = _uiState.value
+        if (state.selectedAccuracyMetric == metric) return
         val cityName = state.activeCity?.name.orEmpty()
         val summary = summarizeAccuracy(activeAccuracyHistory, cityName, metric, state.settings)
         _uiState.update {
@@ -1119,6 +1142,8 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     // MARK: - Internal orchestration
 
     private suspend fun switchCityAndLoad(city: City) {
+        forecastRefreshJob?.cancel()
+        missingModelsJob?.cancel()
         val nowMillis = System.currentTimeMillis()
         val settings = _uiState.value.settings
         val (cached, history, cachedAirQuality, cachedWarnings) = coroutineScope {
@@ -1259,6 +1284,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
 
     private fun refreshForecasts(city: City, force: Boolean) {
         forecastRefreshJob?.cancel()
+        missingModelsJob?.cancel()
         forecastRefreshJob = viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, errorMessage = null) }
             try {
@@ -1307,32 +1333,32 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 appStore.writeForecastCache(city.id, merged.values, nowMillis)
                 ConsensusWidgetProvider.requestUpdate(appContext)
 
-                val comparison = computeComparison(city, merged, _uiState.value.settings, nowMillis)
-
-                // Capture 6h / 12h / 24h accuracy snapshots automatically.
                 val existingHistory = appStore.readAccuracyHistory(city.id)
-                val captured = AccuracyEngine.capture(existingHistory, merged, nowMillis)
-                val finalHistory = if (captured != existingHistory) {
-                    appStore.writeAccuracyHistory(captured)
-                    captured
-                } else {
-                    existingHistory
+                val currentSettings = _uiState.value.settings
+                val selectedAccuracyMetric = _uiState.value.selectedAccuracyMetric
+                val (comparison, finalHistory, accuracySummary, updatedGlance) = withContext(Dispatchers.Default) {
+                    val comp = computeComparison(city, merged, currentSettings, nowMillis)
+                    val captured = AccuracyEngine.capture(existingHistory, merged, nowMillis)
+                    val accSummary = summarizeAccuracy(
+                        history = captured,
+                        cityName = city.name,
+                        metric = selectedAccuracyMetric,
+                        settings = currentSettings,
+                    )
+                    val glance = CityGlanceEngine.computeGlance(
+                        city = city,
+                        forecasts = merged.values,
+                        enabledModels = currentSettings.enabledModels,
+                        fetchedAtMillis = nowMillis,
+                        nowMillis = nowMillis,
+                    )
+                    RefreshComputationResult(comp, captured, accSummary, glance)
+                }
+
+                if (finalHistory != existingHistory) {
+                    appStore.writeAccuracyHistory(finalHistory)
                 }
                 activeAccuracyHistory = finalHistory
-                val accuracySummary = summarizeAccuracy(
-                    history = finalHistory,
-                    cityName = city.name,
-                    metric = _uiState.value.selectedAccuracyMetric,
-                    settings = _uiState.value.settings,
-                )
-
-                val updatedGlance = CityGlanceEngine.computeGlance(
-                    city = city,
-                    forecasts = merged.values,
-                    enabledModels = _uiState.value.settings.enabledModels,
-                    fetchedAtMillis = nowMillis,
-                    nowMillis = nowMillis,
-                )
 
                 _uiState.update { state ->
                     state.copy(
@@ -1369,17 +1395,20 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun fetchMissingModels(city: City, missingModels: Set<WeatherModel>) {
-        viewModelScope.launch {
+        missingModelsJob?.cancel()
+        missingModelsJob = viewModelScope.launch {
+            val targets = eligibleMissingModels(city, missingModels)
+            if (targets.isEmpty()) return@launch
             _uiState.update { it.copy(isRefreshing = true) }
             try {
                 val nowMillis = System.currentTimeMillis()
                 val fetched = forecastClient.fetchForecasts(
                     city = city,
-                    models = missingModels,
+                    models = targets,
                     nowMillis = nowMillis,
                     aemetApiKey = cachedAemetApiKey,
                 )
-                if (_uiState.value.activeCity?.id != city.id) {
+                if (_uiState.value.activeCity?.id != city.id || fetched.isEmpty()) {
                     _uiState.update { it.copy(isRefreshing = false) }
                     return@launch
                 }
@@ -1389,29 +1418,31 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 rawForecastsByModel = combined
                 appStore.writeForecastCache(city.id, combined.values, nowMillis)
                 ConsensusWidgetProvider.requestUpdate(appContext)
-                val comparison = computeComparison(city, combined, _uiState.value.settings, nowMillis)
                 val existingHistory = appStore.readAccuracyHistory(city.id)
-                val captured = AccuracyEngine.capture(existingHistory, combined, nowMillis)
-                val finalHistory = if (captured != existingHistory) {
-                    appStore.writeAccuracyHistory(captured)
-                    captured
-                } else {
-                    existingHistory
+                val currentSettings = _uiState.value.settings
+                val selectedAccuracyMetric = _uiState.value.selectedAccuracyMetric
+                val (comparison, finalHistory, accuracySummary, updatedGlance) = withContext(Dispatchers.Default) {
+                    val comp = computeComparison(city, combined, currentSettings, nowMillis)
+                    val captured = AccuracyEngine.capture(existingHistory, combined, nowMillis)
+                    val accSummary = summarizeAccuracy(
+                        history = captured,
+                        cityName = city.name,
+                        metric = selectedAccuracyMetric,
+                        settings = currentSettings,
+                    )
+                    val glance = CityGlanceEngine.computeGlance(
+                        city = city,
+                        forecasts = combined.values,
+                        enabledModels = currentSettings.enabledModels,
+                        fetchedAtMillis = nowMillis,
+                        nowMillis = nowMillis,
+                    )
+                    RefreshComputationResult(comp, captured, accSummary, glance)
+                }
+                if (finalHistory != existingHistory) {
+                    appStore.writeAccuracyHistory(finalHistory)
                 }
                 activeAccuracyHistory = finalHistory
-                val accuracySummary = summarizeAccuracy(
-                    history = finalHistory,
-                    cityName = city.name,
-                    metric = _uiState.value.selectedAccuracyMetric,
-                    settings = _uiState.value.settings,
-                )
-                val updatedGlance = CityGlanceEngine.computeGlance(
-                    city = city,
-                    forecasts = combined.values,
-                    enabledModels = _uiState.value.settings.enabledModels,
-                    fetchedAtMillis = nowMillis,
-                    nowMillis = nowMillis,
-                )
                 _uiState.update { state ->
                     state.copy(
                         isRefreshing = false,
@@ -1491,6 +1522,13 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             } else if (clean.isEmpty() && previous.isNotEmpty()) {
                 if (WeatherModel.AEMET in rawForecastsByModel) {
                     rawForecastsByModel = rawForecastsByModel - WeatherModel.AEMET
+                    if (activeCity != null) {
+                        appStore.writeForecastCache(
+                            activeCity.id,
+                            rawForecastsByModel.values,
+                            _uiState.value.comparisonData?.lastUpdatedMillis ?: System.currentTimeMillis(),
+                        )
+                    }
                     recomputeFromMemory()
                 }
             }
@@ -1678,9 +1716,9 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         tileVersionBumpJob = viewModelScope.launch {
             delay(TILE_REDRAW_COALESCE_MILLIS)
             val currentState = _uiState.value
-            val sampledNowcast = sampleRadarNowcastAtCity(currentState.activeCity, currentState.radarState)
-            val sampledTrack = withContext(Dispatchers.Default) {
-                sampleStormTrackAtCity(currentState.activeCity, currentState.radarState)
+            val (sampledNowcast, sampledTrack) = withContext(Dispatchers.Default) {
+                sampleRadarNowcastAtCity(currentState.activeCity, currentState.radarState) to
+                    sampleStormTrackAtCity(currentState.activeCity, currentState.radarState)
             }
             _uiState.update { state ->
                 state.copy(
@@ -1988,6 +2026,13 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         val accuracy: AccuracyHistoryFile,
         val airQuality: AirQualityForecast?,
         val warnings: io.github.brunoalumn.skysplit.core.model.OfficialWarningsCache?,
+    )
+
+    private data class RefreshComputationResult(
+        val comparison: ComparisonData,
+        val history: AccuracyHistoryFile,
+        val accuracySummary: io.github.brunoalumn.skysplit.core.model.AccuracySummary,
+        val glance: CityGlance?,
     )
 
     companion object {

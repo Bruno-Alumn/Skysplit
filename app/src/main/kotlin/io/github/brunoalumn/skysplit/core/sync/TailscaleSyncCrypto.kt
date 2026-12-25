@@ -22,6 +22,7 @@ class SyncCryptoException(
     cause: Throwable? = null,
 ) : Exception(message, cause) {
     enum class Reason {
+        FRAME_TOO_LARGE,
         MALFORMED_FRAME,
         AUTHENTICATION_FAILED,
         MALFORMED_ENVELOPE,
@@ -102,6 +103,9 @@ object TailscaleSyncCrypto {
     const val NSD_SERVICE_TYPE: String = "_skysplit-sync._tcp."
 
     const val FRAME_PREFIX: String = "SKS1:"
+    /** Strict 512 KB cap enforced before Base64 decoding or buffering to prevent OOM DoS. */
+    const val MAX_FRAME_BYTES: Int = 512 * 1024
+    const val MAX_ENVELOPE_ID_LENGTH: Int = 128
     const val DEFAULT_PASSPHRASE: String = "skysplit-tailnet-default-v1"
     const val SALT: String = "skysplit-tailscale-sync-v1"
     const val ITERATIONS: Int = 100_000
@@ -187,10 +191,22 @@ object TailscaleSyncCrypto {
 
     /**
      * Decrypts and authenticates an `SKS1:` frame, accepting both standard and URL-safe Base64
-     * with or without padding.
+     * with or without padding. Enforces [MAX_FRAME_BYTES] before Base64 decoding to prevent OOM DoS.
      */
     fun open(key: SyncKey, frame: String): ByteArray {
+        if (frame.length > MAX_FRAME_BYTES) {
+            throw SyncCryptoException(
+                SyncCryptoException.Reason.FRAME_TOO_LARGE,
+                "Sync frame exceeded $MAX_FRAME_BYTES bytes",
+            )
+        }
         val line = frame.trim()
+        if (line.toByteArray(Charsets.UTF_8).size > MAX_FRAME_BYTES) {
+            throw SyncCryptoException(
+                SyncCryptoException.Reason.FRAME_TOO_LARGE,
+                "Sync frame exceeded $MAX_FRAME_BYTES bytes",
+            )
+        }
         if (!line.startsWith(FRAME_PREFIX)) {
             throw SyncCryptoException(SyncCryptoException.Reason.MALFORMED_FRAME, "Missing SKS1: prefix")
         }
@@ -259,7 +275,12 @@ class SyncReplayGuard(
     private val maxClockSkewMillis: Long = MAX_CLOCK_SKEW_MILLIS,
     private val maxRemembered: Int = MAX_REMEMBERED,
 ) {
-    private val seen = HashMap<String, Long>()
+    // Insertion-ordered map so bounded eviction always removes the oldest-admitted entry in O(1),
+    // preventing attacker-controlled future timestamps from evicting legitimate recent IDs.
+    private val seen = LinkedHashMap<String, Long>(64, 0.75f, false)
+
+    @Synchronized
+    internal fun size(): Int = seen.size
 
     @Synchronized
     fun admit(envelope: SyncEnvelope, nowMillis: Long) {
@@ -274,8 +295,11 @@ class SyncReplayGuard(
                 "Envelope timestamp outside ${maxClockSkewMillis}ms clock window",
             )
         }
-        if (id.isEmpty()) {
-            throw SyncCryptoException(SyncCryptoException.Reason.MALFORMED_ENVELOPE, "Empty envelope id")
+        if (id.isEmpty() || id.length > TailscaleSyncCrypto.MAX_ENVELOPE_ID_LENGTH) {
+            throw SyncCryptoException(
+                SyncCryptoException.Reason.MALFORMED_ENVELOPE,
+                "Invalid envelope id length",
+            )
         }
         val pruneWindow = maxClockSkewMillis * 2L
         val iterator = seen.entries.iterator()
@@ -288,16 +312,9 @@ class SyncReplayGuard(
         if (seen.containsKey(id)) {
             throw SyncCryptoException(SyncCryptoException.Reason.REPLAYED, "Duplicate envelope id")
         }
-        if (seen.size >= maxRemembered) {
-            var oldestKey: String? = null
-            var oldestTs = Long.MAX_VALUE
-            for ((k, ts) in seen) {
-                if (ts < oldestTs) {
-                    oldestTs = ts
-                    oldestKey = k
-                }
-            }
-            if (oldestKey != null) seen.remove(oldestKey)
+        while (seen.size >= maxRemembered) {
+            val oldestKey = seen.keys.firstOrNull() ?: break
+            seen.remove(oldestKey)
         }
         seen[id] = sentAtMillis
     }
@@ -348,6 +365,12 @@ class SyncSession(
             throw SyncCryptoException(
                 SyncCryptoException.Reason.UNSUPPORTED_VERSION,
                 "Unsupported envelope version: ${envelope.v}",
+            )
+        }
+        if (envelope.id.isEmpty() || envelope.id.length > TailscaleSyncCrypto.MAX_ENVELOPE_ID_LENGTH) {
+            throw SyncCryptoException(
+                SyncCryptoException.Reason.MALFORMED_ENVELOPE,
+                "Invalid envelope id length",
             )
         }
         return envelope

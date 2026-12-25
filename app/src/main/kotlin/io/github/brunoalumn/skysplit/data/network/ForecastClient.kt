@@ -130,6 +130,14 @@ class ForecastClient(
         aemetApiKey: String = "",
     ): ModelForecast {
         if (model == WeatherModel.AEMET) {
+            if (!AemetCoverage.isInSpain(city)) {
+                return ModelForecast(
+                    model = WeatherModel.AEMET,
+                    fetchedAtMillis = nowMillis,
+                    points = emptyList(),
+                    error = "Location outside Spain",
+                )
+            }
             return aemetClient.fetchHourlyForecast(city, apiKey = aemetApiKey, nowMillis = nowMillis)
         }
         val url = ForecastEndpoints.forecastUrl(model, city.latitude, city.longitude)
@@ -249,7 +257,11 @@ class ForecastClient(
     }
 }
 
-internal class HttpStatusException(val code: Int, message: String) : IOException(message)
+internal class HttpStatusException(
+    val code: Int,
+    message: String,
+    val retryAfterHeader: String? = null,
+) : IOException(message)
 
 internal suspend fun Call.awaitString(): String = suspendCancellableCoroutine { cont ->
     cont.invokeOnCancellation { cancel() }
@@ -268,7 +280,9 @@ internal suspend fun Call.awaitString(): String = suspendCancellableCoroutine { 
                 }
                 if (!res.isSuccessful) {
                     if (cont.isActive) {
-                        cont.resumeWithException(HttpStatusException(res.code, "HTTP ${res.code}"))
+                        cont.resumeWithException(
+                            HttpStatusException(res.code, "HTTP ${res.code}", res.header("Retry-After")),
+                        )
                     }
                 } else if (cont.isActive) {
                     cont.resume(text)

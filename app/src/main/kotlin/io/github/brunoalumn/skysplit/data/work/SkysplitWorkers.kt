@@ -226,7 +226,7 @@ class SkysplitBackgroundWorker(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                return Result.retry()
+                return if (runAttemptCount < MAX_BACKGROUND_RETRY_ATTEMPTS) Result.retry() else Result.success()
             }
         }
 
@@ -285,6 +285,7 @@ class SkysplitBackgroundWorker(
         private const val SEVERE_ALERT_COOLDOWN_MILLIS: Long = 4L * 3_600_000L
         private const val DIVERGENCE_ALERT_COOLDOWN_MILLIS: Long = 4L * 3_600_000L
         private const val RAIN_ALERT_COOLDOWN_MILLIS: Long = 2L * 3_600_000L
+        private const val MAX_BACKGROUND_RETRY_ATTEMPTS: Int = 2
 
         internal fun canPostNotifications(context: Context): Boolean {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

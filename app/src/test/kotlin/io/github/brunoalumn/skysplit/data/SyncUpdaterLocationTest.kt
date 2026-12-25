@@ -287,4 +287,134 @@ class SyncUpdaterLocationTest {
             serverScope.cancel()
         }
     }
+
+    @Test
+    fun `TCP server rejects oversized frames and blank-line floods, verifies peer socket IP, and restarts cleanly`() = runBlocking {
+        val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val serverSession = SyncSession(passphrase = "", deviceName = "ServerPeer")
+        val clientSession = SyncSession(passphrase = "", deviceName = "ClientPeer")
+        var observedRemoteHost: String? = null
+
+        val server = SyncTcpServer(port = 0, scope = serverScope) { frame, remoteHost ->
+            observedRemoteHost = remoteHost
+            serverSession.answer(frame, nowMillis = System.currentTimeMillis()) { remote, _ -> remote }
+        }
+        try {
+            val port = server.start().getOrThrow()
+
+            // 1. Oversized (> 512 KB) frame is rejected cleanly without crashing server
+            java.net.Socket("127.0.0.1", port).use { badSocket ->
+                badSocket.soTimeout = 2_000
+                val out = badSocket.getOutputStream()
+                val junk = ByteArray(SyncTcpTransport.MAX_FRAME_BYTES + 1024) { 'A'.code.toByte() }
+                try {
+                    out.write(junk)
+                    out.write('\n'.code)
+                    out.flush()
+                } catch (_: java.io.IOException) {
+                }
+                assertEquals(-1, badSocket.getInputStream().read())
+            }
+
+            // 2. Blank-line flood (> MAX_FRAMES_PER_CONNECTION) terminates the socket instead of looping forever
+            java.net.Socket("127.0.0.1", port).use { floodSocket ->
+                floodSocket.soTimeout = 2_000
+                val out = floodSocket.getOutputStream()
+                repeat(SyncTcpServer.MAX_FRAMES_PER_CONNECTION + 5) {
+                    try {
+                        out.write('\n'.code)
+                        out.flush()
+                    } catch (_: java.io.IOException) {
+                    }
+                }
+                assertEquals(-1, floodSocket.getInputStream().read())
+            }
+
+            // 3. Verified-peer exchange inspects real socket IP (127.0.0.1) BEFORE building frame
+            var sawIpBeforeBuild: String? = null
+            val res = SyncTcpTransport.exchangeWithVerifiedPeer("localhost", port) { remoteIp ->
+                sawIpBeforeBuild = remoteIp
+                // Loopback IP MUST NOT allow blank-passphrase API key sharing!
+                assertFalse(
+                    io.github.brunoalumn.skysplit.core.sync.TailscaleNetwork.allowsApiKeySharing(
+                        syncApiKeys = true,
+                        peerHost = remoteIp,
+                        hasPassphrase = false,
+                        isLocalTailscaleUp = true,
+                    ),
+                )
+                clientSession.createRequest(SyncEnvelope.TYPE_PING, null, System.currentTimeMillis()).first
+            }
+            assertNotNull(sawIpBeforeBuild)
+            assertTrue(sawIpBeforeBuild == "127.0.0.1" || sawIpBeforeBuild == "::1" || sawIpBeforeBuild == "0:0:0:0:0:0:0:1")
+            assertEquals(sawIpBeforeBuild, res.remoteSocketIp)
+            assertNotNull(observedRemoteHost)
+
+            // 4. Server restart rebinds cleanly and continues serving
+            val reboundPort = server.restart().getOrThrow()
+            assertTrue(reboundPort > 0)
+            assertTrue(server.isListening)
+        } finally {
+            server.stop()
+            serverScope.cancel()
+        }
+    }
+
+    @Test
+    fun `bidirectional sync converges in one round with zero ping-pong echo and validates synced cities`() {
+        val madrid = City("es:mad", "Madrid", country = "Spain", countryCode = "ES", latitude = 40.4168, longitude = -3.7038, timeZoneId = "Europe/Madrid")
+        val stateA0 = PersistedAppState(
+            settings = AppSettings(tempUnit = TempUnit.FAHRENHEIT),
+            savedCities = listOf(madrid),
+        )
+        val stateB0 = PersistedAppState(
+            settings = AppSettings(tempUnit = TempUnit.CELSIUS),
+            savedCities = emptyList(),
+        )
+
+        // Round 1: A -> B -> A
+        val (bundleA1, sectionsA1) = SyncBundleBridge.buildOutgoing(stateA0, resolvedClock24h = true, nowMillis = 10_000L)
+        val (bundleB1, sectionsB1) = SyncBundleBridge.buildOutgoing(stateB0, resolvedClock24h = true, nowMillis = 9_000L)
+
+        val mergeOnB = SyncBundle.merge(local = bundleB1, remote = bundleA1, acceptApiKeys = false)
+        val stateB1 = SyncBundleBridge.applyMerged(stateB0, mergeOnB.bundle, mergeOnB.adopted, sectionsB1)
+        assertEquals(1, stateB1.savedCities.size)
+        assertEquals(TempUnit.FAHRENHEIT, stateB1.settings.tempUnit)
+        // After applying remote merge, B has ZERO pending local changes -> will NOT echo sync back to A!
+        assertFalse(SyncBundleBridge.hasPendingLocalChanges(stateB1, resolvedClock24h = true))
+
+        val mergeBackOnA = SyncBundle.merge(local = bundleA1, remote = mergeOnB.bundle, acceptApiKeys = false)
+        assertTrue(mergeBackOnA.adopted.isEmpty())
+        val stateA1 = SyncBundleBridge.applyMerged(stateA0, mergeBackOnA.bundle, mergeBackOnA.adopted, sectionsA1)
+        assertFalse(SyncBundleBridge.hasPendingLocalChanges(stateA1, resolvedClock24h = true))
+
+        // Invalid synced cities (blank name / NaN / out-of-range coords) are dropped without wiping valid local cities
+        val badCitiesBundle = SyncBundle(
+            cities = SyncCities(
+                updatedAt = 99_000L,
+                items = listOf(
+                    SyncCity(name = "", country = "ES", latitude = 40.0, longitude = -3.0),
+                    SyncCity(name = "Mars", country = "XX", latitude = 120.0, longitude = 0.0),
+                    SyncCity(name = "NaNCity", country = "XX", latitude = Double.NaN, longitude = 0.0),
+                ),
+            ),
+        )
+        val mergeBad = SyncBundle.merge(local = bundleA1, remote = badCitiesBundle, acceptApiKeys = false)
+        val afterBad = SyncBundleBridge.applyMerged(stateA1, mergeBad.bundle, mergeBad.adopted, stateA1.syncSections)
+        assertEquals(1, afterBad.savedCities.size)
+        assertEquals("Madrid", afterBad.savedCities[0].name)
+
+        // IPv6 host normalization & auto-learning
+        assertEquals("fd7a:115c:a1e0::1", SyncBundleBridge.normalizePeerHost("[fd7a:115c:a1e0::1]:47835"))
+        assertEquals("fd7a:115c:a1e0::1", SyncBundleBridge.normalizePeerHost("fd7a:115c:a1e0::1%tun0"))
+        val learnedV6 = SyncBundleBridge.upsertIncomingTailscalePeer(
+            peers = emptyList(),
+            remoteHost = "fd7a:115c:a1e0::7%tun0",
+            deviceName = "MacIPv6",
+            nowMillis = 50_000L,
+            wasSyncExchange = true,
+        )
+        assertEquals(1, learnedV6.size)
+        assertEquals("fd7a:115c:a1e0::7", learnedV6[0].host)
+    }
 }

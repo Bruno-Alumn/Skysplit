@@ -14,6 +14,8 @@ import io.github.brunoalumn.skysplit.core.model.WindUnit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 import java.util.Locale
 
@@ -124,7 +126,7 @@ data class SyncBundle(
                     local = local.apiKeys,
                     remote = remote.apiKeys,
                     updatedAt = { it.updatedAt },
-                    isEmpty = { it.keys.isEmpty() },
+                    isEmpty = { it.keys.values.none { v -> v.isNotBlank() } },
                 )
                 if (adoptedKeys) adopted.add(SyncSection.API_KEYS)
                 keys
@@ -359,6 +361,9 @@ data class SyncApiKeys(
     val updatedAt: Long,
     val keys: Map<String, String> = emptyMap(),
 ) {
+    override fun toString(): String =
+        "SyncApiKeys(updatedAt=$updatedAt, keyNames=${keys.keys})"
+
     companion object {
         const val KEY_AEMET = "aemet"
         const val MAX_KEY_LENGTH = 1024
@@ -397,17 +402,16 @@ data class SyncSectionState(
 }
 
 /**
- * Tailscale CGNAT (`100.64.0.0/10`) IP detection helpers.
+ * Tailscale CGNAT IPv4 (`100.64.0.0/10`) and Tailscale ULA IPv6 (`fd7a:115c:a1e0::/48`)
+ * detection and socket-IP API key policy helpers.
  */
 object TailscaleNetwork {
     /**
-     * Parses a dotted IPv4 address (optionally with `%iface` scope or `::ffff:` IPv4-mapped IPv6 prefix)
-     * into 4 unsigned byte values (`0..255`), or returns null if invalid.
+     * Parses a dotted IPv4 address (optionally with `[brackets]`, `%iface` scope, or `::ffff:`
+     * IPv4-mapped IPv6 prefix) into 4 unsigned byte values (`0..255`), or returns null if invalid.
      */
     fun ipv4Bytes(address: String): IntArray? {
-        var host = address.trim()
-        val scopeIdx = host.indexOf('%')
-        if (scopeIdx >= 0) host = host.substring(0, scopeIdx)
+        var host = stripHostDecorators(address)
         if (host.startsWith("::ffff:", ignoreCase = true)) {
             host = host.substring(7)
         }
@@ -429,15 +433,144 @@ object TailscaleNetwork {
     }
 
     /**
-     * True iff [address] lies in Tailscale's CGNAT range `100.64.0.0/10` (`100.64.0.0` – `100.127.255.255`).
+     * Parses an IPv6 literal (with optional `[brackets]` and `%scope`, supporting `::` compression)
+     * into 16 unsigned byte values (`0..255`), or returns null if invalid.
      */
-    fun isTailscaleAddress(address: String): Boolean {
+    fun ipv6Bytes(address: String): IntArray? {
+        val host = stripHostDecorators(address)
+        if (!host.contains(':')) return null
+        // Reject IPv4-embedded dotted forms here (IPv4-mapped ::ffff:a.b.c.d is handled by ipv4Bytes).
+        if (host.contains('.')) return null
+
+        val doubleColonIdx = host.indexOf("::")
+        if (doubleColonIdx >= 0 && host.indexOf("::", doubleColonIdx + 2) >= 0) {
+            return null // Multiple "::" compressions are invalid in RFC 4291.
+        }
+
+        val groups = IntArray(8)
+        if (doubleColonIdx >= 0) {
+            val leftStr = host.substring(0, doubleColonIdx)
+            val rightStr = host.substring(doubleColonIdx + 2)
+            val leftParts = if (leftStr.isEmpty()) emptyList() else leftStr.split(':')
+            val rightParts = if (rightStr.isEmpty()) emptyList() else rightStr.split(':')
+            if (leftParts.size + rightParts.size > 7) return null
+            for (i in leftParts.indices) {
+                groups[i] = parseHexGroup(leftParts[i]) ?: return null
+            }
+            val rightStart = 8 - rightParts.size
+            for (i in rightParts.indices) {
+                groups[rightStart + i] = parseHexGroup(rightParts[i]) ?: return null
+            }
+        } else {
+            val parts = host.split(':')
+            if (parts.size != 8) return null
+            for (i in 0 until 8) {
+                groups[i] = parseHexGroup(parts[i]) ?: return null
+            }
+        }
+
+        val bytes = IntArray(16)
+        for (i in 0 until 8) {
+            bytes[i * 2] = (groups[i] ushr 8) and 0xFF
+            bytes[i * 2 + 1] = groups[i] and 0xFF
+        }
+        return bytes
+    }
+
+    private fun stripHostDecorators(raw: String): String {
+        var host = raw.trim()
+        val trailingScope = if (host.startsWith('[') && host.contains("]%")) {
+            host.indexOf("]%")
+        } else {
+            -1
+        }
+        if (trailingScope >= 0) {
+            host = host.substring(0, trailingScope + 1)
+        }
+        if (host.startsWith('[') && host.endsWith(']') && host.length > 2) {
+            host = host.substring(1, host.length - 1)
+        }
+        val scopeIdx = host.indexOf('%')
+        if (scopeIdx >= 0) host = host.substring(0, scopeIdx)
+        return host.trim()
+    }
+
+    private fun parseHexGroup(group: String): Int? {
+        if (group.isEmpty() || group.length > 4) return null
+        var value = 0
+        for (ch in group) {
+            val digit = when (ch) {
+                in '0'..'9' -> ch - '0'
+                in 'a'..'f' -> ch - 'a' + 10
+                in 'A'..'F' -> ch - 'A' + 10
+                else -> return null
+            }
+            value = (value shl 4) or digit
+        }
+        return value
+    }
+
+    /**
+     * True iff [address] lies in Tailscale's CGNAT IPv4 range `100.64.0.0/10`
+     * (`100.64.0.0` – `100.127.255.255`).
+     */
+    fun isTailscaleIpv4(address: String): Boolean {
         val bytes = ipv4Bytes(address) ?: return false
         return bytes[0] == 100 && (bytes[1] and 0b1100_0000) == 0b0100_0000
     }
 
     /**
-     * True iff [host] is a Tailscale CGNAT address (`100.64.0.0/10`) or a MagicDNS `.ts.net` hostname.
+     * True iff [address] lies in Tailscale's ULA IPv6 prefix `fd7a:115c:a1e0::/48`.
+     */
+    fun isTailscaleIpv6(address: String): Boolean {
+        val bytes = ipv6Bytes(address) ?: return false
+        return bytes[0] == 0xFD &&
+            bytes[1] == 0x7A &&
+            bytes[2] == 0x11 &&
+            bytes[3] == 0x5C &&
+            bytes[4] == 0xA1 &&
+            bytes[5] == 0xE0
+    }
+
+    /**
+     * True iff [address] is a literal Tailscale IP in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`.
+     */
+    fun isTailscaleAddress(address: String): Boolean =
+        isTailscaleIpv4(address) || isTailscaleIpv6(address)
+
+    /**
+     * True iff the resolved socket [InetAddress] is in Tailscale's `100.64.0.0/10` or
+     * `fd7a:115c:a1e0::/48` range (inspecting raw address bytes directly).
+     */
+    fun isTailscaleInetAddress(address: InetAddress?): Boolean {
+        val raw = address?.address ?: return false
+        return when (raw.size) {
+            4 -> (raw[0].toInt() and 0xFF) == 100 &&
+                ((raw[1].toInt() and 0xFF) and 0b1100_0000) == 0b0100_0000
+            16 -> {
+                val isV6Tailnet = (raw[0].toInt() and 0xFF) == 0xFD &&
+                    (raw[1].toInt() and 0xFF) == 0x7A &&
+                    (raw[2].toInt() and 0xFF) == 0x11 &&
+                    (raw[3].toInt() and 0xFF) == 0x5C &&
+                    (raw[4].toInt() and 0xFF) == 0xA1 &&
+                    (raw[5].toInt() and 0xFF) == 0xE0
+                if (isV6Tailnet) return true
+                // IPv4-mapped IPv6 ::ffff:100.64.0.0/10
+                val isV4Mapped = (0 until 10).all { raw[it].toInt() == 0 } &&
+                    (raw[10].toInt() and 0xFF) == 0xFF &&
+                    (raw[11].toInt() and 0xFF) == 0xFF
+                isV4Mapped &&
+                    (raw[12].toInt() and 0xFF) == 100 &&
+                    ((raw[13].toInt() and 0xFF) and 0b1100_0000) == 0b0100_0000
+            }
+            else -> false
+        }
+    }
+
+    /**
+     * True iff [host] is a Tailscale IP (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`) or a MagicDNS `.ts.net` hostname.
+     * Note: for blank-passphrase API key security decisions, always use [allowsApiKeySharing] with
+     * the actual connected TCP socket peer IP — never trust an unresolved hostname alone.
      */
     fun isTailscalePeerHost(host: String?): Boolean {
         if (host.isNullOrBlank()) return false
@@ -447,28 +580,40 @@ object TailscaleNetwork {
     }
 
     /**
-     * Policy for sharing and accepting private weather API keys (such as AEMET).
-     * On Tailscale peers (`100.64.0.0/10` or `.ts.net`), keys are freely shared even with a blank
-     * passphrase because the WireGuard tailnet authenticates and encrypts device membership.
-     * Outside Tailscale, an explicit non-blank passphrase is required.
+     * Strict security policy for sharing and accepting private weather API keys (such as AEMET).
+     * - When [syncApiKeys] is false: always denied.
+     * - When [hasPassphrase] is true: allowed (application-layer AES-256-GCM passphrase protects the key).
+     * - When [hasPassphrase] is false (blank/default passphrase): ONLY allowed when BOTH this device's
+     *   local Tailscale interface is UP ([isLocalTailscaleUp]) AND the actual connected TCP peer socket IP
+     *   ([peerHost]) is a literal Tailscale address in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`.
+     *   Unresolved hostnames (even `*.ts.net`) and spoofable envelope `from` fields are NEVER trusted.
      */
     fun allowsApiKeySharing(
         syncApiKeys: Boolean,
         peerHost: String?,
         hasPassphrase: Boolean = false,
+        isLocalTailscaleUp: Boolean = true,
     ): Boolean {
         if (!syncApiKeys) return false
-        return isTailscalePeerHost(peerHost) || hasPassphrase
+        if (hasPassphrase) return true
+        if (!isLocalTailscaleUp) return false
+        val ip = peerHost?.trim().orEmpty()
+        return ip.isNotEmpty() && isTailscaleAddress(ip)
     }
 
-    /** Returns the first Tailscale IPv4 address in [addresses], or null. */
+    /** Returns the first Tailscale IPv4 or IPv6 address in [addresses] (preferring IPv4), or null. */
     fun tailscaleAddress(addresses: Iterable<String>): String? {
-        return addresses.firstOrNull { isTailscaleAddress(it) }
+        return addresses.firstOrNull { isTailscaleIpv4(it) }
+            ?: addresses.firstOrNull { isTailscaleIpv6(it) }
     }
 
-    /** Inspects local network interfaces that are up and returns this device's Tailscale IPv4 address, or null. */
+    /**
+     * Inspects local network interfaces that are up and returns this device's Tailscale address
+     * (preferring IPv4 `100.64.0.0/10`, falling back to IPv6 `fd7a:115c:a1e0::/48`), or null.
+     */
     fun localTailscaleAddress(): String? {
         val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
+        var ipv6Fallback: String? = null
         while (interfaces.hasMoreElements()) {
             val iface = interfaces.nextElement()
             val isUp = runCatching { iface.isUp && !iface.isLoopback }.getOrDefault(false)
@@ -476,12 +621,16 @@ object TailscaleNetwork {
             val addrs = iface.inetAddresses
             while (addrs.hasMoreElements()) {
                 val addr = addrs.nextElement()
-                if (addr is Inet4Address) {
-                    val host = addr.hostAddress ?: continue
-                    if (isTailscaleAddress(host)) return host
+                val rawHost = addr.hostAddress ?: continue
+                val cleanHost = stripHostDecorators(rawHost)
+                when {
+                    addr is Inet4Address && isTailscaleIpv4(cleanHost) -> return cleanHost
+                    addr is Inet6Address && ipv6Fallback == null && isTailscaleIpv6(cleanHost) -> {
+                        ipv6Fallback = cleanHost
+                    }
                 }
             }
         }
-        return null
+        return ipv6Fallback
     }
 }

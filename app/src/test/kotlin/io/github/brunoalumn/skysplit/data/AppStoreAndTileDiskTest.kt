@@ -123,10 +123,25 @@ class AppStoreAndTileDiskTest {
         assertEquals("test-aemet-key-123", loadedSecrets.aemetApiKey)
         assertEquals("MacBook", loadedSecrets.aemetKeySourcePeer)
 
-        // AEMET municipality 30-day cache round-trip & expiry
-        store.writeAemetMunicipalityId("40.42,-3.70", "28079", nowMillis = now)
-        assertEquals("28079", store.readAemetMunicipalityId("40.42,-3.70", nowMillis = now + 10L * 86_400_000L))
-        assertNull(store.readAemetMunicipalityId("40.42,-3.70", nowMillis = now + AppStore.AEMET_MUNICIPALITY_TTL_MILLIS + 1L))
+        // AEMET municipality 30-day cache round-trip, validation, corruption recovery & expiry
+        store.writeAemetMunicipalityId("40.4168,-3.7038", "28079", nowMillis = now)
+        store.writeAemetMunicipalityId("40.4168,-3.7038", "abcde", nowMillis = now) // invalid non-digits ignored
+        assertEquals("28079", store.readAemetMunicipalityId("40.4168,-3.7038", nowMillis = now + 10L * 86_400_000L))
+        assertNull(store.readAemetMunicipalityId("40.4168,-3.7038", nowMillis = now + AppStore.AEMET_MUNICIPALITY_TTL_MILLIS + 1L))
+
+        // Corrupted municipality & maestro cache files self-heal (deleted cleanly on read)
+        store.aemetMunicipalityFileRef().writeText("{corrupt json", Charsets.UTF_8)
+        assertNull(store.readAemetMunicipalityId("40.4168,-3.7038", nowMillis = now))
+        assertFalse(store.aemetMunicipalityFileRef().exists())
+
+        store.aemetMaestroFileRef().writeText("not-json-at-all", Charsets.UTF_8)
+        assertNull(store.readAemetMaestroCache(nowMillis = now))
+        assertFalse(store.aemetMaestroFileRef().exists())
+
+        // SyncSecrets.toString() redacts secrets
+        val secretStr = loadedSecrets.toString()
+        assertFalse(secretStr.contains("abcde-fghij"))
+        assertFalse(secretStr.contains("test-aemet-key-123"))
     }
 
     @Test

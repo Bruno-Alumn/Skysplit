@@ -189,15 +189,27 @@ class TailscaleSyncTest {
     }
 
     @Test
-    fun `TailscaleNetwork detects 100-64-0-0 slash 10 range and passphrase generator avoids ambiguous chars`() {
+    fun `TailscaleNetwork detects IPv4 100-64-0-0 slash 10 and IPv6 fd7a-115c-a1e0 slash 48 and passphrase generator avoids ambiguous chars`() {
         assertTrue(TailscaleNetwork.isTailscaleAddress("100.64.0.0"))
         assertTrue(TailscaleNetwork.isTailscaleAddress("100.101.102.103%utun4"))
         assertTrue(TailscaleNetwork.isTailscaleAddress("::ffff:100.127.255.255"))
+        assertTrue(TailscaleNetwork.isTailscaleAddress("fd7a:115c:a1e0::1"))
+        assertTrue(TailscaleNetwork.isTailscaleAddress("[fd7a:115c:a1e0:ab12::42]%tun0"))
+        assertTrue(TailscaleNetwork.isTailscaleAddress("FD7A:115C:A1E0:ffff:ffff:ffff:ffff:ffff"))
 
         assertFalse(TailscaleNetwork.isTailscaleAddress("100.63.255.255"))
         assertFalse(TailscaleNetwork.isTailscaleAddress("100.128.0.0"))
         assertFalse(TailscaleNetwork.isTailscaleAddress("192.168.1.42"))
-        assertFalse(TailscaleNetwork.isTailscaleAddress("fd7a:115c:a1e0::1"))
+        assertFalse(TailscaleNetwork.isTailscaleAddress("fd7a:115c:a1e1::1"))
+        assertFalse(TailscaleNetwork.isTailscaleAddress("fe80::1"))
+        assertFalse(TailscaleNetwork.isTailscaleAddress("::1"))
+        assertFalse(TailscaleNetwork.isTailscaleAddress("fd7a:115c:a1e0::1::2"))
+        assertFalse(TailscaleNetwork.isTailscaleAddress("mac.tail99.ts.net"))
+
+        assertTrue(TailscaleNetwork.isTailscaleInetAddress(java.net.InetAddress.getByName("100.88.14.2")))
+        assertTrue(TailscaleNetwork.isTailscaleInetAddress(java.net.InetAddress.getByName("fd7a:115c:a1e0::42")))
+        assertFalse(TailscaleNetwork.isTailscaleInetAddress(java.net.InetAddress.getByName("192.168.1.10")))
+        assertFalse(TailscaleNetwork.isTailscaleInetAddress(java.net.InetAddress.getByName("127.0.0.1")))
 
         val passphrase = TailscaleSyncCrypto.generatePassphrase()
         val groups = passphrase.split('-')
@@ -285,20 +297,26 @@ class TailscaleSyncTest {
     }
 
     @Test
-    fun `Tailscale peers freely share and accept AEMET API keys even with blank passphrase`() {
+    fun `Tailscale socket-IP key gating requires verified IPv4 or IPv6 Tailscale IP and local tailnet UP when passphrase is blank`() {
         assertTrue(TailscaleNetwork.isTailscalePeerHost("100.88.14.2"))
         assertTrue(TailscaleNetwork.isTailscalePeerHost("::ffff:100.100.100.100"))
+        assertTrue(TailscaleNetwork.isTailscalePeerHost("fd7a:115c:a1e0::1"))
         assertTrue(TailscaleNetwork.isTailscalePeerHost("macbook.tail1234.ts.net."))
         assertFalse(TailscaleNetwork.isTailscalePeerHost("192.168.1.42"))
 
-        // Tailscale peer + blank passphrase -> allowed when syncApiKeys is ON
-        assertTrue(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "100.88.14.2", hasPassphrase = false))
-        assertTrue(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "mac.tail99.ts.net", hasPassphrase = false))
-        // Non-Tailscale LAN host + blank passphrase -> blocked; with passphrase -> allowed
-        assertFalse(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "192.168.1.42", hasPassphrase = false))
-        assertTrue(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "192.168.1.42", hasPassphrase = true))
+        // Verified Tailscale IPv4 & IPv6 + local Tailscale UP + blank passphrase -> allowed
+        assertTrue(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "100.88.14.2", hasPassphrase = false, isLocalTailscaleUp = true))
+        assertTrue(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "fd7a:115c:a1e0::7", hasPassphrase = false, isLocalTailscaleUp = true))
+        // Local Tailscale DOWN + blank passphrase -> BLOCKED even with Tailscale peer IP!
+        assertFalse(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "100.88.14.2", hasPassphrase = false, isLocalTailscaleUp = false))
+        // Unresolved .ts.net hostname alone + blank passphrase -> BLOCKED (must verify actual socket IP!)
+        assertFalse(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "mac.tail99.ts.net", hasPassphrase = false, isLocalTailscaleUp = true))
+        // Non-Tailscale LAN / loopback IP + blank passphrase -> BLOCKED; with passphrase -> ALLOWED
+        assertFalse(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "192.168.1.42", hasPassphrase = false, isLocalTailscaleUp = true))
+        assertFalse(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "127.0.0.1", hasPassphrase = false, isLocalTailscaleUp = true))
+        assertTrue(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = true, peerHost = "192.168.1.42", hasPassphrase = true, isLocalTailscaleUp = false))
         // Disabled toggle -> blocked everywhere
-        assertFalse(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = false, peerHost = "100.88.14.2", hasPassphrase = true))
+        assertFalse(TailscaleNetwork.allowsApiKeySharing(syncApiKeys = false, peerHost = "100.88.14.2", hasPassphrase = true, isLocalTailscaleUp = true))
 
         // Wire round-trip of "aemet" model ID and "aemet" API key with blank passphrase session
         val blankSession = SyncSession(passphrase = "", deviceName = "Pixel")
@@ -307,6 +325,7 @@ class TailscaleSyncTest {
             compareModels = SyncCompareModels.fromWeatherModels(setOf(WeatherModel.ECMWF, WeatherModel.AEMET), syncNow),
             apiKeys = SyncApiKeys(updatedAt = syncNow, keys = mapOf(SyncApiKeys.KEY_AEMET to "tailnet-shared-aemet-key")),
         )
+        assertFalse(bundle.apiKeys.toString().contains("tailnet-shared-aemet-key"))
         val (frame, req) = blankSession.createRequest(SyncEnvelope.TYPE_SYNC_EXCHANGE, bundle, syncNow)
         val replyFrame = macSession.answer(frame, syncNow) { remote, _ ->
             SyncBundle.merge(local = SyncBundle(), remote = remote, acceptApiKeys = true).bundle
@@ -315,5 +334,84 @@ class TailscaleSyncTest {
         val reply = blankSession.openReply(replyFrame!!, req, syncNow)
         assertEquals(setOf(WeatherModel.ECMWF, WeatherModel.AEMET), reply.bundle?.compareModels?.toWeatherModels())
         assertEquals("tailnet-shared-aemet-key", reply.bundle?.apiKeys?.keys?.get(SyncApiKeys.KEY_AEMET))
+    }
+
+    @Test
+    fun `max frame 512 KB cap, envelope id length bound, and replay-guard bounded eviction protect against DoS`() {
+        val key = TailscaleSyncCrypto.deriveKey(syncPassphrase)
+
+        // Frame exceeding 512 KB is rejected BEFORE Base64 decoding
+        val oversized = TailscaleSyncCrypto.FRAME_PREFIX + "A".repeat(TailscaleSyncCrypto.MAX_FRAME_BYTES)
+        val tooLargeEx = assertThrows(SyncCryptoException::class.java) {
+            TailscaleSyncCrypto.open(key, oversized)
+        }
+        assertEquals(SyncCryptoException.Reason.FRAME_TOO_LARGE, tooLargeEx.reason)
+
+        // Envelope ID > 128 chars rejected by both SyncSession.open and SyncReplayGuard
+        val guard = SyncReplayGuard(maxRemembered = 4)
+        val longIdEx = assertThrows(SyncCryptoException::class.java) {
+            guard.admit(id = "x".repeat(TailscaleSyncCrypto.MAX_ENVELOPE_ID_LENGTH + 1), sentAtMillis = syncNow, nowMillis = syncNow)
+        }
+        assertEquals(SyncCryptoException.Reason.MALFORMED_ENVELOPE, longIdEx.reason)
+
+        val session = SyncSession(key, deviceName = "android")
+        val longIdFrame = session.seal(
+            SyncEnvelope(id = "z".repeat(200), ts = syncNow, from = "evil", type = SyncEnvelope.TYPE_PING),
+        )
+        val openLongEx = assertThrows(SyncCryptoException::class.java) {
+            session.open(longIdFrame)
+        }
+        assertEquals(SyncCryptoException.Reason.MALFORMED_ENVELOPE, openLongEx.reason)
+
+        // Bounded eviction (insertion order): future-timestamped flood cannot evict the most recently admitted ID
+        guard.admit("id-1", sentAtMillis = syncNow + 600_000L, nowMillis = syncNow)
+        guard.admit("id-2", sentAtMillis = syncNow + 600_000L, nowMillis = syncNow)
+        guard.admit("id-3", sentAtMillis = syncNow + 600_000L, nowMillis = syncNow)
+        guard.admit("recent-legit", sentAtMillis = syncNow, nowMillis = syncNow)
+        assertEquals(4, guard.size())
+
+        // Adding a 5th ID evicts oldest-inserted ("id-1"), NOT "recent-legit"
+        guard.admit("id-5", sentAtMillis = syncNow + 600_000L, nowMillis = syncNow)
+        assertEquals(4, guard.size())
+        val replayLegit = assertThrows(SyncCryptoException::class.java) {
+            guard.admit("recent-legit", sentAtMillis = syncNow, nowMillis = syncNow)
+        }
+        assertEquals(SyncCryptoException.Reason.REPLAYED, replayLegit.reason)
+    }
+
+    @Test
+    fun `clock-skew monotonicity and AEMET key clear vs overwrite conflict resolution`() {
+        // 1. Remote had a clock +5 min ahead; local edit right afterwards still stamps > remote updatedAt
+        val skewedRemoteState = SyncSectionState(fingerprint = "remote-fp", updatedAt = syncNow + 300_000L)
+        val localEdit = SyncSectionState.resolve(
+            previous = skewedRemoteState,
+            fingerprint = "local-edited-fp",
+            isDefault = false,
+            nowMillis = syncNow + 5_000L,
+        )
+        assertEquals(syncNow + 300_001L, localEdit.updatedAt)
+
+        // 2. Clearing AEMET key locally (updatedAt = T+1, empty):
+        //    - Older remote key (T) does NOT resurrect cleared local key
+        val clearedLocal = SyncBundle(apiKeys = SyncApiKeys(updatedAt = syncNow + 1L, keys = emptyMap()))
+        val olderRemote = SyncBundle(apiKeys = SyncApiKeys(updatedAt = syncNow, keys = mapOf("aemet" to "old-key")))
+        val mergeCleared = SyncBundle.merge(local = clearedLocal, remote = olderRemote, acceptApiKeys = true)
+        assertTrue(mergeCleared.bundle.apiKeys!!.keys.isEmpty())
+        assertFalse(SyncSection.API_KEYS in mergeCleared.adopted)
+
+        //    - Cleared local (T+1) sent to remote with old key (T) does NOT wipe remote's key (empty protection)
+        val mergeOnRemote = SyncBundle.merge(local = olderRemote, remote = clearedLocal, acceptApiKeys = true)
+        assertEquals("old-key", mergeOnRemote.bundle.apiKeys?.keys?.get("aemet"))
+
+        //    - Newer non-empty remote key (T+2) DOES overwrite cleared local AND older non-empty local
+        val newerRemote = SyncBundle(apiKeys = SyncApiKeys(updatedAt = syncNow + 2L, keys = mapOf("aemet" to "new-key")))
+        val mergeOverwrite = SyncBundle.merge(local = olderRemote, remote = newerRemote, acceptApiKeys = true)
+        assertEquals("new-key", mergeOverwrite.bundle.apiKeys?.keys?.get("aemet"))
+        assertTrue(SyncSection.API_KEYS in mergeOverwrite.adopted)
+
+        //    - Whitespace-only remote key does NOT wipe valid local key
+        val blankKeyRemote = SyncBundle(apiKeys = SyncApiKeys(updatedAt = syncNow + 10L, keys = mapOf("aemet" to "   ")))
+        val mergeBlank = SyncBundle.merge(local = olderRemote, remote = blankKeyRemote, acceptApiKeys = true)
+        assertEquals("old-key", mergeBlank.bundle.apiKeys?.keys?.get("aemet"))
     }
 }

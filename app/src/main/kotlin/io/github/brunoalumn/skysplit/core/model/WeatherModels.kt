@@ -118,33 +118,141 @@ enum class WeatherModel(
 /**
  * Geographic coverage check for Spain's AEMET OpenData municipality forecasts:
  * Mainland Spain + Balearic Islands, Ceuta & Melilla, and Canary Islands.
+ *
+ * Strictly excludes neighboring territories (Portugal border towns, Andorra, Gibraltar,
+ * French Pyrenees/southern France, and northern Morocco) so non-Spanish cities make zero
+ * AEMET HTTP calls, cache writes, or error chips.
  */
 object AemetCoverage {
-    fun isInSpain(city: City): Boolean =
-        isInSpain(city.latitude, city.longitude, city.countryCode)
+    private val SPAIN_COUNTRY_NAMES: Set<String> = setOf(
+        "spain",
+        "españa",
+        "espana",
+        "espagne",
+        "spanien",
+        "spagna",
+        "espanha",
+        "spanje",
+        "hiszpania",
+        "reino de españa",
+        "kingdom of spain",
+    )
+
+    private val NON_SPAIN_COUNTRY_NAMES: Set<String> = setOf(
+        "portugal",
+        "france",
+        "francia",
+        "andorra",
+        "gibraltar",
+        "morocco",
+        "marruecos",
+        "maroc",
+        "algeria",
+        "argelia",
+        "algérie",
+        "algerie",
+        "united kingdom",
+        "uk",
+        "great britain",
+        "united states",
+        "usa",
+        "italy",
+        "italia",
+        "germany",
+        "alemania",
+        "deutschland",
+    )
+
+    // Counter-clockwise Mainland Spain polygon (lat, lon pairs) tracing:
+    // Atlantic/Guadiana coast -> Portugal border (excluding Faro, Vila Real de Santo António,
+    // Elvas, Portalegre, Guarda, Miranda do Douro, Bragança, Chaves, Valença) -> Galicia/Cantabrian
+    // coast -> Pyrenees border (excluding Hendaye, Biarritz, Pau, Lourdes, Toulouse, Andorra,
+    // Perpignan, Montpellier) -> Mediterranean coast (excluding Gibraltar and Morocco).
+    private val MAINLAND_POLY_LAT = doubleArrayOf(
+        35.995, 36.500, 37.170, 37.230, 38.050, 38.500, 38.880, 39.350, 39.750,
+        40.300, 40.600, 41.050, 41.500, 41.850, 41.970, 41.880, 41.860,
+        42.040, 41.880, 42.900, 43.380, 43.790, 43.550, 43.470, 43.360,
+        43.050, 42.730, 42.850, 42.680, 42.440, 42.440, 42.280, 41.800,
+        41.350, 40.680, 38.730, 37.600, 36.720, 36.160,
+    )
+    private val MAINLAND_POLY_LON = doubleArrayOf(
+        -5.615, -6.320, -7.410, -7.410, -7.320, -7.250, -7.050, -7.300, -7.050,
+        -6.950, -6.850, -6.820, -6.220, -6.580, -6.850, -7.430, -8.120,
+        -8.630, -8.890, -9.320, -8.500, -7.690, -5.660, -3.800, -1.790,
+        -0.780, 0.150, 0.720, 1.380, 1.780, 3.170, 3.330, 3.220,
+        2.200, 0.880, 0.250, -0.680, -2.180, -5.330,
+    )
+
+    fun isInSpain(city: City): Boolean {
+        val normalizedCode = city.countryCode.trim()
+        if (normalizedCode.isNotEmpty()) {
+            return normalizedCode.equals("ES", ignoreCase = true)
+        }
+        val normalizedCountry = city.country.trim().lowercase(Locale.ROOT)
+        if (normalizedCountry.isNotEmpty()) {
+            if (normalizedCountry in SPAIN_COUNTRY_NAMES) return true
+            if (normalizedCountry in NON_SPAIN_COUNTRY_NAMES) return false
+        }
+        return isInSpain(city.latitude, city.longitude, countryCode = null)
+    }
 
     fun isInSpain(latitude: Double, longitude: Double, countryCode: String? = null): Boolean {
         val normalizedCode = countryCode?.trim().orEmpty()
         if (normalizedCode.isNotEmpty()) {
             return normalizedCode.equals("ES", ignoreCase = true)
         }
-        return isInMainlandOrBalearics(latitude, longitude) ||
-            isInCeutaOrMelilla(latitude, longitude) ||
-            isInCanaryIslands(latitude, longitude)
+        if (!latitude.isFinite() || !longitude.isFinite()) return false
+        if (isInCanaryIslands(latitude, longitude)) return true
+        if (isInCeuta(latitude, longitude) || isInMelilla(latitude, longitude)) return true
+        if (isInBalearics(latitude, longitude)) return true
+        return isInMainlandSpain(latitude, longitude)
     }
 
     fun isInCanaryIslands(latitude: Double, longitude: Double): Boolean =
-        latitude in 27.5..29.5 && longitude in -18.3..-13.3
+        latitude.isFinite() && longitude.isFinite() &&
+            latitude in 27.5..29.5 && longitude in -18.3..-13.3
 
-    private fun isInMainlandOrBalearics(latitude: Double, longitude: Double): Boolean {
-        if (latitude !in 35.8..43.9 || longitude !in -9.5..4.5) return false
-        // Exclude mainland Portugal (west of Spain's border, south of Galicia) when countryCode is blank.
-        if (latitude in 36.8..41.85 && longitude < -7.45) return false
-        return true
+    private fun isInCeuta(latitude: Double, longitude: Double): Boolean =
+        latitude in 35.86..35.93 && longitude in -5.39..-5.27
+
+    private fun isInMelilla(latitude: Double, longitude: Double): Boolean =
+        latitude in 35.26..35.33 && longitude in -2.98..-2.91
+
+    private fun isInBalearics(latitude: Double, longitude: Double): Boolean =
+        latitude in 38.60..40.15 && longitude in 1.10..4.38
+
+    private fun isInAndorra(latitude: Double, longitude: Double): Boolean =
+        latitude in 42.428..42.656 && longitude in 1.413..1.787
+
+    private fun isInGibraltar(latitude: Double, longitude: Double): Boolean =
+        latitude in 36.105..36.156 && longitude in -5.368..-5.334
+
+    private fun isInMainlandSpain(latitude: Double, longitude: Double): Boolean {
+        if (latitude !in 35.99..43.85 || longitude !in -9.35..3.40) return false
+        if (isInAndorra(latitude, longitude) || isInGibraltar(latitude, longitude)) return false
+        return pointInPolygon(latitude, longitude, MAINLAND_POLY_LAT, MAINLAND_POLY_LON)
     }
 
-    private fun isInCeutaOrMelilla(latitude: Double, longitude: Double): Boolean =
-        latitude in 35.1..36.0 && longitude in -5.6..-2.8
+    private fun pointInPolygon(
+        lat: Double,
+        lon: Double,
+        polyLat: DoubleArray,
+        polyLon: DoubleArray,
+    ): Boolean {
+        var inside = false
+        var j = polyLat.size - 1
+        for (i in polyLat.indices) {
+            val yi = polyLat[i]
+            val xi = polyLon[i]
+            val yj = polyLat[j]
+            val xj = polyLon[j]
+            val intersects = ((yi > lat) != (yj > lat)) &&
+                (lon < (xj - xi) * (lat - yi) / (yj - yi) + xi)
+            if (intersects) inside = !inside
+            j = i
+        }
+        return inside
+    }
 
     /**
      * Resolves the IANA time zone for AEMET municipality hourly forecasts:
@@ -1065,7 +1173,13 @@ data class SyncState(
     val nearbyPeers: List<SyncPeer> = emptyList(),
     val lastSummary: String? = null,
     val lastError: String? = null,
-)
+) {
+    override fun toString(): String =
+        "SyncState(isEnabled=$isEnabled, hasPassphrase=${passphrase.isNotBlank()}, syncApiKeys=$syncApiKeys, " +
+            "hasAemetKey=$hasAemetKey, localAddress=$localAddress, isListening=$isListening, " +
+            "isSyncing=$isSyncing, peers=${peers.size}, nearbyPeers=${nearbyPeers.size}, " +
+            "lastSummary=$lastSummary, lastError=$lastError)"
+}
 
 @Immutable
 data class UpdateState(

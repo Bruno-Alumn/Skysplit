@@ -417,13 +417,26 @@ class TileCache internal constructor(
                     decoded
                 } else {
                     failures[url] = System.currentTimeMillis()
+                    pruneExpiredFailures()
                     null
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
                 failures[url] = System.currentTimeMillis()
+                pruneExpiredFailures()
                 null
+            }
+        }
+    }
+
+    private fun pruneExpiredFailures() {
+        if (failures.size <= MAX_FAILURE_ENTRIES) return
+        val cutoff = System.currentTimeMillis() - FAILURE_BACKOFF_MILLIS
+        val iter = failures.entries.iterator()
+        while (iter.hasNext()) {
+            if (iter.next().value < cutoff) {
+                iter.remove()
             }
         }
     }
@@ -519,6 +532,7 @@ class TileCache internal constructor(
         private const val MAX_CONCURRENT_REQUESTS: Int = 6
         private const val MAX_CONCURRENT_PREFETCH: Int = 2
         private const val FAILURE_BACKOFF_MILLIS: Long = 30_000L
+        private const val MAX_FAILURE_ENTRIES: Int = 256
         private const val RAINVIEWER_MAX_PER_MIN: Int = 90
         private const val RATE_WINDOW_MILLIS: Long = 60_000L
     }

@@ -68,7 +68,11 @@ data class SyncSecrets(
     val aemetApiKey: String = "",
     val aemetKeyUpdatedAt: Long = 0L,
     val aemetKeySourcePeer: String? = null,
-)
+) {
+    override fun toString(): String =
+        "SyncSecrets(hasPassphrase=${passphrase.isNotBlank()}, hasAemetApiKey=${aemetApiKey.isNotBlank()}, " +
+            "aemetKeyUpdatedAt=$aemetKeyUpdatedAt, aemetKeySourcePeer=$aemetKeySourcePeer)"
+}
 
 /**
  * Cached AEMET 5-digit municipality code for a rounded coordinate key (`%.2f,%.2f`), 30-day TTL.
@@ -310,12 +314,12 @@ class AppStore(
         nowMillis: Long = System.currentTimeMillis(),
     ): String? = withContext(ioDispatcher) {
         aemetCacheMutex.withLock {
-            val file = readJsonOrDefault(aemetMunicipalityFile, AemetMunicipalityCacheFile.serializer()) {
+            val file = readJsonOrRecover(aemetMunicipalityFile, AemetMunicipalityCacheFile.serializer()) {
                 AemetMunicipalityCacheFile()
             }
             val entry = file.byCoord[coordKey] ?: return@withLock null
             val age = nowMillis - entry.cachedAtMillis
-            if (age in 0L..AEMET_MUNICIPALITY_TTL_MILLIS && entry.municipioId.length == 5) {
+            if (age in 0L..AEMET_MUNICIPALITY_TTL_MILLIS && isValidAemetMunicipalityId(entry.municipioId)) {
                 entry.municipioId
             } else {
                 null
@@ -328,14 +332,14 @@ class AppStore(
         municipioId: String,
         nowMillis: Long = System.currentTimeMillis(),
     ) = withContext(ioDispatcher) {
-        if (coordKey.isBlank() || municipioId.length != 5) return@withContext
+        if (coordKey.isBlank() || !isValidAemetMunicipalityId(municipioId)) return@withContext
         aemetCacheMutex.withLock {
-            val current = readJsonOrDefault(aemetMunicipalityFile, AemetMunicipalityCacheFile.serializer()) {
+            val current = readJsonOrRecover(aemetMunicipalityFile, AemetMunicipalityCacheFile.serializer()) {
                 AemetMunicipalityCacheFile()
             }
             val pruned = current.byCoord.filterValues { entry ->
                 val age = nowMillis - entry.cachedAtMillis
-                age in 0L..AEMET_MUNICIPALITY_TTL_MILLIS
+                age in 0L..AEMET_MUNICIPALITY_TTL_MILLIS && isValidAemetMunicipalityId(entry.municipioId)
             }
             val next = AemetMunicipalityCacheFile(
                 byCoord = pruned + (coordKey to CachedAemetMunicipality(municipioId, nowMillis)),
@@ -349,15 +353,17 @@ class AppStore(
         nowMillis: Long = System.currentTimeMillis(),
     ): List<AemetMaestroMunicipality>? = withContext(ioDispatcher) {
         aemetCacheMutex.withLock {
-            val cached = readJsonOrDefault(aemetMaestroFile, AemetMaestroCacheFile.serializer()) {
+            val cached = readJsonOrRecover(aemetMaestroFile, AemetMaestroCacheFile.serializer()) {
                 AemetMaestroCacheFile()
             }
             val age = nowMillis - cached.fetchedAtMillis
-            if (cached.items.isNotEmpty() && age in 0L..AEMET_MUNICIPALITY_TTL_MILLIS) {
-                cached.items
-            } else {
-                null
+            if (age !in 0L..AEMET_MUNICIPALITY_TTL_MILLIS) return@withLock null
+            val valid = cached.items.filter { item ->
+                isValidAemetMunicipalityId(item.id) &&
+                    item.latitude.isFinite() && item.latitude in -90.0..90.0 &&
+                    item.longitude.isFinite() && item.longitude in -180.0..180.0
             }
+            valid.takeIf { it.isNotEmpty() }
         }
     }
 
@@ -365,9 +371,14 @@ class AppStore(
         items: List<AemetMaestroMunicipality>,
         nowMillis: Long = System.currentTimeMillis(),
     ) = withContext(ioDispatcher) {
-        if (items.isEmpty()) return@withContext
+        val valid = items.filter { item ->
+            isValidAemetMunicipalityId(item.id) &&
+                item.latitude.isFinite() && item.latitude in -90.0..90.0 &&
+                item.longitude.isFinite() && item.longitude in -180.0..180.0
+        }
+        if (valid.isEmpty()) return@withContext
         aemetCacheMutex.withLock {
-            val payload = AemetMaestroCacheFile(fetchedAtMillis = nowMillis, items = items)
+            val payload = AemetMaestroCacheFile(fetchedAtMillis = nowMillis, items = valid)
             val encoded = JSON.encodeToString(AemetMaestroCacheFile.serializer(), payload)
             atomicWriteText(aemetMaestroFile, encoded, ownerOnly = false)
         }
@@ -414,6 +425,10 @@ class AppStore(
 
     internal fun secretsFileRef(): File = secretsFile
 
+    internal fun aemetMunicipalityFileRef(): File = aemetMunicipalityFile
+
+    internal fun aemetMaestroFileRef(): File = aemetMaestroFile
+
     private fun <T> readJsonOrDefault(
         file: File,
         serializer: kotlinx.serialization.KSerializer<T>,
@@ -423,6 +438,23 @@ class AppStore(
         return runCatching {
             JSON.decodeFromString(serializer, file.readText(Charsets.UTF_8))
         }.getOrElse { defaultValue() }
+    }
+
+    private fun <T> readJsonOrRecover(
+        file: File,
+        serializer: kotlinx.serialization.KSerializer<T>,
+        defaultValue: () -> T,
+    ): T {
+        if (!file.isFile) return defaultValue()
+        return runCatching {
+            JSON.decodeFromString(serializer, file.readText(Charsets.UTF_8))
+        }.getOrElse {
+            try {
+                file.delete()
+            } catch (_: Exception) {
+            }
+            defaultValue()
+        }
     }
 
     private fun atomicWriteText(target: File, text: String, ownerOnly: Boolean) {
@@ -498,6 +530,9 @@ class AppStore(
         const val OFFICIAL_WARNINGS_FRESH_AGE_MILLIS: Long = 30L * 60_000L
         const val ACCURACY_FILE_MAX_AGE_MILLIS: Long = 30L * 86_400_000L
         const val AEMET_MUNICIPALITY_TTL_MILLIS: Long = 30L * 86_400_000L
+
+        internal fun isValidAemetMunicipalityId(id: String): Boolean =
+            id.length == 5 && id.all { it in '0'..'9' }
 
         internal val JSON: Json = Json {
             ignoreUnknownKeys = true
