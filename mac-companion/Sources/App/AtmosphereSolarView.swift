@@ -12,6 +12,7 @@ struct AtmosphereSolarSection: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var effectiveContrast: ColorSchemeContrast {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
@@ -45,6 +46,7 @@ struct AtmosphereSolarSection: View {
                 longitude: city.longitude
             )
             let trend = ConsensusEngine.pressureTrend(in: comparison, at: index)
+            let pressureHistory = store.demoPressureHistory ?? (store.comparison.flatMap { ConsensusEngine.pressureHistory48h(in: $0) } ?? ConsensusEngine.pressureHistory48h(in: comparison))
             let actualTemp = consensus[.temperature]?.median
             let feelsLike = consensus.apparentTemperature ?? actualTemp
             let dewPoint = consensus.dewPoint
@@ -119,7 +121,13 @@ struct AtmosphereSolarSection: View {
                         .frame(height: hairlineSize)
 
                     HStack(alignment: .top, spacing: 0) {
-                        pressureCell(pressure: pressure, trend: trend)
+                        pressureCell(
+                            pressure: pressure,
+                            trend: trend,
+                            canToggleChart: pressureHistory != nil,
+                            isChartExpanded: store.showPressureChart && pressureHistory != nil,
+                            hasRapidDrop: pressureHistory?.hasRapidDrop == true
+                        )
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.trailing, 10)
                             .padding(.top, 8)
@@ -138,6 +146,22 @@ struct AtmosphereSolarSection: View {
                             .padding(.leading, 10)
                             .padding(.top, 8)
                     }
+                }
+
+                if store.showPressureChart, let pressureHistory {
+                    Rectangle()
+                        .fill(hairlineColor)
+                        .frame(height: hairlineSize)
+
+                    BarometricPressureChartView(
+                        history: pressureHistory,
+                        scrubber: scrubber,
+                        labels: store.timeLabels,
+                        scheme: scheme,
+                        contrast: effectiveContrast,
+                        onSelectHour: { hour in store.toggleInsightHour(hour) }
+                    )
+                    .transition(.opacity)
                 }
 
                 if let airQualityPoint {
@@ -239,7 +263,13 @@ struct AtmosphereSolarSection: View {
         .accessibilityLabel("Dew point \(value), \(subtitle)")
     }
 
-    private func pressureCell(pressure: Double?, trend: PressureTrend?) -> some View {
+    private func pressureCell(
+        pressure: Double?,
+        trend: PressureTrend?,
+        canToggleChart: Bool,
+        isChartExpanded: Bool,
+        hasRapidDrop: Bool
+    ) -> some View {
         let value = pressure.map(UnitFormatter.pressure) ?? "–"
         let subtitle = trend.map { "\($0.direction.label) · \(UnitFormatter.pressureDelta($0.deltaHpa)) / 3h" }
             ?? "Sea-level pressure"
@@ -251,8 +281,41 @@ struct AtmosphereSolarSection: View {
             }
         }()
 
-        return VStack(alignment: .leading, spacing: 2) {
-            cellEyebrow("Pressure")
+        let content = VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .center, spacing: 4) {
+                cellEyebrow("Pressure")
+                Spacer(minLength: 4)
+                if canToggleChart {
+                    HStack(spacing: 3) {
+                        if hasRapidDrop {
+                            Circle()
+                                .fill(Theme.color(for: .low, scheme: scheme))
+                                .frame(width: 4.5, height: 4.5)
+                        }
+                        Text("48 h")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(isChartExpanded ? (scheme == .dark ? Color.black : Color.white) : .primary)
+                        Image(systemName: isChartExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 7.5, weight: .semibold))
+                            .foregroundStyle(isChartExpanded ? (scheme == .dark ? Color.black : Color.white) : .secondary)
+                    }
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        Capsule().fill(
+                            isChartExpanded
+                                ? Color.primary
+                                : Color.primary.opacity(scheme == .dark ? 0.11 : 0.06)
+                        )
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            Theme.border(scheme, contrast: effectiveContrast),
+                            lineWidth: isChartExpanded ? 0 : (effectiveContrast == .increased ? 0.8 : 0.5)
+                        )
+                    )
+                }
+            }
             HStack(spacing: 5) {
                 Text(value)
                     .font(.system(size: 16, weight: .semibold))
@@ -268,8 +331,33 @@ struct AtmosphereSolarSection: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Pressure \(value), \(subtitle)")
+
+        return Group {
+            if canToggleChart {
+                Button {
+                    if reduceMotion {
+                        store.showPressureChart.toggle()
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            store.showPressureChart.toggle()
+                        }
+                    }
+                } label: {
+                    content.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isChartExpanded ? "Hide 48-hour pressure curve" : "Show 48-hour barometric pressure curve")
+                .accessibilityLabel(
+                    "Pressure \(value), \(subtitle)."
+                        + (hasRapidDrop ? " Rapid pressure drop storm front detected." : "")
+                        + (isChartExpanded ? " 48-hour chart expanded." : " 48-hour chart collapsed.")
+                )
+            } else {
+                content
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Pressure \(value), \(subtitle)")
+            }
+        }
     }
 
     private func uvCell(uv: Double, peakUV: Double?, peakUVTime: String?, isEstimated: Bool) -> some View {
@@ -1031,6 +1119,279 @@ private struct AQIScaleBarCanvas: View {
             context.fill(halo, with: .color(Theme.canvasHalo(scheme)))
             let dot = Path(ellipseIn: CGRect(x: dotX - 2.6, y: cy - 2.6, width: 5.2, height: 5.2))
             context.fill(dot, with: .color(accent))
+        }
+    }
+}
+
+// MARK: - 48h Barometric Pressure History Curve with Rapid-Drop Storm-Front Markers
+
+private struct BarometricPressureChartView: View {
+    let history: PressureHistory48h
+    @ObservedObject var scrubber: Scrubber
+    let labels: TimeLabels
+    let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
+    let onSelectHour: (Int) -> Void
+
+    private var lineColor: Color {
+        scheme == .dark ? Color(hex: 0x5BD4DF) : Color(hex: 0x147D8B)
+    }
+
+    var body: some View {
+        let points = history.points
+        if points.count >= 2 {
+            let rawSpan = max(history.maxHpa - history.minHpa, 4.0)
+            let paddedMin = floor(history.minHpa - rawSpan * 0.12)
+            let paddedMax = ceil(history.maxHpa + rawSpan * 0.14)
+            let rangeText = "\(Int(history.minHpa.rounded()))–\(Int(history.maxHpa.rounded())) hPa"
+            let netText = "\(UnitFormatter.pressureDelta(history.netChangeHpa)) hPa / 48 h"
+
+            let spoken: String = {
+                var parts = ["48-hour sea-level barometric pressure ranging from \(Int(history.minHpa.rounded())) to \(Int(history.maxHpa.rounded())) hectopascals, net change \(netText)"]
+                for marker in history.frontMarkers {
+                    parts.append("\(marker.label) around \(labels.dayTime(marker.time))")
+                }
+                return parts.joined(separator: ". ")
+            }()
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text("48 h pressure")
+                        .textCase(.uppercase)
+                        .font(.system(size: 9, weight: .semibold))
+                        .tracking(0.6)
+                        .foregroundStyle(.secondary)
+                    if history.hasRapidDrop {
+                        Text("Storm front")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(Theme.color(for: .low, scheme: scheme))
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Theme.color(for: .low, scheme: scheme).opacity(scheme == .dark ? 0.20 : 0.12)))
+                    }
+                    Spacer(minLength: 4)
+                    Text("\(rangeText) · \(netText)")
+                        .font(.system(size: 9.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                GeometryReader { proxy in
+                    let activeIdx: Int = {
+                        if let h = scrubber.hour, let match = points.firstIndex(where: { $0.hourIndex == h }) {
+                            return match
+                        }
+                        return 0
+                    }()
+
+                    Canvas { context, size in
+                        drawPressureCurve(
+                            &context,
+                            size: size,
+                            points: points,
+                            paddedMin: paddedMin,
+                            paddedMax: paddedMax,
+                            activeIdx: activeIdx
+                        )
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { location in
+                        let axisW: CGFloat = 32
+                        let padRight: CGFloat = 4
+                        let plotW = max(proxy.size.width - axisW - padRight, 1)
+                        let frac = min(max((location.x - axisW) / plotW, 0), 1)
+                        let idx = min(max(Int((frac * CGFloat(points.count - 1)).rounded()), 0), points.count - 1)
+                        onSelectHour(points[idx].hourIndex)
+                    }
+                }
+                .frame(height: 80)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(spoken)
+
+                if !history.frontMarkers.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(history.frontMarkers, id: \.hourIndex) { marker in
+                            let tint = marker.isSevere
+                                ? Theme.color(for: .low, scheme: scheme)
+                                : Theme.color(for: .medium, scheme: scheme)
+                            Button {
+                                onSelectHour(marker.hourIndex)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    PressureTrendArrowCanvas(direction: .falling, color: tint)
+                                        .frame(width: 10, height: 10)
+                                    Text("\(marker.label) · \(labels.dayTime(marker.time))")
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(tint.opacity(scheme == .dark ? 0.18 : 0.10))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .strokeBorder(tint.opacity(0.45), lineWidth: contrast == .increased ? 1 : 0.6)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help("Jump to \(labels.dayTime(marker.time)) in the forecast chart")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func drawPressureCurve(
+        _ context: inout GraphicsContext,
+        size: CGSize,
+        points: [PressureHistoryPoint],
+        paddedMin: Double,
+        paddedMax: Double,
+        activeIdx: Int
+    ) {
+        guard size.width > 24, size.height > 24, points.count >= 2 else { return }
+
+        let axisLabelW: CGFloat = 32
+        let padRight: CGFloat = 4
+        let padTop: CGFloat = 7
+        let axisBottomH: CGFloat = 13
+        let plotLeft = axisLabelW
+        let plotW = max(size.width - plotLeft - padRight, 10)
+        let plotBottom = max(size.height - axisBottomH, padTop + 12)
+        let plotH = max(plotBottom - padTop, 12)
+
+        let span = max(paddedMax - paddedMin, 2.0)
+        let n = points.count
+        let stepX = plotW / CGFloat(max(n - 1, 1))
+
+        func xFor(_ idx: Int) -> CGFloat { plotLeft + CGFloat(idx) * stepX }
+        func yFor(_ hpa: Double) -> CGFloat {
+            let frac = CGFloat(min(max((hpa - paddedMin) / span, 0), 1))
+            return plotBottom - frac * plotH
+        }
+
+        // Subtle top & bottom hairlines
+        var borders = Path()
+        borders.move(to: CGPoint(x: plotLeft, y: padTop))
+        borders.addLine(to: CGPoint(x: size.width - padRight, y: padTop))
+        borders.move(to: CGPoint(x: plotLeft, y: plotBottom))
+        borders.addLine(to: CGPoint(x: size.width - padRight, y: plotBottom))
+        context.stroke(borders, with: .color(.primary.opacity(0.10)), lineWidth: 0.5)
+
+        // 1013 hPa standard sea-level atmosphere reference line
+        if 1013.25 > paddedMin + 0.8, 1013.25 < paddedMax - 0.8 {
+            let refY = yFor(1013.25)
+            var refLine = Path()
+            refLine.move(to: CGPoint(x: plotLeft, y: refY))
+            refLine.addLine(to: CGPoint(x: size.width - padRight, y: refY))
+            context.stroke(refLine, with: .color(.primary.opacity(0.24)), style: StrokeStyle(lineWidth: 0.75, dash: [3.5, 3.5]))
+            let refText = context.resolve(Text("1013").font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
+            context.draw(refText, at: CGPoint(x: size.width - padRight, y: max(refY - 2, padTop + 8)), anchor: .bottomTrailing)
+        }
+
+        // Multi-model pressure spread band
+        if history.hasEnvelopeSpread {
+            var band = Path()
+            for (i, pt) in points.enumerated() {
+                let p = CGPoint(x: xFor(i), y: yFor(pt.maxHpa))
+                if i == 0 { band.move(to: p) } else { band.addLine(to: p) }
+            }
+            for i in stride(from: n - 1, through: 0, by: -1) {
+                band.addLine(to: CGPoint(x: xFor(i), y: yFor(points[i].minHpa)))
+            }
+            band.closeSubpath()
+            context.fill(band, with: .color(lineColor.opacity(scheme == .dark ? 0.16 : 0.12)))
+        }
+
+        // Consensus curve + subtle fill
+        var line = Path()
+        var fill = Path()
+        for (i, pt) in points.enumerated() {
+            let p = CGPoint(x: xFor(i), y: yFor(pt.medianHpa))
+            if i == 0 {
+                line.move(to: p)
+                fill.move(to: CGPoint(x: p.x, y: plotBottom))
+                fill.addLine(to: p)
+            } else {
+                line.addLine(to: p)
+                fill.addLine(to: p)
+            }
+        }
+        fill.addLine(to: CGPoint(x: xFor(n - 1), y: plotBottom))
+        fill.closeSubpath()
+
+        context.fill(
+            fill,
+            with: .linearGradient(
+                Gradient(colors: [
+                    lineColor.opacity(scheme == .dark ? 0.20 : 0.14),
+                    lineColor.opacity(0.01),
+                ]),
+                startPoint: CGPoint(x: 0, y: padTop),
+                endPoint: CGPoint(x: 0, y: plotBottom)
+            )
+        )
+        context.stroke(line, with: .color(lineColor), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+
+        // Rapid-drop storm-front markers
+        for marker in history.frontMarkers {
+            guard let idx = points.firstIndex(where: { $0.hourIndex == marker.hourIndex }) else { continue }
+            let mx = xFor(idx)
+            let my = yFor(marker.pressureHpa)
+            let markerColor = marker.isSevere
+                ? Theme.color(for: .low, scheme: scheme)
+                : Theme.color(for: .medium, scheme: scheme)
+
+            var dash = Path()
+            dash.move(to: CGPoint(x: mx, y: padTop))
+            dash.addLine(to: CGPoint(x: mx, y: plotBottom))
+            context.stroke(dash, with: .color(markerColor.opacity(0.75)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+            var tri = Path()
+            let s: CGFloat = 3.6
+            tri.move(to: CGPoint(x: mx - s, y: padTop + 1))
+            tri.addLine(to: CGPoint(x: mx + s, y: padTop + 1))
+            tri.addLine(to: CGPoint(x: mx, y: padTop + 1 + s * 1.25))
+            tri.closeSubpath()
+            context.fill(tri, with: .color(markerColor))
+
+            context.fill(Path(ellipseIn: CGRect(x: mx - 3.8, y: my - 3.8, width: 7.6, height: 7.6)), with: .color(Theme.canvasHalo(scheme)))
+            context.fill(Path(ellipseIn: CGRect(x: mx - 2.4, y: my - 2.4, width: 4.8, height: 4.8)), with: .color(markerColor))
+        }
+
+        // Active / scrubbed hour marker
+        let clampedActive = min(max(activeIdx, 0), n - 1)
+        let ax = xFor(clampedActive)
+        let ay = yFor(points[clampedActive].medianHpa)
+        var guide = Path()
+        guide.move(to: CGPoint(x: ax, y: padTop))
+        guide.addLine(to: CGPoint(x: ax, y: plotBottom))
+        context.stroke(guide, with: .color(.primary.opacity(0.32)), lineWidth: 0.9)
+        context.fill(Path(ellipseIn: CGRect(x: ax - 4.2, y: ay - 4.2, width: 8.4, height: 8.4)), with: .color(Theme.canvasHalo(scheme)))
+        context.fill(Path(ellipseIn: CGRect(x: ax - 2.6, y: ay - 2.6, width: 5.2, height: 5.2)), with: .color(.primary))
+
+        // Y-axis labels (verbatim integer hPa without locale thousands separator)
+        let topText = context.resolve(Text(verbatim: String(Int(paddedMax.rounded()))).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
+        let botText = context.resolve(Text(verbatim: String(Int(paddedMin.rounded()))).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
+        context.draw(topText, at: CGPoint(x: axisLabelW - 4, y: padTop), anchor: .topTrailing)
+        context.draw(botText, at: CGPoint(x: axisLabelW - 4, y: plotBottom), anchor: .bottomTrailing)
+
+        // X-axis ticks
+        let last = n - 1
+        let ticks = Array(Set([0, last / 3, (last * 2) / 3, last])).sorted()
+        let tickY = plotBottom + 2
+        for idx in ticks {
+            let label = idx == 0 ? "Now" : labels.dayTime(points[idx].time)
+            let resolved = context.resolve(Text(label).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
+            let anchor: UnitPoint = idx == 0 ? .topLeading : (idx == last ? .topTrailing : .top)
+            let x = idx == 0 ? plotLeft : (idx == last ? size.width - padRight : xFor(idx))
+            context.draw(resolved, at: CGPoint(x: x, y: tickY), anchor: anchor)
         }
     }
 }

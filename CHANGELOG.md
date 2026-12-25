@@ -4,6 +4,13 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.12.0
+
+**Android & Mac app — 7-Day Multi-Model Envelope Sparklines & Barometric Pressure History Chart**
+- **Interactive 7-day multi-model envelope sparklines & rain/snow split inside Days Ahead (Android + macOS):** tap or click any day in Days Ahead (now a full 7-day outlook across both platforms) to expand an inline minimalist drawer right inside the Models view showing a custom Canvas hourly temperature spread envelope (`min–max` band + thermal-tinted consensus curve + `0°C` freezing reference line), a per-hour model-agreement ribbon, baseline rain/snow micro-capsules, a daily median & multi-model accumulation range with frost-hatched rain/snow split bar, a per-model `low/high` & precipitation breakdown, and a 1-tap **Focus chart** pill — all computed from already-aligned forecasts with zero extra network calls
+- **Toggleable 48-hour barometric pressure history chart with rapid-drop storm-front markers (Android + macOS):** tap the new `48 h` pill inside Atmosphere & Solar's Pressure cell (flagged with a subtle alert dot whenever a rapid drop is approaching) to expand a custom Canvas 48-hour sea-level pressure curve featuring the multi-model pressure spread band, a dashed `1013 hPa` standard-atmosphere reference line, synchronized active/scrubbed-hour scrubbing, and deduplicated rapid-drop storm-front markers (`≤ −4 hPa / 3h` or `≤ −6 hPa / 6h`, severe tier at `≤ −6 hPa / 3h` or `≤ −10 hPa / 6h`) with 1-tap jump pills straight to the frontal trough hour
+
+
 # Skysplit 2.11.0
 
 **Android & Mac app — Multi-City Radar Pins, Custom Outdoor Presets & Freshness Diagnostics**

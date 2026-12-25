@@ -5637,5 +5637,86 @@ enum RunTests {
             expectEqual(tiles.size, 0)
             try? FileManager.default.removeItem(at: dir)
         }
+
+        test("DailyOutlook v2.12.0 populates 7-day envelope sparklines, rain/snow split, and per-model summaries") {
+            let start = Date(timeIntervalSince1970: 1_768_435_200) // 2026-01-15 00:00 UTC
+            let grid = TimeGrid.starting(at: start, daysAfterToday: DailyOutlook.daysAfterToday, timeZone: utc)
+            var samplesA: [HourlySample?] = []
+            var samplesB: [HourlySample?] = []
+            for h in 0..<grid.size {
+                let day = h / 24
+                let hod = h % 24
+                let tempA = day == 1 ? -2.0 + Double(hod % 6) * 0.2 : 8.0 + Double(hod % 12) * 0.5
+                let tempB = day == 1 ? -1.0 + Double(hod % 6) * 0.2 : 11.0 + Double(hod % 12) * 0.5
+                let precipA = (day == 1 && (6...11).contains(hod)) ? 1.0 : ((day == 2 && (0...3).contains(hod)) ? 0.5 : 0.0)
+                let precipB = (day == 1 && (6...11).contains(hod)) ? 2.0 : ((day == 2 && (0...3).contains(hod)) ? 1.5 : 0.0)
+                let codeA = (day == 1 && (6...11).contains(hod)) ? 73 : ((day == 2 && (0...3).contains(hod)) ? 61 : 1)
+                let codeB = (day == 1 && (6...11).contains(hod)) ? 75 : ((day == 2 && (0...3).contains(hod)) ? 63 : 2)
+                samplesA.append(HourlySample(temperature: tempA, precipitation: precipA, weatherCode: codeA))
+                samplesB.append(HourlySample(temperature: tempB, precipitation: precipB, weatherCode: codeB))
+            }
+            let comp = Comparison(grid: grid, modelIDs: ["ecmwf_ifs025", "gfs_seamless"], samples: ["ecmwf_ifs025": samplesA, "gfs_seamless": samplesB])
+            let days = DailyOutlook.days(in: comp, timeZone: utc)
+            expectEqual(days.count, 7)
+
+            let snowDay = days[1]
+            expectEqual(snowDay.sparkline.count, 24)
+            expectEqual(snowDay.precipitationEnvelope?.min, 6.0)
+            expectEqual(snowDay.precipitationEnvelope?.max, 12.0)
+            expectEqual(snowDay.precipitationEnvelope?.median, 9.0)
+            expect(snowDay.hasSnow)
+            expect(!snowDay.hasRain)
+            expectEqual(snowDay.modelSummaries.count, 2)
+
+            let rainDay = days[2]
+            expect(rainDay.hasRain)
+            expect(!rainDay.hasSnow)
+            expectEqual(rainDay.sparkline.first?.tempMin, 8.0)
+            expectEqual(rainDay.sparkline.first?.tempMax, 11.0)
+            expectEqual(rainDay.sparkline.first?.tempMedian, 9.5)
+
+            let dryDay = days[3]
+            expect(!dryDay.hasAccumulation)
+        }
+
+        test("ConsensusEngine.pressureHistory48h builds pressure envelope and detects deduplicated rapid-drop fronts") {
+            let grid = TimeGrid(start: hour(0), size: 48)
+            var samplesA: [HourlySample?] = []
+            var samplesB: [HourlySample?] = []
+            for h in 0..<48 {
+                let p: Double
+                if h < 10 {
+                    p = 1020.0
+                } else if h <= 15 {
+                    p = 1020.0 - Double(h - 9) * 2.2
+                } else if h <= 28 {
+                    p = 1006.8 + Double(h - 15) * 0.5
+                } else if h <= 34 {
+                    p = 1013.3 - Double(h - 28) * 1.4
+                } else {
+                    p = 1005.0
+                }
+                samplesA.append(HourlySample(temperature: 12, surfacePressure: p - 1.0))
+                samplesB.append(HourlySample(temperature: 12, surfacePressure: p + 1.0))
+            }
+            let comp = Comparison(grid: grid, modelIDs: ["a", "b"], samples: ["a": samplesA, "b": samplesB])
+            let history = ConsensusEngine.pressureHistory48h(in: comp)
+            expectEqual(history?.points.count, 48)
+            expectEqual(history?.hasEnvelopeSpread, true)
+            expectEqual(history?.hasRapidDrop, true)
+            expectEqual(history?.frontMarkers.count, 2)
+            expectEqual(history?.frontMarkers.first?.isSevere, true)
+            expectEqual(history?.frontMarkers.last?.isSevere, false)
+            if let first = history?.frontMarkers.first, let second = history?.frontMarkers.last {
+                expect(second.hourIndex - first.hourIndex >= ConsensusEngine.pressureFrontMinSeparationHours)
+            }
+
+            let calmGrid = TimeGrid(start: hour(0), size: 24)
+            let calmSamples = (0..<24).map { h -> HourlySample? in HourlySample(temperature: 15, surfacePressure: 1015.0 + Double(h) * 0.05) }
+            let calmComp = Comparison(grid: calmGrid, modelIDs: ["a"], samples: ["a": calmSamples])
+            let calmHistory = ConsensusEngine.pressureHistory48h(in: calmComp)
+            expectEqual(calmHistory?.hasRapidDrop, false)
+            expectEqual(calmHistory?.frontMarkers.count, 0)
+        }
     }
 }

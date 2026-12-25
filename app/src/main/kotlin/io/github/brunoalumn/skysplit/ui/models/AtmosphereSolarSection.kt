@@ -1,11 +1,20 @@
 package io.github.brunoalumn.skysplit.ui.models
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,11 +25,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,13 +48,18 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -57,6 +76,7 @@ import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.MoonPhaseInfo
 import io.github.brunoalumn.skysplit.core.model.PollenLevel
+import io.github.brunoalumn.skysplit.core.model.PressureHistory48h
 import io.github.brunoalumn.skysplit.core.model.PressureTrend
 import io.github.brunoalumn.skysplit.core.model.PressureTrendDirection
 import io.github.brunoalumn.skysplit.core.model.SolarDay
@@ -81,6 +101,7 @@ fun AtmosphereSolarSection(
     modifier: Modifier = Modifier,
     airQuality: AirQualityForecast? = null,
     onSetAqiScale: (AqiScale) -> Unit = {},
+    onSelectHour: ((Int) -> Unit)? = null,
 ) {
     val colors = LocalSkysplitColors.current
     val hourIndex = (activeGlobalHourIndex ?: 0).coerceIn(0, (comparison.hourly.size - 1).coerceAtLeast(0))
@@ -130,6 +151,11 @@ fun AtmosphereSolarSection(
     val pressureTrend = remember(comparison.hourly, hourIndex) {
         ConsensusEngine.pressureTrend(comparison.hourly, hourIndex)
     }
+
+    val pressureHistory = remember(comparison.hourly) {
+        ConsensusEngine.pressureHistory48h(comparison.hourly)
+    }
+    var showPressureChart by remember(comparison.city.id) { mutableStateOf(false) }
 
     // Resolve UV from models first; fall back to astronomical clear-sky + cloud attenuation if no model supplies UV.
     val modelUv = hour.uvIndex
@@ -247,7 +273,7 @@ fun AtmosphereSolarSection(
 
             HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
-            // Row 2: Surface Pressure + 3h Trend | UV Index + Scale Bar
+            // Row 2: Surface Pressure + 3h Trend (tap to toggle 48h curve) | UV Index + Scale Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -256,6 +282,14 @@ fun AtmosphereSolarSection(
                 PressureCell(
                     pressureHpa = pressureHpa,
                     trend = pressureTrend,
+                    canToggleChart = pressureHistory != null,
+                    isChartExpanded = showPressureChart && pressureHistory != null,
+                    hasRapidDrop = pressureHistory?.hasRapidDrop == true,
+                    onToggleChart = {
+                        if (pressureHistory != null) {
+                            showPressureChart = !showPressureChart
+                        }
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 12.dp, top = 10.dp, bottom = 2.dp),
@@ -274,6 +308,25 @@ fun AtmosphereSolarSection(
                         .weight(1f)
                         .padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
                 )
+            }
+        }
+
+        if (pressureHistory != null) {
+            AnimatedVisibility(
+                visible = showPressureChart,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    BarometricPressureChartBlock(
+                        history = pressureHistory,
+                        activeGlobalHourIndex = activeGlobalHourIndex,
+                        timeZoneId = tzId,
+                        use24Hour = use24Hour,
+                        onSelectHour = onSelectHour,
+                    )
+                }
             }
         }
 
@@ -917,6 +970,10 @@ private fun DewPointDotGauge(
 private fun PressureCell(
     pressureHpa: Double?,
     trend: PressureTrend?,
+    canToggleChart: Boolean,
+    isChartExpanded: Boolean,
+    hasRapidDrop: Boolean,
+    onToggleChart: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
@@ -932,21 +989,81 @@ private fun PressureCell(
         else -> colors.softInk
     }
 
-    Column(
-        modifier = modifier.semantics(mergeDescendants = true) {
+    val cellModifier = if (canToggleChart) {
+        modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(
+                role = Role.Button,
+                onClickLabel = if (isChartExpanded) "Hide 48 hour pressure chart" else "Show 48 hour pressure chart",
+                onClick = onToggleChart,
+            )
+            .semantics(mergeDescendants = true) {
+                stateDescription = if (isChartExpanded) "48 hour chart expanded" else "48 hour chart collapsed"
+                contentDescription = buildString {
+                    append("Pressure $valueText. $subtitle.")
+                    if (hasRapidDrop) append(" Rapid pressure drop storm front detected.")
+                    append(" Double-tap to toggle 48 hour barometric pressure chart.")
+                }
+            }
+    } else {
+        modifier.semantics(mergeDescendants = true) {
             contentDescription = "Pressure $valueText. $subtitle"
-        },
+        }
+    }
+
+    Column(
+        modifier = cellModifier,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Text(
-            text = stringResource(R.string.surface_pressure).uppercase(),
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.6.sp,
-            ),
-            color = colors.softInk,
-            maxLines = 1,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stringResource(R.string.surface_pressure).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.6.sp,
+                ),
+                color = colors.softInk,
+                maxLines = 1,
+            )
+            if (canToggleChart) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (isChartExpanded) colors.ink else colors.wash)
+                        .border(0.75.dp, if (isChartExpanded) colors.ink else colors.hairline, CircleShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (hasRapidDrop) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(colors.danger),
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.pressure_toggle_label),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = if (isChartExpanded) colors.paper else colors.ink,
+                        maxLines = 1,
+                    )
+                    ChevronDisclosureGlyph(
+                        expanded = isChartExpanded,
+                        color = if (isChartExpanded) colors.paper else colors.softInk,
+                        size = 10.dp,
+                    )
+                }
+            }
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -972,6 +1089,338 @@ private fun PressureCell(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BarometricPressureChartBlock(
+    history: PressureHistory48h,
+    activeGlobalHourIndex: Int?,
+    timeZoneId: String,
+    use24Hour: Boolean,
+    onSelectHour: ((Int) -> Unit)?,
+) {
+    val colors = LocalSkysplitColors.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val currentOnSelectHour by rememberUpdatedState(onSelectHour)
+
+    val points = history.points
+    if (points.size < 2) return
+
+    val lineColor = if (colors.isDark) Color(0xFF5BD4DF) else Color(0xFF147D8B)
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk)
+    val refStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk.copy(alpha = 0.8f), fontSize = 9.sp)
+
+    val paddedMin = remember(history.minHpa, history.maxHpa) {
+        val rawSpan = (history.maxHpa - history.minHpa).coerceAtLeast(4.0)
+        kotlin.math.floor(history.minHpa - rawSpan * 0.12)
+    }
+    val paddedMax = remember(history.minHpa, history.maxHpa) {
+        val rawSpan = (history.maxHpa - history.minHpa).coerceAtLeast(4.0)
+        kotlin.math.ceil(history.maxHpa + rawSpan * 0.14)
+    }
+
+    val topYLabel = remember(paddedMax, labelStyle, density) {
+        textMeasurer.measure("${paddedMax.roundToInt()}", labelStyle)
+    }
+    val bottomYLabel = remember(paddedMin, labelStyle, density) {
+        textMeasurer.measure("${paddedMin.roundToInt()}", labelStyle)
+    }
+    val stdRefLabel = remember(refStyle, density) {
+        textMeasurer.measure("1013", refStyle)
+    }
+
+    val tickIndices = remember(points.size) {
+        val last = points.lastIndex
+        listOf(0, last / 3, (last * 2) / 3, last).distinct()
+    }
+    val measuredTicks = remember(points, tickIndices, timeZoneId, use24Hour, labelStyle, density) {
+        tickIndices.map { idx ->
+            val label = if (idx == 0) "Now" else formatDayAndTime(points[idx].epochMillis, timeZoneId, use24Hour)
+            idx to textMeasurer.measure(label, labelStyle)
+        }
+    }
+
+    val bandPath = remember { Path() }
+    val linePath = remember { Path() }
+    val fillPath = remember { Path() }
+    val trianglePath = remember { Path() }
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f) }
+
+    val rangeText = "${history.minHpa.roundToInt()}–${history.maxHpa.roundToInt()} hPa"
+    val netText = "${formatPressureDelta(history.netChangeHpa)} hPa / 48 h"
+    val spoken = remember(history, timeZoneId, use24Hour) {
+        buildString {
+            append("48-hour sea-level barometric pressure curve ranging from ${history.minHpa.roundToInt()} to ${history.maxHpa.roundToInt()} hectopascals, net change $netText.")
+            if (history.frontMarkers.isNotEmpty()) {
+                append(" ")
+                history.frontMarkers.forEach { m ->
+                    append("${m.label} around ${formatDayAndTime(m.epochMillis, timeZoneId, use24Hour)}. ")
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.pressure_history_48h).uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.6.sp,
+                    ),
+                    color = colors.softInk,
+                    maxLines = 1,
+                )
+                if (history.hasRapidDrop) {
+                    Text(
+                        text = stringResource(R.string.storm_front_badge),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 9.5.sp,
+                        ),
+                        color = colors.danger,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.danger.copy(alpha = if (colors.isDark) 0.20f else 0.12f))
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
+            }
+            Text(
+                text = "$rangeText · $netText",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.softInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .pointerInput(points) {
+                    detectTapGestures { offset ->
+                        val cb = currentOnSelectHour ?: return@detectTapGestures
+                        val axisW = maxOf(topYLabel.size.width, bottomYLabel.size.width) + 8.dp.toPx()
+                        val padRight = 6.dp.toPx()
+                        val plotW = (size.width - axisW - padRight).coerceAtLeast(1f)
+                        val frac = ((offset.x - axisW) / plotW).coerceIn(0f, 1f)
+                        val idx = (frac * (points.size - 1)).roundToInt().coerceIn(0, points.lastIndex)
+                        cb(points[idx].hourIndex)
+                    }
+                }
+                .semantics { contentDescription = spoken },
+        ) {
+            val w = size.width
+            val h = size.height
+            if (w <= 20f || h <= 20f) return@Canvas
+
+            val axisLabelW = maxOf(topYLabel.size.width, bottomYLabel.size.width) + 8.dp.toPx()
+            val padRight = 6.dp.toPx()
+            val padTop = 8.dp.toPx()
+            val axisBottomH = (measuredTicks.firstOrNull()?.second?.size?.height ?: 12) + 4.dp.toPx()
+            val plotLeft = axisLabelW
+            val plotW = (w - plotLeft - padRight).coerceAtLeast(10f)
+            val plotBottom = (h - axisBottomH).coerceAtLeast(padTop + 12f)
+            val plotH = (plotBottom - padTop).coerceAtLeast(12f)
+
+            val span = (paddedMax - paddedMin).coerceAtLeast(2.0)
+            val n = points.size
+            val stepX = plotW / (n - 1).coerceAtLeast(1).toFloat()
+
+            fun xForIdx(i: Int): Float = plotLeft + i * stepX
+            fun yForHpa(hpa: Double): Float {
+                val frac = ((hpa - paddedMin) / span).toFloat().coerceIn(0f, 1f)
+                return plotBottom - frac * plotH
+            }
+
+            // Top & bottom subtle hairlines
+            drawLine(colors.hairline, Offset(plotLeft, padTop), Offset(w - padRight, padTop), 0.75.dp.toPx())
+            drawLine(colors.hairline, Offset(plotLeft, plotBottom), Offset(w - padRight, plotBottom), 0.75.dp.toPx())
+
+            // Standard sea-level atmosphere 1013 hPa reference line when inside range
+            if (1013.25 in (paddedMin + 0.8)..(paddedMax - 0.8)) {
+                val refY = yForHpa(1013.25)
+                drawLine(
+                    color = colors.strongLine.copy(alpha = 0.65f),
+                    start = Offset(plotLeft, refY),
+                    end = Offset(w - padRight, refY),
+                    strokeWidth = 0.9.dp.toPx(),
+                    pathEffect = dashEffect,
+                )
+                drawText(
+                    stdRefLabel,
+                    topLeft = Offset(w - padRight - stdRefLabel.size.width, (refY - stdRefLabel.size.height - 1.dp.toPx()).coerceAtLeast(padTop)),
+                )
+            }
+
+            // Multi-model pressure spread band
+            if (history.hasEnvelopeSpread) {
+                bandPath.reset()
+                for (i in 0 until n) {
+                    val x = xForIdx(i)
+                    val y = yForHpa(points[i].maxHpa)
+                    if (i == 0) bandPath.moveTo(x, y) else bandPath.lineTo(x, y)
+                }
+                for (i in (n - 1) downTo 0) {
+                    bandPath.lineTo(xForIdx(i), yForHpa(points[i].minHpa))
+                }
+                bandPath.close()
+                drawPath(bandPath, color = lineColor.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+            }
+
+            // Consensus pressure line & soft gradient fill
+            linePath.reset()
+            fillPath.reset()
+            for (i in 0 until n) {
+                val x = xForIdx(i)
+                val y = yForHpa(points[i].medianHpa)
+                if (i == 0) {
+                    linePath.moveTo(x, y)
+                    fillPath.moveTo(x, plotBottom)
+                    fillPath.lineTo(x, y)
+                } else {
+                    linePath.lineTo(x, y)
+                    fillPath.lineTo(x, y)
+                }
+            }
+            fillPath.lineTo(xForIdx(n - 1), plotBottom)
+            fillPath.close()
+
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        lineColor.copy(alpha = if (colors.isDark) 0.18f else 0.13f),
+                        lineColor.copy(alpha = 0.01f),
+                    ),
+                    startY = padTop,
+                    endY = plotBottom,
+                ),
+            )
+            drawPath(
+                path = linePath,
+                color = lineColor,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+
+            // Rapid-drop storm-front vertical dashed markers & downward chevrons
+            for (marker in history.frontMarkers) {
+                val idx = points.indexOfFirst { it.hourIndex == marker.hourIndex }
+                if (idx < 0) continue
+                val mx = xForIdx(idx)
+                val my = yForHpa(marker.pressureHpa)
+                val markerColor = if (marker.isSevere) colors.danger else colors.caution
+
+                drawLine(
+                    color = markerColor.copy(alpha = 0.72f),
+                    start = Offset(mx, padTop),
+                    end = Offset(mx, plotBottom),
+                    strokeWidth = 1.1.dp.toPx(),
+                    pathEffect = dashEffect,
+                )
+
+                // Downward storm-front triangle indicator near top of plot
+                val triSize = 4.2.dp.toPx()
+                val triTop = padTop + 1.dp.toPx()
+                trianglePath.reset()
+                trianglePath.moveTo(mx - triSize, triTop)
+                trianglePath.lineTo(mx + triSize, triTop)
+                trianglePath.lineTo(mx, triTop + triSize * 1.25f)
+                trianglePath.close()
+                drawPath(trianglePath, color = markerColor)
+
+                drawCircle(color = colors.paper, radius = 4.2.dp.toPx(), center = Offset(mx, my))
+                drawCircle(color = markerColor, radius = 2.8.dp.toPx(), center = Offset(mx, my))
+            }
+
+            // Active / scrubbed hour highlight
+            val activeIdx = activeGlobalHourIndex?.let { target ->
+                points.indexOfFirst { it.hourIndex == target }.takeIf { it >= 0 }
+            } ?: 0
+            val ax = xForIdx(activeIdx)
+            val ay = yForHpa(points[activeIdx].medianHpa)
+            drawLine(
+                color = colors.ink.copy(alpha = 0.35f),
+                start = Offset(ax, padTop),
+                end = Offset(ax, plotBottom),
+                strokeWidth = 1.dp.toPx(),
+            )
+            drawCircle(color = colors.paper, radius = 4.8.dp.toPx(), center = Offset(ax, ay))
+            drawCircle(color = colors.ink, radius = 3.dp.toPx(), center = Offset(ax, ay))
+
+            // Y-axis labels
+            drawText(topYLabel, topLeft = Offset(0f, padTop - topYLabel.size.height * 0.25f))
+            drawText(bottomYLabel, topLeft = Offset(0f, plotBottom - bottomYLabel.size.height * 0.75f))
+
+            // X-axis labels
+            val tickY = plotBottom + 3.dp.toPx()
+            var lastRight = -100f
+            for ((idx, measured) in measuredTicks) {
+                val rawX = when (idx) {
+                    0 -> plotLeft
+                    n - 1 -> (w - padRight - measured.size.width).coerceAtLeast(plotLeft)
+                    else -> (xForIdx(idx) - measured.size.width / 2f).coerceIn(plotLeft, (w - padRight - measured.size.width).coerceAtLeast(plotLeft))
+                }
+                if (rawX >= lastRight + 6.dp.toPx()) {
+                    drawText(measured, topLeft = Offset(rawX, tickY))
+                    lastRight = rawX + measured.size.width
+                }
+            }
+        }
+
+        if (history.frontMarkers.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                history.frontMarkers.forEach { marker ->
+                    val tint = if (marker.isSevere) colors.danger else colors.caution
+                    val whenLabel = formatDayAndTime(marker.epochMillis, timeZoneId, use24Hour)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(tint.copy(alpha = if (colors.isDark) 0.18f else 0.10f))
+                            .border(0.75.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                            .clickable(enabled = onSelectHour != null, role = Role.Button) {
+                                onSelectHour?.invoke(marker.hourIndex)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        PressureTrendArrowGlyph(
+                            direction = PressureTrendDirection.FALLING,
+                            color = tint,
+                            size = 11.dp,
+                        )
+                        Text(
+                            text = "${marker.label} · $whenLabel",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -59,6 +59,39 @@ struct PressureTrend: Equatable, Sendable {
     let deltaHpa: Double
 }
 
+struct PressureHistoryPoint: Equatable, Sendable {
+    let hourIndex: Int
+    let time: Date
+    let medianHpa: Double
+    let minHpa: Double
+    let maxHpa: Double
+    let modelCount: Int
+    let delta3hHpa: Double?
+}
+
+struct PressureFrontMarker: Equatable, Sendable {
+    let hourIndex: Int
+    let time: Date
+    let pressureHpa: Double
+    let dropHpa: Double
+    let windowHours: Int
+    let isSevere: Bool
+    let label: String
+}
+
+struct PressureHistory48h: Equatable, Sendable {
+    let points: [PressureHistoryPoint]
+    let minHpa: Double
+    let maxHpa: Double
+    let netChangeHpa: Double
+    let frontMarkers: [PressureFrontMarker]
+
+    var hasRapidDrop: Bool { !frontMarkers.isEmpty }
+    var hasEnvelopeSpread: Bool {
+        points.contains { $0.modelCount >= 2 && ($0.maxHpa - $0.minHpa) >= 0.3 }
+    }
+}
+
 enum RainNowcastSource: String, Equatable, Sendable {
     case models
     case radar
@@ -373,6 +406,13 @@ enum ConsensusEngine {
     /// 3-hour barometric tendency threshold in hPa (±1.0 hPa marks rising or falling).
     static let pressureTrendThresholdHpa = 1.0
 
+    /// Rapid barometric drop thresholds signaling approaching storm fronts.
+    static let pressureRapidDrop3hHpa = -4.0
+    static let pressureSevereDrop3hHpa = -6.0
+    static let pressureRapidDrop6hHpa = -6.0
+    static let pressureSevereDrop6hHpa = -10.0
+    static let pressureFrontMinSeparationHours = 6
+
     /// Inline "Rain approaching" nowcast lookahead in hours.
     static let rainNowcastLookaheadHours = 2
 
@@ -505,6 +545,113 @@ enum ConsensusEngine {
             direction = .steady
         }
         return PressureTrend(direction: direction, deltaHpa: delta)
+    }
+
+    /// Builds the 48-hour sea-level barometric pressure curve, multi-model pressure envelope,
+    /// and rapid-drop storm-front markers directly from aligned forecasts.
+    /// Parity-aligned with Android `ConsensusEngine.pressureHistory48h`.
+    static func pressureHistory48h(
+        in comparison: Comparison,
+        maxHours: Int = lookAheadHours
+    ) -> PressureHistory48h? {
+        let limit = min(comparison.consensus.count, maxHours)
+        guard limit >= 2 else { return nil }
+
+        var points: [PressureHistoryPoint] = []
+        points.reserveCapacity(limit)
+        var minHpa = Double.infinity
+        var maxHpa = -Double.infinity
+
+        for i in 0..<limit {
+            guard let median = comparison.consensus[i].surfacePressure else { continue }
+            var lo = median
+            var hi = median
+            var count = 0
+            for id in comparison.modelIDs {
+                guard let p = comparison.sample(id, at: i)?.surfacePressure else { continue }
+                count += 1
+                if p < lo { lo = p }
+                if p > hi { hi = p }
+            }
+            if lo < minHpa { minHpa = lo }
+            if hi > maxHpa { maxHpa = hi }
+
+            let trailing3h: Double? = i >= 3 ? comparison.consensus[i - 3].surfacePressure.map { median - $0 } : nil
+            let forward3h: Double? = (trailing3h == nil && i + 3 < limit)
+                ? comparison.consensus[i + 3].surfacePressure.map { $0 - median }
+                : nil
+
+            points.append(
+                PressureHistoryPoint(
+                    hourIndex: i,
+                    time: comparison.grid.time(at: i),
+                    medianHpa: median,
+                    minHpa: lo,
+                    maxHpa: hi,
+                    modelCount: max(count, 1),
+                    delta3hHpa: trailing3h ?? forward3h
+                )
+            )
+        }
+
+        guard points.count >= 2 else { return nil }
+
+        var candidates: [PressureFrontMarker] = []
+        for i in 0..<limit {
+            guard let cur = comparison.consensus[i].surfacePressure else { continue }
+            let drop3 = i >= 3 ? comparison.consensus[i - 3].surfacePressure.map { cur - $0 } : nil
+            let drop6 = i >= 6 ? comparison.consensus[i - 6].surfacePressure.map { cur - $0 } : nil
+
+            let isRapid3 = drop3.map { $0 <= pressureRapidDrop3hHpa + epsilon } ?? false
+            let isRapid6 = drop6.map { $0 <= pressureRapidDrop6hHpa + epsilon } ?? false
+            guard isRapid3 || isRapid6 else { continue }
+
+            let use3h: Bool
+            if isRapid3 && isRapid6, let d3 = drop3, let d6 = drop6 {
+                use3h = (d3 / 3.0) <= (d6 / 6.0)
+            } else {
+                use3h = isRapid3
+            }
+            let chosenDrop = use3h ? (drop3 ?? 0) : (drop6 ?? 0)
+            let windowH = use3h ? 3 : 6
+            let isSevere = (drop3.map { $0 <= pressureSevereDrop3hHpa + epsilon } ?? false)
+                || (drop6.map { $0 <= pressureSevereDrop6hHpa + epsilon } ?? false)
+            let prefix = isSevere ? "Steep front" : "Rapid drop"
+            let mag = UnitFormatter.fixed(abs(chosenDrop), 1)
+            candidates.append(
+                PressureFrontMarker(
+                    hourIndex: i,
+                    time: comparison.grid.time(at: i),
+                    pressureHpa: cur,
+                    dropHpa: chosenDrop,
+                    windowHours: windowH,
+                    isSevere: isSevere,
+                    label: "\(prefix) · −\(mag) hPa / \(windowH)h"
+                )
+            )
+        }
+
+        var markers: [PressureFrontMarker] = []
+        for cand in candidates {
+            if let last = markers.last, cand.hourIndex - last.hourIndex < pressureFrontMinSeparationHours {
+                let candRate = cand.dropHpa / Double(cand.windowHours)
+                let lastRate = last.dropHpa / Double(last.windowHours)
+                if candRate < lastRate - epsilon {
+                    markers[markers.count - 1] = cand
+                }
+            } else {
+                markers.append(cand)
+            }
+        }
+
+        let netChange = (points.last?.medianHpa ?? 0) - (points.first?.medianHpa ?? 0)
+        return PressureHistory48h(
+            points: points,
+            minHpa: minHpa,
+            maxHpa: maxHpa,
+            netChangeHpa: netChange,
+            frontMarkers: markers
+        )
     }
 
     /// Signed difference between `modelID`'s value and consensus median at `hour` (`modelValue - consensusMedian`).

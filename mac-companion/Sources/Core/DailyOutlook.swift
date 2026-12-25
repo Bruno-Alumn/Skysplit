@@ -1,13 +1,34 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import Foundation
 
+/// Hourly sample backing the inline multi-model envelope sparkline inside Days Ahead.
+struct DailySparklinePoint: Equatable, Sendable {
+    let time: Date
+    let tempMedian: Double?
+    let tempMin: Double?
+    let tempMax: Double?
+    let precipMedianMm: Double
+    let precipMaxMm: Double
+    let snowFraction: Double
+    let confidence: Confidence?
+}
+
+/// Per-model daily temperature & precipitation summary shown inside an expanded Days Ahead row.
+struct DailyModelSummary: Equatable, Sendable {
+    let modelID: String
+    let lowTempC: Double?
+    let highTempC: Double?
+    let totalPrecipMm: Double?
+    let isRainy: Bool
+}
+
 /// What models agree on for one local day. The first day is what is left of today, and the last one may be cut by the
 /// end of the grid.
 struct DailyOutlook: Equatable, Sendable {
     /// A model missing more hours than that could have missed the warmest or the coldest one, or the rain.
     static let minCoverage = 0.75
-    /// How far to look. Models are not worth comparing much later, and some of them stop before.
-    static let daysAfterToday = 5
+    /// Full 7-day outlook (today + 6 days), matching Skysplit for Android.
+    static let daysAfterToday = 6
 
     /// Hours of the grid.
     let hours: Range<Int>
@@ -21,8 +42,36 @@ struct DailyOutlook: Equatable, Sendable {
     let rain: RainAgreement?
     /// Median of the totals of the models, in mm.
     let precipitation: Double?
+    /// Full multi-model daily precipitation accumulation envelope (min, median, max, count), in mm.
+    let precipitationEnvelope: Envelope?
+    /// Median liquid rain component, in mm.
+    let rainMm: Double
+    /// Median snow/frozen water-equivalent component, in mm.
+    let snowWaterEqMm: Double
     /// Nil when there are fewer than two models to compare.
     let confidence: Confidence?
+    /// Hourly multi-model temperature envelope & precipitation sparkline for this day.
+    let sparkline: [DailySparklinePoint]
+    /// Per-model low/high & daily precipitation breakdown for this day.
+    let modelSummaries: [DailyModelSummary]
+
+    /// Approximate snow depth in cm assuming a standard 10:1 snow-to-liquid ratio.
+    var estimatedSnowCm: Double { snowWaterEqMm }
+    var hasRain: Bool { rainMm >= 0.05 }
+    var hasSnow: Bool { snowWaterEqMm >= 0.05 }
+    var rainShare: Double {
+        let total = rainMm + snowWaterEqMm
+        return total > 1e-6 ? min(max(rainMm / total, 0), 1) : 0
+    }
+    var snowShare: Double {
+        let total = rainMm + snowWaterEqMm
+        return total > 1e-6 ? min(max(snowWaterEqMm / total, 0), 1) : 0
+    }
+    var hasAccumulation: Bool {
+        let med = precipitationEnvelope?.median ?? precipitation ?? 0
+        let maxVal = precipitationEnvelope?.max ?? med
+        return med >= 0.05 || maxVal >= 0.2
+    }
 
     /// One entry per day of the grid, without the days no model covers well enough.
     static func days(in comparison: Comparison, timeZone: TimeZone) -> [DailyOutlook] {
@@ -51,19 +100,52 @@ struct DailyOutlook: Equatable, Sendable {
         var lows: [(Double, Double)] = []
         var rainPeaks: [Double] = []
         var totals: [(Double, Double)] = []
+        var allPrecipSum = 0.0
+        var allSnowSum = 0.0
+        var modelSummaries: [DailyModelSummary] = []
+
         for id in comparison.modelIDs {
             let weight = useWeights ? (comparison.modelWeights[id] ?? AccuracyEngine.unrankedModelWeight) : 1.0
-            let samples = hours.compactMap { comparison.sample(id, at: $0) }
-            let temperatures = samples.compactMap(\.temperature)
-            if covers(temperatures.count, of: hours), let high = temperatures.max(), let low = temperatures.min() {
+            let hourSamples: [(hour: Int, sample: HourlySample)] = hours.compactMap { hour in
+                comparison.sample(id, at: hour).map { (hour, $0) }
+            }
+            let temperatures = hourSamples.compactMap { $0.sample.temperature }
+            let hasTemp = covers(temperatures.count, of: hours)
+            let modelHigh = temperatures.max()
+            let modelLow = temperatures.min()
+            if hasTemp, let high = modelHigh, let low = modelLow {
                 highs.append((high, weight))
                 lows.append((low, weight))
             }
-            let amounts = samples.compactMap(\.rainAmount)
-            if covers(amounts.count, of: hours), let peak = amounts.max() {
+
+            let amounts = hourSamples.compactMap { $0.sample.rainAmount }
+            let hasRain = covers(amounts.count, of: hours)
+            var precipSum = 0.0
+            var snowSum = 0.0
+            for item in hourSamples {
+                guard let precip = item.sample.precipitation, precip > 0 else { continue }
+                precipSum += precip
+                let temp = item.sample.temperature ?? comparison.consensus[item.hour][.temperature]?.median
+                snowSum += precip * RainTimeline.snowFraction(weatherCode: item.sample.weatherCode, temperatureC: temp)
+            }
+            let rainPeak = amounts.max()
+            if hasRain, let peak = rainPeak {
                 rainPeaks.append(peak)
-                // `rainAmount` may be the total of several hours: only `precipitation` can be added up.
-                totals.append((samples.compactMap(\.precipitation).reduce(0, +), weight))
+                totals.append((precipSum, weight))
+                allPrecipSum += precipSum
+                allSnowSum += snowSum
+            }
+
+            if hasTemp || hasRain {
+                modelSummaries.append(
+                    DailyModelSummary(
+                        modelID: id,
+                        lowTempC: hasTemp ? modelLow : nil,
+                        highTempC: hasTemp ? modelHigh : nil,
+                        totalPrecipMm: hasRain ? precipSum : nil,
+                        isRainy: hasRain && (rainPeak.map(ConsensusEngine.isRain) == true)
+                    )
+                )
             }
         }
         if highs.isEmpty && rainPeaks.isEmpty { return nil }
@@ -71,7 +153,42 @@ struct DailyOutlook: Equatable, Sendable {
         let high = useWeights ? ConsensusEngine.weightedEnvelope(of: highs) : ConsensusEngine.envelope(of: highs.map(\.0))
         let low = useWeights ? ConsensusEngine.weightedEnvelope(of: lows) : ConsensusEngine.envelope(of: lows.map(\.0))
         let rain = ConsensusEngine.rainAgreement(of: rainPeaks)
-        let precip = useWeights ? ConsensusEngine.weightedMean(of: totals) : ConsensusEngine.median(totals.map(\.0))
+        let precipEnv = useWeights ? ConsensusEngine.weightedEnvelope(of: totals) : ConsensusEngine.envelope(of: totals.map(\.0))
+        let precip = precipEnv?.median
+        let snowRatio = allPrecipSum > 1e-6 ? min(max(allSnowSum / allPrecipSum, 0), 1) : 0.0
+        let rainMm = (precip ?? 0.0) * (1.0 - snowRatio)
+        let snowWaterEqMm = (precip ?? 0.0) * snowRatio
+
+        let sparkline: [DailySparklinePoint] = hours.map { hour in
+            let cons = comparison.consensus[hour]
+            let tempEnv = cons[.temperature]
+            let rainEnv = cons[.rain]
+            var hourPrecip = 0.0
+            var hourSnow = 0.0
+            for id in comparison.modelIDs {
+                guard let sample = comparison.sample(id, at: hour),
+                      let p = sample.precipitation,
+                      p > 0
+                else { continue }
+                hourPrecip += p
+                let t = sample.temperature ?? tempEnv?.median
+                hourSnow += p * RainTimeline.snowFraction(weatherCode: sample.weatherCode, temperatureC: t)
+            }
+            let hourSnowFrac = hourPrecip > 1e-6
+                ? min(max(hourSnow / hourPrecip, 0), 1)
+                : RainTimeline.snowFraction(weatherCode: nil, temperatureC: tempEnv?.median)
+            return DailySparklinePoint(
+                time: comparison.grid.time(at: hour),
+                tempMedian: tempEnv?.median,
+                tempMin: tempEnv?.min,
+                tempMax: tempEnv?.max,
+                precipMedianMm: rainEnv?.median ?? 0,
+                precipMaxMm: rainEnv?.max ?? 0,
+                snowFraction: hourSnowFrac,
+                confidence: cons.confidence
+            )
+        }
+
         return DailyOutlook(
             hours: hours,
             start: comparison.grid.time(at: hours.lowerBound),
@@ -80,7 +197,12 @@ struct DailyOutlook: Equatable, Sendable {
             low: low,
             rain: rain,
             precipitation: precip,
-            confidence: [high, low].compactMap { ConsensusEngine.confidence(temperature: $0, rain: rain) }.min()
+            precipitationEnvelope: precipEnv,
+            rainMm: rainMm,
+            snowWaterEqMm: snowWaterEqMm,
+            confidence: [high, low].compactMap { ConsensusEngine.confidence(temperature: $0, rain: rain) }.min(),
+            sparkline: sparkline,
+            modelSummaries: modelSummaries
         )
     }
 

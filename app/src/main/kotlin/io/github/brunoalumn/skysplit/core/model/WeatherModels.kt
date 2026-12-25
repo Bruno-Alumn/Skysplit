@@ -223,6 +223,43 @@ data class PressureTrend(
 )
 
 @Immutable
+data class PressureHistoryPoint(
+    val hourIndex: Int,
+    val epochMillis: Long,
+    val medianHpa: Double,
+    val minHpa: Double,
+    val maxHpa: Double,
+    val modelCount: Int,
+    val delta3hHpa: Double? = null,
+)
+
+@Immutable
+data class PressureFrontMarker(
+    val hourIndex: Int,
+    val epochMillis: Long,
+    val pressureHpa: Double,
+    val dropHpa: Double,
+    val windowHours: Int,
+    val isSevere: Boolean,
+    val label: String,
+)
+
+@Immutable
+data class PressureHistory48h(
+    val points: List<PressureHistoryPoint>,
+    val minHpa: Double,
+    val maxHpa: Double,
+    val netChangeHpa: Double,
+    val frontMarkers: List<PressureFrontMarker> = emptyList(),
+) {
+    val hasRapidDrop: Boolean
+        get() = frontMarkers.isNotEmpty()
+
+    val hasEnvelopeSpread: Boolean
+        get() = points.any { it.modelCount >= 2 && (it.maxHpa - it.minHpa) >= 0.3 }
+}
+
+@Immutable
 enum class SolarLightPhase(val label: String) {
     BLUE_HOUR("Blue hour"),
     GOLDEN_HOUR("Golden hour"),
@@ -453,6 +490,27 @@ data class OutdoorWindow(
 )
 
 @Immutable
+data class DailySparklinePoint(
+    val epochMillis: Long,
+    val tempMedianC: Double? = null,
+    val tempMinC: Double? = null,
+    val tempMaxC: Double? = null,
+    val precipMedianMm: Double = 0.0,
+    val precipMaxMm: Double = 0.0,
+    val snowFraction: Double = 0.0,
+    val agreement: AgreementLevel = AgreementLevel.HIGH,
+)
+
+@Immutable
+data class DailyModelSummary(
+    val model: WeatherModel,
+    val lowTempC: Double? = null,
+    val highTempC: Double? = null,
+    val totalPrecipMm: Double? = null,
+    val isRainy: Boolean = false,
+)
+
+@Immutable
 data class DailyOutlookDay(
     val dayIndex: Int,
     val startMillis: Long,
@@ -462,11 +520,45 @@ data class DailyOutlookDay(
     val highTempC: MetricEnvelope? = null,
     val lowTempC: MetricEnvelope? = null,
     val precipitationMedianMm: Double? = null,
+    val precipitationEnvelopeMm: MetricEnvelope? = null,
+    val rainMm: Double = 0.0,
+    val snowWaterEqMm: Double = 0.0,
     val rainyModelCount: Int = 0,
     val totalModelCount: Int = 0,
     val agreement: AgreementLevel = AgreementLevel.HIGH,
     val dominantWeatherCode: Int? = null,
-)
+    val sparkline: List<DailySparklinePoint> = emptyList(),
+    val modelSummaries: List<DailyModelSummary> = emptyList(),
+) {
+    /** Approximate snow depth in cm assuming a 10:1 snow-to-liquid ratio. */
+    val estimatedSnowCm: Double
+        get() = snowWaterEqMm
+
+    val hasRain: Boolean
+        get() = rainMm >= 0.05
+
+    val hasSnow: Boolean
+        get() = snowWaterEqMm >= 0.05
+
+    val rainShare: Float
+        get() {
+            val total = rainMm + snowWaterEqMm
+            return if (total > 1e-6) (rainMm / total).toFloat().coerceIn(0f, 1f) else 0f
+        }
+
+    val snowShare: Float
+        get() {
+            val total = rainMm + snowWaterEqMm
+            return if (total > 1e-6) (snowWaterEqMm / total).toFloat().coerceIn(0f, 1f) else 0f
+        }
+
+    val hasAccumulation: Boolean
+        get() {
+            val med = precipitationEnvelopeMm?.median ?: precipitationMedianMm ?: 0.0
+            val max = precipitationEnvelopeMm?.max ?: med
+            return med >= 0.05 || max >= 0.2
+        }
+}
 
 @Immutable
 data class PrecipitationTotals24h(

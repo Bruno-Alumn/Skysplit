@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 
 MIN_MACOS=13.0
-VERSION=2.11.0
+VERSION=2.12.0
 # Apple Silicon and Intel in one binary. Set ARCHS=arm64 or ARCHS=x86_64 for a faster build of one of them.
 ARCHS=${ARCHS:-"arm64 x86_64"}
 APP=build/SkysplitBar.app
