@@ -426,6 +426,7 @@ private fun CompactModelsContent(
                         actions.selectHour(if (state.selectedHourIndex == globalIdx) null else globalIdx)
                     },
                     onSelectOutdoorPreset = actions::selectOutdoorPreset,
+                    onUpdateCustomOutdoorThresholds = actions::updateCustomOutdoorThresholds,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -647,6 +648,7 @@ private fun WideSplitModelsContent(
                         actions.selectHour(if (state.selectedHourIndex == globalIdx) null else globalIdx)
                     },
                     onSelectOutdoorPreset = actions::selectOutdoorPreset,
+                    onUpdateCustomOutdoorThresholds = actions::updateCustomOutdoorThresholds,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -859,6 +861,7 @@ private fun TabletopModelsContent(
                         actions.selectHour(if (state.selectedHourIndex == globalIdx) null else globalIdx)
                     },
                     onSelectOutdoorPreset = actions::selectOutdoorPreset,
+                    onUpdateCustomOutdoorThresholds = actions::updateCustomOutdoorThresholds,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }

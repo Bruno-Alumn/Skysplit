@@ -10,10 +10,12 @@ import io.github.brunoalumn.skysplit.core.model.ActiveSheet
 import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.AqiScale
+import io.github.brunoalumn.skysplit.core.model.CacheDiagnosticsSnapshot
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.CityGlance
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds
 import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
@@ -53,6 +55,7 @@ data class SkysplitUiState(
     val accuracySummary: AccuracySummary? = null,
     val selectedAccuracyMetric: AccuracyMetric = AccuracyMetric.OVERALL,
     val settings: AppSettings = AppSettings(),
+    val cacheDiagnostics: CacheDiagnosticsSnapshot? = null,
     val syncState: SyncState = SyncState(),
     val updateState: UpdateState = UpdateState(),
     val activeTab: SkysplitTab = SkysplitTab.MODELS,
@@ -79,6 +82,7 @@ interface SkysplitActions {
     fun selectMetric(metric: MetricKind)
     fun setMatrixStepHours(stepHours: Int)
     fun selectOutdoorPreset(preset: OutdoorPreset)
+    fun updateCustomOutdoorThresholds(thresholds: CustomOutdoorThresholds)
     fun shareComparison()
 
     // Cities & location
@@ -101,6 +105,7 @@ interface SkysplitActions {
     fun cycleRadarSpeed()
     fun toggleRadarWindOverlay()
     fun toggleRadarRangeRings()
+    fun toggleRadarCityPins()
     fun getCachedRadarTile(url: String): Bitmap?
     fun requestRadarTiles(urls: List<String>, optionalUrls: List<String> = emptyList())
 
@@ -127,6 +132,8 @@ interface SkysplitActions {
     fun setShowAirQuality(enabled: Boolean)
     fun setAqiScale(scale: AqiScale)
     fun setAutoCheckUpdates(enabled: Boolean)
+    fun refreshCacheDiagnostics()
+    fun clearRadarTileCache()
 
     // Tailscale peer sync
     fun setSyncEnabled(enabled: Boolean)
@@ -159,6 +166,7 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun selectMetric(metric: MetricKind) = Unit
     override fun setMatrixStepHours(stepHours: Int) = Unit
     override fun selectOutdoorPreset(preset: OutdoorPreset) = Unit
+    override fun updateCustomOutdoorThresholds(thresholds: CustomOutdoorThresholds) = Unit
     override fun shareComparison() = Unit
     override fun selectCity(city: City) = Unit
     override fun stepCity(delta: Int) = Unit
@@ -175,6 +183,7 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun cycleRadarSpeed() = Unit
     override fun toggleRadarWindOverlay() = Unit
     override fun toggleRadarRangeRings() = Unit
+    override fun toggleRadarCityPins() = Unit
     override fun getCachedRadarTile(url: String): Bitmap? = null
     override fun requestRadarTiles(urls: List<String>, optionalUrls: List<String>) = Unit
     override fun selectAccuracyMetric(metric: AccuracyMetric) = Unit
@@ -197,6 +206,8 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun setShowAirQuality(enabled: Boolean) = Unit
     override fun setAqiScale(scale: AqiScale) = Unit
     override fun setAutoCheckUpdates(enabled: Boolean) = Unit
+    override fun refreshCacheDiagnostics() = Unit
+    override fun clearRadarTileCache() = Unit
     override fun setSyncEnabled(enabled: Boolean) = Unit
     override fun setSyncPassphrase(passphrase: String) = Unit
     override fun generateSyncPassphrase() = Unit

@@ -76,6 +76,11 @@ object RadarPreloadPolicy {
     ): Boolean = hasInternet && isWifiOrEthernet && isNotMetered
 }
 
+data class TileDiskStats(
+    val tileCount: Int,
+    val totalBytes: Long,
+)
+
 /**
  * Pure bounded disk LRU cache for map and radar tiles with per-entry expiry timestamps
  * stored in an 8-byte header so file modification times track true LRU access order.
@@ -144,6 +149,26 @@ class TileDiskStore(
 
     fun totalBytes(): Long = synchronized(ioLock) {
         directory.listFiles()?.filter { it.isFile && it.name.endsWith(TILE_EXT) }?.sumOf { it.length() } ?: 0L
+    }
+
+    fun stats(): TileDiskStats = synchronized(ioLock) {
+        var count = 0
+        var bytes = 0L
+        directory.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.endsWith(TILE_EXT)) {
+                count++
+                bytes += file.length()
+            }
+        }
+        TileDiskStats(tileCount = count, totalBytes = bytes)
+    }
+
+    fun clearAll() = synchronized(ioLock) {
+        directory.listFiles()?.forEach { file ->
+            if (file.isFile && (file.name.endsWith(TILE_EXT) || file.name.contains(".tmp."))) {
+                file.delete()
+            }
+        }
     }
 
     private fun pruneIfNeeded(nowMillis: Long) {
@@ -311,6 +336,15 @@ class TileCache internal constructor(
 
     fun clearMemory() {
         memory.evictAll()
+    }
+
+    fun diskStats(): TileDiskStats = disk.stats()
+
+    fun clearAll() {
+        prefetchJob.getAndSet(null)?.cancel()
+        memory.evictAll()
+        failures.clear()
+        disk.clearAll()
     }
 
     /**

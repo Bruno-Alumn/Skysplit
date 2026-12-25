@@ -620,3 +620,67 @@ struct RateLimiter: Sendable {
         return start.timeIntervalSince(now)
     }
 }
+
+// MARK: - Multi-city radar pins
+
+struct RadarCityPinCandidate<Payload> {
+    let id: Int
+    let point: WorldPoint
+    let payload: Payload
+}
+
+struct PlacedRadarCityPin<Payload> {
+    let id: Int
+    let x: Double
+    let y: Double
+    let payload: Payload
+}
+
+extension RadarCamera {
+    /// Projects saved-city pins into viewport coordinates, skipping offscreen pins and pins that
+    /// would collide with the active city marker or an already-placed pin.
+    func placeCityPins<Payload>(
+        _ candidates: [RadarCityPinCandidate<Payload>],
+        activeLocation: WorldPoint?,
+        viewportWidth: Double,
+        viewportHeight: Double,
+        tileSize: Double,
+        minSpacingX: Double = 78,
+        minSpacingY: Double = 28,
+        edgeInsetX: Double = 40,
+        topInset: Double = 46,
+        bottomInset: Double = 40
+    ) -> [PlacedRadarCityPin<Payload>] {
+        guard !candidates.isEmpty, viewportWidth > 0, viewportHeight > 0 else { return [] }
+        let minX = edgeInsetX
+        let maxX = viewportWidth - edgeInsetX
+        let minY = topInset
+        let maxY = viewportHeight - bottomInset
+        guard minX < maxX, minY < maxY else { return [] }
+
+        let activePos: (x: Double, y: Double)? = activeLocation.map { loc in
+            let off = offset(of: loc, tileSize: tileSize)
+            return (viewportWidth / 2 + off.x, viewportHeight / 2 + off.y)
+        }
+
+        var placed: [PlacedRadarCityPin<Payload>] = []
+        for candidate in candidates {
+            let off = offset(of: candidate.point, tileSize: tileSize)
+            let sx = viewportWidth / 2 + off.x
+            let sy = viewportHeight / 2 + off.y
+            guard sx >= minX, sx <= maxX, sy >= minY, sy <= maxY else { continue }
+            if let activePos,
+               abs(sx - activePos.x) < minSpacingX * 0.72,
+               abs(sy - activePos.y) < minSpacingY * 1.15 {
+                continue
+            }
+            let collides = placed.contains { existing in
+                abs(sx - existing.x) < minSpacingX && abs(sy - existing.y) < minSpacingY
+            }
+            if !collides {
+                placed.append(PlacedRadarCityPin(id: candidate.id, x: sx, y: sy, payload: candidate.payload))
+            }
+        }
+        return placed
+    }
+}

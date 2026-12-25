@@ -322,4 +322,33 @@ class RadarMathTest {
         val empty = DoubleArray(n * n)
         assertNull(RadarMath.estimateStormTrack(empty, empty, n, 5_000.0, 1_200.0))
     }
+
+    @Test
+    fun `placeCityPins projects visible saved cities and prevents overlaps`() {
+        val paris = GeoPoint(48.8566, 2.3522)
+        val candidates = listOf(
+            // Nearly overlapping active city -> skipped
+            RadarCityPinCandidate("near", GeoPoint(48.86, 2.36), "Near"),
+            // Distinct nearby city inside viewport -> placed
+            RadarCityPinCandidate("rouen", GeoPoint(49.4432, 1.0999), "Rouen"),
+            // Very close to Rouen -> skipped to prevent overlap
+            RadarCityPinCandidate("rouen_dup", GeoPoint(49.45, 1.11), "RouenDup"),
+            // Far offscreen city -> skipped
+            RadarCityPinCandidate("tokyo", GeoPoint(35.6762, 139.6503), "Tokyo"),
+        )
+        val placed = RadarMath.placeCityPins(
+            candidates = candidates,
+            activeMarkerPoint = paris,
+            center = paris,
+            zoom = 7.0,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 1920f,
+            tileDrawSizePx = 768f,
+            minSpacingX = 240f,
+            minSpacingY = 96f,
+        )
+        assertEquals(1, placed.size)
+        assertEquals("rouen", placed.first().id)
+        assertEquals("Rouen", placed.first().payload)
+    }
 }

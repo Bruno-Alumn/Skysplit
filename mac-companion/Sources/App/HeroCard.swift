@@ -8,6 +8,7 @@ struct HeroCard: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isEditingCustomOutdoor = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -70,6 +71,13 @@ struct HeroCard: View {
             HStack(spacing: 8) {
                 splitPill
                 windowPill
+            }
+            OutdoorPresetStrip(
+                store: store,
+                isEditingCustom: $isEditingCustomOutdoor
+            )
+            if store.outdoorPreset == .custom && isEditingCustomOutdoor {
+                CustomOutdoorThresholdsPanel(store: store)
             }
         }
         .padding(12)
@@ -184,17 +192,23 @@ struct HeroCard: View {
 
     private var windowPill: some View {
         let window = store.outdoorWindow
+        let preset = store.outdoorPreset
+        let pillTitle = preset == .general ? "Best outdoor" : "Best \(preset.label.lowercased())"
+        let emptyDetail: String = switch preset {
+        case .stargazing: "Too cloudy, wet or uncertain"
+        case .custom: "No 2 h match for thresholds"
+        default: "Too wet, windy or uncertain"
+        }
         return InsightPill(
             store: store,
             scrubber: store.scrubber,
-            title: "Best outdoor window",
-            symbol: "figure.walk",
+            title: pillTitle,
+            symbol: preset.symbolName,
             value: window.map { store.timeLabels.range(from: $0.start, to: $0.end) } ?? "None in 48 h",
-            detail: window.map { "\($0.hours.count) h · \($0.confidence.label) agreement" }
-                ?? "Too wet, windy or uncertain",
+            detail: window.map { "\($0.hours.count) h · \($0.confidence.label) agreement" } ?? emptyDetail,
             hour: window?.hours.lowerBound
         )
-        .help("The longest stretch of daylight that most models see dry and calm")
+        .help("The best 2+ hour window in the next 48 h matching \(preset.label)")
     }
 
     private func name(_ modelID: String) -> String {
@@ -414,5 +428,210 @@ private struct RainApproachingChip: View {
             parts.append(nowcast.intensityTier.label)
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Compact 1-row outdoor-window preset selector (synced via Tailscale Sync).
+private struct OutdoorPresetStrip: View {
+    @ObservedObject var store: WeatherStore
+    @Binding var isEditingCustom: Bool
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 3.5) {
+                ForEach(OutdoorPreset.allCases, id: \.self) { preset in
+                    let isSelected = store.outdoorPreset == preset
+                    let chipLabel: String = switch preset {
+                    case .hiking: "Hike"
+                    case .waterWind: "Wind"
+                    default: preset.label
+                    }
+                    Button {
+                        if preset == .custom {
+                            if isSelected {
+                                isEditingCustom.toggle()
+                            } else {
+                                store.outdoorPreset = .custom
+                                isEditingCustom = true
+                            }
+                        } else {
+                            store.outdoorPreset = preset
+                            isEditingCustom = false
+                        }
+                    } label: {
+                        HStack(spacing: 2.5) {
+                            Text(chipLabel)
+                                .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
+                            if preset == .custom && isSelected {
+                                Image(systemName: isEditingCustom ? "chevron.up" : "slider.horizontal.3")
+                                    .font(.system(size: 8, weight: .semibold))
+                            }
+                        }
+                        .foregroundStyle(isSelected ? .primary : .secondary)
+                        .padding(.horizontal, 6.5)
+                        .frame(height: 20)
+                        .background(
+                            Capsule().fill(
+                                isSelected
+                                    ? Theme.accent(scheme).opacity(scheme == .dark ? 0.22 : 0.13)
+                                    : Theme.innerWash(scheme)
+                            )
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                isSelected
+                                    ? Theme.accent(scheme).opacity(effectiveContrast == .increased ? 0.85 : 0.55)
+                                    : Theme.border(scheme, contrast: effectiveContrast),
+                                lineWidth: isSelected || effectiveContrast == .increased ? 0.8 : 0.5
+                            )
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Outdoor preset: \(preset.label)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+        }
+    }
+}
+
+/// Compact inline threshold customizer when the `Custom` outdoor preset is active.
+private struct CustomOutdoorThresholdsPanel: View {
+    @ObservedObject var store: WeatherStore
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    private static let windLimitsKmh: [Double] = [15, 20, 25, 35, 50]
+    private static let cloudLimitsPct: [Double] = [20, 40, 60, 80, 100]
+    private static let tempBands: [(min: Double, max: Double)] = [
+        (-5, 15), (5, 25), (5, 30), (12, 28), (-15, 40),
+    ]
+
+    var body: some View {
+        let current = store.customOutdoorThresholds.normalized()
+        VStack(alignment: .leading, spacing: 6) {
+            thresholdRow(label: "Sky") {
+                ForEach(OutdoorDaylightMode.allCases, id: \.self) { mode in
+                    chip(mode.label, selected: current.daylightMode == mode) {
+                        var next = current
+                        next.daylightMode = mode
+                        store.customOutdoorThresholds = next
+                    }
+                }
+            }
+            thresholdRow(label: "Wind") {
+                let nearest = Self.windLimitsKmh.min(by: { abs($0 - current.maxWindKmh) < abs($1 - current.maxWindKmh) }) ?? 25
+                ForEach(Self.windLimitsKmh, id: \.self) { kmh in
+                    chip("≤\(windLabel(kmh))", selected: abs(nearest - kmh) < 0.1) {
+                        var next = current
+                        next.maxWindKmh = kmh
+                        store.customOutdoorThresholds = next
+                    }
+                }
+            }
+            thresholdRow(label: "Clouds") {
+                let nearest = Self.cloudLimitsPct.min(by: { abs($0 - current.maxCloudPct) < abs($1 - current.maxCloudPct) }) ?? 80
+                ForEach(Self.cloudLimitsPct, id: \.self) { pct in
+                    chip(pct >= 99.5 ? "Any" : "≤\(Int(pct))%", selected: abs(nearest - pct) < 0.1) {
+                        var next = current
+                        next.maxCloudPct = pct
+                        store.customOutdoorThresholds = next
+                    }
+                }
+            }
+            thresholdRow(label: "Temp") {
+                let nearestIdx = Self.tempBands.indices.min(by: { a, b in
+                    let da = abs(Self.tempBands[a].min - current.minTempC) + abs(Self.tempBands[a].max - current.maxTempC)
+                    let db = abs(Self.tempBands[b].min - current.minTempC) + abs(Self.tempBands[b].max - current.maxTempC)
+                    return da < db
+                }) ?? 2
+                ForEach(Array(Self.tempBands.enumerated()), id: \.offset) { idx, band in
+                    let label = (band.min <= -14 && band.max >= 39)
+                        ? "Any"
+                        : "\(tempLimit(band.min))–\(tempLimit(band.max))"
+                    chip(label, selected: idx == nearestIdx) {
+                        var next = current
+                        next.minTempC = band.min
+                        next.maxTempC = band.max
+                        store.customOutdoorThresholds = next
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.innerWash(scheme))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Theme.border(scheme, contrast: effectiveContrast), lineWidth: effectiveContrast == .increased ? 1 : 0.5)
+        )
+    }
+
+    private func thresholdRow<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 40, alignment: .leading)
+            HStack(spacing: 4) {
+                content()
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 9.5, weight: selected ? .semibold : .regular))
+                .monospacedDigit()
+                .foregroundStyle(selected ? (scheme == .dark ? Color.black : Color.white) : .primary)
+                .padding(.horizontal, 6)
+                .frame(height: 18)
+                .background(
+                    Capsule().fill(selected ? Color.primary : Color.clear)
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        selected ? Color.primary : Theme.border(scheme, contrast: effectiveContrast),
+                        lineWidth: 0.6
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func windLabel(_ kmh: Double) -> String {
+        let converted: Double
+        switch store.windUnit {
+        case .kmh: converted = kmh
+        case .mph: converted = kmh * 0.621371
+        case .knots: converted = kmh * 0.539957
+        case .metersPerSecond: converted = kmh / 3.6
+        }
+        return "\(Int(converted.rounded())) \(store.windUnit.symbol)"
+    }
+
+    private func tempLimit(_ celsius: Double) -> String {
+        let val = store.temperatureUnit == .fahrenheit ? celsius * 1.8 + 32 : celsius
+        return "\(Int(val.rounded()))°"
     }
 }

@@ -10,6 +10,45 @@ enum ModelStatus: Equatable {
     case failed(FetchFailure)
 }
 
+enum ModelFreshnessStatus: Equatable {
+    case fresh
+    case stale
+    case failed
+    case missing
+}
+
+struct ModelFreshnessEntry: Identifiable, Equatable {
+    let model: WeatherModel
+    let status: ModelFreshnessStatus
+    let fetchedAt: Date?
+    let pointCount: Int
+
+    var id: String { model.id }
+}
+
+struct CacheDiagnosticsSnapshot: Equatable {
+    let capturedAt: Date
+    let activeCityName: String
+    let modelEntries: [ModelFreshnessEntry]
+    let airQualityFetchedAt: Date?
+    let airQualityEnabled: Bool
+    let warningsFetchedAt: Date?
+    let forecastCacheFiles: Int
+    let forecastCacheBytes: Int64
+    let radarTileCount: Int
+    let radarTileBytes: Int64
+    let accuracyCacheFiles: Int
+    let accuracyCacheBytes: Int64
+
+    var totalCacheBytes: Int64 {
+        forecastCacheBytes + radarTileBytes + accuracyCacheBytes
+    }
+
+    var freshModelCount: Int {
+        modelEntries.filter { $0.status == .fresh }.count
+    }
+}
+
 /// What there is to tell about finding where the Mac is.
 enum LocationState: Equatable {
     case idle
@@ -95,7 +134,12 @@ final class WeatherStore: ObservableObject {
     }
     /// What the popover shows under its header.
     @Published var tab: PopoverTab {
-        didSet { preferences.tab = tab }
+        didSet {
+            preferences.tab = tab
+            if tab == .radar {
+                refreshCityGlances()
+            }
+        }
     }
     @Published var menuBarStyle: MenuBarStyle {
         didSet { preferences.menuBarStyle = menuBarStyle }
@@ -123,8 +167,45 @@ final class WeatherStore: ObservableObject {
     @Published var aqiScale: AQIScale {
         didSet { preferences.aqiScale = aqiScale }
     }
+    @Published var outdoorPreset: OutdoorPreset {
+        didSet {
+            preferences.outdoorPreset = outdoorPreset
+            rebuild()
+        }
+    }
+    @Published var customOutdoorThresholds: CustomOutdoorThresholds {
+        didSet {
+            let norm = customOutdoorThresholds.normalized()
+            if norm != customOutdoorThresholds {
+                customOutdoorThresholds = norm
+                return
+            }
+            preferences.customOutdoorThresholds = norm
+            if outdoorPreset == .custom {
+                rebuild()
+            }
+        }
+    }
+    @Published var radarCityPins: Bool {
+        didSet {
+            preferences.radarCityPins = radarCityPins
+            radar.showCityPins = radarCityPins
+            if radarCityPins {
+                refreshCityGlances()
+            }
+        }
+    }
+    @Published var showDiagnostics = false {
+        didSet {
+            if showDiagnostics {
+                refreshCacheDiagnostics()
+            }
+        }
+    }
+    @Published private(set) var cacheDiagnostics: CacheDiagnosticsSnapshot?
     @Published private(set) var airQuality: AirQualityForecast?
     @Published private(set) var officialWarnings: [WeatherAdvisory] = []
+    private var warningsFetchedAt: Date?
     @Published var alertSettings: AlertSettings {
         didSet { preferences.alertSettings = alertSettings }
     }
@@ -181,12 +262,14 @@ final class WeatherStore: ObservableObject {
     private let notifications: NotificationService?
     private let service: ForecastService
     private let cache: ForecastCache
+    private let accuracyStore: AccuracyStore
     private let tracker: AccuracyTracker
     private var forecasts: [String: ModelForecast] = [:]
     private var refreshTask: Task<Void, Never>?
     private var airQualityTask: Task<Void, Never>?
     private var warningsTask: Task<Void, Never>?
     private var glancesTask: Task<Void, Never>?
+    private var diagnosticsTask: Task<Void, Never>?
     private var lastAttempt: Date?
     private var failedAttempts = 0
 
@@ -205,6 +288,7 @@ final class WeatherStore: ObservableObject {
         self.location = location
         self.notifications = notifications
         self.cache = cache
+        self.accuracyStore = accuracy
         let service = ForecastService(cache: cache)
         self.service = service
         tracker = AccuracyTracker(store: accuracy) { latitude, longitude, pastHours in
@@ -217,6 +301,10 @@ final class WeatherStore: ObservableObject {
         weightConsensusByAccuracy = preferences.weightConsensusByAccuracy
         showAirQuality = preferences.showAirQuality
         aqiScale = preferences.aqiScale
+        outdoorPreset = preferences.outdoorPreset
+        customOutdoorThresholds = preferences.customOutdoorThresholds
+        radarCityPins = preferences.radarCityPins
+        radar.showCityPins = preferences.radarCityPins
         alertSettings = preferences.alertSettings
         cities = preferences.cities
         let followsLocation = location != nil && preferences.followsLocation == true
@@ -539,6 +627,7 @@ final class WeatherStore: ObservableObject {
         statuses = [:]
         airQuality = nil
         officialWarnings = []
+        warningsFetchedAt = nil
         lastUpdated = nil
         failedAttempts = 0
         accuracy = nil
@@ -786,7 +875,10 @@ final class WeatherStore: ObservableObject {
             alertSettings: alertSettings,
             weightConsensusByAccuracy: weightConsensusByAccuracy,
             showAirQuality: showAirQuality,
-            aqiScale: aqiScale
+            aqiScale: aqiScale,
+            outdoorPreset: outdoorPreset,
+            customOutdoorThresholds: customOutdoorThresholds,
+            radarCityPins: radarCityPins
         )
     }
 
@@ -805,6 +897,15 @@ final class WeatherStore: ObservableObject {
         }
         if let syncedScale = settings.aqiScale, syncedScale != aqiScale {
             aqiScale = syncedScale
+        }
+        if let syncedPreset = settings.outdoorPreset, syncedPreset != outdoorPreset {
+            outdoorPreset = syncedPreset
+        }
+        if let syncedCustom = settings.customOutdoorThresholds, syncedCustom != customOutdoorThresholds {
+            customOutdoorThresholds = syncedCustom
+        }
+        if let syncedPins = settings.radarCityPins, syncedPins != radarCityPins {
+            radarCityPins = syncedPins
         }
 
         // At least one model stays on.
@@ -856,12 +957,14 @@ final class WeatherStore: ObservableObject {
         warningsTask?.cancel()
         guard ForecastAPI.officialWarningsEndpoint(for: city) != nil else {
             officialWarnings = []
+            warningsFetchedAt = nil
             return
         }
         warningsTask = Task {
             let fetched = await service.fetchOfficialWarnings(for: city, force: force)
             guard !Task.isCancelled, self.city?.id == city.id else { return }
             self.officialWarnings = fetched
+            self.warningsFetchedAt = Date()
             self.evaluateAlerts()
         }
     }
@@ -1027,7 +1130,12 @@ final class WeatherStore: ObservableObject {
             comparison: comparison,
             isDaylight: Solar.isDaylight(at: now, latitude: city.latitude, longitude: city.longitude)
         )
-        outdoorWindow = ConsensusEngine.bestOutdoorWindow(in: comparison, isDaylight: isDaylight)
+        outdoorWindow = ConsensusEngine.bestOutdoorWindow(
+            in: comparison,
+            preset: outdoorPreset,
+            customThresholds: customOutdoorThresholds,
+            isDaylight: isDaylight
+        )
         // Goes further than the 48 h chart, whose first hours are the same.
         let daysGrid = TimeGrid.starting(
             at: now,
@@ -1054,6 +1162,82 @@ final class WeatherStore: ObservableObject {
                 symbolName: summary.symbolName,
                 fetchedAt: latestFetch
             )
+        }
+        if showDiagnostics {
+            refreshCacheDiagnostics(now: now)
+        }
+    }
+
+    // MARK: - Diagnostics
+
+    func toggleRadarCityPins() {
+        radarCityPins.toggle()
+    }
+
+    /// Computes per-model freshness & on-disk cache footprint without making any network requests.
+    func refreshCacheDiagnostics(now: Date = Date()) {
+        diagnosticsTask?.cancel()
+        let enabledModels = WeatherModel.catalog.filter(isEnabled)
+        let currentForecasts = forecasts
+        let currentStatuses = statuses
+        let cityName = city?.name ?? ""
+        let aqFetchedAt = airQuality?.fetchedAt
+        let aqEnabled = showAirQuality
+        let warnFetchedAt = warningsFetchedAt
+        let accStore = accuracyStore
+
+        diagnosticsTask = Task { [weak self] in
+            guard let self else { return }
+            let forecastStats = await self.cache.diskStats()
+            let tileStats = await self.radar.diskStats()
+            let accStats = accStore.diskStats()
+            if Task.isCancelled { return }
+
+            let entries: [ModelFreshnessEntry] = enabledModels.map { model in
+                if case .failed = currentStatuses[model.id] {
+                    return ModelFreshnessEntry(
+                        model: model,
+                        status: .failed,
+                        fetchedAt: currentForecasts[model.id]?.fetchedAt,
+                        pointCount: currentForecasts[model.id]?.points.count ?? 0
+                    )
+                }
+                guard let forecast = currentForecasts[model.id], !forecast.points.isEmpty else {
+                    return ModelFreshnessEntry(model: model, status: .missing, fetchedAt: nil, pointCount: 0)
+                }
+                let age = now.timeIntervalSince(forecast.fetchedAt)
+                let isFresh = age >= 0 && age <= ForecastCache.freshFor
+                return ModelFreshnessEntry(
+                    model: model,
+                    status: isFresh ? .fresh : .stale,
+                    fetchedAt: forecast.fetchedAt,
+                    pointCount: forecast.points.count
+                )
+            }
+
+            self.cacheDiagnostics = CacheDiagnosticsSnapshot(
+                capturedAt: now,
+                activeCityName: cityName,
+                modelEntries: entries,
+                airQualityFetchedAt: aqFetchedAt,
+                airQualityEnabled: aqEnabled,
+                warningsFetchedAt: warnFetchedAt,
+                forecastCacheFiles: forecastStats.fileCount,
+                forecastCacheBytes: forecastStats.totalBytes,
+                radarTileCount: tileStats.tileCount,
+                radarTileBytes: Int64(tileStats.totalBytes),
+                accuracyCacheFiles: accStats.fileCount,
+                accuracyCacheBytes: accStats.totalBytes
+            )
+        }
+    }
+
+    func clearRadarTileCache() {
+        Task { [weak self] in
+            guard let self else { return }
+            await self.radar.clearTileCache()
+            self.refreshCacheDiagnostics()
+            self.showExportNotice("Cleared radar tile cache")
         }
     }
 }

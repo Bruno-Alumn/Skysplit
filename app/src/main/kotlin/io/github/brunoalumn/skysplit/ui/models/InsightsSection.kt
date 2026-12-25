@@ -1,26 +1,31 @@
 package io.github.brunoalumn.skysplit.ui.models
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,14 +40,21 @@ import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds
 import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.OutdoorDaylightMode
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
+import io.github.brunoalumn.skysplit.core.model.TempUnit
+import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Editorial hairline-separated insights: Biggest Split and Best Outdoor Window
  * with an unobtrusive OutdoorPreset strip. Tapping either row jumps the chart to that hour.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InsightsSection(
     comparison: ComparisonData,
@@ -52,12 +64,14 @@ fun InsightsSection(
     selectedGlobalHourIndex: Int?,
     onJumpToHour: (Int) -> Unit,
     onSelectOutdoorPreset: (OutdoorPreset) -> Unit,
+    onUpdateCustomOutdoorThresholds: (CustomOutdoorThresholds) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
     val tzId = comparison.city.timeZoneId
     val split = comparison.biggestSplit
     val window = comparison.outdoorWindow
+    var isEditingCustom by remember { mutableStateOf(false) }
 
     val splitHourIndex = remember(comparison.hourly, split) {
         split?.let { s ->
@@ -109,7 +123,11 @@ fun InsightsSection(
             val presetSuffix = if (window.preset != OutdoorPreset.GENERAL) " · ${window.preset.label}" else ""
             "$hours h · $agr$presetSuffix"
         } else {
-            "Too wet, windy, or uncertain for ${settings.outdoorPreset.label.lowercase()}"
+            when (settings.outdoorPreset) {
+                OutdoorPreset.STARGAZING -> "Too cloudy, wet, or uncertain for stargazing"
+                OutdoorPreset.CUSTOM -> "No 2 h match for your custom thresholds"
+                else -> "Too wet, windy, or uncertain for ${settings.outdoorPreset.label.lowercase()}"
+            }
         }
 
         InsightRow(
@@ -141,7 +159,17 @@ fun InsightsSection(
                         .clip(CircleShape)
                         .background(if (active) colors.strongWash else colors.wash.copy(alpha = 0.55f))
                         .semantics { selected = active }
-                        .clickable(role = Role.RadioButton, onClick = { onSelectOutdoorPreset(preset) })
+                        .clickable(
+                            role = Role.RadioButton,
+                            onClick = {
+                                if (preset == OutdoorPreset.CUSTOM && active) {
+                                    isEditingCustom = !isEditingCustom
+                                } else {
+                                    if (preset == OutdoorPreset.CUSTOM) isEditingCustom = true
+                                    onSelectOutdoorPreset(preset)
+                                }
+                            },
+                        )
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -157,7 +185,220 @@ fun InsightsSection(
                 }
             }
         }
+
+        // Compact Custom Outdoor Thresholds summary + inline editor (synced via Tailscale Sync)
+        if (settings.outdoorPreset == OutdoorPreset.CUSTOM) {
+            CustomOutdoorThresholdsCard(
+                thresholds = settings.customOutdoorThresholds,
+                settings = settings,
+                expanded = isEditingCustom,
+                onToggleExpanded = { isEditingCustom = !isEditingCustom },
+                onUpdate = onUpdateCustomOutdoorThresholds,
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
+        }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CustomOutdoorThresholdsCard(
+    thresholds: CustomOutdoorThresholds,
+    settings: AppSettings,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onUpdate: (CustomOutdoorThresholds) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val norm = thresholds.normalized()
+    val summary = remember(norm, settings.tempUnit, settings.windUnit) {
+        val windLabel = formatWindLimitLabel(norm.maxWindKmh, settings.windUnit)
+        val cloudLabel = if (norm.maxCloudPct >= 99.5) "Any sky" else "≤${norm.maxCloudPct.roundToInt()}% clouds"
+        val tempLabel = "${formatTempLimit(norm.minTempC, settings.tempUnit)}–${formatTempLimit(norm.maxTempC, settings.tempUnit)}"
+        "${norm.daylightMode.label} · ≤$windLabel · $cloudLabel · $tempLabel"
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.wash.copy(alpha = 0.55f))
+            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 36.dp)
+                .clickable(role = Role.Button, onClick = onToggleExpanded),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.softInk,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = if (expanded) "Done" else "Tune",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                )
+                ChevronDisclosureGlyph(expanded = expanded, color = colors.softInk, size = 12.dp)
+            }
+        }
+
+        if (expanded) {
+            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+            // Sky window (Day / Night / Any)
+            ThresholdChipGroup(
+                label = "Time of day",
+                options = OutdoorDaylightMode.entries.map { it to it.label },
+                selected = norm.daylightMode,
+                onSelect = { mode -> onUpdate(norm.copy(daylightMode = mode)) },
+            )
+
+            // Max wind speed
+            val windOptions = remember(settings.windUnit) {
+                listOf(15.0, 20.0, 25.0, 35.0, 50.0).map { kmh ->
+                    kmh to "≤${formatWindLimitLabel(kmh, settings.windUnit)}"
+                }
+            }
+            val selectedWind = remember(norm.maxWindKmh) {
+                listOf(15.0, 20.0, 25.0, 35.0, 50.0).minByOrNull { abs(it - norm.maxWindKmh) } ?: 25.0
+            }
+            ThresholdChipGroup(
+                label = "Max wind",
+                options = windOptions,
+                selected = selectedWind,
+                onSelect = { kmh -> onUpdate(norm.copy(maxWindKmh = kmh)) },
+            )
+
+            // Max cloud cover
+            val cloudOptions = listOf(
+                20.0 to "≤20%",
+                40.0 to "≤40%",
+                60.0 to "≤60%",
+                80.0 to "≤80%",
+                100.0 to "Any",
+            )
+            val selectedCloud = remember(norm.maxCloudPct) {
+                cloudOptions.minByOrNull { abs(it.first - norm.maxCloudPct) }?.first ?: 80.0
+            }
+            ThresholdChipGroup(
+                label = "Max clouds",
+                options = cloudOptions,
+                selected = selectedCloud,
+                onSelect = { pct -> onUpdate(norm.copy(maxCloudPct = pct)) },
+            )
+
+            // Temperature comfort band
+            val tempBands = remember(settings.tempUnit) {
+                listOf(
+                    (-5.0 to 15.0),
+                    (5.0 to 25.0),
+                    (5.0 to 30.0),
+                    (12.0 to 28.0),
+                    (-15.0 to 40.0),
+                ).map { band ->
+                    val label = if (band.first <= -14.0 && band.second >= 39.0) {
+                        "Any"
+                    } else {
+                        "${formatTempLimit(band.first, settings.tempUnit)}–${formatTempLimit(band.second, settings.tempUnit)}"
+                    }
+                    band to label
+                }
+            }
+            val selectedTempBand = remember(norm.minTempC, norm.maxTempC, tempBands) {
+                tempBands.minByOrNull { (band, _) ->
+                    abs(band.first - norm.minTempC) + abs(band.second - norm.maxTempC)
+                }?.first ?: (5.0 to 30.0)
+            }
+            ThresholdChipGroup(
+                label = "Temperature",
+                options = tempBands,
+                selected = selectedTempBand,
+                onSelect = { (lo, hi) -> onUpdate(norm.copy(minTempC = lo, maxTempC = hi)) },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T> ThresholdChipGroup(
+    label: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.softInk,
+        )
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            options.forEach { (value, text) ->
+                val active = value == selected
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .clip(CircleShape)
+                        .background(if (active) colors.ink else colors.paper)
+                        .border(1.dp, if (active) colors.ink else colors.hairline, CircleShape)
+                        .semantics { this.selected = active }
+                        .clickable(role = Role.RadioButton) { onSelect(value) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (active) colors.paper else colors.ink,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatWindLimitLabel(kmh: Double, unit: WindUnit): String {
+    val value = when (unit) {
+        WindUnit.KMH -> kmh
+        WindUnit.MPH -> kmh * 0.621371
+        WindUnit.KNOTS -> kmh * 0.539957
+        WindUnit.MS -> kmh / 3.6
+    }
+    return "${value.roundToInt()} ${unit.symbol}"
+}
+
+private fun formatTempLimit(celsius: Double, unit: TempUnit): String {
+    val value = if (unit == TempUnit.FAHRENHEIT) celsius * 1.8 + 32.0 else celsius
+    return "${value.roundToInt()}°"
 }
 
 @Composable

@@ -548,6 +548,67 @@ class ConsensusEngineTest {
         assertNull(dryTimeline.totals24h)
     }
 
+    @Test
+    fun `outdoor presets support Run, Stargaze nighttime clear skies, and Custom thresholds`() {
+        val hours = (0 until 12).map { h ->
+            val isNight = h in 6..10
+            val clouds = when {
+                h in 7..9 -> 10.0 // clear dark sky for stargazing
+                h == 6 || h == 10 -> 70.0 // cloudy night
+                else -> 35.0
+            }
+            val temp = when {
+                h in 0..2 -> 14.0 // ideal running temp
+                h in 3..5 -> 29.0 // too hot for running
+                else -> 11.0
+            }
+            HourlyConsensus(
+                epochMillis = summerMorningUtc + h * hourMs,
+                isDaylight = !isNight,
+                temperatureC = MetricEnvelope(temp, temp - 0.5, temp + 0.5, 1.0, 3),
+                windSpeedMs = MetricEnvelope(3.5, 3.0, 4.0, 1.0, 3),
+                windGustsMs = MetricEnvelope(6.0, 5.5, 6.5, 1.0, 3),
+                precipitationMm = MetricEnvelope(0.0, 0.0, 0.0, 0.0, 3),
+                cloudCoverPct = MetricEnvelope(clouds, clouds, clouds, 0.0, 3),
+                rainyModelCount = 0,
+                rainReportingModelCount = 3,
+                agreement = AgreementLevel.HIGH,
+            )
+        }
+
+        // Run picks 0..2 (14°C) and rejects 3..5 (29°C)
+        val runWindow = ConsensusEngine.findOutdoorWindow(hours, OutdoorPreset.RUNNING)
+        assertNotNull(runWindow)
+        assertEquals(OutdoorPreset.RUNNING, runWindow!!.preset)
+        assertEquals(summerMorningUtc, runWindow.startMillis)
+        assertEquals(summerMorningUtc + 3 * hourMs, runWindow.endMillis)
+
+        // Stargaze picks nighttime clear hours 7..9 only
+        val starWindow = ConsensusEngine.findOutdoorWindow(hours, OutdoorPreset.STARGAZING)
+        assertNotNull(starWindow)
+        assertEquals(OutdoorPreset.STARGAZING, starWindow!!.preset)
+        assertEquals(summerMorningUtc + 7 * hourMs, starWindow.startMillis)
+        assertEquals(summerMorningUtc + 10 * hourMs, starWindow.endMillis)
+
+        // Custom with ANY daylight, max clouds 40%, temp 25..32 picks hot afternoon 3..5
+        val customHot = io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds(
+            maxWindKmh = 25.0,
+            maxCloudPct = 40.0,
+            minTempC = 25.0,
+            maxTempC = 32.0,
+            daylightMode = io.github.brunoalumn.skysplit.core.model.OutdoorDaylightMode.ANY,
+        )
+        val customWindow = ConsensusEngine.findOutdoorWindow(hours, OutdoorPreset.CUSTOM, customThresholds = customHot)
+        assertNotNull(customWindow)
+        assertEquals(OutdoorPreset.CUSTOM, customWindow!!.preset)
+        assertEquals(summerMorningUtc + 3 * hourMs, customWindow.startMillis)
+        assertEquals(summerMorningUtc + 6 * hourMs, customWindow.endMillis)
+
+        // Custom with strict wind limit below 3.5 m/s (12.6 km/h) -> no match
+        val strictWind = customHot.copy(maxWindKmh = 10.0)
+        assertNull(ConsensusEngine.findOutdoorWindow(hours, OutdoorPreset.CUSTOM, customThresholds = strictWind))
+    }
+
     private fun makeDayHour(
         offset: Int,
         rainMm: Double = 0.0,

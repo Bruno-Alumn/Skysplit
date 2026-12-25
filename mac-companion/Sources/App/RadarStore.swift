@@ -62,6 +62,15 @@ actor RadarTileLoader {
         return tile
     }
 
+    func diskStats() -> (tileCount: Int, totalBytes: Int) {
+        guard let disk else { return (0, 0) }
+        return (disk.count, disk.size)
+    }
+
+    func clearDiskCache() {
+        disk?.clearAll()
+    }
+
     private static func check(_ response: URLResponse) throws {
         if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
             throw URLError(.badServerResponse)
@@ -172,6 +181,8 @@ final class RadarStore: ObservableObject {
     @Published private(set) var radarNowcastPeakMmH: Double?
     /// Subtle concentric city distance rings + observed storm-direction motion vector toggle.
     @Published var showRangeRings = true
+    /// Optional saved-city temperature pins overlaid on the Radar map.
+    @Published var showCityPins = true
     /// Coherent precipitation cell motion vector estimated from cached radar frames.
     @Published private(set) var stormTrack: StormTrack?
     /// Invoked whenever `radarNowcastStart` / `radarNowcastPeakMmH` updates so `WeatherStore` republishes.
@@ -262,6 +273,21 @@ final class RadarStore: ObservableObject {
 
     func retry() {
         Task { await refreshTimeline(force: true) }
+    }
+
+    func diskStats() async -> (tileCount: Int, totalBytes: Int) {
+        await loader.diskStats()
+    }
+
+    func clearTileCache() async {
+        tiles = [:]
+        failures = [:]
+        stormTrack = nil
+        await loader.clearDiskCache()
+        revision += 1
+        if isActive {
+            scheduleLoading()
+        }
     }
 
     private func refreshTimeline(force: Bool = false) async {

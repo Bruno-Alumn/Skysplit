@@ -65,6 +65,9 @@ private struct RadarMap: View {
                     radar.zoomStep(1, focus: focus(location, in: proxy.size))
                 }
                 .accessibilityLabel("Rain radar around \(store.city?.name ?? "the city")")
+                if radar.showCityPins {
+                    RadarCityPinsLayer(store: store, radar: radar, viewportSize: proxy.size)
+                }
                 overlays
                 if radar.timeline == nil {
                     status
@@ -672,7 +675,18 @@ private struct MapButtons: View {
 
     var body: some View {
         let activeTint = Theme.accent(scheme)
+        let hasOtherCities = store.switchableCities.contains { $0.id != store.city?.id }
         VStack(spacing: 6) {
+            if hasOtherCities {
+                MapButton(
+                    symbol: "mappin.and.ellipse",
+                    help: radar.showCityPins ? "Hide saved city pins" : "Show saved city pins",
+                    tint: radar.showCityPins ? activeTint : nil,
+                    isActive: radar.showCityPins
+                ) {
+                    store.toggleRadarCityPins()
+                }
+            }
             MapButton(
                 symbol: "circle.dashed",
                 help: radar.showRangeRings ? "Hide range rings and storm track" : "Show range rings and storm track",
@@ -773,6 +787,94 @@ private struct Attribution: View {
         .frame(height: 18)
         .background(MapGlass.fill(scheme, reduceTransparency: effectiveReduceTransparency), in: Capsule())
         .overlay(Capsule().strokeBorder(MapGlass.edge(scheme, contrast: effectiveContrast), lineWidth: effectiveContrast == .increased ? 1 : 0.5))
+    }
+}
+
+/// Interactive non-overlapping saved-city pins overlaid on the Radar map for 1-tap city hopping.
+private struct RadarCityPinsLayer: View {
+    @ObservedObject var store: WeatherStore
+    @ObservedObject var radar: RadarStore
+    let viewportSize: CGSize
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private struct PinPayload {
+        let city: City
+        let tempText: String?
+        let confidence: Confidence?
+    }
+
+    var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
+        let activeID = store.city?.id
+        let candidates: [RadarCityPinCandidate<PinPayload>] = store.switchableCities
+            .filter { $0.id != activeID }
+            .map { city in
+                let glance = store.cityGlances[city.id]
+                let temp = glance?.temperature.map { store.formatter.temperature($0.median) }
+                return RadarCityPinCandidate(
+                    id: city.id,
+                    point: WorldPoint(latitude: city.latitude, longitude: city.longitude),
+                    payload: PinPayload(city: city, tempText: temp, confidence: glance?.confidence)
+                )
+            }
+        let placed = radar.camera.placeCityPins(
+            candidates,
+            activeLocation: radar.location,
+            viewportWidth: Double(viewportSize.width),
+            viewportHeight: Double(viewportSize.height),
+            tileSize: radar.tileSize
+        )
+
+        ZStack(alignment: .topLeading) {
+            ForEach(placed, id: \.id) { pin in
+                let payload = pin.payload
+                Button {
+                    if payload.city.isCurrentLocation {
+                        store.useCurrentLocation()
+                    } else {
+                        store.select(payload.city)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(payload.confidence.map { Theme.color(for: $0, scheme: scheme) } ?? Color.secondary)
+                            .frame(width: 5.5, height: 5.5)
+                        Text(payload.city.name)
+                            .font(.system(size: 10, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if let temp = payload.tempText {
+                            Text(temp)
+                                .font(.system(size: 10, weight: .semibold))
+                                .monospacedDigit()
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 7)
+                    .frame(height: 21)
+                    .frame(maxWidth: 118)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .background(MapGlass.fill(scheme, reduceTransparency: effectiveReduceTransparency), in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(
+                            MapGlass.edge(scheme, contrast: effectiveContrast),
+                            lineWidth: effectiveContrast == .increased ? 1 : 0.6
+                        )
+                    )
+                    .shadow(color: MapGlass.shadow(scheme), radius: 3, y: 1)
+                }
+                .buttonStyle(.plain)
+                .position(x: CGFloat(pin.x), y: CGFloat(pin.y))
+                .help("Switch radar to \(payload.city.name)\(payload.tempText.map { " · \($0)" } ?? "")")
+                .accessibilityLabel("Switch radar to \(payload.city.name)\(payload.tempText.map { ", \($0)" } ?? "")")
+            }
+        }
+        .frame(width: viewportSize.width, height: viewportSize.height)
     }
 }
 

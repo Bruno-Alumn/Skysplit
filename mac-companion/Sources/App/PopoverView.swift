@@ -438,6 +438,13 @@ private struct HeaderBar: View {
                 }
                 Toggle("Weight Consensus by Accuracy", isOn: $store.weightConsensusByAccuracy)
                 Toggle("Air Quality & Pollen", isOn: $store.showAirQuality)
+                Toggle("Diagnostics & Cache", isOn: Binding(
+                    get: { store.showDiagnostics },
+                    set: { enabled in
+                        store.showDiagnostics = enabled
+                        if enabled { store.tab = .models }
+                    }
+                ))
                 Divider()
                 Toggle("Launch at Login", isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set($0) }))
                 Button("Tailscale Sync…", action: openSync)
@@ -623,22 +630,184 @@ private struct StatusCard: View {
     }
 }
 
-// MARK: - Footer
+// MARK: - Footer & Freshness Diagnostics
 
 private struct FooterView: View {
     @ObservedObject var store: WeatherStore
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text("Open-Meteo.com (CC BY 4.0) · MET Norway (CC BY 4.0)")
-            Spacer(minLength: 8)
-            if let updated = store.lastUpdated {
-                // When it was fetched matters here, not where the city is.
-                Text("Updated \(TimeLabels(timeZone: .current).time(updated))").monospacedDigit()
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Open-Meteo.com (CC BY 4.0) · MET Norway (CC BY 4.0)")
+                Spacer(minLength: 8)
+                Button {
+                    store.showDiagnostics.toggle()
+                } label: {
+                    HStack(spacing: 3) {
+                        if let updated = store.lastUpdated {
+                            Text("Updated \(TimeLabels(timeZone: .current).time(updated))").monospacedDigit()
+                        } else {
+                            Text("Diagnostics")
+                        }
+                        Image(systemName: store.showDiagnostics ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Show model freshness & cache diagnostics")
+                .accessibilityLabel("Model freshness and cache diagnostics")
+            }
+            .font(.system(size: 10))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+
+            if store.showDiagnostics, let diag = store.cacheDiagnostics {
+                DiagnosticsCard(
+                    diagnostics: diag,
+                    scheme: scheme,
+                    contrast: effectiveContrast,
+                    onRefresh: { store.refreshCacheDiagnostics() },
+                    onClearTiles: { store.clearRadarTileCache() }
+                )
             }
         }
-        .font(.system(size: 10))
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
+    }
+}
+
+private struct DiagnosticsCard: View {
+    let diagnostics: CacheDiagnosticsSnapshot
+    let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
+    let onRefresh: () -> Void
+    let onClearTiles: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Freshness & Cache")
+                    .textCase(.uppercase)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(diagnostics.freshModelCount)/\(diagnostics.modelEntries.count) fresh · \(Self.formatBytes(diagnostics.totalCacheBytes))")
+                    .font(.system(size: 10, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+
+            ForEach(diagnostics.modelEntries) { entry in
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(entry.model.color(scheme))
+                        .frame(width: 6, height: 6)
+                    Text(entry.model.shortName)
+                        .font(.system(size: 11, weight: .medium))
+                    Spacer()
+                    Text(Self.modelStatusLabel(entry, now: diagnostics.capturedAt))
+                        .font(.system(size: 10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(Self.modelStatusColor(entry.status, scheme: scheme))
+                }
+            }
+
+            Rectangle()
+                .fill(Theme.border(scheme, contrast: contrast))
+                .frame(height: contrast == .increased ? 1 : 0.5)
+
+            statRow("Air quality cache", value: Self.optionalAge(
+                diagnostics.airQualityFetchedAt,
+                now: diagnostics.capturedAt,
+                disabledLabel: diagnostics.airQualityEnabled ? nil : "Off"
+            ))
+            statRow("Warnings cache", value: Self.optionalAge(diagnostics.warningsFetchedAt, now: diagnostics.capturedAt))
+
+            Rectangle()
+                .fill(Theme.border(scheme, contrast: contrast))
+                .frame(height: contrast == .increased ? 1 : 0.5)
+
+            statRow("Forecast cache", value: "\(diagnostics.forecastCacheFiles) files · \(Self.formatBytes(diagnostics.forecastCacheBytes))")
+            statRow("Radar tile cache", value: "\(diagnostics.radarTileCount) tiles · \(Self.formatBytes(diagnostics.radarTileBytes))")
+            statRow("Accuracy history", value: "\(diagnostics.accuracyCacheFiles) files · \(Self.formatBytes(diagnostics.accuracyCacheBytes))")
+
+            HStack(spacing: 8) {
+                Button("Clear Tile Cache", action: onClearTiles)
+                    .controlSize(.small)
+                    .disabled(diagnostics.radarTileCount == 0 && diagnostics.radarTileBytes == 0)
+                Button("Refresh", action: onRefresh)
+                    .controlSize(.small)
+                Spacer()
+            }
+            .padding(.top, 2)
+        }
+        .padding(10)
+        .card(cornerRadius: 10)
+    }
+
+    private func statRow(_ label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.system(size: 10.5, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+        }
+    }
+
+    private static func modelStatusColor(_ status: ModelFreshnessStatus, scheme: ColorScheme) -> Color {
+        switch status {
+        case .fresh: return Theme.color(for: .high, scheme: scheme)
+        case .stale: return Theme.warning(scheme)
+        case .failed: return Theme.color(for: .low, scheme: scheme)
+        case .missing: return .secondary
+        }
+    }
+
+    private static func modelStatusLabel(_ entry: ModelFreshnessEntry, now: Date) -> String {
+        switch entry.status {
+        case .fresh:
+            let age = entry.fetchedAt.map { formatAge(now.timeIntervalSince($0)) } ?? "Fresh"
+            return "\(age) · \(entry.pointCount) h"
+        case .stale:
+            let age = entry.fetchedAt.map { formatAge(now.timeIntervalSince($0)) } ?? "Stale"
+            return "Stale (\(age)) · \(entry.pointCount) h"
+        case .failed:
+            return "Failed"
+        case .missing:
+            return "Not cached"
+        }
+    }
+
+    private static func optionalAge(_ date: Date?, now: Date, disabledLabel: String? = nil) -> String {
+        if let disabledLabel { return disabledLabel }
+        guard let date else { return "Not cached" }
+        return formatAge(now.timeIntervalSince(date))
+    }
+
+    private static func formatAge(_ seconds: TimeInterval) -> String {
+        let mins = Int(max(seconds, 0) / 60)
+        if mins < 1 { return "Just now" }
+        if mins < 60 { return "\(mins)m ago" }
+        let hours = mins / 60
+        let rem = mins % 60
+        return rem == 0 ? "\(hours)h ago" : "\(hours)h \(rem)m ago"
+    }
+
+    private static func formatBytes(_ bytes: Int64) -> String {
+        if bytes < 1024 { return "\(bytes) B" }
+        let kb = Double(bytes) / 1024.0
+        if kb < 1024.0 { return String(format: "%.0f KB", kb) }
+        return String(format: "%.1f MB", kb / 1024.0)
     }
 }

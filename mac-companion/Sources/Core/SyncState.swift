@@ -13,6 +13,9 @@ struct SyncLocalSettings: Equatable, Sendable {
     var weightConsensusByAccuracy: Bool? = nil
     var showAirQuality: Bool? = nil
     var aqiScale: AQIScale? = nil
+    var outdoorPreset: OutdoorPreset? = nil
+    var customOutdoorThresholds: CustomOutdoorThresholds? = nil
+    var radarCityPins: Bool? = nil
 }
 
 /// What the Mac says about units it has no setting for, until a phone says otherwise.
@@ -117,13 +120,17 @@ enum SyncReconciler {
                 of: alerts,
                 weightByAccuracy: weightByAcc,
                 showAirQuality: local.showAirQuality,
-                aqiScale: local.aqiScale
+                aqiScale: local.aqiScale,
+                outdoorPreset: local.outdoorPreset,
+                customOutdoorThresholds: local.customOutdoorThresholds,
+                radarCityPins: local.radarCityPins
             )
+            let custom = local.customOutdoorThresholds?.normalized()
             if let section = bundle.preferences {
                 if record.preferencesFingerprint != prefsFp {
                     bundle.preferences = SyncPreferences(
                         updatedAt: stamp(now, after: section.updatedAt),
-                        outdoorPreset: section.outdoorPreset,
+                        outdoorPreset: local.outdoorPreset?.rawValue ?? section.outdoorPreset,
                         radarWindOverlay: section.radarWindOverlay,
                         radarSpeed: section.radarSpeed,
                         divergenceAlerts: alerts.divergenceAlertsEnabled,
@@ -137,13 +144,19 @@ enum SyncReconciler {
                         weightConsensusByAccuracy: weightByAcc,
                         showAirQuality: local.showAirQuality ?? section.showAirQuality,
                         aqiScale: local.aqiScale?.rawValue ?? section.aqiScale,
-                        severeWeatherAlerts: alerts.severeWeatherAlertsEnabled
+                        severeWeatherAlerts: alerts.severeWeatherAlertsEnabled,
+                        customOutdoorMaxWindKmh: custom?.maxWindKmh ?? section.customOutdoorMaxWindKmh,
+                        customOutdoorMaxCloudPct: custom?.maxCloudPct ?? section.customOutdoorMaxCloudPct,
+                        customOutdoorMinTempC: custom?.minTempC ?? section.customOutdoorMinTempC,
+                        customOutdoorMaxTempC: custom?.maxTempC ?? section.customOutdoorMaxTempC,
+                        customOutdoorDaylightMode: custom?.daylightMode.rawValue ?? section.customOutdoorDaylightMode,
+                        radarCityPins: local.radarCityPins ?? section.radarCityPins
                     )
                 }
             } else {
                 bundle.preferences = SyncPreferences(
                     updatedAt: 0,
-                    outdoorPreset: "GENERAL",
+                    outdoorPreset: local.outdoorPreset?.rawValue ?? "GENERAL",
                     radarWindOverlay: false,
                     radarSpeed: 1,
                     divergenceAlerts: alerts.divergenceAlertsEnabled,
@@ -157,7 +170,13 @@ enum SyncReconciler {
                     weightConsensusByAccuracy: weightByAcc,
                     showAirQuality: local.showAirQuality,
                     aqiScale: local.aqiScale?.rawValue,
-                    severeWeatherAlerts: alerts.severeWeatherAlertsEnabled
+                    severeWeatherAlerts: alerts.severeWeatherAlertsEnabled,
+                    customOutdoorMaxWindKmh: custom?.maxWindKmh,
+                    customOutdoorMaxCloudPct: custom?.maxCloudPct,
+                    customOutdoorMinTempC: custom?.minTempC,
+                    customOutdoorMaxTempC: custom?.maxTempC,
+                    customOutdoorDaylightMode: custom?.daylightMode.rawValue,
+                    radarCityPins: local.radarCityPins
                 )
             }
             record.preferencesFingerprint = prefsFp
@@ -219,6 +238,15 @@ enum SyncReconciler {
             if local.aqiScale != nil, let syncedScale = prefs.resolvedAQIScale {
                 settings.aqiScale = syncedScale
             }
+            if local.outdoorPreset != nil {
+                settings.outdoorPreset = prefs.resolvedOutdoorPreset
+            }
+            if let currentCustom = local.customOutdoorThresholds {
+                settings.customOutdoorThresholds = prefs.resolvedCustomOutdoorThresholds(fallback: currentCustom)
+            }
+            if local.radarCityPins != nil, let syncedPins = prefs.radarCityPins {
+                settings.radarCityPins = syncedPins
+            }
         }
 
         // A bundle without a section says nothing about it.
@@ -248,7 +276,10 @@ enum SyncReconciler {
                 of: alerts,
                 weightByAccuracy: weightByAcc,
                 showAirQuality: settings.showAirQuality,
-                aqiScale: settings.aqiScale
+                aqiScale: settings.aqiScale,
+                outdoorPreset: settings.outdoorPreset,
+                customOutdoorThresholds: settings.customOutdoorThresholds,
+                radarCityPins: settings.radarCityPins
             )
         }
     }
@@ -261,7 +292,10 @@ enum SyncReconciler {
                 of: alerts,
                 weightByAccuracy: weightByAcc,
                 showAirQuality: settings.showAirQuality,
-                aqiScale: settings.aqiScale
+                aqiScale: settings.aqiScale,
+                outdoorPreset: settings.outdoorPreset,
+                customOutdoorThresholds: settings.customOutdoorThresholds,
+                radarCityPins: settings.radarCityPins
             )
         } else {
             prefsChanged = false
@@ -278,12 +312,22 @@ enum SyncReconciler {
         of alerts: AlertSettings,
         weightByAccuracy: Bool,
         showAirQuality: Bool? = nil,
-        aqiScale: AQIScale? = nil
+        aqiScale: AQIScale? = nil,
+        outdoorPreset: OutdoorPreset? = nil,
+        customOutdoorThresholds: CustomOutdoorThresholds? = nil,
+        radarCityPins: Bool? = nil
     ) -> String {
         let aqPart = (showAirQuality != nil || aqiScale != nil)
             ? "|\(showAirQuality ?? true)|\(aqiScale?.rawValue ?? "")"
             : ""
-        return "\(alerts.divergenceAlertsEnabled)|\(alerts.divergenceStrictMode)|\(alerts.rainStartingAlertsEnabled)|\(alerts.severeWeatherAlertsEnabled)|\(alerts.rainThresholdMm)|\(alerts.tempSpreadThresholdC)|\(alerts.quietHoursEnabled)|\(alerts.quietHoursStartHour)|\(alerts.quietHoursEndHour)|\(weightByAccuracy)\(aqPart)"
+        let outdoorPart: String
+        if outdoorPreset != nil || customOutdoorThresholds != nil || radarCityPins != nil {
+            let c = customOutdoorThresholds?.normalized()
+            outdoorPart = "|\(outdoorPreset?.rawValue ?? "")|\(c?.maxWindKmh ?? 25.0)|\(c?.maxCloudPct ?? 80.0)|\(c?.minTempC ?? 5.0)|\(c?.maxTempC ?? 30.0)|\(c?.daylightMode.rawValue ?? "DAY")|\(radarCityPins ?? true)"
+        } else {
+            outdoorPart = ""
+        }
+        return "\(alerts.divergenceAlertsEnabled)|\(alerts.divergenceStrictMode)|\(alerts.rainStartingAlertsEnabled)|\(alerts.severeWeatherAlertsEnabled)|\(alerts.rainThresholdMm)|\(alerts.tempSpreadThresholdC)|\(alerts.quietHoursEnabled)|\(alerts.quietHoursStartHour)|\(alerts.quietHoursEndHour)|\(weightByAccuracy)\(aqPart)\(outdoorPart)"
     }
 
     static func fingerprint(of cities: [City]) -> String {

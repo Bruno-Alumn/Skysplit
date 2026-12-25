@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -64,6 +66,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -73,7 +76,11 @@ import com.kyant.backdrop.Backdrop
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.engine.CityGlanceEngine
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.Formatters
+import io.github.brunoalumn.skysplit.core.model.AgreementLevel
+import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.RadarState
@@ -85,6 +92,7 @@ import io.github.brunoalumn.skysplit.ui.glass.GlassPill
 import io.github.brunoalumn.skysplit.ui.glass.GlassSurface
 import io.github.brunoalumn.skysplit.ui.glass.captureGlassBackdrop
 import io.github.brunoalumn.skysplit.ui.glass.rememberOptionalGlassBackdrop
+import io.github.brunoalumn.skysplit.ui.models.CityPinsGlyph
 import io.github.brunoalumn.skysplit.ui.models.MinusGlyph
 import io.github.brunoalumn.skysplit.ui.models.PauseGlyph
 import io.github.brunoalumn.skysplit.ui.models.PlayGlyph
@@ -209,6 +217,37 @@ fun RadarTab(
     val tileDrawSizePx = with(density) { RadarMath.BASE_TILE_DP.dp.toPx() }
     val useImperialDistance = state.settings.windUnit == WindUnit.MPH || state.settings.precipUnit == PrecipUnit.INCHES
 
+    val otherCityPins = remember(
+        state.currentLocationCity,
+        state.savedCities,
+        activeCity?.id,
+        state.cityGlances,
+        state.settings.tempUnit,
+    ) {
+        val switchable = CityGlanceEngine.switchableCities(
+            currentLocationCity = state.currentLocationCity,
+            savedCities = state.savedCities,
+            activeCity = activeCity,
+        )
+        switchable
+            .filter { it.id != activeCity?.id }
+            .map { city ->
+                val glance = state.cityGlances[city.id]
+                val tempText = glance?.temperatureC?.let {
+                    Formatters.formatTemperature(it, state.settings.tempUnit, decimals = 0, includeUnitSymbol = false)
+                }
+                RadarCityPinCandidate(
+                    id = city.id,
+                    point = GeoPoint(city.latitude, city.longitude),
+                    payload = RadarCityPinPayload(
+                        city = city,
+                        tempText = tempText,
+                        agreement = glance?.agreement,
+                    ),
+                )
+            }
+    }
+
     fun animateZoomBy(delta: Float, focalX: Float = 0f, focalY: Float = 0f) {
         val startCenter = cameraCenter
         val startZoom = cameraZoom
@@ -284,6 +323,25 @@ fun RadarTab(
                         windDirectionDeg = windDirectionDeg,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    if (state.radarState.showCityPins && otherCityPins.isNotEmpty()) {
+                        RadarCityPinsOverlay(
+                            candidates = otherCityPins,
+                            activeMarkerPoint = cityGeo,
+                            center = cameraCenter,
+                            zoom = cameraZoom,
+                            tileDrawSizePx = tileDrawSizePx,
+                            topInsetDp = 64f,
+                            bottomInsetDp = 24f,
+                            onSelectCity = { city ->
+                                if (city.isCurrentLocation) {
+                                    actions.useCurrentLocation()
+                                } else {
+                                    actions.selectCity(city)
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
 
                 RadarTopOverlayRow(
@@ -297,6 +355,8 @@ fun RadarTab(
                     windUnit = state.settings.windUnit,
                     showWindOverlay = state.radarState.showWindOverlay,
                     showRangeRings = state.radarState.showRangeRings,
+                    showCityPins = state.radarState.showCityPins,
+                    hasOtherCities = otherCityPins.isNotEmpty(),
                     canZoomIn = cameraZoom < RadarMath.MAX_ZOOM - 0.05f,
                     canZoomOut = cameraZoom > RadarMath.MIN_ZOOM + 0.05f,
                     canRecenter = cityGeo != null,
@@ -306,6 +366,7 @@ fun RadarTab(
                     onRecenter = ::recenterOnCity,
                     onToggleWind = actions::toggleRadarWindOverlay,
                     onToggleRangeRings = actions::toggleRadarRangeRings,
+                    onToggleCityPins = actions::toggleRadarCityPins,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
@@ -423,6 +484,25 @@ fun RadarTab(
                     windDirectionDeg = windDirectionDeg,
                     modifier = Modifier.fillMaxSize(),
                 )
+                if (state.radarState.showCityPins && otherCityPins.isNotEmpty()) {
+                    RadarCityPinsOverlay(
+                        candidates = otherCityPins,
+                        activeMarkerPoint = cityGeo,
+                        center = cameraCenter,
+                        zoom = cameraZoom,
+                        tileDrawSizePx = tileDrawSizePx,
+                        topInsetDp = 96f,
+                        bottomInsetDp = 188f,
+                        onSelectCity = { city ->
+                            if (city.isCurrentLocation) {
+                                actions.useCurrentLocation()
+                            } else {
+                                actions.selectCity(city)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
 
             // Shared top Row ensures timestamp badge and zoom/wind controls NEVER overlap
@@ -437,6 +517,8 @@ fun RadarTab(
                 windUnit = state.settings.windUnit,
                 showWindOverlay = state.radarState.showWindOverlay,
                 showRangeRings = state.radarState.showRangeRings,
+                showCityPins = state.radarState.showCityPins,
+                hasOtherCities = otherCityPins.isNotEmpty(),
                 canZoomIn = cameraZoom < RadarMath.MAX_ZOOM - 0.05f,
                 canZoomOut = cameraZoom > RadarMath.MIN_ZOOM + 0.05f,
                 canRecenter = cityGeo != null,
@@ -446,6 +528,7 @@ fun RadarTab(
                 onRecenter = ::recenterOnCity,
                 onToggleWind = actions::toggleRadarWindOverlay,
                 onToggleRangeRings = actions::toggleRadarRangeRings,
+                onToggleCityPins = actions::toggleRadarCityPins,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
@@ -518,6 +601,8 @@ private fun RadarTopOverlayRow(
     windUnit: WindUnit,
     showWindOverlay: Boolean,
     showRangeRings: Boolean,
+    showCityPins: Boolean,
+    hasOtherCities: Boolean,
     canZoomIn: Boolean,
     canZoomOut: Boolean,
     canRecenter: Boolean,
@@ -527,6 +612,7 @@ private fun RadarTopOverlayRow(
     onRecenter: () -> Unit,
     onToggleWind: () -> Unit,
     onToggleRangeRings: () -> Unit,
+    onToggleCityPins: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
@@ -712,6 +798,143 @@ private fun RadarTopOverlayRow(
                     isToggle = true,
                     onClick = onToggleRangeRings,
                 ) { tint -> RangeRingsGlyph(color = tint, size = 20.dp) }
+                if (hasOtherCities) {
+                    HorizontalDivider(
+                        modifier = Modifier.width(32.dp),
+                        thickness = 1.dp,
+                        color = colors.hairline,
+                    )
+                    RadarControlButton(
+                        contentDescription = if (showCityPins) "Hide saved city pins" else "Show saved city pins",
+                        enabled = true,
+                        active = showCityPins,
+                        isToggle = true,
+                        onClick = onToggleCityPins,
+                    ) { tint -> CityPinsGlyph(color = tint, size = 20.dp) }
+                }
+            }
+        }
+    }
+}
+
+private data class RadarCityPinPayload(
+    val city: City,
+    val tempText: String?,
+    val agreement: AgreementLevel?,
+)
+
+@Composable
+private fun RadarCityPinsOverlay(
+    candidates: List<RadarCityPinCandidate<RadarCityPinPayload>>,
+    activeMarkerPoint: GeoPoint?,
+    center: GeoPoint,
+    zoom: Float,
+    tileDrawSizePx: Float,
+    topInsetDp: Float,
+    bottomInsetDp: Float,
+    onSelectCity: (City) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val density = LocalDensity.current
+
+    BoxWithConstraints(modifier = modifier) {
+        val widthPx = with(density) { maxWidth.toPx() }
+        val heightPx = with(density) { maxHeight.toPx() }
+        val minSpacingXPx = with(density) { 88.dp.toPx() }
+        val minSpacingYPx = with(density) { 36.dp.toPx() }
+        val edgeInsetPx = with(density) { 44.dp.toPx() }
+        val topInsetPx = with(density) { topInsetDp.dp.toPx() }
+        val bottomInsetPx = with(density) { bottomInsetDp.dp.toPx() }
+
+        val placed = remember(
+            candidates,
+            activeMarkerPoint,
+            center,
+            zoom,
+            widthPx,
+            heightPx,
+            tileDrawSizePx,
+            topInsetPx,
+            bottomInsetPx,
+        ) {
+            RadarMath.placeCityPins(
+                candidates = candidates,
+                activeMarkerPoint = activeMarkerPoint,
+                center = center,
+                zoom = zoom.toDouble(),
+                viewportWidthPx = widthPx,
+                viewportHeightPx = heightPx,
+                tileDrawSizePx = tileDrawSizePx,
+                minSpacingX = minSpacingXPx,
+                minSpacingY = minSpacingYPx,
+                edgeInsetPx = edgeInsetPx,
+                topInsetPx = topInsetPx,
+                bottomInsetPx = bottomInsetPx,
+            )
+        }
+
+        val pillBg = if (colors.isDark) Color(0xE0111419) else Color(0xEBFFFFFF)
+        val pillBorder = if (colors.isDark) Color.White.copy(alpha = 0.20f) else Color(0xFF0D1014).copy(alpha = 0.16f)
+
+        placed.forEach { pin ->
+            val payload = pin.payload
+            val label = payload.city.name
+            val cd = if (payload.tempText != null) {
+                "Switch radar to $label, ${payload.tempText}"
+            } else {
+                "Switch radar to $label"
+            }
+            val approxHalfWidthPx = with(density) { 46.dp.toPx() }
+            val approxHeightPx = with(density) { 28.dp.toPx() }
+            val offsetX = (pin.screenX - approxHalfWidthPx).roundToInt()
+                .coerceIn(4, (widthPx - approxHalfWidthPx * 2f).roundToInt().coerceAtLeast(4))
+            val offsetY = (pin.screenY - approxHeightPx / 2f).roundToInt()
+                .coerceIn(4, (heightPx - approxHeightPx).roundToInt().coerceAtLeast(4))
+
+            Row(
+                modifier = Modifier
+                    .offset { IntOffset(offsetX, offsetY) }
+                    .clip(CircleShape)
+                    .background(pillBg)
+                    .border(1.dp, pillBorder, CircleShape)
+                    .clickable(role = Role.Button, onClick = { onSelectCity(payload.city) })
+                    .semantics(mergeDescendants = true) { contentDescription = cd }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(
+                            payload.agreement?.let { colors.agreementColor(it) } ?: colors.softInk,
+                        ),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 84.dp),
+                )
+                if (payload.tempText != null) {
+                    Text(
+                        text = payload.tempText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = colors.ink,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }

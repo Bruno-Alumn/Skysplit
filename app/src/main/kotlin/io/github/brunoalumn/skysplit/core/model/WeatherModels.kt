@@ -370,14 +370,69 @@ data class BiggestSplit(
 
 @Immutable
 @Serializable
+enum class OutdoorDaylightMode(
+    val wireCode: String,
+    val label: String,
+) {
+    DAYLIGHT("DAY", "Day"),
+    NIGHT("NIGHT", "Night"),
+    ANY("ANY", "Any"),
+    ;
+
+    companion object {
+        fun fromWireCode(code: String?): OutdoorDaylightMode = when (code?.trim()?.uppercase(Locale.ROOT)) {
+            "NIGHT" -> NIGHT
+            "ANY" -> ANY
+            else -> DAYLIGHT
+        }
+    }
+}
+
+@Immutable
+@Serializable
+data class CustomOutdoorThresholds(
+    val maxWindKmh: Double = DEFAULT_MAX_WIND_KMH,
+    val maxCloudPct: Double = DEFAULT_MAX_CLOUD_PCT,
+    val minTempC: Double = DEFAULT_MIN_TEMP_C,
+    val maxTempC: Double = DEFAULT_MAX_TEMP_C,
+    val daylightMode: OutdoorDaylightMode = OutdoorDaylightMode.DAYLIGHT,
+) {
+    fun normalized(): CustomOutdoorThresholds {
+        val wind = maxWindKmh.coerceIn(MIN_WIND_LIMIT_KMH, MAX_WIND_LIMIT_KMH)
+        val cloud = maxCloudPct.coerceIn(10.0, 100.0)
+        val lo = minTempC.coerceIn(-20.0, 35.0)
+        val hi = maxTempC.coerceIn(lo + 2.0, 45.0)
+        return copy(
+            maxWindKmh = wind,
+            maxCloudPct = cloud,
+            minTempC = lo,
+            maxTempC = hi,
+        )
+    }
+
+    companion object {
+        const val DEFAULT_MAX_WIND_KMH = 25.0
+        const val DEFAULT_MAX_CLOUD_PCT = 80.0
+        const val DEFAULT_MIN_TEMP_C = 5.0
+        const val DEFAULT_MAX_TEMP_C = 30.0
+        const val MIN_WIND_LIMIT_KMH = 10.0
+        const val MAX_WIND_LIMIT_KMH = 60.0
+    }
+}
+
+@Immutable
+@Serializable
 enum class OutdoorPreset(
     val wireId: String,
     val label: String,
 ) {
     GENERAL("GENERAL", "General"),
-    CYCLING("CYCLING", "Cycling"),
+    RUNNING("RUNNING", "Run"),
+    CYCLING("CYCLING", "Cycle"),
     HIKING("HIKING", "Hiking"),
+    STARGAZING("STARGAZING", "Stargaze"),
     WATER_WIND("WATER_WIND", "Water / Wind"),
+    CUSTOM("CUSTOM", "Custom"),
     ;
 
     companion object {
@@ -773,8 +828,10 @@ data class AppSettings(
     val clockFormat: ClockFormat = ClockFormat.SYSTEM,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val outdoorPreset: OutdoorPreset = OutdoorPreset.GENERAL,
+    val customOutdoorThresholds: CustomOutdoorThresholds = CustomOutdoorThresholds(),
     val radarWindOverlay: Boolean = true,
     val radarRangeRings: Boolean = true,
+    val radarCityPins: Boolean = true,
     val radarPlaybackSpeed: Int = 1,
     val divergenceAlertsEnabled: Boolean = false,
     val divergenceStrictMode: Boolean = false,
@@ -815,6 +872,7 @@ data class RadarState(
     val playbackSpeed: Int = 1,
     val showWindOverlay: Boolean = true,
     val showRangeRings: Boolean = true,
+    val showCityPins: Boolean = true,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val tileVersion: Int = 0,
@@ -878,6 +936,45 @@ enum class SkysplitTab(val label: String) {
     MODELS("Models"),
     RADAR("Radar"),
     ACCURACY("Accuracy"),
+}
+
+@Immutable
+enum class ModelFreshnessStatus {
+    FRESH,
+    STALE,
+    FAILED,
+    MISSING,
+}
+
+@Immutable
+data class ModelFreshnessEntry(
+    val model: WeatherModel,
+    val status: ModelFreshnessStatus,
+    val fetchedAtMillis: Long? = null,
+    val pointCount: Int = 0,
+    val error: String? = null,
+)
+
+@Immutable
+data class CacheDiagnosticsSnapshot(
+    val capturedAtMillis: Long = 0L,
+    val activeCityName: String = "",
+    val modelEntries: List<ModelFreshnessEntry> = emptyList(),
+    val airQualityFetchedAtMillis: Long? = null,
+    val airQualityEnabled: Boolean = true,
+    val warningsFetchedAtMillis: Long? = null,
+    val forecastCacheFiles: Int = 0,
+    val forecastCacheBytes: Long = 0L,
+    val radarTileCount: Int = 0,
+    val radarTileBytes: Long = 0L,
+    val accuracyCacheFiles: Int = 0,
+    val accuracyCacheBytes: Long = 0L,
+) {
+    val totalCacheBytes: Long
+        get() = forecastCacheBytes + radarTileBytes + accuracyCacheBytes
+
+    val freshModelCount: Int
+        get() = modelEntries.count { it.status == ModelFreshnessStatus.FRESH }
 }
 
 @Immutable

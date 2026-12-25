@@ -31,12 +31,16 @@ import io.github.brunoalumn.skysplit.core.model.AgreementLevel
 import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.AqiScale
+import io.github.brunoalumn.skysplit.core.model.CacheDiagnosticsSnapshot
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.CityGlance
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds
 import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.ModelFreshnessEntry
+import io.github.brunoalumn.skysplit.core.model.ModelFreshnessStatus
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
@@ -105,6 +109,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     private var rawForecastsByModel: Map<WeatherModel, ModelForecast> = emptyMap()
     private var activeAccuracyHistory: AccuracyHistoryFile = AccuracyHistoryFile()
     private var radarManifestFetchedAtMillis: Long = 0L
+    private var officialWarningsFetchedAtMillis: Long? = null
 
     private var forecastRefreshJob: Job? = null
     private var airQualityJob: Job? = null
@@ -115,6 +120,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     private var tileVersionBumpJob: Job? = null
     private var locationJob: Job? = null
     private var cityGlancesJob: Job? = null
+    private var diagnosticsJob: Job? = null
 
     private val memoryTrimCallbacks = object : ComponentCallbacks2 {
         override fun onConfigurationChanged(newConfig: Configuration) = Unit
@@ -173,6 +179,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             val cachedMap = cachedForecast?.forecasts?.associateBy { it.model }.orEmpty()
             rawForecastsByModel = cachedMap
             activeAccuracyHistory = accuracyHistory
+            officialWarningsFetchedAtMillis = cachedWarnings?.fetchedAtMillis
 
             val selectedAccuracyMetric = _uiState.value.selectedAccuracyMetric
             val (initialAccuracySummary, initialComparison, initialGlance) = withContext(Dispatchers.Default) {
@@ -221,6 +228,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                         playbackSpeed = persisted.settings.radarPlaybackSpeed,
                         showWindOverlay = persisted.settings.radarWindOverlay,
                         showRangeRings = persisted.settings.radarRangeRings,
+                        showCityPins = persisted.settings.radarCityPins,
                         windSpeedMs = currentWind,
                         windDirectionDeg = currentWindDir,
                     ),
@@ -302,6 +310,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             )
         }
         if (tab == SkysplitTab.RADAR) {
+            refreshCityGlancesFromCache()
             val radar = _uiState.value.radarState
             val stale = System.currentTimeMillis() - radarManifestFetchedAtMillis > RADAR_MANIFEST_TTL_MILLIS
             if ((radar.frames.isEmpty() || stale) && !radar.isLoading) {
@@ -314,6 +323,8 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(activeSheet = sheet) }
         if (sheet == ActiveSheet.CITY) {
             refreshCityGlancesFromCache()
+        } else if (sheet == ActiveSheet.SETTINGS) {
+            refreshCacheDiagnostics()
         }
     }
 
@@ -366,6 +377,17 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
 
     override fun selectOutdoorPreset(preset: OutdoorPreset) {
         updateSettingsState { it.copy(outdoorPreset = preset) }
+        recomputeFromMemory()
+    }
+
+    override fun updateCustomOutdoorThresholds(thresholds: CustomOutdoorThresholds) {
+        val normalized = thresholds.normalized()
+        updateSettingsState {
+            it.copy(
+                outdoorPreset = OutdoorPreset.CUSTOM,
+                customOutdoorThresholds = normalized,
+            )
+        }
         recomputeFromMemory()
     }
 
@@ -683,6 +705,17 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         updateSettingsState { it.copy(radarRangeRings = nextRings) }
     }
 
+    override fun toggleRadarCityPins() {
+        val nextPins = !_uiState.value.radarState.showCityPins
+        _uiState.update { state ->
+            state.copy(radarState = state.radarState.copy(showCityPins = nextPins))
+        }
+        updateSettingsState { it.copy(radarCityPins = nextPins) }
+        if (nextPins) {
+            refreshCityGlancesFromCache()
+        }
+    }
+
     override fun getCachedRadarTile(url: String): Bitmap? = tileCache.getCached(url)
 
     override fun requestRadarTiles(urls: List<String>, optionalUrls: List<String>) {
@@ -928,6 +961,90 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         updateSettingsState { it.copy(autoCheckUpdates = enabled) }
     }
 
+    override fun refreshCacheDiagnostics() {
+        diagnosticsJob?.cancel()
+        diagnosticsJob = viewModelScope.launch {
+            val state = _uiState.value
+            val nowMillis = System.currentTimeMillis()
+            val enabledModels = WeatherModel.entries.filter { it in state.settings.enabledModels }
+            val forecastsSnapshot = rawForecastsByModel
+            val warningsFetchedAt = officialWarningsFetchedAtMillis
+            val aqFetchedAt = state.airQuality?.fetchedAtMillis
+            val aqEnabled = state.settings.showAirQuality
+            val cityName = state.activeCity?.name.orEmpty()
+
+            val (diskStats, tileStats) = withContext(Dispatchers.IO) {
+                appStore.readDiskCacheStats() to tileCache.diskStats()
+            }
+            val modelEntries = enabledModels.map { model ->
+                val f = forecastsSnapshot[model]
+                when {
+                    f == null -> ModelFreshnessEntry(
+                        model = model,
+                        status = ModelFreshnessStatus.MISSING,
+                    )
+                    f.error != null -> ModelFreshnessEntry(
+                        model = model,
+                        status = ModelFreshnessStatus.FAILED,
+                        fetchedAtMillis = f.fetchedAtMillis.takeIf { it > 0L },
+                        pointCount = f.points.size,
+                        error = f.error,
+                    )
+                    f.points.isEmpty() -> ModelFreshnessEntry(
+                        model = model,
+                        status = ModelFreshnessStatus.MISSING,
+                        fetchedAtMillis = f.fetchedAtMillis.takeIf { it > 0L },
+                    )
+                    else -> {
+                        val age = nowMillis - f.fetchedAtMillis
+                        val fresh = age in 0L..AppStore.FRESH_CACHE_AGE_MILLIS
+                        ModelFreshnessEntry(
+                            model = model,
+                            status = if (fresh) ModelFreshnessStatus.FRESH else ModelFreshnessStatus.STALE,
+                            fetchedAtMillis = f.fetchedAtMillis,
+                            pointCount = f.points.size,
+                        )
+                    }
+                }
+            }
+            _uiState.update { current ->
+                current.copy(
+                    cacheDiagnostics = CacheDiagnosticsSnapshot(
+                        capturedAtMillis = nowMillis,
+                        activeCityName = cityName,
+                        modelEntries = modelEntries,
+                        airQualityFetchedAtMillis = aqFetchedAt,
+                        airQualityEnabled = aqEnabled,
+                        warningsFetchedAtMillis = warningsFetchedAt,
+                        forecastCacheFiles = diskStats.forecastFiles,
+                        forecastCacheBytes = diskStats.forecastBytes,
+                        radarTileCount = tileStats.tileCount,
+                        radarTileBytes = tileStats.totalBytes,
+                        accuracyCacheFiles = diskStats.accuracyFiles,
+                        accuracyCacheBytes = diskStats.accuracyBytes,
+                    ),
+                )
+            }
+        }
+    }
+
+    override fun clearRadarTileCache() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                tileCache.clearAll()
+            }
+            _uiState.update { state ->
+                state.copy(
+                    radarState = state.radarState.copy(
+                        tileVersion = state.radarState.tileVersion + 1,
+                        stormTrack = null,
+                    ),
+                )
+            }
+            refreshCacheDiagnostics()
+        }
+    }
+
     // MARK: - Tailscale Peer Sync
 
     override fun setSyncEnabled(enabled: Boolean) = syncManager.setEnabled(enabled)
@@ -988,6 +1105,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         val cachedMap = cached?.forecasts?.associateBy { it.model }.orEmpty()
         rawForecastsByModel = cachedMap
         activeAccuracyHistory = history
+        officialWarningsFetchedAtMillis = cachedWarnings?.fetchedAtMillis
 
         val selectedAccuracyMetric = _uiState.value.selectedAccuracyMetric
         val (summary, comparison, activeGlance) = withContext(Dispatchers.Default) {
@@ -1057,6 +1175,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             val cached = appStore.readOfficialWarningsCache(city.id, maxAgeMillis = maxAge, nowMillis = nowMillis)
             if (cached != null) {
                 if (_uiState.value.activeCity?.id == city.id) {
+                    officialWarningsFetchedAtMillis = cached.fetchedAtMillis
                     _uiState.update { it.copy(officialWarnings = cached.warnings) }
                 }
                 return@launch
@@ -1065,6 +1184,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             if (fetched != null) {
                 appStore.writeOfficialWarningsCache(fetched)
                 if (_uiState.value.activeCity?.id == city.id) {
+                    officialWarningsFetchedAtMillis = fetched.fetchedAtMillis
                     _uiState.update { it.copy(officialWarnings = fetched.warnings) }
                 }
             }
@@ -1300,6 +1420,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                     radarState = state.radarState.copy(
                         playbackSpeed = persisted.settings.radarPlaybackSpeed,
                         showWindOverlay = persisted.settings.radarWindOverlay,
+                        showCityPins = persisted.settings.radarCityPins,
                     ),
                 )
             }
@@ -1438,6 +1559,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             outdoorPreset = settings.outdoorPreset,
             nowMillis = nowMillis,
             modelWeights = weights,
+            customOutdoorThresholds = settings.customOutdoorThresholds,
         )
         val metric = _uiState.value.selectedMetric
         return if (metric == MetricKind.TEMP) {
