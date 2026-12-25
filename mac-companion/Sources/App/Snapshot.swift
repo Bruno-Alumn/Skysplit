@@ -35,6 +35,8 @@ struct SnapshotOptions {
     var hasDiagnosticsDemo = false
     /// Enables accuracy-weighted consensus toggle for visual QA.
     var isAccuracyWeighted = false
+    /// Seeds a realistic live AEMET model curve for Spanish-city visual QA without requiring an API key on disk.
+    var hasAEMETDemo = false
     /// Draws the window of Tailscale Sync with made-up devices, instead of the popover.
     var syncDemo: TailscaleSyncService.Demo?
     /// Shows the city search with this text typed in, instead of the forecast.
@@ -70,6 +72,7 @@ struct SnapshotOptions {
         outdoorPreset = value(of: "--outdoor-preset").map(OutdoorPreset.fromWireId)
         hasDiagnosticsDemo = arguments.contains("--diagnostics-demo")
         isAccuracyWeighted = arguments.contains("--weighted")
+        hasAEMETDemo = arguments.contains("--aemet-demo")
         if arguments.contains("--sync-demo") {
             syncDemo = value(of: "--sync-demo").flatMap(TailscaleSyncService.Demo.init(rawValue:)) ?? .blank
         }
@@ -95,7 +98,12 @@ enum Snapshot {
             ? FileManager.default.temporaryDirectory.appendingPathComponent("SkysplitBar-demo-\(UUID().uuidString)")
             : nil
         let accuracy = AccuracyStore(directory: demo)
-        let store = WeatherStore(preferences: preferences, cache: ForecastCache(directory: nil), accuracy: accuracy)
+        let store = WeatherStore(
+            preferences: preferences,
+            cache: ForecastCache(directory: nil),
+            aemetMunicipalities: AEMETMunicipalityCache(file: nil),
+            accuracy: accuracy
+        )
         if let metric = options.metric { store.metric = metric }
         if let stepHours = options.stepHours { store.stepHours = stepHours }
         if let tab = options.tab { store.tab = tab }
@@ -369,6 +377,36 @@ enum Snapshot {
                     isOfficial: false
                 ),
             ]
+        }
+        if options.hasAEMETDemo, let comp = store.comparison {
+            let now = Date()
+            let points: [ForecastPoint] = comp.grid.indices.compactMap { i in
+                let t = comp.grid.time(at: i)
+                let consensus = comp.consensus[i]
+                let baseTemp = consensus[.temperature]?.median
+                let baseWind = consensus[.wind]?.median
+                let baseRain = consensus[.rain]?.median ?? 0.0
+                let baseClouds = consensus[.clouds]?.median
+                let tempOffset = sin(Double(i) * 0.35) * 0.9 - 0.3
+                let temp = baseTemp.map { $0 + tempOffset }
+                return ForecastPoint(
+                    time: t,
+                    temperature: temp,
+                    apparentTemperature: temp,
+                    humidity: consensus.humidity,
+                    windSpeed: baseWind.map { max(0, $0 * 1.05) },
+                    windGusts: consensus.windGusts?.median,
+                    windDirection: consensus.windDirection,
+                    precipitation: baseRain,
+                    precipitationHours: 1,
+                    precipitationProbability: consensus.precipitationProbability,
+                    cloudCover: baseClouds,
+                    weatherCode: baseRain > 0.1 ? 61 : ((baseClouds ?? 0) > 65 ? 3 : 1)
+                )
+            }
+            if !points.isEmpty {
+                store.seedDemoAEMETForecast(ModelForecast(modelID: WeatherModel.aemet.id, fetchedAt: now, points: points))
+            }
         }
         store.scrubber.pinned = options.pinnedHour
         store.scrubber.pinnedModelID = options.focusedModelID

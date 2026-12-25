@@ -6,6 +6,7 @@ struct WeatherModel: Identifiable, Hashable, Sendable {
     enum Source: Sendable {
         case openMeteo
         case metNorway
+        case aemet
     }
 
     let id: String
@@ -43,9 +44,13 @@ struct WeatherModel: Identifiable, Hashable, Sendable {
         id: "gem_seamless", name: "ECCC GEM", shortName: "GEM", source: .openMeteo,
         stepHours: 1, lightColor: 0x1A8F3C, darkColor: 0x49C96E
     )
+    static let aemet = WeatherModel(
+        id: "aemet", name: "AEMET", shortName: "AEMET", source: .aemet,
+        stepHours: 1, lightColor: 0x7C4DFF, darkColor: 0xA47CFF
+    )
 
     /// Every model that is fetched, in display order. Same order and ids as Skysplit for Android.
-    static let catalog: [WeatherModel] = [ecmwf, gfs, icon, meteoFrance, metNorway, gem]
+    static let catalog: [WeatherModel] = [ecmwf, gfs, icon, meteoFrance, metNorway, gem, aemet]
 
     static func named(_ id: String) -> WeatherModel? {
         catalog.first { $0.id == id }

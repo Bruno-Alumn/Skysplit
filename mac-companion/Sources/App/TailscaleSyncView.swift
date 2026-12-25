@@ -52,7 +52,7 @@ struct TailscaleSyncView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Tailscale Sync").font(.system(size: 15, weight: .semibold))
-                Text("Cities, models, units and API keys, on all your devices.")
+                Text("Auto-syncs cities, models, units, and AEMET key across your tailnet.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
@@ -176,8 +176,7 @@ struct TailscaleSyncView: View {
             return "Save to go without a passphrase. Remove it on your other devices too."
         }
         return service.passphrase.isEmpty && !hasUnsavedPassphrase
-            ? "Leave it blank here and on your phones: your tailnet is private already. Set one to sync API keys over "
-                + "the local network too."
+            ? "No passphrase needed on your tailnet — peers discover and sync automatically. Set one only to share API keys over local Wi-Fi."
             : "Use the same passphrase in Skysplit on every device."
     }
 
@@ -225,8 +224,8 @@ struct TailscaleSyncView: View {
 
     private var keysNote: String {
         service.syncsAPIKeys
-            ? "Paste it here once, and all your devices get it."
-            : "The key stays on this Mac. Check the box to send it to your other devices."
+            ? "Freely shared across your tailnet & used for Spain forecasts."
+            : "Used on this Mac for Spain forecasts. Check the box to freely share across your tailnet."
     }
 
     // MARK: - Devices
@@ -244,9 +243,11 @@ struct TailscaleSyncView: View {
                 }
                 .help("Looks again at which devices are on your tailnet")
                 .accessibilityLabel("Refresh the devices")
-                Button("Sync All") {
+                Button(service.isSyncingAll ? "Syncing…" : "Sync All Tailnet Devices") {
                     Task { await service.syncAllPeers() }
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.accent(colorScheme))
                 .disabled(!canAsk || service.isSyncingAll || service.peers.isEmpty)
             }
             .controlSize(.small)
@@ -300,9 +301,8 @@ struct TailscaleSyncView: View {
 
     private var emptyNote: String {
         service.canListTailnet
-            ? "No phone on your tailnet yet. Phones that run Tailscale show up here by themselves. "
-                + "Add a computer by its name or its 100.x.y.z address."
-            : "Tailscale didn't say which devices are on your tailnet. Add them by their name or their 100.x.y.z address."
+            ? "No tailnet devices discovered yet. Devices on your tailnet appear automatically, and any tailnet device that connects is remembered."
+            : "Tailscale didn't list tailnet peers. Incoming tailnet devices are remembered automatically, or add one by name or 100.x.y.z address."
     }
 
     private func addPeer() {
@@ -451,18 +451,8 @@ private struct PeerRow: View {
             return (reason, Theme.warning(colorScheme))
         case .synced?, nil:
             guard let date = service.lastSynced[peer.id] else { return ("Never synced", .secondary) }
-            return ("Synced " + Self.ago(date, now: now), .secondary)
+            return ("Synced " + TailscaleSyncService.relativeAge(date, now: now), .secondary)
         }
-    }
-
-    /// "just now", "2 min ago", "3 days ago".
-    static func ago(_ date: Date, now: Date) -> String {
-        let seconds = now.timeIntervalSince(date)
-        if seconds < 60 { return "just now" }
-        if seconds < 3600 { return "\(Int(seconds / 60)) min ago" }
-        if seconds < 86_400 { return "\(Int(seconds / 3600)) h ago" }
-        let days = Int(seconds / 86_400)
-        return days == 1 ? "yesterday" : "\(days) days ago"
     }
 }
 

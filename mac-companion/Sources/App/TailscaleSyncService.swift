@@ -129,16 +129,18 @@ final class TailscaleSyncService: ObservableObject {
 
     // MARK: - Starting and stopping
 
-    /// Called once, when the app opens. A Mac that doesn't sync never reads its secrets.
+    /// Called once, when the app opens. Loads saved secrets (including any AEMET API key) immediately,
+    /// and starts Tailscale Sync right away when enabled (ON by default).
     func start() {
         // A setting that changes here is stamped right away, then sent.
         observation = store.objectWillChange
             .debounce(for: .seconds(1.5), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.storeDidChange() }
-        guard isEnabled else { return }
         Task {
             await loadSecrets()
-            activate()
+            if isEnabled {
+                activate()
+            }
         }
     }
 
@@ -151,7 +153,7 @@ final class TailscaleSyncService: ObservableObject {
         }
     }
 
-    /// Called every minute, and when the Mac wakes up.
+    /// Called every minute to keep the tailnet listener healthy and auto-sync every 15 minutes.
     func tick(now: Date = Date()) {
         guard isLive, isEnabled, session != nil else { return }
         localAddress = TailscaleNetwork.localAddress()
@@ -159,6 +161,14 @@ final class TailscaleSyncService: ObservableObject {
         if lastAutoSync.map({ now.timeIntervalSince($0) >= Self.autoSyncInterval }) ?? true {
             Task { await syncAllPeers() }
         }
+    }
+
+    /// Called when the Mac wakes from sleep: immediately refreshes tailnet status and syncs all online peers.
+    func didWake() {
+        guard isLive, isEnabled, session != nil else { return }
+        localAddress = TailscaleNetwork.localAddress()
+        if case .failed = listener { startListener() }
+        Task { await syncAllPeers() }
     }
 
     func setEnabled(_ isOn: Bool) {
@@ -205,6 +215,7 @@ final class TailscaleSyncService: ObservableObject {
         self.passphrase = passphrase
         apiKeys = keys
         aemetKey = keys[SyncAPIKeys.aemet] ?? ""
+        store.setAEMETAPIKey(aemetKey)
         session = try? SyncSession(passphrase: passphrase, deviceName: deviceName)
         isReady = true
     }
@@ -258,6 +269,7 @@ final class TailscaleSyncService: ObservableObject {
     private func saveAPIKeys(_ keys: [String: String]) {
         apiKeys = keys
         aemetKey = keys[SyncAPIKeys.aemet] ?? ""
+        store.setAEMETAPIKey(aemetKey)
         failure = secrets.saveAPIKeys(keys)
             ? nil
             : "The API key could not be saved. It is kept until Skysplit quits."
@@ -299,12 +311,13 @@ final class TailscaleSyncService: ObservableObject {
         return merged
     }
 
-    private func allowsKeys(with host: String?) -> Bool {
-        SyncKeyPolicy.allowsKeys(
+    private func allowsKeys(with host: String?, isKnownTailnetPeer: Bool = false) -> Bool {
+        let isTailscaleUp = TailscaleNetwork.localAddress() != nil || !tailnet.isEmpty || isKnownTailnetPeer
+        return SyncKeyPolicy.allowsKeys(
             isOn: syncsAPIKeys,
             hasPassphrase: !passphrase.isEmpty,
             host: host,
-            isTailscaleUp: TailscaleNetwork.localAddress() != nil
+            isTailscaleUp: isTailscaleUp
         )
     }
 
@@ -361,7 +374,8 @@ final class TailscaleSyncService: ObservableObject {
     private func answer(_ frame: String, from remoteHost: String?) -> String? {
         guard isEnabled, var session else { return nil }
         let now = SyncCrypto.milliseconds()
-        let withKeys = allowsKeys(with: remoteHost)
+        let isTailnetHost = remoteHost.map(SyncKeyPolicy.isTailnet) ?? false
+        let withKeys = allowsKeys(with: remoteHost, isKnownTailnetPeer: isTailnetHost)
         var sender: String?
         let reply = session.answer(frame, now: now) { remote, name in
             sender = name
@@ -372,9 +386,25 @@ final class TailscaleSyncService: ObservableObject {
         if reply != nil, let sender {
             let date = Date()
             lastIncoming = Incoming(name: sender.isEmpty ? (remoteHost ?? "A device") : sender, date: date)
+            // Automatically remember any incoming Tailscale peer (100.64.0.0/10) so bidirectional sync needs zero setup.
+            if let remoteHost, TailscaleNetwork.isTailscaleAddress(remoteHost) {
+                rememberIncomingTailnetPeer(remoteHost)
+            }
             if let peer = SyncPeerList.peer(at: remoteHost, in: peers) { noteSynced(peer, at: date) }
         }
         return reply
+    }
+
+    private func rememberIncomingTailnetPeer(_ host: String) {
+        guard SyncPeerList.peer(at: host, in: peers) == nil else { return }
+        let normalized = SyncPeerList.normalized(host)
+        guard !normalized.isEmpty else { return }
+        var manual = preferences.syncManualPeers
+        if !manual.contains(normalized) {
+            manual.append(normalized)
+            preferences.syncManualPeers = manual
+        }
+        rebuildPeers()
     }
 
     // MARK: - Peers
@@ -504,7 +534,8 @@ final class TailscaleSyncService: ObservableObject {
         activity[peer.id] = .syncing
         do {
             let now = SyncCrypto.milliseconds()
-            let withKeys = allowsKeys(with: peer.address)
+            let isTailnetPeer = peer.origin == .tailscale || (peer.address.map(SyncKeyPolicy.isTailnet) ?? false)
+            let withKeys = allowsKeys(with: peer.address, isKnownTailnetPeer: isTailnetPeer)
             let request = try session.request(
                 type: SyncEnvelope.exchange, bundle: outgoingBundle(now: now, withKeys: withKeys), now: now
             )
@@ -513,7 +544,11 @@ final class TailscaleSyncService: ObservableObject {
             let reply = try session.reply(answer, to: request.envelope, now: received)
             // Sync may have been turned off while waiting.
             guard isEnabled else { return false }
-            _ = take(reply.bundle ?? SyncBundle(), now: received, withKeys: allowsKeys(with: peer.address))
+            _ = take(
+                reply.bundle ?? SyncBundle(),
+                now: received,
+                withKeys: allowsKeys(with: peer.address, isKnownTailnetPeer: isTailnetPeer)
+            )
             let date = Date()
             noteSynced(peer, at: date)
             activity[peer.id] = .synced(date)
@@ -567,6 +602,49 @@ final class TailscaleSyncService: ObservableObject {
         preferences.syncLastSynced = lastSynced
     }
 
+    // MARK: - Live status for menus
+
+    /// Most recent sync timestamp across all peers and incoming connections.
+    var lastSyncDate: Date? {
+        [lastSynced.values.max(), lastIncoming?.date].compactMap { $0 }.max()
+    }
+
+    /// Concise live menu label such as `"Sync Tailnet (2 devices · Synced just now)"`.
+    func quickSyncMenuTitle(now: Date = Date()) -> String {
+        if !isEnabled { return "Enable & Sync Tailnet" }
+        if isSyncingAll { return "Syncing Tailnet…" }
+        var details: [String] = []
+        if !peers.isEmpty {
+            details.append(peers.count == 1 ? "1 device" : "\(peers.count) devices")
+        }
+        if let last = lastSyncDate {
+            details.append("Synced \(Self.relativeAge(last, now: now))")
+        }
+        if details.isEmpty { return "Sync Tailnet" }
+        return "Sync Tailnet (\(details.joined(separator: " · ")))"
+    }
+
+    /// One-click menu helper: enables sync if needed and syncs all online tailnet peers immediately.
+    func triggerQuickSync() {
+        Task {
+            if !isEnabled {
+                setEnabled(true)
+            } else {
+                await syncAllPeers()
+            }
+        }
+    }
+
+    /// "just now", "2 min ago", "3 days ago".
+    static func relativeAge(_ date: Date, now: Date) -> String {
+        let seconds = now.timeIntervalSince(date)
+        if seconds < 60 { return "just now" }
+        if seconds < 3600 { return "\(Int(seconds / 60)) min ago" }
+        if seconds < 86_400 { return "\(Int(seconds / 3600)) h ago" }
+        let days = Int(seconds / 86_400)
+        return days == 1 ? "yesterday" : "\(days) days ago"
+    }
+
     /// A few words for the row of the peer.
     private static func describe(_ error: Error) -> String {
         switch error {
@@ -605,7 +683,19 @@ final class TailscaleSyncService: ObservableObject {
         isReady = true
         syncsAPIKeys = preferences.syncsAPIKeys
         localAddress = "100.101.102.103"
-        guard demo != .off else { return }
+        if demo == .off {
+            isEnabled = false
+            listener = .off
+            passphrase = ""
+            aemetKey = ""
+            tailnet = []
+            services = []
+            lastSynced = [:]
+            activity = [:]
+            lastIncoming = nil
+            rebuildPeers()
+            return
+        }
         isEnabled = true
         listener = .listening
         guard demo != .empty else { return }

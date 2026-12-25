@@ -8,6 +8,7 @@ enum FetchFailure: Error, Equatable, Sendable {
     case rateLimited
     case server
     case notAvailable
+    case invalidKey
 
     var message: String {
         switch self {
@@ -16,6 +17,7 @@ enum FetchFailure: Error, Equatable, Sendable {
         case .rateLimited: return "Too many requests. Try again later."
         case .server: return "The server had a problem."
         case .notAvailable: return "Doesn't cover this location."
+        case .invalidKey: return "Invalid AEMET API key. Check Tailscale Sync."
         }
     }
 }
@@ -26,7 +28,7 @@ enum ModelOutcome: Sendable {
     case failed(FetchFailure)
 }
 
-/// Talks to Open-Meteo and MET Norway. Each model has its own request, so that one failing leaves the others alone.
+/// Talks to Open-Meteo, MET Norway, and AEMET. Each model has its own request, so that one failing leaves the others alone.
 struct ForecastService: Sendable {
     /// When the network is down, an old forecast is better than none. Up to a point.
     static let staleFor: TimeInterval = 6 * 3600
@@ -34,9 +36,13 @@ struct ForecastService: Sendable {
     static let forcedRefreshMinAge: TimeInterval = 60
 
     private let cache: ForecastCache
+    private let aemetMunicipalities: AEMETMunicipalityCache
     private let session: URLSession
 
-    init(cache: ForecastCache) {
+    init(
+        cache: ForecastCache,
+        aemetMunicipalities: AEMETMunicipalityCache = AEMETMunicipalityCache()
+    ) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 30
@@ -44,18 +50,30 @@ struct ForecastService: Sendable {
         configuration.httpAdditionalHeaders = ["User-Agent": ForecastAPI.userAgent]
         self.session = URLSession(configuration: configuration)
         self.cache = cache
+        self.aemetMunicipalities = aemetMunicipalities
     }
 
-    /// Fetches every model at the same time, and reports each one as soon as it is known.
+    /// Fetches every applicable model at the same time, and reports each one as soon as it is known.
     func fetchAll(
         for city: City,
+        aemetAPIKey: String? = nil,
         force: Bool,
         onResult: @MainActor @Sendable (WeatherModel, ModelOutcome) -> Void
     ) async {
+        let cleanKey = aemetAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let models = WeatherModel.catalog.filter { model in
+            if model.source == .aemet {
+                return AEMET.isInSpain(city: city) && !cleanKey.isEmpty
+            }
+            return true
+        }
         await withTaskGroup(of: (WeatherModel, ModelOutcome).self) { group in
-            for model in WeatherModel.catalog {
+            for model in models {
                 group.addTask {
-                    (model, await fetch(model, for: city, force: force))
+                    if model.source == .aemet {
+                        return (model, await fetchAEMET(for: city, apiKey: cleanKey, force: force))
+                    }
+                    return (model, await fetch(model, for: city, force: force))
                 }
             }
             for await (model, outcome) in group {
@@ -84,6 +102,101 @@ struct ForecastService: Sendable {
                 return .loaded(old, isStale: true)
             }
             return .failed(failure)
+        }
+    }
+
+    /// Fetches official Spanish AEMET hourly municipality forecast (two-step OpenData envelope + 30-day cached municipality lookup).
+    func fetchAEMET(for city: City, apiKey: String, force: Bool) async -> ModelOutcome {
+        guard AEMET.isInSpain(city: city), !apiKey.isEmpty else {
+            return .failed(.notAvailable)
+        }
+        let cacheKey = ForecastCache.key(modelID: WeatherModel.aemet.id, latitude: city.latitude, longitude: city.longitude)
+        let maxAge = force ? Self.forcedRefreshMinAge : ForecastCache.freshFor
+        if let cached = await cache.forecast(for: cacheKey, maxAge: maxAge) {
+            return .loaded(cached, isStale: false)
+        }
+
+        do {
+            let municipalityID = try await resolveAEMETMunicipality(for: city, apiKey: apiKey)
+            let envelopeData = try await aemetData(
+                from: AEMET.hourlyEnvelopeURL(municipalityID: municipalityID),
+                apiKey: apiKey
+            )
+            let datosURL = try AEMET.parseEnvelope(envelopeData)
+            let hourlyData = try await aemetData(from: datosURL, apiKey: apiKey)
+            let tz = AEMET.timeZone(
+                forLatitude: city.latitude,
+                longitude: city.longitude,
+                cityTimeZoneID: city.timeZoneID
+            )
+            let points = try AEMET.parseHourlyForecast(hourlyData, timeZone: tz)
+            let forecast = ModelForecast(modelID: WeatherModel.aemet.id, fetchedAt: Date(), points: points)
+            await cache.store(forecast, for: cacheKey)
+            return .loaded(forecast, isStale: false)
+        } catch {
+            let failure = Self.failure(for: error)
+            if failure != .notAvailable && failure != .invalidKey,
+               let old = await cache.forecast(for: cacheKey, maxAge: Self.staleFor) {
+                return .loaded(old, isStale: true)
+            }
+            return .failed(failure)
+        }
+    }
+
+    private func resolveAEMETMunicipality(for city: City, apiKey: String) async throws -> String {
+        if let cached = await aemetMunicipalities.municipalityID(
+            forLatitude: city.latitude,
+            longitude: city.longitude
+        ) {
+            return cached
+        }
+
+        // Primary: AEMET web geolocation endpoint (fast, lightweight HTML).
+        if let htmlData = try? await data(from: AEMET.geolocationURL(latitude: city.latitude, longitude: city.longitude)),
+           let code = AEMET.parseMunicipalityID(fromGeolocationData: htmlData) {
+            await aemetMunicipalities.store(
+                municipalityID: code,
+                forLatitude: city.latitude,
+                longitude: city.longitude
+            )
+            return code
+        }
+
+        // Fallback: AEMET OpenData /api/maestro/municipios nearest-municipality lookup.
+        let maestroRaw = try await aemetData(from: AEMET.maestroMunicipiosURL, apiKey: apiKey)
+        let maestroJSON: Data
+        if let datosURL = try? AEMET.parseEnvelope(maestroRaw) {
+            maestroJSON = try await aemetData(from: datosURL, apiKey: apiKey)
+        } else {
+            maestroJSON = maestroRaw
+        }
+        guard let code = AEMET.nearestMunicipalityID(
+            latitude: city.latitude,
+            longitude: city.longitude,
+            fromMaestroJSON: maestroJSON
+        ) else {
+            throw AEMETError.noMunicipality
+        }
+        await aemetMunicipalities.store(
+            municipalityID: code,
+            forLatitude: city.latitude,
+            longitude: city.longitude
+        )
+        return code
+    }
+
+    private func aemetData(from url: URL, apiKey: String) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.setValue(apiKey, forHTTPHeaderField: "api_key")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { return data }
+        switch status {
+        case 200..<300: return data
+        case 401, 403: throw AEMETError.unauthorized
+        case 429: throw FetchFailure.rateLimited
+        case 400..<500: throw FetchFailure.notAvailable
+        default: throw FetchFailure.server
         }
     }
 
@@ -153,6 +266,14 @@ struct ForecastService: Sendable {
 
     private static func failure(for error: Error) -> FetchFailure {
         if let failure = error as? FetchFailure { return failure }
+        if let aemetError = error as? AEMETError {
+            switch aemetError {
+            case .unauthorized: return .invalidKey
+            case .rateLimited: return .rateLimited
+            case .noMunicipality, .noForecast: return .notAvailable
+            case .rejected, .invalidEnvelope: return .server
+            }
+        }
         if error is ForecastParseError { return .notAvailable }
         if error is DecodingError { return .server }
         if (error as? URLError)?.code == .timedOut { return .timedOut }

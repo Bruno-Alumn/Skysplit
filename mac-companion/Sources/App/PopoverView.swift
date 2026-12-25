@@ -7,6 +7,7 @@ struct PopoverView: View {
     @ObservedObject var updates: UpdateChecker
     @ObservedObject var loginItem: LoginItem
     @ObservedObject var appearance: AppearanceMonitor = .static
+    var sync: TailscaleSyncService? = nil
     /// Explicit height for snapshots; nil lets the popover control the height dynamically.
     var height: CGFloat? = nil
     /// Opens the window of Tailscale Sync.
@@ -28,7 +29,7 @@ struct PopoverView: View {
             if store.isSearching || store.city == nil {
                 CitySearchView(store: store, isPresented: $store.isSearching)
             } else {
-                HeaderBar(store: store, updates: updates, loginItem: loginItem, openSync: openSync)
+                HeaderBar(store: store, updates: updates, loginItem: loginItem, sync: sync, openSync: openSync)
                 Rectangle()
                     .fill(Theme.border(scheme, contrast: effectiveContrast))
                     .frame(height: effectiveContrast == .increased ? 1 : 0.5)
@@ -50,7 +51,7 @@ struct PopoverView: View {
                                     )
                                 }
                                 HeroCard(store: store, summary: summary)
-                                ModelChips(store: store)
+                                ModelChips(store: store, openSync: openSync)
                                 ChartSection(store: store, comparison: active)
                                 AtmosphereSolarSection(store: store, scrubber: store.scrubber, comparison: active)
                                 DailyOutlookSection(store: store)
@@ -58,7 +59,7 @@ struct PopoverView: View {
                                 MatrixSection(store: store, comparison: active)
                             } else {
                                 StatusCard(store: store)
-                                ModelChips(store: store)
+                                ModelChips(store: store, openSync: openSync)
                             }
                             FooterView(store: store)
                         }
@@ -212,6 +213,7 @@ private struct HeaderBar: View {
     @ObservedObject var store: WeatherStore
     @ObservedObject var updates: UpdateChecker
     @ObservedObject var loginItem: LoginItem
+    var sync: TailscaleSyncService?
     let openSync: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -447,7 +449,11 @@ private struct HeaderBar: View {
                 ))
                 Divider()
                 Toggle("Launch at Login", isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set($0) }))
-                Button("Tailscale Sync…", action: openSync)
+                if let sync {
+                    SyncQuickMenuItems(sync: sync, store: store, openSync: openSync)
+                } else {
+                    Button("Tailscale Sync…", action: openSync)
+                }
                 if let release = updates.availableRelease {
                     Button("Update to Skysplit \(release.version)") { Task { await updates.install(release) } }
                         .disabled(updates.isBusy)
@@ -619,7 +625,7 @@ private struct StatusCard: View {
                 Button("Try Again") { store.refresh(force: true) }
             } else {
                 ProgressView().controlSize(.small)
-                Text("Asking \(WeatherModel.catalog.count) models…")
+                Text("Asking \(store.visibleModels.count) models…")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -646,7 +652,7 @@ private struct FooterView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Open-Meteo.com (CC BY 4.0) · MET Norway (CC BY 4.0)")
+                Text(attributionText)
                 Spacer(minLength: 8)
                 Button {
                     store.showDiagnostics.toggle()
@@ -679,6 +685,29 @@ private struct FooterView: View {
                 )
             }
         }
+    }
+    private var attributionText: String {
+        if store.comparedModels.contains(where: { $0.source == .aemet }) {
+            return "Open-Meteo.com · MET Norway · AEMET"
+        }
+        return "Open-Meteo.com (CC BY 4.0) · MET Norway (CC BY 4.0)"
+    }
+}
+
+private struct SyncQuickMenuItems: View {
+    @ObservedObject var sync: TailscaleSyncService
+    @ObservedObject var store: WeatherStore
+    let openSync: () -> Void
+
+    var body: some View {
+        Button {
+            sync.triggerQuickSync()
+            store.showExportNotice("Syncing tailnet…")
+        } label: {
+            Label(sync.quickSyncMenuTitle(), systemImage: "arrow.triangle.2.circlepath")
+        }
+        .disabled(sync.isSyncingAll)
+        Button("Tailscale Sync…", action: openSync)
     }
 }
 
