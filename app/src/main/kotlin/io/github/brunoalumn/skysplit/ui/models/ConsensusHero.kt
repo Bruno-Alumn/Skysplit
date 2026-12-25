@@ -333,11 +333,12 @@ private fun PinnedScrubReadout(
             if (showClearChip) {
                 Row(
                     modifier = Modifier
-                        .heightIn(min = 32.dp)
+                        .heightIn(min = 40.dp)
                         .clip(CircleShape)
                         .background(colors.wash)
                         .clickable(role = Role.Button, onClick = onClear)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .semantics { contentDescription = "Clear selected hour" }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -456,11 +457,15 @@ private fun FocusedModelDeltaStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 36.dp)
             .clip(CircleShape)
             .background(modelColor.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
             .border(0.75.dp, modelColor.copy(alpha = if (colors.isDark) 0.42f else 0.28f), CircleShape)
             .clickable(role = Role.Button, onClick = onClear)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$valueSummary. Tap to clear model comparison."
+            }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -590,6 +595,7 @@ private fun AgreementBadge(
             .clip(CircleShape)
             .background(tint.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
             .border(0.75.dp, tint.copy(alpha = if (colors.isDark) 0.36f else 0.24f), CircleShape)
+            .semantics(mergeDescendants = true) { contentDescription = text }
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -664,6 +670,7 @@ private fun RainOutlookBadge(
                 if (isWet) colors.rainColor.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
                 else colors.wash,
             )
+            .semantics(mergeDescendants = true) { contentDescription = label }
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),

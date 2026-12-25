@@ -186,6 +186,7 @@ fun SkysplitApp(
                         .padding(start = 10.dp),
                 )
             } else {
+                val navHorizontalPad = if (maxWidth < 340.dp) 12.dp else 24.dp
                 GlassNavBar(
                     selectedTab = state.activeTab,
                     onSelectTab = actions::selectTab,
@@ -193,7 +194,7 @@ fun SkysplitApp(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(horizontal = 24.dp, vertical = 12.dp)
+                        .padding(horizontal = navHorizontalPad, vertical = 12.dp)
                         .widthIn(max = 360.dp)
                         .fillMaxWidth(),
                 )

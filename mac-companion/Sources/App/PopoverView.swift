@@ -14,6 +14,11 @@ struct PopoverView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -195,6 +200,11 @@ private struct HeaderBar: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
         let switchable = store.switchableCities
@@ -250,13 +260,14 @@ private struct HeaderBar: View {
                 }
                 .menuStyle(.borderlessButton)
                 .help("Choose a city (⌘K, ⌘1–⌘9, ⌘[ / ⌘])")
+                .accessibilityLabel(cityMenuAccessibilityLabel(switchable: switchable, activeIndex: activeIdx))
 
                 if switchable.count >= 2, let activeIdx {
                     HeaderCityDots(
                         cities: switchable,
                         activeIndex: activeIdx,
                         scheme: scheme,
-                        contrast: contrast
+                        contrast: effectiveContrast
                     ) { target in
                         if target.isCurrentLocation {
                             store.useCurrentLocation()
@@ -398,9 +409,18 @@ private struct HeaderBar: View {
             .fixedSize()
             .layoutPriority(1)
             .help("Units and settings")
+            .accessibilityLabel("Units and settings")
         }
         .padding(.horizontal, Theme.margin)
         .frame(height: 40)
+    }
+
+    private func cityMenuAccessibilityLabel(switchable: [City], activeIndex: Int?) -> String {
+        let name = store.city?.name ?? "Choose city"
+        if switchable.count >= 2, let activeIndex {
+            return "City: \(name), \(activeIndex + 1) of \(switchable.count)"
+        }
+        return "City: \(name)"
     }
 
     private var currentLocationMenuTitle: String {
@@ -489,6 +509,7 @@ private struct HeaderCityDots: View {
                     .buttonStyle(.plain)
                     .help(city.isCurrentLocation ? "Current Location (⌘0)" : city.name)
                     .accessibilityLabel(city.isCurrentLocation ? "Current Location" : city.name)
+                    .accessibilityAddTraits(isActive ? .isSelected : [])
                 }
             }
         }

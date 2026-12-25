@@ -31,6 +31,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -87,6 +89,7 @@ fun DaysAheadSection(
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
                 maxLines = 1,
+                modifier = Modifier.semantics { heading() },
             )
             Text(
                 text = "Tap day to inspect",
@@ -141,13 +144,23 @@ private fun DayOutlookRow(
     val highStr = day.highTempC?.median?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
     val agrColor = colors.agreementColor(day.agreement)
     val hasRain = day.rainyModelCount > 0
+    val dayFullName = if (isToday) "Today" else formatWeekday(day.startMillis, timeZoneId, short = false)
+    val rowA11yDescription = buildString {
+        append("$dayFullName: high $highStr, low $lowStr, ${agreementLabel(day.agreement)} agreement")
+        if (day.totalModelCount > 0) {
+            append(", ${day.rainyModelCount} of ${day.totalModelCount} models see rain")
+        }
+    }
 
     val rowModifier = Modifier
         .fillMaxWidth()
         .heightIn(min = 52.dp)
         .background(if (isSelected) colors.wash else Color.Transparent)
         .clickable(role = Role.Button, onClick = onClick)
-        .semantics { selected = isSelected }
+        .semantics(mergeDescendants = true) {
+            selected = isSelected
+            contentDescription = rowA11yDescription
+        }
         .padding(vertical = 10.dp, horizontal = 4.dp)
 
     if (twoLine) {

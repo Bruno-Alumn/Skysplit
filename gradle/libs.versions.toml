@@ -35,7 +35,6 @@ compose-ui-util = { group = "androidx.compose.ui", name = "ui-util" }
 compose-foundation = { group = "androidx.compose.foundation", name = "foundation" }
 compose-animation = { group = "androidx.compose.animation", name = "animation" }
 compose-material3 = { group = "androidx.compose.material3", name = "material3", version.ref = "compose-material3" }
-compose-material-icons = { group = "androidx.compose.material", name = "material-icons-extended" }
 backdrop = { group = "io.github.kyant0", name = "backdrop", version.ref = "backdrop" }
 
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }

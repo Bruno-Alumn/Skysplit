@@ -3,10 +3,6 @@ package io.github.brunoalumn.skysplit.ui.radar
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Navigation
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,16 +14,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.brunoalumn.skysplit.core.model.WindUnit
+import io.github.brunoalumn.skysplit.ui.models.WindArrowGlyph
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import kotlin.math.PI
 import kotlin.math.cos
@@ -162,20 +160,18 @@ internal fun WindSummaryContent(
     val colors = LocalSkysplitColors.current
     val speedLabel = RadarMath.formatWindSpeed(windSpeedMs, windUnit)
     val cardinal = RadarMath.windDirectionCardinal(windDirectionDeg)
-    val downwindRotation = RadarMath.downwindBearingDegrees(windDirectionDeg).toFloat()
 
     Row(
-        modifier = modifier,
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "Wind $speedLabel from $cardinal"
+        },
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Navigation,
-            contentDescription = "Wind direction $cardinal",
-            tint = colors.ink,
-            modifier = Modifier
-                .size(14.dp)
-                .rotate(downwindRotation),
+        WindArrowGlyph(
+            fromDegrees = windDirectionDeg,
+            color = colors.ink,
+            size = 14.dp,
         )
         Text(
             text = "$speedLabel $cardinal",

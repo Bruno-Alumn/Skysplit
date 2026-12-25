@@ -149,6 +149,7 @@ class AppStoreAndTileDiskTest {
     }
 
     @Test
+    @Suppress("DEPRECATION")
     fun `tile cache strictly prioritizes visible tiles ahead of optional prefetch tiles`() {
         val visibleUrls = (0 until 8).map { "https://tile.openstreetmap.org/7/60/$it.png" }
         val optionalUrls = (0 until 6).map { "https://tile.openstreetmap.org/7/61/$it.png" }
@@ -194,6 +195,8 @@ class AppStoreAndTileDiskTest {
                 "All visible tiles must start before any optional prefetch tile (order=$startedOrder)",
             )
             assertEquals(visibleUrls.size, completedVisible.size)
+            tileCache.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)
+            tileCache.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
         } finally {
             scope.cancel()
         }

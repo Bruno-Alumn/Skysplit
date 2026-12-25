@@ -251,21 +251,62 @@ internal fun resolve24Hour(clockFormat: ClockFormat, is24HourSystem: Boolean): B
     ClockFormat.H12 -> false
 }
 
+private val threadLocalFormatters = object : ThreadLocal<HashMap<String, SimpleDateFormat>>() {
+    override fun initialValue(): HashMap<String, SimpleDateFormat> = HashMap(16)
+}
+
+private val threadLocalCalendars = object : ThreadLocal<HashMap<String, Calendar>>() {
+    override fun initialValue(): HashMap<String, Calendar> = HashMap(8)
+}
+
+private val threadLocalDate = object : ThreadLocal<Date>() {
+    override fun initialValue(): Date = Date()
+}
+
+private fun cachedDateFormat(pattern: String, timeZoneId: String): SimpleDateFormat {
+    val tzKey = timeZoneId.ifBlank { "UTC" }
+    val locale = Locale.getDefault()
+    val key = "$pattern|$tzKey|${locale.toLanguageTag()}"
+    val map = threadLocalFormatters.get()!!
+    return map.getOrPut(key) {
+        if (map.size >= 32) map.clear()
+        SimpleDateFormat(pattern, locale).apply {
+            timeZone = TimeZone.getTimeZone(tzKey)
+        }
+    }
+}
+
+private fun cachedCalendar(timeZoneId: String): Calendar {
+    val tzKey = timeZoneId.ifBlank { "UTC" }
+    val map = threadLocalCalendars.get()!!
+    return map.getOrPut(tzKey) {
+        if (map.size >= 16) map.clear()
+        Calendar.getInstance(TimeZone.getTimeZone(tzKey))
+    }
+}
+
+private fun formatWithCache(pattern: String, timeZoneId: String, epochMillis: Long): String {
+    val date = threadLocalDate.get()!!
+    date.time = epochMillis
+    return cachedDateFormat(pattern, timeZoneId).format(date)
+}
+
 internal fun cityTimeZone(timeZoneId: String): TimeZone =
     TimeZone.getTimeZone(timeZoneId.ifBlank { "UTC" })
 
 internal fun localHourOfDay(epochMillis: Long, timeZoneId: String): Int {
-    val cal = Calendar.getInstance(cityTimeZone(timeZoneId))
+    val cal = cachedCalendar(timeZoneId)
     cal.timeInMillis = epochMillis
     return cal.get(Calendar.HOUR_OF_DAY)
 }
 
 internal fun isSameLocalDay(aMillis: Long, bMillis: Long, timeZoneId: String): Boolean {
-    val tz = cityTimeZone(timeZoneId)
-    val a = Calendar.getInstance(tz).apply { timeInMillis = aMillis }
-    val b = Calendar.getInstance(tz).apply { timeInMillis = bMillis }
-    return a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&
-        a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
+    val cal = cachedCalendar(timeZoneId)
+    cal.timeInMillis = aMillis
+    val yearA = cal.get(Calendar.YEAR)
+    val dayA = cal.get(Calendar.DAY_OF_YEAR)
+    cal.timeInMillis = bMillis
+    return yearA == cal.get(Calendar.YEAR) && dayA == cal.get(Calendar.DAY_OF_YEAR)
 }
 
 internal fun formatHourShort(
@@ -274,10 +315,7 @@ internal fun formatHourShort(
     use24Hour: Boolean,
 ): String {
     val pattern = if (use24Hour) "HH" else "ha"
-    val fmt = SimpleDateFormat(pattern, Locale.getDefault()).apply {
-        timeZone = cityTimeZone(timeZoneId)
-    }
-    return fmt.format(Date(epochMillis)).lowercase(Locale.getDefault())
+    return formatWithCache(pattern, timeZoneId, epochMillis).lowercase(Locale.getDefault())
 }
 
 internal fun formatClockTime(
@@ -286,10 +324,7 @@ internal fun formatClockTime(
     use24Hour: Boolean,
 ): String {
     val pattern = if (use24Hour) "HH:mm" else "h:mm a"
-    val fmt = SimpleDateFormat(pattern, Locale.getDefault()).apply {
-        timeZone = cityTimeZone(timeZoneId)
-    }
-    return fmt.format(Date(epochMillis))
+    return formatWithCache(pattern, timeZoneId, epochMillis)
 }
 
 internal fun formatWeekday(
@@ -297,10 +332,8 @@ internal fun formatWeekday(
     timeZoneId: String,
     short: Boolean = true,
 ): String {
-    val fmt = SimpleDateFormat(if (short) "EEE" else "EEEE", Locale.getDefault()).apply {
-        timeZone = cityTimeZone(timeZoneId)
-    }
-    return fmt.format(Date(epochMillis))
+    val pattern = if (short) "EEE" else "EEEE"
+    return formatWithCache(pattern, timeZoneId, epochMillis)
 }
 
 internal fun formatDayAndTime(
@@ -309,10 +342,7 @@ internal fun formatDayAndTime(
     use24Hour: Boolean,
 ): String {
     val pattern = if (use24Hour) "EEE HH:mm" else "EEE h:mm a"
-    val fmt = SimpleDateFormat(pattern, Locale.getDefault()).apply {
-        timeZone = cityTimeZone(timeZoneId)
-    }
-    return fmt.format(Date(epochMillis))
+    return formatWithCache(pattern, timeZoneId, epochMillis)
 }
 
 internal fun formatTimeRange(

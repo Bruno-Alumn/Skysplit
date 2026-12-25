@@ -1,7 +1,7 @@
 package io.github.brunoalumn.skysplit.ui.sheets
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -86,7 +86,11 @@ fun ModelsSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .sizeIn(minHeight = 60.dp)
-                            .clickable(role = Role.Switch, onClick = ::handleToggle)
+                            .toggleable(
+                                value = isEnabled,
+                                role = Role.Switch,
+                                onValueChange = { handleToggle() },
+                            )
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -114,7 +118,7 @@ fun ModelsSheet(
                         }
                         MinimalSwitch(
                             checked = isEnabled,
-                            onCheckedChange = { handleToggle() },
+                            onCheckedChange = null,
                             enabled = !isLastEnabled,
                         )
                     }

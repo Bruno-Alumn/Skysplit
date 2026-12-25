@@ -121,6 +121,8 @@ private struct ModelChip: View {
         .help(tooltip)
         .accessibilityLabel(model.name)
         .accessibilityValue(isOn ? (value ?? "No data") : "Hidden")
+        .accessibilityHint(isOn ? "Click to hide model. Option-click to compare against consensus." : "Click to show model.")
+        .accessibilityAddTraits(isFocused ? .isSelected : [])
     }
 
     private var chipFill: Color {

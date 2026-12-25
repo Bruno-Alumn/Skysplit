@@ -85,6 +85,42 @@ actor RadarTileLoader {
         }
         let width = image.width
         let height = image.height
+        guard width > 0, height > 0 else { return true }
+
+        // Fast zero-allocation alpha scan directly on 8-bpc 32-bpp pixel buffer (covers standard RainViewer PNGs).
+        if image.bitsPerComponent == 8,
+           image.bitsPerPixel == 32,
+           let cfData = image.dataProvider?.data,
+           let base = CFDataGetBytePtr(cfData)
+        {
+            let byteCount = CFDataGetLength(cfData)
+            let bytesPerRow = image.bytesPerRow
+            if bytesPerRow >= width * 4, byteCount >= bytesPerRow * height {
+                let alphaOffset: Int
+                switch image.alphaInfo {
+                case .first, .premultipliedFirst: alphaOffset = 0
+                case .last, .premultipliedLast: alphaOffset = 3
+                default: alphaOffset = -1
+                }
+                if alphaOffset >= 0 {
+                    // Coarse stride first to bail out immediately on rainy tiles, then exact scan only if coarse is clear.
+                    for y in stride(from: 0, to: height, by: 8) {
+                        let rowBase = y * bytesPerRow + alphaOffset
+                        for x in stride(from: 0, to: width, by: 8) {
+                            if base[rowBase + x * 4] != 0 { return false }
+                        }
+                    }
+                    for y in 0..<height {
+                        let rowBase = y * bytesPerRow + alphaOffset
+                        for x in 0..<width {
+                            if base[rowBase + x * 4] != 0 { return false }
+                        }
+                    }
+                    return true
+                }
+            }
+        }
+
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let isDrawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
             guard let context = CGContext(

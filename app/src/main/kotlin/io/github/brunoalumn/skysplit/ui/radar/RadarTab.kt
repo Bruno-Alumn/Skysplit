@@ -29,17 +29,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Air
-import androidx.compose.material.icons.rounded.MyLocation
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
@@ -68,7 +59,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -90,7 +83,14 @@ import io.github.brunoalumn.skysplit.ui.glass.GlassPill
 import io.github.brunoalumn.skysplit.ui.glass.GlassSurface
 import io.github.brunoalumn.skysplit.ui.glass.captureGlassBackdrop
 import io.github.brunoalumn.skysplit.ui.glass.rememberOptionalGlassBackdrop
+import io.github.brunoalumn.skysplit.ui.models.MinusGlyph
+import io.github.brunoalumn.skysplit.ui.models.PauseGlyph
+import io.github.brunoalumn.skysplit.ui.models.PlayGlyph
+import io.github.brunoalumn.skysplit.ui.models.PlusGlyph
 import io.github.brunoalumn.skysplit.ui.models.RainDropGlyph
+import io.github.brunoalumn.skysplit.ui.models.RefreshGlyph
+import io.github.brunoalumn.skysplit.ui.models.TargetLocationGlyph
+import io.github.brunoalumn.skysplit.ui.models.WindFlowGlyph
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import kotlinx.coroutines.delay
@@ -629,45 +629,42 @@ private fun RadarTopOverlayRow(
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 RadarControlButton(
-                    icon = Icons.Rounded.Add,
                     contentDescription = "Zoom in",
                     enabled = canZoomIn,
                     onClick = onZoomIn,
-                )
+                ) { tint -> PlusGlyph(color = tint, size = 20.dp) }
                 HorizontalDivider(
                     modifier = Modifier.width(32.dp),
                     thickness = 1.dp,
                     color = colors.hairline,
                 )
                 RadarControlButton(
-                    icon = Icons.Rounded.Remove,
                     contentDescription = "Zoom out",
                     enabled = canZoomOut,
                     onClick = onZoomOut,
-                )
+                ) { tint -> MinusGlyph(color = tint, size = 20.dp) }
                 HorizontalDivider(
                     modifier = Modifier.width(32.dp),
                     thickness = 1.dp,
                     color = colors.hairline,
                 )
                 RadarControlButton(
-                    icon = Icons.Rounded.MyLocation,
                     contentDescription = "Recenter on city",
                     enabled = canRecenter,
                     onClick = onRecenter,
-                )
+                ) { tint -> TargetLocationGlyph(color = tint, size = 20.dp) }
                 HorizontalDivider(
                     modifier = Modifier.width(32.dp),
                     thickness = 1.dp,
                     color = colors.hairline,
                 )
                 RadarControlButton(
-                    icon = Icons.Rounded.Air,
                     contentDescription = if (showWindOverlay) "Hide wind overlay" else "Show wind overlay",
                     enabled = true,
                     active = showWindOverlay,
+                    isToggle = true,
                     onClick = onToggleWind,
-                )
+                ) { tint -> WindFlowGlyph(color = tint, size = 20.dp) }
             }
         }
     }
@@ -675,11 +672,12 @@ private fun RadarTopOverlayRow(
 
 @Composable
 private fun RadarControlButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     enabled: Boolean,
     onClick: () -> Unit,
     active: Boolean = false,
+    isToggle: Boolean = false,
+    glyph: @Composable (tint: Color) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
     val tint = when {
@@ -692,15 +690,14 @@ private fun RadarControlButton(
             .size(48.dp)
             .clip(CircleShape)
             .background(if (active) colors.ink.copy(alpha = 0.10f) else Color.Transparent)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics {
+                this.contentDescription = contentDescription
+                if (isToggle) selected = active
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(20.dp),
-        )
+        glyph(tint)
     }
 }
 
@@ -739,20 +736,22 @@ private fun RadarScrubberControls(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         // Play / Pause (>= 48dp touch target)
+        val playCd = if (radarState.isPlaying) "Pause radar animation" else "Play radar animation"
+        val playTint = if (canScrub) colors.ink else colors.softInk.copy(alpha = 0.4f)
         Box(
             modifier = Modifier
                 .size(48.dp)
                 .clip(CircleShape)
                 .background(if (canScrub) colors.ink.copy(alpha = 0.08f) else Color.Transparent)
-                .clickable(enabled = canScrub, role = Role.Button, onClick = onTogglePlay),
+                .clickable(enabled = canScrub, role = Role.Button, onClick = onTogglePlay)
+                .semantics { contentDescription = playCd },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = if (radarState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = if (radarState.isPlaying) "Pause radar animation" else "Play radar animation",
-                tint = if (canScrub) colors.ink else colors.softInk.copy(alpha = 0.4f),
-                modifier = Modifier.size(22.dp),
-            )
+            if (radarState.isPlaying) {
+                PauseGlyph(color = playTint, size = 22.dp)
+            } else {
+                PlayGlyph(color = playTint, size = 22.dp)
+            }
         }
 
         // Frame scrubber slider + relative labels distinguishing past vs forecast nowcast frames
@@ -892,7 +891,17 @@ private fun RadarScrubberControls(
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        contentDescription = "Radar timeline"
+                        val frame = radarState.frames.getOrNull(safeIndex)
+                        if (frame != null && latestPastEpoch != null) {
+                            val offsetMins = ((frame.epochSeconds - latestPastEpoch) / 60L).toInt()
+                            val prefix = if (frame.isForecast) "Forecast " else ""
+                            stateDescription = "$prefix${RadarMath.formatCompactRelativeOffset(offsetMins)}, frame ${safeIndex + 1} of $frameCount"
+                        }
+                    },
             )
 
             if (canScrub) {
@@ -931,7 +940,8 @@ private fun RadarScrubberControls(
             modifier = Modifier
                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(CircleShape)
-                .clickable(enabled = canScrub, role = Role.Button, onClick = onCycleSpeed),
+                .clickable(enabled = canScrub, role = Role.Button, onClick = onCycleSpeed)
+                .semantics { contentDescription = "Playback speed ${radarState.playbackSpeed}x. Tap to switch." },
             contentAlignment = Alignment.Center,
         ) {
             Box(
@@ -998,9 +1008,10 @@ private fun RadarLegendAndAttributionRow(
                         )
                     }
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     RadarMath.CALIBRATED_INTENSITY_STOPS.forEach { stop ->
                         val tick = when {
@@ -1096,11 +1107,9 @@ private fun RadarErrorInline(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Refresh,
-                contentDescription = null,
-                tint = colors.ink,
-                modifier = Modifier.size(16.dp),
+            RefreshGlyph(
+                color = colors.ink,
+                size = 16.dp,
             )
             Text(
                 text = "Retry",

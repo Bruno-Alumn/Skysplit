@@ -25,16 +25,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,12 +45,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import io.github.brunoalumn.skysplit.BuildConfig
+import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
+import io.github.brunoalumn.skysplit.ui.models.VisibilityGlyph
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
@@ -440,18 +440,16 @@ fun SettingsSheet(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .clip(CircleShape)
-                                        .clickable(role = Role.Button) { showPassphrase = !showPassphrase },
+                                        .clickable(role = Role.Button) { showPassphrase = !showPassphrase }
+                                        .semantics {
+                                            contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase"
+                                        },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(
-                                        imageVector = if (showPassphrase) {
-                                            Icons.Rounded.VisibilityOff
-                                        } else {
-                                            Icons.Rounded.Visibility
-                                        },
-                                        contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase",
-                                        tint = colors.softInk,
-                                        modifier = Modifier.size(18.dp),
+                                    VisibilityGlyph(
+                                        visible = showPassphrase,
+                                        color = colors.softInk,
+                                        size = 18.dp,
                                     )
                                 }
                             },
@@ -823,7 +821,11 @@ private fun SettingsToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .sizeIn(minHeight = 52.dp)
-            .clickable(role = Role.Switch) { onCheckedChange(!checked) },
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            ),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -846,7 +848,7 @@ private fun SettingsToggleRow(
         }
         MinimalSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
         )
     }
 }
@@ -916,14 +918,13 @@ private fun SyncPeerRow(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onRemove),
+                        .clickable(role = Role.Button, onClick = onRemove)
+                        .semantics { contentDescription = "Remove peer ${peer.host}" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Remove peer ${peer.host}",
-                        tint = colors.softInk,
-                        modifier = Modifier.size(18.dp),
+                    CloseGlyph(
+                        color = colors.softInk,
+                        size = 16.dp,
                     )
                 }
             }

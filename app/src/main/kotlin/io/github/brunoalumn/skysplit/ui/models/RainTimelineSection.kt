@@ -31,6 +31,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -78,6 +83,7 @@ fun RainTimelineSection(
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
                 maxLines = 1,
+                modifier = Modifier.semantics { heading() },
             )
             if (activeGlobalHourIndex != null && activeGlobalHourIndex in 0 until timeline.hourCount) {
                 val h = comparison.hourly.getOrNull(activeGlobalHourIndex)
@@ -159,16 +165,17 @@ private fun RainStripsBlock(
         with(density) { (textMeasurer.measure("Now", axisStyle).size.height + 6).toDp() }
     }
 
-    val axisLabels = remember(timeline.startMillis, hourCount, timeZoneId, use24Hour) {
+    val measuredAxisLabels = remember(timeline.startMillis, hourCount, timeZoneId, use24Hour, axisStyle, dayAxisStyle, density) {
         (0 until hourCount).map { hour ->
             val millis = timeline.startMillis + hour * 3_600_000L
             val hod = localHourOfDay(millis, timeZoneId)
-            when {
+            val pair = when {
                 hour == 0 -> Pair("Now", false)
                 hour >= 3 && hod == 0 -> Pair(formatWeekday(millis, timeZoneId, short = true), true)
                 hour >= 3 && hod % 3 == 0 -> Pair(formatHourShort(millis, timeZoneId, use24Hour), false)
                 else -> Pair(null, false)
             }
+            pair.first?.let { textMeasurer.measure(it, if (pair.second) dayAxisStyle else axisStyle) }
         }
     }
 
@@ -176,10 +183,45 @@ private fun RainStripsBlock(
         Box(modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 timeline.rows.forEach { row ->
+                    val firstRainHour = remember(row.hourlyAmountsMm) {
+                        row.hourlyAmountsMm.indexOfFirst { it != null && it >= 0.095 }.takeIf { it >= 0 }
+                    }
+                    val spokenRowSummary = remember(row, timeline.startMillis, timeZoneId, use24Hour) {
+                        val wetHours = row.hourlyAmountsMm.indices.filter {
+                            val v = row.hourlyAmountsMm[it]
+                            v != null && v >= 0.095
+                        }
+                        val missingCount = row.hourlyAmountsMm.count { it == null }
+                        buildString {
+                            append(row.model.displayName)
+                            append(": ")
+                            if (wetHours.isEmpty()) {
+                                append("dry for $hourCount hours")
+                            } else {
+                                val firstStr = formatClockTime(timeline.startMillis + wetHours.first() * 3_600_000L, timeZoneId, use24Hour)
+                                val lastStr = formatClockTime(timeline.startMillis + (wetHours.last() + 1) * 3_600_000L, timeZoneId, use24Hour)
+                                append("rain from $firstStr to $lastStr (${wetHours.size} ${if (wetHours.size == 1) "hour" else "hours"})")
+                            }
+                            if (missingCount > 0) {
+                                append(", no data for $missingCount ${if (missingCount == 1) "hour" else "hours"}")
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(rowHeight),
+                            .height(rowHeight)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = spokenRowSummary
+                                if (firstRainHour != null) {
+                                    customActions = listOf(
+                                        CustomAccessibilityAction("Jump to first rain hour") {
+                                            currentOnSelect(firstRainHour)
+                                            true
+                                        },
+                                    )
+                                }
+                            },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Row(
@@ -288,10 +330,7 @@ private fun RainStripsBlock(
                 val colW = size.width / hourCount
                 var lastRight = -1000f
                 for (i in 0 until hourCount) {
-                    val (label, isDay) = axisLabels[i]
-                    if (label == null) continue
-                    val style = if (isDay) dayAxisStyle else axisStyle
-                    val measured = textMeasurer.measure(label, style)
+                    val measured = measuredAxisLabels[i] ?: continue
                     val desiredX = if (i == 0) {
                         0f
                     } else {

@@ -6,6 +6,9 @@ struct TimeLabels: Equatable, Sendable {
     let uses24Hours: Bool
     private let calendar: Calendar
 
+    private static let cacheLock = NSLock()
+    private static var prefers24HourCache: [String: Bool] = [:]
+
     /// - Parameter uses24Hours: nil follows the region and the settings of the Mac.
     init(timeZone: TimeZone, locale: Locale = .current, uses24Hours: Bool? = nil) {
         var calendar = Calendar(identifier: .gregorian)
@@ -16,8 +19,22 @@ struct TimeLabels: Equatable, Sendable {
     }
 
     static func prefers24Hours(_ locale: Locale) -> Bool {
+        let key = locale.identifier
+        cacheLock.lock()
+        if let cached = prefers24HourCache[key] {
+            cacheLock.unlock()
+            return cached
+        }
+        cacheLock.unlock()
+
         let format = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? "HH"
-        return !format.contains("a")
+        let result = !format.contains("a")
+
+        cacheLock.lock()
+        if prefers24HourCache.count >= 16 { prefers24HourCache.removeAll() }
+        prefers24HourCache[key] = result
+        cacheLock.unlock()
+        return result
     }
 
     func hourOfDay(_ date: Date) -> Int {

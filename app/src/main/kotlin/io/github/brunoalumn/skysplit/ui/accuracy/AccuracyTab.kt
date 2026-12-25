@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -42,6 +44,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -156,6 +159,7 @@ fun AccuracyTab(
                         text = "Accuracy",
                         style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
+                        modifier = Modifier.semantics { heading() },
                     )
                     val cityLabel = summary?.cityName?.takeIf { it.isNotBlank() }
                         ?: state.activeCity?.name
@@ -191,7 +195,9 @@ fun AccuracyTab(
             // Word-tab switcher: Overall / Temp / Rain / Wind (all >= 48dp touch targets)
             Column {
                 FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -481,6 +487,7 @@ private fun AccuracyModelRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
             .padding(vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -704,7 +711,11 @@ private fun AccuracyWeightedConsensusCard(
             .clip(RoundedCornerShape(16.dp))
             .background(colors.wash)
             .border(1.dp, if (isActive) colors.strongLine else colors.hairline, RoundedCornerShape(16.dp))
-            .clickable(role = Role.Switch) { onToggle(!enabled) }
+            .toggleable(
+                value = enabled,
+                role = Role.Switch,
+                onValueChange = onToggle,
+            )
             .padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -728,7 +739,7 @@ private fun AccuracyWeightedConsensusCard(
         }
         MinimalSwitch(
             checked = enabled,
-            onCheckedChange = onToggle,
+            onCheckedChange = null,
         )
     }
 }
@@ -824,7 +835,8 @@ private fun AccuracyTrendSparklineCard(
             }
 
             val gridColor = colors.hairline
-            val modelColors = trend.series.map { colors.modelColor(it.model) }
+            val modelColors = remember(trend.series, colors) { trend.series.map { colors.modelColor(it.model) } }
+            val sparkPath = remember { Path() }
             Canvas(
                 modifier = Modifier
                     .weight(1f)
@@ -849,22 +861,23 @@ private fun AccuracyTrendSparklineCard(
 
                 val strokePx = 1.8.dp.toPx()
                 val dotRadius = 2.6.dp.toPx()
+                val pathStroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 trend.series.forEachIndexed { idx, modelTrend ->
                     val lineColor = modelColors[idx]
-                    val path = Path()
+                    sparkPath.reset()
                     var lastOffset: Offset? = null
                     modelTrend.points.forEachIndexed { ptIdx, pt ->
                         val x = padX + ((pt.utcDay - firstDay).toFloat() / spanDays.toFloat()) * w
                         val normY = ((pt.score - domainMin) / scoreSpan).toFloat().coerceIn(0f, 1f)
                         val y = padY + (1f - normY) * h
-                        if (ptIdx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        if (ptIdx == 0) sparkPath.moveTo(x, y) else sparkPath.lineTo(x, y)
                         lastOffset = Offset(x, y)
                     }
                     if (modelTrend.points.size >= 2) {
                         drawPath(
-                            path = path,
+                            path = sparkPath,
                             color = lineColor,
-                            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            style = pathStroke,
                         )
                     }
                     lastOffset?.let { end ->

@@ -4,6 +4,14 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.6.0
+
+**Android & Mac app — Performance, Battery & Accessibility Audit Pass**
+- **Smaller APK, Baseline Profile & faster cold start (Android):** replaced the 11 remaining `material-icons-extended` usages with custom geometric Canvas glyphs (removing the entire `material-icons-extended` dependency), trimmed redundant packaging metadata (`-20.2 KB` across every ABI APK), added an ART Baseline Profile (`baseline-prof.txt`) covering cold-start and chart classes, parallelized disk-cache + accuracy hydration off the main thread, and wired `SplashScreen.setKeepOnScreenCondition` + `ReportDrawnWhen` for glitch-free startup
+- **Zero-churn Canvas rendering, memory trim & cancellable tile I/O (Android + macOS):** pre-measured chart/matrix/rain-timeline axis and cell `TextLayoutResult`s outside Canvas draw loops, cached thread-local date/calendar formatters on Android and locale 24-hour preferences + daily solar elevation/peak-UV sweeps + `ChartScale` on macOS, made Android radar tile downloads immediately cancellable on pan/zoom with `ComponentCallbacks2` memory trimming, added zero-allocation alpha scanning for macOS radar tiles, and coalesced macOS menu-bar status redraws
+- **TalkBack & VoiceOver accessibility audit across every Canvas chart & control (Android + macOS):** added rich dynamic spoken summaries and hour-stepping custom/adjustable actions to the multi-model chart and hourly matrix on both platforms, spoken 24-hour per-model rain summaries in Android `RainTimelineSection`, color-independent spoken agreement/rain summaries in `DaysAheadSection` and `CitySheet`, proper `toggleable` (`On`/`Off`) switch semantics and `selectableGroup` / `heading()` roles across Android sheets & tabs, accessible `dBZ`/`mm/h` toggle separation in macOS `RadarLegend`, and full live `Reduce Transparency` / `Increase Contrast` / `Reduce Motion` + RTL + 2× font layout polish
+
+
 # Skysplit 2.5.0
 
 **Android & Mac app — Smarter Alerts, Quiet Hours & Accuracy Deep-Dive**

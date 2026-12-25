@@ -1,5 +1,6 @@
 package io.github.brunoalumn.skysplit.data.network
 
+import io.github.brunoalumn.skysplit.BuildConfig
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.engine.HourlyObservation
@@ -38,7 +39,7 @@ import kotlin.math.round
  * and the identification User-Agent required by MET Norway and OpenStreetMap.
  */
 object SkysplitHttp {
-    const val USER_AGENT: String = "Skysplit/2.0 (https://github.com/Bruno-Alumn/Skysplit)"
+    val USER_AGENT: String = "Skysplit/${BuildConfig.VERSION_NAME} (https://github.com/Bruno-Alumn/Skysplit)"
 
     val client: OkHttpClient by lazy {
         OkHttpClient.Builder()

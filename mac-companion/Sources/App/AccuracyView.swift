@@ -393,6 +393,11 @@ private struct AccuracyTrendCard: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     private var firstDay: Int { trend.days.first ?? 0 }
     private var lastDay: Int { trend.days.last ?? firstDay }
@@ -442,7 +447,7 @@ private struct AccuracyTrendCard: View {
                     let h = max(size.height - padY * 2, 1)
                     let scoreSpan = max(bounds.max - bounds.min, 1)
 
-                    let guideColor = Theme.border(scheme, contrast: contrast)
+                    let guideColor = Theme.border(scheme, contrast: effectiveContrast)
                     for step in 0...2 {
                         let y = padY + h * CGFloat(step) / 2
                         var guide = Path()
@@ -526,11 +531,15 @@ private struct AccuracyTrendCard: View {
         return "\(base) \(name) is latest at \(Int(leader.latestScore.rounded())) points."
     }
 
-    private static func dayLabel(_ utcDay: Int) -> String {
-        let date = Date(timeIntervalSince1970: Double(utcDay) * 86_400)
+    private static let utcDayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "MMM d"
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private static func dayLabel(_ utcDay: Int) -> String {
+        let date = Date(timeIntervalSince1970: Double(utcDay) * 86_400)
+        return utcDayFormatter.string(from: date)
     }
 }
