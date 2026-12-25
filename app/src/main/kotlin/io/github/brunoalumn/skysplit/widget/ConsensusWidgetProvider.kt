@@ -15,8 +15,11 @@ import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
 import io.github.brunoalumn.skysplit.MainActivity
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
@@ -81,40 +84,14 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
     )
 
     private suspend fun loadWidgetSnapshot(context: Context): WidgetSnapshot {
-        val store = AppStore(context)
-        val persisted = store.readSettings()
-        val nowMillis = System.currentTimeMillis()
-        val city = resolveActiveCity(persisted)
-
-        val comparison = if (city != null) {
-            val cached = store.readForecastCache(
-                cityId = city.id,
-                maxAgeMillis = WIDGET_MAX_CACHE_AGE_MILLIS,
-                nowMillis = nowMillis,
-            )
-            val forecastMap = cached?.forecasts?.associateBy { it.model }.orEmpty()
-            if (forecastMap.isNotEmpty()) {
-                ConsensusEngine.compute(
-                    city = city,
-                    modelForecasts = forecastMap,
-                    enabledModels = persisted.settings.enabledModels,
-                    outdoorPreset = persisted.settings.outdoorPreset,
-                    nowMillis = nowMillis,
-                )
-            } else {
-                null
-            }
-        } else {
-            null
-        }
-
+        val cached = loadCachedWidgetData(context)
         val displayModel = ConsensusWidgetFormatter.format(
-            city = city,
-            comparison = comparison,
-            settings = persisted.settings,
-            nowMillis = nowMillis,
+            city = cached.city,
+            comparison = cached.comparison,
+            settings = cached.settings,
+            nowMillis = cached.nowMillis,
         )
-        return WidgetSnapshot(model = displayModel, themeMode = persisted.settings.themeMode)
+        return WidgetSnapshot(model = displayModel, themeMode = cached.settings.themeMode)
     }
 
     private fun buildRemoteViews(
@@ -253,6 +230,56 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
 
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+        internal data class CachedWidgetData(
+            val city: City?,
+            val comparison: ComparisonData?,
+            val settings: AppSettings,
+            val nowMillis: Long,
+        )
+
+        internal suspend fun loadCachedWidgetData(context: Context): CachedWidgetData {
+            val store = AppStore(context)
+            val persisted = store.readSettings()
+            val nowMillis = System.currentTimeMillis()
+            val city = resolveActiveCity(persisted)
+
+            val comparison = if (city != null) {
+                val cached = store.readForecastCache(
+                    cityId = city.id,
+                    maxAgeMillis = WIDGET_MAX_CACHE_AGE_MILLIS,
+                    nowMillis = nowMillis,
+                )
+                val forecastMap = cached?.forecasts?.associateBy { it.model }.orEmpty()
+                if (forecastMap.isNotEmpty()) {
+                    val weights = if (persisted.settings.weightConsensusByAccuracy) {
+                        val history = store.readAccuracyHistory(city.id)
+                        val summary = AccuracyEngine.summarize(history = history, cityName = city.name)
+                        AccuracyEngine.modelWeights(summary)
+                    } else {
+                        emptyMap()
+                    }
+                    ConsensusEngine.compute(
+                        city = city,
+                        modelForecasts = forecastMap,
+                        enabledModels = persisted.settings.enabledModels,
+                        outdoorPreset = persisted.settings.outdoorPreset,
+                        nowMillis = nowMillis,
+                        modelWeights = weights,
+                    )
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+            return CachedWidgetData(
+                city = city,
+                comparison = comparison,
+                settings = persisted.settings,
+                nowMillis = nowMillis,
+            )
+        }
+
         internal fun resolveActiveCity(persisted: PersistedAppState): City? {
             if (persisted.isUsingCurrentLocation && persisted.currentLocationCity != null) {
                 return persisted.currentLocationCity
@@ -265,24 +292,25 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
         }
 
         /**
-         * Requests an in-place refresh of all active Skysplit home-screen widgets from local cache.
-         * No-ops immediately with zero overhead when no widgets are placed on the home screen.
+         * Requests an in-place refresh of all active Skysplit home-screen & lock-screen widgets from local cache.
+         * No-ops immediately with zero overhead when no widgets are placed.
          */
         fun requestUpdate(context: Context) {
             val appContext = context.applicationContext
             val manager = runCatching { AppWidgetManager.getInstance(appContext) }.getOrNull() ?: return
             val component = ComponentName(appContext, ConsensusWidgetProvider::class.java)
-            val ids = runCatching { manager.getAppWidgetIds(component) }.getOrNull() ?: return
-            if (ids.isEmpty()) return
-
-            val updateIntent = Intent(appContext, ConsensusWidgetProvider::class.java).apply {
-                action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+            val ids = runCatching { manager.getAppWidgetIds(component) }.getOrNull() ?: IntArray(0)
+            if (ids.isNotEmpty()) {
+                val updateIntent = Intent(appContext, ConsensusWidgetProvider::class.java).apply {
+                    action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
+                }
+                try {
+                    appContext.sendBroadcast(updateIntent)
+                } catch (_: Exception) {
+                }
             }
-            try {
-                appContext.sendBroadcast(updateIntent)
-            } catch (_: Exception) {
-            }
+            SparklineWidgetProvider.requestUpdate(appContext)
         }
     }
 }

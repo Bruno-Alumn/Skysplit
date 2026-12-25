@@ -392,4 +392,115 @@ class ConsensusWidgetTest {
         )
         assertNull(ConsensusWidgetProvider.resolveActiveCity(PersistedAppState()))
     }
+
+    @Test
+    fun `sparkline widget formatter builds 12h and 48h series with spread bounds rain and ticks`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to buildForecast(
+                model = WeatherModel.ECMWF,
+                hours = 48,
+                tempAt = { h -> 12.0 + (h % 24) * 0.4 },
+                rainAt = { h -> if (h == 5) 2.4 else 0.0 },
+            ),
+            WeatherModel.GFS to buildForecast(
+                model = WeatherModel.GFS,
+                hours = 48,
+                tempAt = { h -> 14.0 + (h % 24) * 0.4 },
+                rainAt = { h -> if (h == 5) 1.6 else 0.0 },
+            ),
+        )
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = dayStartUtc,
+        )
+
+        val h12 = SparklineWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(tempUnit = TempUnit.CELSIUS),
+            horizon = WidgetHorizon.H12,
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+            systemIs24Hour = true,
+        )
+        assertTrue(h12.hasSparkline)
+        assertEquals(WidgetHorizon.H12, h12.horizon)
+        assertEquals("12 h", h12.horizon.badgeLabel)
+        assertEquals(12, h12.samples.size)
+        assertEquals(2, h12.modelSeries.size)
+        assertEquals("13°", h12.lowTempLabel)
+        assertEquals("17°", h12.highTempLabel)
+        assertTrue(h12.peakRainMm >= 1.9)
+        assertEquals(3, h12.axisTicks.size)
+        assertEquals("Now", h12.axisTicks.first().label)
+        assertEquals(0f, h12.axisTicks.first().fraction)
+        assertEquals(1f, h12.axisTicks.last().fraction)
+        assertTrue(h12.contentDescription.contains("Next 12 hours"))
+
+        val h48 = SparklineWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(tempUnit = TempUnit.FAHRENHEIT),
+            horizon = WidgetHorizon.H48,
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+            systemIs24Hour = false,
+        )
+        assertTrue(h48.hasSparkline)
+        assertEquals(48, h48.samples.size)
+        assertEquals("48 h", h48.horizon.badgeLabel)
+        assertEquals(4, h48.axisTicks.size)
+        assertEquals("Now", h48.axisTicks.first().label)
+        // 13°C -> 55°F
+        assertEquals("55°", h48.lowTempLabel)
+        assertTrue(h48.maxBound - h48.minBound >= 7.2)
+    }
+
+    @Test
+    fun `sparkline widget formatter handles flat temperatures minimum span and empty cache`() {
+        val flatForecast = mapOf(
+            WeatherModel.ECMWF to buildForecast(
+                model = WeatherModel.ECMWF,
+                hours = 12,
+                tempAt = { 15.0 },
+                rainAt = { 0.0 },
+            ),
+        )
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = flatForecast,
+            enabledModels = setOf(WeatherModel.ECMWF),
+            nowMillis = dayStartUtc,
+        )
+
+        val flatModel = SparklineWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(enabledModels = setOf(WeatherModel.ECMWF)),
+            horizon = WidgetHorizon.H12,
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+        )
+        assertTrue(flatModel.hasSparkline)
+        assertEquals(4.0, flatModel.maxBound - flatModel.minBound, 0.001)
+        assertEquals(0.0, flatModel.peakRainMm, 0.001)
+
+        val empty = SparklineWidgetFormatter.format(
+            city = null,
+            comparison = null,
+            settings = AppSettings(),
+            horizon = WidgetHorizon.H12,
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+        )
+        assertFalse(empty.hasSparkline)
+        assertTrue(empty.base.isPlaceholder)
+        assertTrue(empty.samples.isEmpty())
+        assertEquals(WidgetHorizon.H48, WidgetHorizon.H12.toggled())
+        assertEquals(WidgetHorizon.H12, WidgetHorizon.H48.toggled())
+        assertEquals(WidgetHorizon.H48, WidgetHorizon.fromStored("H48"))
+        assertEquals(WidgetHorizon.H12, WidgetHorizon.fromStored("unknown"))
+    }
 }

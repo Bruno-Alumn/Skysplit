@@ -5070,5 +5070,99 @@ enum RunTests {
             expectEqual(outcome.settings.showAirQuality, false)
             expectEqual(outcome.settings.aqiScale, .us)
         }
+
+        test("Cmd+C copies forecast card in popover shortcuts without interfering with other modifiers") {
+            expectEqual(
+                PopoverShortcuts.command(for: .character("c"), tab: .models, isCommandDown: true),
+                .copyForecastCard
+            )
+            expectEqual(
+                PopoverShortcuts.command(for: .character("c"), tab: .radar, isCommandDown: true),
+                .copyForecastCard
+            )
+            expectEqual(
+                PopoverShortcuts.command(for: .character("c"), tab: .models, isCommandDown: false),
+                nil
+            )
+            expectEqual(
+                PopoverShortcuts.command(for: .character("c"), tab: .models, isCommandDown: true, hasOtherModifiers: true),
+                nil
+            )
+        }
+
+        test("ShareCardSnapshot builds 48h poster data, wind gusts, selected day labels, and safe filenames") {
+            let lisbon = City(
+                id: 2267057,
+                name: "São Paulo",
+                region: "São Paulo",
+                country: "Brazil",
+                countryCode: "BR",
+                latitude: -23.55,
+                longitude: -46.63,
+                timeZoneID: "UTC"
+            )
+            let grid = TimeGrid(start: noon, size: 12)
+            let ecmwfSamples = (0..<12).map { h in
+                sample(15.0 + Double(h) * 0.5, wind: 5.0, gusts: 11.0, rain: h == 4 ? 1.5 : 0.0)
+            }
+            let gfsSamples = (0..<12).map { h in
+                sample(17.0 + Double(h) * 0.5, wind: 6.0, gusts: 14.0, rain: h == 4 ? 0.8 : 0.0)
+            }
+            let comp = Comparison(
+                grid: grid,
+                modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: ecmwfSamples,
+                    WeatherModel.gfs.id: gfsSamples,
+                ]
+            )
+            let summary = ConsensusSummary(comparison: comp, isDaylight: true)
+            let formatter = UnitFormatter(temperature: .celsius, wind: .kmh)
+            let labels = TimeLabels(timeZone: utc, locale: Locale(identifier: "en_US_POSIX"), uses24Hours: true)
+            let split = ConsensusEngine.biggestSplit(in: comp, metric: .temperature)
+
+            let tempCard = ShareCardSnapshot.build(
+                city: lisbon,
+                comparison: comp,
+                summary: summary,
+                metric: .temperature,
+                formatter: formatter,
+                timeLabels: labels,
+                selectedDayTitle: nil,
+                biggestSplit: split,
+                updatedAt: noon
+            )
+            expectEqual(tempCard.cityName, "São Paulo")
+            expectEqual(tempCard.heroTempText, "16°")
+            expectEqual(tempCard.agreementLabel, "High agreement")
+            expectEqual(tempCard.spreadDetailText, "±1.0° across 2 models")
+            expect(tempCard.subtitle.contains("Temperature · °C · Next 12 h"))
+            expectEqual(tempCard.modelRows.count, 2)
+            expectEqual(tempCard.modelRows[0].model, WeatherModel.ecmwf)
+            expectEqual(tempCard.modelRows[0].valueText, "15.0°")
+            expectEqual(tempCard.modelRows[1].valueText, "17.0°")
+            expectEqual(tempCard.axisTicks.first?.label, "Now")
+            expect(tempCard.footerText.contains("2/2 models see rain (12 h)"))
+            expectEqual(tempCard.suggestedFileName, "skysplit-sao-paulo-forecast.png")
+
+            // Wind metric includes converted gust ceiling and selected day subtitle
+            let windCard = ShareCardSnapshot.build(
+                city: lisbon,
+                comparison: comp,
+                summary: summary,
+                metric: .wind,
+                formatter: UnitFormatter(temperature: .fahrenheit, wind: .mph),
+                timeLabels: labels,
+                selectedDayTitle: "Tomorrow",
+                biggestSplit: nil,
+                updatedAt: noon
+            )
+            expect(windCard.subtitle.contains("Wind speed · mph · Tomorrow"))
+            expectEqual(windCard.heroTempText, "61°")
+            expect(windCard.gustsMedian[0] != nil)
+            expect((windCard.gustsMedian[0] ?? 0) > (windCard.envelopeMedian[0] ?? 0))
+            expectEqual(ShareCardSnapshot.fileName(for: "  Zürich / Altstadt  "), "skysplit-zurich-altstadt-forecast.png")
+            expectEqual(ShareCardSnapshot.fileName(for: "   "), "skysplit-forecast.png")
+        }
     }
 }
