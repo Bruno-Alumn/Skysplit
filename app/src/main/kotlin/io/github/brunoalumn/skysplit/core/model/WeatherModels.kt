@@ -205,6 +205,8 @@ data class MetricEnvelope(
     val max: Double,
     val spread: Double,
     val count: Int,
+    /** Unweighted median preserved when [median] represents an accuracy-weighted consensus. */
+    val unweightedMedian: Double? = null,
 )
 
 @Immutable
@@ -387,6 +389,7 @@ data class ComparisonData(
     val summaryHeadline: String,
     val lastUpdatedMillis: Long,
     val failedModels: Set<WeatherModel> = emptySet(),
+    val isAccuracyWeighted: Boolean = false,
 ) {
     val current: HourlyConsensus?
         get() = hourly.firstOrNull()
@@ -433,6 +436,26 @@ data class ModelAccuracyScore(
 }
 
 @Immutable
+data class AccuracyTrendPoint(
+    val utcDay: Int,
+    val score: Double,
+)
+
+@Immutable
+data class ModelAccuracyTrend(
+    val model: WeatherModel,
+    val points: List<AccuracyTrendPoint>,
+    val latestScore: Double,
+    val deltaPoints: Double? = null,
+)
+
+@Immutable
+data class AccuracyTrend(
+    val days: List<Int> = emptyList(),
+    val series: List<ModelAccuracyTrend> = emptyList(),
+)
+
+@Immutable
 data class AccuracySummary(
     val cityName: String,
     val windowDays: Int = 30,
@@ -441,6 +464,7 @@ data class AccuracySummary(
     val nextVerificationMillis: Long? = null,
     val rankingReadyMillis: Long? = null,
     val headline: String = "",
+    val trend: AccuracyTrend = AccuracyTrend(),
 )
 
 @Immutable
@@ -514,6 +538,13 @@ data class AppSettings(
     val radarPlaybackSpeed: Int = 1,
     val divergenceAlertsEnabled: Boolean = false,
     val divergenceStrictMode: Boolean = false,
+    val rainStartingAlertsEnabled: Boolean = true,
+    val alertRainThresholdMm: Double = 3.0,
+    val alertTempSpreadC: Double = 5.0,
+    val quietHoursEnabled: Boolean = true,
+    val quietHoursStartHour: Int = 22,
+    val quietHoursEndHour: Int = 7,
+    val weightConsensusByAccuracy: Boolean = false,
     val autoCheckUpdates: Boolean = true,
 )
 

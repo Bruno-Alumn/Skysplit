@@ -272,6 +272,13 @@ data class SyncPreferences(
     val radarSpeed: Int = 1,
     val divergenceAlerts: Boolean = false,
     val divergenceStrict: Boolean = false,
+    val rainStartingAlerts: Boolean = true,
+    val alertRainThresholdMm: Double = 3.0,
+    val alertTempSpreadC: Double = 5.0,
+    val quietHoursEnabled: Boolean = true,
+    val quietHoursStartHour: Int = 22,
+    val quietHoursEndHour: Int = 7,
+    val weightConsensusByAccuracy: Boolean = false,
 ) {
     fun toOutdoorPreset(): OutdoorPreset = OutdoorPreset.fromWireId(outdoorPreset)
 
@@ -283,6 +290,13 @@ data class SyncPreferences(
             radarSpeed = settings.radarPlaybackSpeed,
             divergenceAlerts = settings.divergenceAlertsEnabled,
             divergenceStrict = settings.divergenceStrictMode,
+            rainStartingAlerts = settings.rainStartingAlertsEnabled,
+            alertRainThresholdMm = settings.alertRainThresholdMm,
+            alertTempSpreadC = settings.alertTempSpreadC,
+            quietHoursEnabled = settings.quietHoursEnabled,
+            quietHoursStartHour = settings.quietHoursStartHour,
+            quietHoursEndHour = settings.quietHoursEndHour,
+            weightConsensusByAccuracy = settings.weightConsensusByAccuracy,
         )
     }
 }

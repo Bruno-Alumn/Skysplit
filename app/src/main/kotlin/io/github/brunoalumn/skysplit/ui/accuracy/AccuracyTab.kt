@@ -1,6 +1,7 @@
 package io.github.brunoalumn.skysplit.ui.accuracy
 
 import android.text.format.DateFormat
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,27 +33,39 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
+import io.github.brunoalumn.skysplit.core.model.AccuracyTrend
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WindUnit
+import io.github.brunoalumn.skysplit.ui.sheets.MinimalSwitch
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 private const val MIN_CHECKS_FOR_RANKING = 6
@@ -245,6 +258,24 @@ fun AccuracyTab(
                     leadMargin = leadMargin,
                     selectedMetric = selectedMetric,
                     settings = settings,
+                )
+            }
+
+            // Accuracy-weighted consensus toggle + live median vs weighted comparison
+            AccuracyWeightedConsensusCard(
+                enabled = settings.weightConsensusByAccuracy,
+                rankedCount = rankedScores.count { it.rank != null },
+                comparison = state.comparisonData,
+                settings = settings,
+                onToggle = actions::setWeightConsensusByAccuracy,
+            )
+
+            // Per-city accuracy history trend sparkline (shown once 2+ verified days exist)
+            val trend = summary?.trend
+            if (trend != null && trend.days.size >= 2 && trend.series.isNotEmpty()) {
+                AccuracyTrendSparklineCard(
+                    trend = trend,
+                    selectedMetric = selectedMetric,
                 )
             }
 
@@ -635,4 +666,273 @@ private fun formatShortDate(epochMillis: Long, timeZoneId: String): String {
         timeZone = TimeZone.getTimeZone(timeZoneId.ifBlank { "UTC" })
     }
     return formatter.format(Date(epochMillis))
+}
+
+@Composable
+private fun AccuracyWeightedConsensusCard(
+    enabled: Boolean,
+    rankedCount: Int,
+    comparison: ComparisonData?,
+    settings: AppSettings,
+    onToggle: (Boolean) -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    val currentTemp = comparison?.current?.temperatureC
+    val isActive = enabled && comparison?.isAccuracyWeighted == true
+
+    val subtitle = when {
+        !enabled -> "Use each model's local track record instead of an equal-weight median"
+        rankedCount < 2 -> "Enabled · activates automatically once 2+ models reach $MIN_CHECKS_FOR_RANKING checks"
+        isActive && currentTemp != null && currentTemp.unweightedMedian != null -> {
+            val weighted = formatTempValue(currentTemp.median, settings.tempUnit)
+            val median = formatTempValue(currentTemp.unweightedMedian, settings.tempUnit)
+            val delta = currentTemp.median - currentTemp.unweightedMedian
+            if (abs(delta) >= 0.05) {
+                val sign = if (delta > 0) "+" else "−"
+                val deltaStr = formatTempDelta(abs(delta), settings.tempUnit)
+                "Active · Now $weighted weighted vs $median median ($sign$deltaStr)"
+            } else {
+                "Active · Now $weighted (matches median)"
+            }
+        }
+        else -> "Active · weighting consensus by verified 30-day accuracy"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.wash)
+            .border(1.dp, if (isActive) colors.strongLine else colors.hairline, RoundedCornerShape(16.dp))
+            .clickable(role = Role.Switch) { onToggle(!enabled) }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = "Weight consensus by accuracy",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.softInk,
+            )
+        }
+        MinimalSwitch(
+            checked = enabled,
+            onCheckedChange = onToggle,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccuracyTrendSparklineCard(
+    trend: AccuracyTrend,
+    selectedMetric: AccuracyMetric,
+) {
+    val colors = LocalSkysplitColors.current
+    val firstDay = trend.days.first()
+    val lastDay = trend.days.last()
+    val spanDays = (lastDay - firstDay).coerceAtLeast(1)
+
+    val allScores = remember(trend) { trend.series.flatMap { s -> s.points.map { it.score } } }
+    val domainMin = remember(allScores) {
+        val raw = (allScores.minOrNull() ?: 50.0) - 5.0
+        (floor(raw / 5.0) * 5.0).coerceIn(0.0, 90.0)
+    }
+    val domainMax = remember(allScores, domainMin) {
+        val raw = (allScores.maxOrNull() ?: 100.0) + 3.0
+        (ceil(raw / 5.0) * 5.0).coerceIn(domainMin + 10.0, 100.0)
+    }
+
+    val startLabel = remember(firstDay) { formatUtcDay(firstDay) }
+    val endLabel = remember(lastDay) { formatUtcDay(lastDay) }
+    val summaryDescription = remember(trend, startLabel, endLabel, selectedMetric) {
+        val leader = trend.series.firstOrNull()
+        buildString {
+            append("${selectedMetric.label} accuracy trend from $startLabel to $endLabel across ${trend.days.size} verified days.")
+            if (leader != null) {
+                append(" ${leader.model.displayName} is latest at ${leader.latestScore.roundToInt()} points.")
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.paper)
+            .border(1.dp, colors.hairline, RoundedCornerShape(16.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "History trend",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
+            )
+            Text(
+                text = "$startLabel – $endLabel",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.softInk,
+            )
+        }
+
+        // Custom geometric multi-model Canvas sparkline
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .semantics { contentDescription = summaryDescription },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxHeight(),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End,
+            ) {
+                Text(
+                    text = domainMax.roundToInt().toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                )
+                Text(
+                    text = ((domainMin + domainMax) / 2.0).roundToInt().toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                )
+                Text(
+                    text = domainMin.roundToInt().toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                )
+            }
+
+            val gridColor = colors.hairline
+            val modelColors = trend.series.map { colors.modelColor(it.model) }
+            Canvas(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
+                val padY = 6.dp.toPx()
+                val padX = 4.dp.toPx()
+                val w = (size.width - padX * 2f).coerceAtLeast(1f)
+                val h = (size.height - padY * 2f).coerceAtLeast(1f)
+                val scoreSpan = (domainMax - domainMin).coerceAtLeast(1.0)
+
+                // Three horizontal hairline reference guides
+                for (step in 0..2) {
+                    val y = padY + h * (step / 2f)
+                    drawLine(
+                        color = gridColor,
+                        start = Offset(0f, y),
+                        end = Offset(size.width, y),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
+
+                val strokePx = 1.8.dp.toPx()
+                val dotRadius = 2.6.dp.toPx()
+                trend.series.forEachIndexed { idx, modelTrend ->
+                    val lineColor = modelColors[idx]
+                    val path = Path()
+                    var lastOffset: Offset? = null
+                    modelTrend.points.forEachIndexed { ptIdx, pt ->
+                        val x = padX + ((pt.utcDay - firstDay).toFloat() / spanDays.toFloat()) * w
+                        val normY = ((pt.score - domainMin) / scoreSpan).toFloat().coerceIn(0f, 1f)
+                        val y = padY + (1f - normY) * h
+                        if (ptIdx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        lastOffset = Offset(x, y)
+                    }
+                    if (modelTrend.points.size >= 2) {
+                        drawPath(
+                            path = path,
+                            color = lineColor,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        )
+                    }
+                    lastOffset?.let { end ->
+                        drawCircle(color = lineColor, radius = dotRadius, center = end)
+                    }
+                }
+            }
+        }
+
+        // Compact per-model latest score + trend delta legend
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            trend.series.forEach { series ->
+                val dotColor = colors.modelColor(series.model)
+                val delta = series.deltaPoints
+                val deltaText = when {
+                    delta == null || abs(delta) < 0.5 -> null
+                    delta > 0 -> "+${delta.roundToInt()}"
+                    else -> "−${abs(delta).roundToInt()}"
+                }
+                val deltaColor = when {
+                    delta == null || abs(delta) < 0.5 -> colors.softInk
+                    delta > 0 -> colors.positive
+                    else -> colors.caution
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                    Text(
+                        text = "${series.model.shortName} ${series.latestScore.roundToInt()}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                    )
+                    if (deltaText != null) {
+                        Text(
+                            text = deltaText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = deltaColor,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatTempValue(tempC: Double, unit: TempUnit): String {
+    val value = when (unit) {
+        TempUnit.CELSIUS -> tempC
+        TempUnit.FAHRENHEIT -> tempC * 1.8 + 32.0
+    }
+    return String.format(Locale.getDefault(), "%.1f°", value)
+}
+
+private fun formatUtcDay(utcDay: Int): String {
+    val millis = utcDay.toLong() * ForecastAligner.DAY_MILLIS
+    val formatter = SimpleDateFormat("MMM d", Locale.getDefault()).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+    return formatter.format(Date(millis))
 }

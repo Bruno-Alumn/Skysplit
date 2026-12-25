@@ -9,6 +9,8 @@ struct SyncLocalSettings: Equatable, Sendable {
     var disabledModelIDs: Set<String>
     var temperatureUnit: TemperatureUnit
     var windUnit: WindUnit
+    var alertSettings: AlertSettings? = nil
+    var weightConsensusByAccuracy: Bool? = nil
 }
 
 /// What the Mac says about units it has no setting for, until a phone says otherwise.
@@ -28,6 +30,7 @@ struct SyncRecord: Codable, Equatable, Sendable {
     var cityFingerprint: String?
     var modelFingerprint: String?
     var unitFingerprint: String?
+    var preferencesFingerprint: String?
 }
 
 // MARK: - Reconciling
@@ -107,6 +110,46 @@ enum SyncReconciler {
         }
         record.unitFingerprint = unitFingerprint
 
+        if let alerts = local.alertSettings, let weightByAcc = local.weightConsensusByAccuracy {
+            let prefsFp = fingerprint(of: alerts, weightByAccuracy: weightByAcc)
+            if let section = bundle.preferences {
+                if record.preferencesFingerprint != prefsFp {
+                    bundle.preferences = SyncPreferences(
+                        updatedAt: stamp(now, after: section.updatedAt),
+                        outdoorPreset: section.outdoorPreset,
+                        radarWindOverlay: section.radarWindOverlay,
+                        radarSpeed: section.radarSpeed,
+                        divergenceAlerts: alerts.divergenceAlertsEnabled,
+                        divergenceStrict: alerts.divergenceStrictMode,
+                        rainStartingAlerts: alerts.rainStartingAlertsEnabled,
+                        alertRainThresholdMm: alerts.rainThresholdMm,
+                        alertTempSpreadC: alerts.tempSpreadThresholdC,
+                        quietHoursEnabled: alerts.quietHoursEnabled,
+                        quietHoursStartHour: alerts.quietHoursStartHour,
+                        quietHoursEndHour: alerts.quietHoursEndHour,
+                        weightConsensusByAccuracy: weightByAcc
+                    )
+                }
+            } else {
+                bundle.preferences = SyncPreferences(
+                    updatedAt: 0,
+                    outdoorPreset: "GENERAL",
+                    radarWindOverlay: false,
+                    radarSpeed: 1,
+                    divergenceAlerts: alerts.divergenceAlertsEnabled,
+                    divergenceStrict: alerts.divergenceStrictMode,
+                    rainStartingAlerts: alerts.rainStartingAlertsEnabled,
+                    alertRainThresholdMm: alerts.rainThresholdMm,
+                    alertTempSpreadC: alerts.tempSpreadThresholdC,
+                    quietHoursEnabled: alerts.quietHoursEnabled,
+                    quietHoursStartHour: alerts.quietHoursStartHour,
+                    quietHoursEndHour: alerts.quietHoursEndHour,
+                    weightConsensusByAccuracy: weightByAcc
+                )
+            }
+            record.preferencesFingerprint = prefsFp
+        }
+
         record.bundle = bundle
         if let apiKeys {
             bundle.apiKeys = SyncAPIKeys(updatedAt: record.apiKeysUpdatedAt, keys: apiKeys)
@@ -143,6 +186,20 @@ enum SyncReconciler {
             settings.temperatureUnit = SyncUnitName.temperatureUnit(units.temperature) ?? local.temperatureUnit
             settings.windUnit = SyncUnitName.windUnit(units.speed) ?? local.windUnit
         }
+        if let prefs = merged.preferences, prefs != record.bundle.preferences,
+           local.alertSettings != nil, local.weightConsensusByAccuracy != nil {
+            settings.alertSettings = AlertSettings(
+                divergenceAlertsEnabled: prefs.divergenceAlerts,
+                divergenceStrictMode: prefs.divergenceStrict,
+                rainStartingAlertsEnabled: prefs.effectiveRainStartingAlerts,
+                rainThresholdMm: min(max(prefs.effectiveAlertRainThresholdMm, 0.5), 25.0),
+                tempSpreadThresholdC: min(max(prefs.effectiveAlertTempSpreadC, 1.5), 15.0),
+                quietHoursEnabled: prefs.effectiveQuietHoursEnabled,
+                quietHoursStartHour: ((prefs.effectiveQuietHoursStartHour % 24) + 24) % 24,
+                quietHoursEndHour: ((prefs.effectiveQuietHoursEndHour % 24) + 24) % 24
+            )
+            settings.weightConsensusByAccuracy = prefs.effectiveWeightConsensusByAccuracy
+        }
 
         // A bundle without a section says nothing about it.
         record.bundle = SyncBundle(
@@ -166,16 +223,30 @@ enum SyncReconciler {
         record.cityFingerprint = fingerprint(of: settings.cities)
         record.modelFingerprint = fingerprint(of: settings.disabledModelIDs)
         record.unitFingerprint = fingerprint(of: settings.temperatureUnit, settings.windUnit)
+        if let alerts = settings.alertSettings, let weightByAcc = settings.weightConsensusByAccuracy {
+            record.preferencesFingerprint = fingerprint(of: alerts, weightByAccuracy: weightByAcc)
+        }
     }
 
     /// Whether something that travels was changed on the Mac since the record was written.
     static func hasLocalChanges(_ settings: SyncLocalSettings, since record: SyncRecord) -> Bool {
-        record.cityFingerprint != fingerprint(of: settings.cities)
+        let prefsChanged: Bool
+        if let alerts = settings.alertSettings, let weightByAcc = settings.weightConsensusByAccuracy {
+            prefsChanged = record.preferencesFingerprint != fingerprint(of: alerts, weightByAccuracy: weightByAcc)
+        } else {
+            prefsChanged = false
+        }
+        return record.cityFingerprint != fingerprint(of: settings.cities)
             || record.modelFingerprint != fingerprint(of: settings.disabledModelIDs)
             || record.unitFingerprint != fingerprint(of: settings.temperatureUnit, settings.windUnit)
+            || prefsChanged
     }
 
     // MARK: Fingerprints
+
+    static func fingerprint(of alerts: AlertSettings, weightByAccuracy: Bool) -> String {
+        "\(alerts.divergenceAlertsEnabled)|\(alerts.divergenceStrictMode)|\(alerts.rainStartingAlertsEnabled)|\(alerts.rainThresholdMm)|\(alerts.tempSpreadThresholdC)|\(alerts.quietHoursEnabled)|\(alerts.quietHoursStartHour)|\(alerts.quietHoursEndHour)|\(weightByAccuracy)"
+    }
 
     static func fingerprint(of cities: [City]) -> String {
         cities.map { String($0.id) }.joined(separator: ",")

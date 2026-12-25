@@ -309,6 +309,29 @@ struct AccuracyLeader: Equatable, Sendable {
     let margin: Double
 }
 
+/// Daily score point for one model in the accuracy history trend sparkline.
+struct AccuracyTrendPoint: Equatable, Sendable {
+    /// UTC day number since 1970.
+    let day: Int
+    /// Score from 0 to 100.
+    let score: Double
+}
+
+/// Chronological daily accuracy trajectory for one weather model.
+struct ModelAccuracyTrend: Equatable, Sendable {
+    let modelID: String
+    let points: [AccuracyTrendPoint]
+    let latestScore: Double
+    /// Recent vs earlier score delta in points, or nil when fewer than 2 days exist.
+    let deltaPoints: Double?
+}
+
+/// Multi-model daily accuracy history trend for a city and metric.
+struct AccuracyTrend: Equatable, Sendable {
+    var days: [Int] = []
+    var series: [ModelAccuracyTrend] = []
+}
+
 struct AccuracyReport: Equatable, Sendable {
     /// Ranked models first, from the best to the worst.
     var models: [ModelAccuracy] = []
@@ -319,6 +342,12 @@ struct AccuracyReport: Equatable, Sendable {
     /// When there will be enough verified forecasts to rank a first model, if those that are waiting are enough for
     /// that. Nil once a model is ranked.
     var rankingTime: Date?
+    /// Per-metric chronological daily accuracy trend trajectories for sparkline rendering.
+    var trends: [AccuracyMetric: AccuracyTrend] = [:]
+
+    func trend(of metric: AccuracyMetric) -> AccuracyTrend {
+        trends[metric] ?? AccuracyTrend()
+    }
 
     /// All models from the best to the worst for this metric, then those that can't be ranked yet.
     func ranking(of metric: AccuracyMetric) -> [ModelRanking] {

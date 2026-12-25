@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import Foundation
 
-/// Median and range of what models say about one value.
+/// Median (or accuracy-weighted consensus) and range of what models say about one value.
 struct Envelope: Equatable, Sendable {
     let median: Double
     let min: Double
     let max: Double
     /// Number of models.
     let count: Int
+    /// Preserved unweighted median when `median` holds an accuracy-weighted consensus.
+    var unweightedMedian: Double? = nil
 
     var spread: Double { max - min }
 }
@@ -114,26 +116,41 @@ struct Comparison: Equatable, Sendable {
     let modelIDs: [String]
     /// Samples by model id. Each list has the size of the grid.
     let samples: [String: [HourlySample?]]
+    /// Optional per-model accuracy weights when accuracy-weighted consensus is enabled.
+    let modelWeights: [String: Double]
+    /// True when at least 2 active models have accuracy weights applied.
+    let isAccuracyWeighted: Bool
     /// Has the size of the grid.
     let consensus: [Consensus]
 
-    init(forecasts: [ModelForecast], grid: TimeGrid) {
+    init(forecasts: [ModelForecast], grid: TimeGrid, modelWeights: [String: Double] = [:]) {
         var samples: [String: [HourlySample?]] = [:]
         for forecast in forecasts {
             samples[forecast.modelID] = ForecastAligner.align(forecast, to: grid)
         }
-        self.init(grid: grid, modelIDs: forecasts.map(\.modelID), samples: samples)
+        self.init(grid: grid, modelIDs: forecasts.map(\.modelID), samples: samples, modelWeights: modelWeights)
     }
 
-    init(grid: TimeGrid, modelIDs: [String], samples: [String: [HourlySample?]]) {
+    init(grid: TimeGrid, modelIDs: [String], samples: [String: [HourlySample?]], modelWeights: [String: Double] = [:]) {
         self.grid = grid
         self.modelIDs = modelIDs
         self.samples = samples
+        let weightedActiveCount = modelIDs.filter { (modelWeights[$0] ?? 0) > 0 }.count
+        let useWeights = weightedActiveCount >= 2
+        self.modelWeights = useWeights ? modelWeights : [:]
+        self.isAccuracyWeighted = useWeights
+        let weightsByIndex: [Double] = modelIDs.map { id in
+            useWeights ? (modelWeights[id] ?? AccuracyEngine.unrankedModelWeight) : 1.0
+        }
         self.consensus = grid.indices.map { index in
-            ConsensusEngine.consensus(of: modelIDs.map { id -> HourlySample? in
+            let hourSamples = modelIDs.map { id -> HourlySample? in
                 guard let hours = samples[id], hours.indices.contains(index) else { return nil }
                 return hours[index]
-            })
+            }
+            if useWeights {
+                return ConsensusEngine.consensus(of: hourSamples, weights: weightsByIndex)
+            }
+            return ConsensusEngine.consensus(of: hourSamples)
         }
     }
 
@@ -153,7 +170,7 @@ struct Comparison: Equatable, Sendable {
             guard let hours = samples[id] else { continue }
             slicedSamples[id] = clamped.map { hours.indices.contains($0) ? hours[$0] : nil }
         }
-        return Comparison(grid: slicedGrid, modelIDs: modelIDs, samples: slicedSamples)
+        return Comparison(grid: slicedGrid, modelIDs: modelIDs, samples: slicedSamples, modelWeights: modelWeights)
     }
 
     /// One column of the matrix, covering one or several hours.
@@ -166,19 +183,28 @@ struct Comparison: Equatable, Sendable {
 
     /// Groups hours to get one column every `stepHours` hours.
     func columns(stepHours: Int, timeZone: TimeZone) -> [Column] {
-        grid.blocks(stepHours: stepHours, timeZone: timeZone).map { block in
+        let weightsByIndex: [Double] = modelIDs.map { id in
+            isAccuracyWeighted ? (modelWeights[id] ?? AccuracyEngine.unrankedModelWeight) : 1.0
+        }
+        return grid.blocks(stepHours: stepHours, timeZone: timeZone).map { block in
             var merged: [String: HourlySample] = [:]
             for id in modelIDs {
                 guard let hours = samples[id] else { continue }
                 merged[id] = HourlySample.merge(Array(hours[block]))
             }
+            let columnConsensus: Consensus
+            if block.count == 1 {
+                columnConsensus = consensus[block.lowerBound]
+            } else if isAccuracyWeighted {
+                columnConsensus = ConsensusEngine.consensus(of: modelIDs.map { merged[$0] }, weights: weightsByIndex)
+            } else {
+                columnConsensus = ConsensusEngine.consensus(of: modelIDs.map { merged[$0] })
+            }
             return Column(
                 time: grid.time(at: block.lowerBound),
                 hours: block,
                 samples: merged,
-                consensus: block.count == 1
-                    ? consensus[block.lowerBound]
-                    : ConsensusEngine.consensus(of: modelIDs.map { merged[$0] })
+                consensus: columnConsensus
             )
         }
     }
@@ -273,6 +299,73 @@ enum ConsensusEngine {
             precipitationProbability: median(available.compactMap(\.precipitationProbability)),
             rainAgreement: rain,
             confidence: confidence(temperature: envelopes[.temperature], rain: rain)
+        )
+    }
+
+    /// Accuracy-weighted consensus preserving each metric's unweighted median in `Envelope.unweightedMedian`.
+    static func consensus(of samples: [HourlySample?], weights: [Double]) -> Consensus {
+        let paired: [(sample: HourlySample, weight: Double)] = zip(samples, weights).compactMap { sample, weight in
+            guard let sample else { return nil }
+            return (sample, weight)
+        }
+        if paired.isEmpty { return Consensus() }
+
+        var envelopes: [Metric: Envelope] = [:]
+        for metric in Metric.allCases {
+            envelopes[metric] = weightedEnvelope(
+                of: paired.compactMap { item in item.sample[metric].map { ($0, item.weight) } }
+            )
+        }
+        let humidityWeighted = weightedMean(of: paired.compactMap { item in item.sample.humidity.map { ($0, item.weight) } })
+        let dewPointWeighted = weightedMean(of: paired.compactMap { item in item.sample.dewPoint.map { ($0, item.weight) } }) ?? {
+            if let temp = envelopes[.temperature]?.median, let humidityWeighted {
+                return Solar.dewPoint(temperature: temp, humidity: humidityWeighted)
+            }
+            return nil
+        }()
+        let rain = rainAgreement(of: paired.compactMap { $0.sample.rainAmount })
+        return Consensus(
+            envelopes: envelopes,
+            apparentTemperature: weightedMean(of: paired.compactMap { item in item.sample.apparentTemperature.map { ($0, item.weight) } }),
+            dewPoint: dewPointWeighted,
+            humidity: humidityWeighted,
+            surfacePressure: weightedMean(of: paired.compactMap { item in item.sample.surfacePressure.map { ($0, item.weight) } }),
+            uvIndex: weightedMean(of: paired.compactMap { item in item.sample.uvIndex.map { ($0, item.weight) } }),
+            windGusts: weightedEnvelope(of: paired.compactMap { item in item.sample.windGusts.map { ($0, item.weight) } }),
+            windDirection: averageDirection(
+                paired.compactMap { item in
+                    item.sample.windDirection.map { (direction: $0, speed: (item.sample.windSpeed ?? 0) * item.weight) }
+                }
+            ),
+            precipitationProbability: weightedMean(of: paired.compactMap { item in item.sample.precipitationProbability.map { ($0, item.weight) } }),
+            rainAgreement: rain,
+            confidence: confidence(temperature: envelopes[.temperature], rain: rain)
+        )
+    }
+
+    static func weightedMean(of pairs: [(value: Double, weight: Double)]) -> Double? {
+        if pairs.isEmpty { return nil }
+        if pairs.count == 1 { return pairs[0].value }
+        var weightedSum = 0.0
+        var totalWeight = 0.0
+        for pair in pairs where pair.weight > 0 {
+            weightedSum += pair.value * pair.weight
+            totalWeight += pair.weight
+        }
+        return totalWeight > 0 ? weightedSum / totalWeight : median(pairs.map(\.value))
+    }
+
+    static func weightedEnvelope(of pairs: [(value: Double, weight: Double)]) -> Envelope? {
+        guard !pairs.isEmpty else { return nil }
+        let values = pairs.map(\.value)
+        guard let unweighted = median(values), let minVal = values.min(), let maxVal = values.max() else { return nil }
+        let weighted = weightedMean(of: pairs) ?? unweighted
+        return Envelope(
+            median: weighted,
+            min: minVal,
+            max: maxVal,
+            count: pairs.count,
+            unweightedMedian: unweighted
         )
     }
 

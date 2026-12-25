@@ -101,6 +101,16 @@ final class WeatherStore: ObservableObject {
     @Published var showMenuBarSymbol: Bool {
         didSet { preferences.showMenuBarSymbol = showMenuBarSymbol }
     }
+    @Published var weightConsensusByAccuracy: Bool {
+        didSet {
+            preferences.weightConsensusByAccuracy = weightConsensusByAccuracy
+            rebuild()
+        }
+    }
+    @Published var alertSettings: AlertSettings {
+        didSet { preferences.alertSettings = alertSettings }
+    }
+    @Published private(set) var notificationPermissionDenied = false
     @Published var isSearching = false {
         didSet {
             if isSearching, !oldValue {
@@ -145,6 +155,8 @@ final class WeatherStore: ObservableObject {
     private let preferences: Preferences
     /// Nil never looks for the position of the Mac: for snapshots.
     private let location: LocationService?
+    /// Nil never touches `UNUserNotificationCenter`: for snapshots.
+    private let notifications: NotificationService?
     private let service: ForecastService
     private let cache: ForecastCache
     private let tracker: AccuracyTracker
@@ -162,10 +174,12 @@ final class WeatherStore: ObservableObject {
         cache: ForecastCache,
         accuracy: AccuracyStore = AccuracyStore(directory: nil),
         radarTiles: TileDiskCache? = nil,
-        location: LocationService? = nil
+        location: LocationService? = nil,
+        notifications: NotificationService? = nil
     ) {
         self.preferences = preferences
         self.location = location
+        self.notifications = notifications
         self.cache = cache
         let service = ForecastService(cache: cache)
         self.service = service
@@ -176,6 +190,8 @@ final class WeatherStore: ObservableObject {
         tab = preferences.tab
         menuBarStyle = preferences.menuBarStyle
         showMenuBarSymbol = preferences.showMenuBarSymbol
+        weightConsensusByAccuracy = preferences.weightConsensusByAccuracy
+        alertSettings = preferences.alertSettings
         cities = preferences.cities
         let followsLocation = location != nil && preferences.followsLocation == true
         self.followsLocation = followsLocation
@@ -189,6 +205,7 @@ final class WeatherStore: ObservableObject {
         radar.onNowcastChange = { [weak self] start, peak in
             self?.radarNowcastStart = start
             self?.radarNowcastPeakMmH = peak
+            self?.evaluateAlerts()
         }
     }
 
@@ -529,12 +546,66 @@ final class WeatherStore: ObservableObject {
         refreshCityGlances()
     }
 
+    // MARK: - Alerts
+
+    func setDivergenceAlertsEnabled(_ enabled: Bool) {
+        if !enabled {
+            notificationPermissionDenied = false
+            alertSettings.divergenceAlertsEnabled = false
+            return
+        }
+        Task {
+            let granted = await (notifications?.requestAuthorization() ?? true)
+            if granted {
+                notificationPermissionDenied = false
+                alertSettings.divergenceAlertsEnabled = true
+                evaluateAlerts()
+            } else {
+                notificationPermissionDenied = true
+                alertSettings.divergenceAlertsEnabled = false
+            }
+        }
+    }
+
+    func setQuietHoursPreset(_ preset: QuietHoursPreset) {
+        if let window = preset.window {
+            alertSettings.quietHoursEnabled = true
+            alertSettings.quietHoursStartHour = window.start
+            alertSettings.quietHoursEndHour = window.end
+        } else {
+            alertSettings.quietHoursEnabled = false
+        }
+    }
+
+    func dismissNotificationPermissionNotice() {
+        notificationPermissionDenied = false
+        notifications?.dismissPermissionNotice()
+    }
+
+    private func evaluateAlerts(now: Date = Date()) {
+        guard let notifications, let comparison, let city else { return }
+        notifications.evaluateAndNotify(
+            comparison: comparison,
+            city: city,
+            settings: alertSettings,
+            formatter: formatter,
+            now: now,
+            radarStart: radarNowcastStart,
+            radarPeakMmH: radarNowcastPeakMmH
+        )
+    }
+
     // MARK: - Sync
 
     /// What of the settings travels to other devices.
     var syncSettings: SyncLocalSettings {
         SyncLocalSettings(
-            cities: cities, disabledModelIDs: disabledModelIDs, temperatureUnit: temperatureUnit, windUnit: windUnit
+            cities: cities,
+            disabledModelIDs: disabledModelIDs,
+            temperatureUnit: temperatureUnit,
+            windUnit: windUnit,
+            alertSettings: alertSettings,
+            weightConsensusByAccuracy: weightConsensusByAccuracy
         )
     }
 
@@ -542,6 +613,12 @@ final class WeatherStore: ObservableObject {
     func apply(_ settings: SyncLocalSettings) {
         if temperatureUnit != settings.temperatureUnit { temperatureUnit = settings.temperatureUnit }
         if windUnit != settings.windUnit { windUnit = settings.windUnit }
+        if let syncedAlerts = settings.alertSettings, syncedAlerts != alertSettings {
+            alertSettings = syncedAlerts
+        }
+        if let syncedWeighted = settings.weightConsensusByAccuracy, syncedWeighted != weightConsensusByAccuracy {
+            weightConsensusByAccuracy = syncedWeighted
+        }
 
         // At least one model stays on.
         let allModels = Set(WeatherModel.catalog.map(\.id))
@@ -628,6 +705,7 @@ final class WeatherStore: ObservableObject {
         isRefreshing = false
         updateAccuracy()
         refreshCityGlances()
+        evaluateAlerts()
     }
 
     // MARK: - Accuracy
@@ -637,7 +715,10 @@ final class WeatherStore: ObservableObject {
         guard let city else { return }
         Task {
             let report = await tracker.report(latitude: city.latitude, longitude: city.longitude)
-            if self.city?.id == city.id, accuracy == nil { accuracy = report }
+            if self.city?.id == city.id, accuracy == nil {
+                accuracy = report
+                if weightConsensusByAccuracy { rebuild() }
+            }
         }
     }
 
@@ -648,7 +729,10 @@ final class WeatherStore: ObservableObject {
         let current = WeatherModel.catalog.compactMap { forecasts[$0.id] }
         Task {
             let report = await tracker.update(latitude: city.latitude, longitude: city.longitude, forecasts: current)
-            if self.city?.id == city.id { accuracy = report }
+            if self.city?.id == city.id {
+                accuracy = report
+                if weightConsensusByAccuracy { rebuild() }
+            }
         }
     }
 
@@ -715,7 +799,8 @@ final class WeatherStore: ObservableObject {
         }
 
         let grid = TimeGrid.starting(at: now, hours: Self.horizonHours)
-        let comparison = Comparison(forecasts: enabled, grid: grid)
+        let weights = weightConsensusByAccuracy ? AccuracyEngine.modelWeights(from: accuracy) : [:]
+        let comparison = Comparison(forecasts: enabled, grid: grid, modelWeights: weights)
         // An hour is a day hour when the sun is up at its middle.
         let isDaylight: (Date) -> Bool = { time in
             Solar.isDaylight(at: time.addingTimeInterval(1800), latitude: city.latitude, longitude: city.longitude)
@@ -731,7 +816,7 @@ final class WeatherStore: ObservableObject {
             daysAfterToday: DailyOutlook.daysAfterToday,
             timeZone: city.timeZone
         )
-        let fullComparison = Comparison(forecasts: enabled, grid: daysGrid)
+        let fullComparison = Comparison(forecasts: enabled, grid: daysGrid, modelWeights: weights)
         days = DailyOutlook.days(in: fullComparison, timeZone: city.timeZone)
         if let index = selectedDayIndex, !days.indices.contains(index) {
             selectedDayIndex = nil

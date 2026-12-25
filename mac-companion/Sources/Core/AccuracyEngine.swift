@@ -346,14 +346,89 @@ enum AccuracyEngine {
         func maturity(of group: [ForecastSnapshot]) -> Date {
             group.map(\.maturityTime).max() ?? .distantFuture
         }
+        var trends: [AccuracyMetric: AccuracyTrend] = [:]
+        for metric in AccuracyMetric.allCases {
+            let trend = computeTrend(history, metric: metric)
+            if !trend.days.isEmpty {
+                trends[metric] = trend
+            }
+        }
         return AccuracyReport(
             models: models,
             pendingCount: history.pending.count,
             nextCheckTime: pending.map(maturity).min(),
             rankingTime: models.contains { $0.rank != nil }
                 ? nil
-                : rankingTime(models: models, pending: pending.map { ($0, maturity(of: $0)) })
+                : rankingTime(models: models, pending: pending.map { ($0, maturity(of: $0)) }),
+            trends: trends
         )
+    }
+
+    /// Computes chronological daily accuracy trajectories per model for `metric`.
+    static func computeTrend(_ history: AccuracyHistory, metric: AccuracyMetric = .overall) -> AccuracyTrend {
+        guard !history.buckets.isEmpty else { return AccuracyTrend() }
+        let byDay = Dictionary(grouping: history.buckets, by: \.day)
+        let sortedDays = byDay.keys.sorted()
+
+        var pointsByModel: [String: [AccuracyTrendPoint]] = [:]
+        var modelOrder: [String] = []
+        for day in sortedDays {
+            guard let dayBuckets = byDay[day] else { continue }
+            let allDay = sum(dayBuckets)
+            let dayByModel = Dictionary(grouping: dayBuckets, by: \.modelID)
+            for (modelID, modelBuckets) in dayByModel {
+                guard let combined = sum(modelBuckets),
+                      let score = adjustedScore(combined, metric, all: allDay)
+                else { continue }
+                if pointsByModel[modelID] == nil { modelOrder.append(modelID) }
+                pointsByModel[modelID, default: []].append(AccuracyTrendPoint(day: day, score: score))
+            }
+        }
+
+        let series: [ModelAccuracyTrend] = modelOrder.compactMap { modelID in
+            guard let pts = pointsByModel[modelID], !pts.isEmpty else { return nil }
+            let latest = pts.last!.score
+            let delta: Double?
+            if pts.count >= 4 {
+                let split = pts.count / 2
+                let earlier = pts[0..<split].map(\.score).reduce(0, +) / Double(split)
+                let recent = pts[split..<pts.count].map(\.score).reduce(0, +) / Double(pts.count - split)
+                delta = recent - earlier
+            } else if pts.count >= 2 {
+                delta = pts.last!.score - pts.first!.score
+            } else {
+                delta = nil
+            }
+            return ModelAccuracyTrend(modelID: modelID, points: pts, latestScore: latest, deltaPoints: delta)
+        }
+        .sorted { first, second in
+            if first.latestScore != second.latestScore { return first.latestScore > second.latestScore }
+            return first.modelID < second.modelID
+        }
+
+        let activeDays = Array(Set(series.flatMap { $0.points.map(\.day) })).sorted()
+        return AccuracyTrend(days: activeDays, series: series)
+    }
+
+    static let unrankedModelWeight = 0.5
+    private static let minModelWeight = 0.35
+    private static let maxModelWeight = 3.0
+    private static let weightScale = 12.0
+
+    /// Derives bounded accuracy weights when at least 2 models are ranked (`>= 6` checks).
+    /// Matches Skysplit for Android's `AccuracyEngine.modelWeights` formula exactly.
+    static func modelWeights(from report: AccuracyReport?, metric: AccuracyMetric = .overall) -> [String: Double] {
+        guard let report else { return [:] }
+        let ranked = report.ranking(of: metric).filter { $0.rank != nil && $0.score != nil }
+        guard ranked.count >= 2 else { return [:] }
+        let meanScore = ranked.compactMap(\.score).reduce(0, +) / Double(ranked.count)
+        var weights: [String: Double] = [:]
+        for item in ranked {
+            guard let score = item.score else { continue }
+            let raw = exp((score - meanScore) / weightScale)
+            weights[item.modelID] = min(max(raw, minModelWeight), maxModelWeight)
+        }
+        return weights
     }
 
     /// When the first model will have been verified `minSamples` times, if observations are available by then.

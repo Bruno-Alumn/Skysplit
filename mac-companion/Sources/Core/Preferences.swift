@@ -16,6 +16,17 @@ struct Preferences {
         static let tab = "tab"
         static let menuBarStyle = "menuBarStyle"
         static let showMenuBarSymbol = "showMenuBarSymbol"
+        static let weightConsensusByAccuracy = "weightConsensusByAccuracy"
+        static let divergenceAlertsEnabled = "divergenceAlertsEnabled"
+        static let divergenceStrictMode = "divergenceStrictMode"
+        static let rainStartingAlertsEnabled = "rainStartingAlertsEnabled"
+        static let alertRainThresholdMm = "alertRainThresholdMm"
+        static let alertTempSpreadC = "alertTempSpreadC"
+        static let quietHoursEnabled = "quietHoursEnabled"
+        static let quietHoursStartHour = "quietHoursStartHour"
+        static let quietHoursEndHour = "quietHoursEndHour"
+        static let lastAlertFingerprint = "lastAlertFingerprint"
+        static let lastAlertAt = "lastAlertAt"
         static let lastUpdateCheck = "lastUpdateCheck"
         static let latestRelease = "latestRelease"
         static let syncEnabled = "syncEnabled"
@@ -108,6 +119,47 @@ struct Preferences {
     var showMenuBarSymbol: Bool {
         get { defaults.object(forKey: Key.showMenuBarSymbol) as? Bool ?? true }
         nonmutating set { defaults.set(newValue, forKey: Key.showMenuBarSymbol) }
+    }
+
+    /// Optional toggle weighting multi-model consensus by 30-day verified local accuracy.
+    var weightConsensusByAccuracy: Bool {
+        get { defaults.object(forKey: Key.weightConsensusByAccuracy) as? Bool ?? false }
+        nonmutating set { defaults.set(newValue, forKey: Key.weightConsensusByAccuracy) }
+    }
+
+    var alertSettings: AlertSettings {
+        get {
+            AlertSettings(
+                divergenceAlertsEnabled: defaults.object(forKey: Key.divergenceAlertsEnabled) as? Bool ?? false,
+                divergenceStrictMode: defaults.object(forKey: Key.divergenceStrictMode) as? Bool ?? false,
+                rainStartingAlertsEnabled: defaults.object(forKey: Key.rainStartingAlertsEnabled) as? Bool ?? true,
+                rainThresholdMm: (defaults.object(forKey: Key.alertRainThresholdMm) as? Double) ?? 3.0,
+                tempSpreadThresholdC: (defaults.object(forKey: Key.alertTempSpreadC) as? Double) ?? 5.0,
+                quietHoursEnabled: defaults.object(forKey: Key.quietHoursEnabled) as? Bool ?? true,
+                quietHoursStartHour: (defaults.object(forKey: Key.quietHoursStartHour) as? Int) ?? 22,
+                quietHoursEndHour: (defaults.object(forKey: Key.quietHoursEndHour) as? Int) ?? 7
+            )
+        }
+        nonmutating set {
+            defaults.set(newValue.divergenceAlertsEnabled, forKey: Key.divergenceAlertsEnabled)
+            defaults.set(newValue.divergenceStrictMode, forKey: Key.divergenceStrictMode)
+            defaults.set(newValue.rainStartingAlertsEnabled, forKey: Key.rainStartingAlertsEnabled)
+            defaults.set(newValue.rainThresholdMm, forKey: Key.alertRainThresholdMm)
+            defaults.set(newValue.tempSpreadThresholdC, forKey: Key.alertTempSpreadC)
+            defaults.set(newValue.quietHoursEnabled, forKey: Key.quietHoursEnabled)
+            defaults.set(newValue.quietHoursStartHour, forKey: Key.quietHoursStartHour)
+            defaults.set(newValue.quietHoursEndHour, forKey: Key.quietHoursEndHour)
+        }
+    }
+
+    var lastAlertFingerprint: String? {
+        get { defaults.string(forKey: Key.lastAlertFingerprint) }
+        nonmutating set { defaults.set(newValue, forKey: Key.lastAlertFingerprint) }
+    }
+
+    var lastAlertAt: Date? {
+        get { (defaults.object(forKey: Key.lastAlertAt) as? Double).map(Date.init(timeIntervalSince1970:)) }
+        nonmutating set { defaults.set(newValue?.timeIntervalSince1970, forKey: Key.lastAlertAt) }
     }
 
     /// When GitHub was last asked for a newer version, whatever the answer was.

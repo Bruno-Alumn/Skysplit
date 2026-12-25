@@ -108,6 +108,12 @@ interface SkysplitActions {
     fun setThemeMode(mode: ThemeMode)
     fun setDivergenceAlerts(enabled: Boolean)
     fun setDivergenceStrict(strict: Boolean)
+    fun setRainStartingAlerts(enabled: Boolean)
+    fun setAlertRainThresholdMm(thresholdMm: Double)
+    fun setAlertTempSpreadC(thresholdC: Double)
+    fun setQuietHoursEnabled(enabled: Boolean)
+    fun setQuietHoursWindow(startHour: Int, endHour: Int)
+    fun setWeightConsensusByAccuracy(enabled: Boolean)
     fun setAutoCheckUpdates(enabled: Boolean)
 
     // Tailscale peer sync
@@ -167,6 +173,12 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun setThemeMode(mode: ThemeMode) = Unit
     override fun setDivergenceAlerts(enabled: Boolean) = Unit
     override fun setDivergenceStrict(strict: Boolean) = Unit
+    override fun setRainStartingAlerts(enabled: Boolean) = Unit
+    override fun setAlertRainThresholdMm(thresholdMm: Double) = Unit
+    override fun setAlertTempSpreadC(thresholdC: Double) = Unit
+    override fun setQuietHoursEnabled(enabled: Boolean) = Unit
+    override fun setQuietHoursWindow(startHour: Int, endHour: Int) = Unit
+    override fun setWeightConsensusByAccuracy(enabled: Boolean) = Unit
     override fun setAutoCheckUpdates(enabled: Boolean) = Unit
     override fun setSyncEnabled(enabled: Boolean) = Unit
     override fun setSyncPassphrase(passphrase: String) = Unit

@@ -133,12 +133,6 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         val cachedMap = cachedForecast?.forecasts?.associateBy { it.model }.orEmpty()
         rawForecastsByModel = cachedMap
 
-        val initialComparison = if (cachedMap.isNotEmpty()) {
-            computeComparison(initialCity, cachedMap, persisted.settings, nowMillis)
-        } else {
-            null
-        }
-
         val accuracyHistory = appStore.readAccuracyHistory(initialCity.id)
         activeAccuracyHistory = accuracyHistory
         val initialAccuracySummary = summarizeAccuracy(
@@ -147,6 +141,12 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             metric = _uiState.value.selectedAccuracyMetric,
             settings = persisted.settings,
         )
+
+        val initialComparison = if (cachedMap.isNotEmpty()) {
+            computeComparison(initialCity, cachedMap, persisted.settings, nowMillis)
+        } else {
+            null
+        }
 
         val currentWind = initialComparison?.current?.windSpeedMs?.median
         val currentWindDir = initialComparison?.current?.windDirectionDeg
@@ -668,6 +668,9 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                     settings = currentState.settings,
                 )
                 _uiState.update { it.copy(accuracySummary = summary) }
+                if (currentState.settings.weightConsensusByAccuracy) {
+                    recomputeFromMemory()
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
@@ -707,7 +710,57 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun setDivergenceStrict(strict: Boolean) {
-        updateSettingsState { it.copy(divergenceStrictMode = strict) }
+        updateSettingsState {
+            it.copy(
+                divergenceStrictMode = strict,
+                alertRainThresholdMm = if (strict) 6.0 else 3.0,
+                alertTempSpreadC = if (strict) 7.0 else 5.0,
+            )
+        }
+    }
+
+    override fun setRainStartingAlerts(enabled: Boolean) {
+        updateSettingsState { it.copy(rainStartingAlertsEnabled = enabled) }
+    }
+
+    override fun setAlertRainThresholdMm(thresholdMm: Double) {
+        val clamped = thresholdMm.coerceIn(0.5, 25.0)
+        updateSettingsState {
+            it.copy(
+                alertRainThresholdMm = clamped,
+                divergenceStrictMode = clamped >= 6.0 && it.alertTempSpreadC >= 7.0,
+            )
+        }
+    }
+
+    override fun setAlertTempSpreadC(thresholdC: Double) {
+        val clamped = thresholdC.coerceIn(1.5, 15.0)
+        updateSettingsState {
+            it.copy(
+                alertTempSpreadC = clamped,
+                divergenceStrictMode = it.alertRainThresholdMm >= 6.0 && clamped >= 7.0,
+            )
+        }
+    }
+
+    override fun setQuietHoursEnabled(enabled: Boolean) {
+        updateSettingsState { it.copy(quietHoursEnabled = enabled) }
+    }
+
+    override fun setQuietHoursWindow(startHour: Int, endHour: Int) {
+        val normStart = ((startHour % 24) + 24) % 24
+        val normEnd = ((endHour % 24) + 24) % 24
+        updateSettingsState {
+            it.copy(
+                quietHoursStartHour = normStart,
+                quietHoursEndHour = normEnd,
+            )
+        }
+    }
+
+    override fun setWeightConsensusByAccuracy(enabled: Boolean) {
+        updateSettingsState { it.copy(weightConsensusByAccuracy = enabled) }
+        recomputeFromMemory()
     }
 
     override fun setAutoCheckUpdates(enabled: Boolean) {
@@ -754,15 +807,15 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         rawForecastsByModel = cachedMap
 
         val settings = _uiState.value.settings
+        val history = appStore.readAccuracyHistory(city.id)
+        activeAccuracyHistory = history
+        val summary = summarizeAccuracy(history, city.name, _uiState.value.selectedAccuracyMetric, settings)
+
         val comparison = if (cachedMap.isNotEmpty()) {
             computeComparison(city, cachedMap, settings, nowMillis)
         } else {
             null
         }
-
-        val history = appStore.readAccuracyHistory(city.id)
-        activeAccuracyHistory = history
-        val summary = summarizeAccuracy(history, city.name, _uiState.value.selectedAccuracyMetric, settings)
 
         val activeGlance = if (cachedMap.isNotEmpty()) {
             CityGlanceEngine.computeGlance(
@@ -1122,12 +1175,25 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         settings: AppSettings,
         nowMillis: Long,
     ): ComparisonData {
+        val weights = if (settings.weightConsensusByAccuracy && activeAccuracyHistory.cityId == city.id) {
+            val overallSummary = AccuracyEngine.summarize(
+                history = activeAccuracyHistory,
+                cityName = city.name,
+                metric = AccuracyMetric.OVERALL,
+                tempUnit = settings.tempUnit,
+                windUnit = settings.windUnit,
+            )
+            AccuracyEngine.modelWeights(overallSummary, AccuracyMetric.OVERALL)
+        } else {
+            emptyMap()
+        }
         val base = ConsensusEngine.compute(
             city = city,
             modelForecasts = forecasts,
             enabledModels = settings.enabledModels,
             outdoorPreset = settings.outdoorPreset,
             nowMillis = nowMillis,
+            modelWeights = weights,
         )
         val metric = _uiState.value.selectedMetric
         return if (metric == MetricKind.TEMP) {

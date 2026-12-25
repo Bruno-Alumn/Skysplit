@@ -5,7 +5,7 @@ set -eu
 cd "$(dirname "$0")"
 
 MIN_MACOS=13.0
-VERSION=2.4.0
+VERSION=2.5.0
 # Apple Silicon and Intel in one binary. Set ARCHS=arm64 or ARCHS=x86_64 for a faster build of one of them.
 ARCHS=${ARCHS:-"arm64 x86_64"}
 APP=build/SkysplitBar.app
@@ -19,7 +19,7 @@ for ARCH in $ARCHS; do
     swiftc -O -swift-version 5 -module-name SkysplitBar \
         -target "$ARCH-apple-macos$MIN_MACOS" \
         -framework AppKit -framework SwiftUI -framework ServiceManagement \
-        -framework CoreLocation -framework MapKit -framework Network -framework CryptoKit -framework Security -framework SystemConfiguration \
+        -framework CoreLocation -framework MapKit -framework Network -framework CryptoKit -framework Security -framework SystemConfiguration -framework UserNotifications \
         Sources/Core/*.swift Sources/App/*.swift -o "$WORK/SkysplitBar-$ARCH"
     SLICES="$SLICES $WORK/SkysplitBar-$ARCH"
 done

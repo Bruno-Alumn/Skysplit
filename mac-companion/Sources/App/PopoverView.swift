@@ -129,9 +129,23 @@ private struct NoticeBar: View {
             if let failure = loginItem.failure {
                 notice("exclamationmark.triangle.fill", failure, tint: Theme.warning(scheme)) { EmptyView() }
             }
+            if store.notificationPermissionDenied {
+                notice("bell.slash.fill", "Notifications are off for Skysplit", tint: Theme.warning(scheme)) {
+                    Button("Open Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }.controlSize(.small)
+                }
+            }
         }
         .padding(.horizontal, Theme.margin)
-        .padding(.top, updates.status == .idle && store.locationState == .idle && loginItem.failure == nil ? 0 : 8)
+        .padding(.top, updates.status == .idle && store.locationState == .idle && loginItem.failure == nil && !store.notificationPermissionDenied ? 0 : 8)
+        .task(id: store.notificationPermissionDenied) {
+            guard store.notificationPermissionDenied else { return }
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            if !Task.isCancelled { store.dismissNotificationPermissionNotice() }
+        }
         .task(id: store.locationState) {
             guard store.locationState == .denied || store.locationState == .failed else { return }
             try? await Task.sleep(nanoseconds: 15_000_000_000)
@@ -305,6 +319,60 @@ private struct HeaderBar: View {
                     Divider()
                     Toggle("Show Weather Icon", isOn: $store.showMenuBarSymbol)
                 }
+                Menu("Alerts") {
+                    Toggle("Divergence Alerts", isOn: Binding(
+                        get: { store.alertSettings.divergenceAlertsEnabled },
+                        set: { store.setDivergenceAlertsEnabled($0) }
+                    ))
+                    Toggle("Rain Starting (<2 h)", isOn: $store.alertSettings.rainStartingAlertsEnabled)
+                        .disabled(!store.alertSettings.divergenceAlertsEnabled)
+                    Divider()
+                    Menu("Rain Threshold (\(Int(store.alertSettings.rainThresholdMm.rounded())) mm)") {
+                        ForEach(AlertSettings.rainThresholdsMm, id: \.self) { mm in
+                            Button {
+                                store.alertSettings.rainThresholdMm = mm
+                                store.alertSettings.divergenceStrictMode = mm >= 6.0 && store.alertSettings.tempSpreadThresholdC >= 7.0
+                            } label: {
+                                if abs(store.alertSettings.rainThresholdMm - mm) < 0.1 {
+                                    Label("\(Int(mm.rounded())) mm / 3 h", systemImage: "checkmark")
+                                } else {
+                                    Text("\(Int(mm.rounded())) mm / 3 h")
+                                }
+                            }
+                        }
+                    }
+                    .disabled(!store.alertSettings.divergenceAlertsEnabled)
+                    Menu("Temp Spread (\(tempThresholdLabel(store.alertSettings.tempSpreadThresholdC)))") {
+                        ForEach(AlertSettings.tempSpreadThresholdsC, id: \.self) { deltaC in
+                            Button {
+                                store.alertSettings.tempSpreadThresholdC = deltaC
+                                store.alertSettings.divergenceStrictMode = store.alertSettings.rainThresholdMm >= 6.0 && deltaC >= 7.0
+                            } label: {
+                                if abs(store.alertSettings.tempSpreadThresholdC - deltaC) < 0.1 {
+                                    Label(tempThresholdLabel(deltaC), systemImage: "checkmark")
+                                } else {
+                                    Text(tempThresholdLabel(deltaC))
+                                }
+                            }
+                        }
+                    }
+                    .disabled(!store.alertSettings.divergenceAlertsEnabled)
+                    Menu("Quiet Hours (\(quietHoursLabel))") {
+                        ForEach(QuietHoursPreset.allCases, id: \.self) { preset in
+                            Button {
+                                store.setQuietHoursPreset(preset)
+                            } label: {
+                                if currentQuietPreset == preset {
+                                    Label(preset.title, systemImage: "checkmark")
+                                } else {
+                                    Text(preset.title)
+                                }
+                            }
+                        }
+                    }
+                    .disabled(!store.alertSettings.divergenceAlertsEnabled)
+                }
+                Toggle("Weight Consensus by Accuracy", isOn: $store.weightConsensusByAccuracy)
                 Divider()
                 Toggle("Launch at Login", isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set($0) }))
                 Button("Tailscale Sync…", action: openSync)
@@ -356,6 +424,24 @@ private struct HeaderBar: View {
         } else {
             Text(title)
         }
+    }
+
+    private var currentQuietPreset: QuietHoursPreset {
+        QuietHoursPreset.matching(
+            enabled: store.alertSettings.quietHoursEnabled,
+            startHour: store.alertSettings.quietHoursStartHour,
+            endHour: store.alertSettings.quietHoursEndHour
+        )
+    }
+
+    private var quietHoursLabel: String {
+        guard store.alertSettings.quietHoursEnabled else { return "Off" }
+        return String(format: "%02d:00–%02d:00", store.alertSettings.quietHoursStartHour, store.alertSettings.quietHoursEndHour)
+    }
+
+    private func tempThresholdLabel(_ deltaC: Double) -> String {
+        let val = store.temperatureUnit == .fahrenheit ? deltaC * 1.8 : deltaC
+        return "\(Int(val.rounded()))°"
     }
 
     /// Two cities can have the same name; appends cached temperature when available.

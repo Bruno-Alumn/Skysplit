@@ -180,8 +180,7 @@ struct SyncUnits: Codable, Equatable, Sendable {
     }
 }
 
-/// Settings of the Android app that the Mac has no use for. It keeps them and passes them on, so that two phones
-/// can sync through a Mac.
+/// Shared preferences synced between Android and macOS (with Android-only fields preserved as passthrough on Mac).
 struct SyncPreferences: Codable, Equatable, Sendable {
     var updatedAt: Int64
     /// "GENERAL", "CYCLING", "HIKING" or "WATER_WIND".
@@ -190,6 +189,22 @@ struct SyncPreferences: Codable, Equatable, Sendable {
     var radarSpeed: Int
     var divergenceAlerts: Bool
     var divergenceStrict: Bool
+    /// Optional v2.5.0+ fields: nil preserves exact byte-for-byte v2.4.0 wire compatibility on round-trip.
+    var rainStartingAlerts: Bool?
+    var alertRainThresholdMm: Double?
+    var alertTempSpreadC: Double?
+    var quietHoursEnabled: Bool?
+    var quietHoursStartHour: Int?
+    var quietHoursEndHour: Int?
+    var weightConsensusByAccuracy: Bool?
+
+    var effectiveRainStartingAlerts: Bool { rainStartingAlerts ?? true }
+    var effectiveAlertRainThresholdMm: Double { alertRainThresholdMm ?? 3.0 }
+    var effectiveAlertTempSpreadC: Double { alertTempSpreadC ?? 5.0 }
+    var effectiveQuietHoursEnabled: Bool { quietHoursEnabled ?? true }
+    var effectiveQuietHoursStartHour: Int { quietHoursStartHour ?? 22 }
+    var effectiveQuietHoursEndHour: Int { quietHoursEndHour ?? 7 }
+    var effectiveWeightConsensusByAccuracy: Bool { weightConsensusByAccuracy ?? false }
 
     init(
         updatedAt: Int64,
@@ -197,7 +212,14 @@ struct SyncPreferences: Codable, Equatable, Sendable {
         radarWindOverlay: Bool,
         radarSpeed: Int,
         divergenceAlerts: Bool,
-        divergenceStrict: Bool
+        divergenceStrict: Bool,
+        rainStartingAlerts: Bool? = nil,
+        alertRainThresholdMm: Double? = nil,
+        alertTempSpreadC: Double? = nil,
+        quietHoursEnabled: Bool? = nil,
+        quietHoursStartHour: Int? = nil,
+        quietHoursEndHour: Int? = nil,
+        weightConsensusByAccuracy: Bool? = nil
     ) {
         self.updatedAt = updatedAt
         self.outdoorPreset = outdoorPreset
@@ -205,6 +227,13 @@ struct SyncPreferences: Codable, Equatable, Sendable {
         self.radarSpeed = radarSpeed
         self.divergenceAlerts = divergenceAlerts
         self.divergenceStrict = divergenceStrict
+        self.rainStartingAlerts = rainStartingAlerts
+        self.alertRainThresholdMm = alertRainThresholdMm
+        self.alertTempSpreadC = alertTempSpreadC
+        self.quietHoursEnabled = quietHoursEnabled
+        self.quietHoursStartHour = quietHoursStartHour
+        self.quietHoursEndHour = quietHoursEndHour
+        self.weightConsensusByAccuracy = weightConsensusByAccuracy
     }
 
     init(from decoder: Decoder) throws {
@@ -215,6 +244,13 @@ struct SyncPreferences: Codable, Equatable, Sendable {
         radarSpeed = (try? container.decodeIfPresent(Int.self, forKey: .radarSpeed)) ?? 1
         divergenceAlerts = (try? container.decodeIfPresent(Bool.self, forKey: .divergenceAlerts)) ?? false
         divergenceStrict = (try? container.decodeIfPresent(Bool.self, forKey: .divergenceStrict)) ?? false
+        rainStartingAlerts = try? container.decodeIfPresent(Bool.self, forKey: .rainStartingAlerts)
+        alertRainThresholdMm = try? container.decodeIfPresent(Double.self, forKey: .alertRainThresholdMm)
+        alertTempSpreadC = try? container.decodeIfPresent(Double.self, forKey: .alertTempSpreadC)
+        quietHoursEnabled = try? container.decodeIfPresent(Bool.self, forKey: .quietHoursEnabled)
+        quietHoursStartHour = try? container.decodeIfPresent(Int.self, forKey: .quietHoursStartHour)
+        quietHoursEndHour = try? container.decodeIfPresent(Int.self, forKey: .quietHoursEndHour)
+        weightConsensusByAccuracy = try? container.decodeIfPresent(Bool.self, forKey: .weightConsensusByAccuracy)
     }
 }
 

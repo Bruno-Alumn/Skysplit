@@ -34,6 +34,8 @@ data class PersistedAppState(
     val syncEnabled: Boolean = false,
     val syncPeers: List<SyncPeer> = emptyList(),
     val syncSections: Map<String, SyncSectionState> = emptyMap(),
+    val lastAlertFingerprint: String? = null,
+    val lastAlertMillis: Long = 0L,
 )
 
 /**
