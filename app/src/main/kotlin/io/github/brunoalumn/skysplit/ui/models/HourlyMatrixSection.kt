@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,7 +39,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -201,6 +210,73 @@ fun HourlyMatrixSection(
     val modelValStyle = MaterialTheme.typography.labelSmall.copy(color = colors.ink)
     val mutedValStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk.copy(alpha = 0.55f))
 
+    // Pre-measure every distinct label and cell value once per data/style change (zero per-frame text measurement).
+    val measuredCache = remember(
+        columns,
+        models,
+        metric,
+        settings,
+        tzId,
+        use24Hour,
+        dayStyle,
+        hourStyle,
+        consensusValStyle,
+        modelValStyle,
+        mutedValStyle,
+        density,
+    ) {
+        val dayMap = HashMap<String, TextLayoutResult>(8)
+        val hourMap = HashMap<String, TextLayoutResult>(24)
+        val consensusMap = HashMap<String, TextLayoutResult>(48)
+        val modelMap = HashMap<String, TextLayoutResult>(64)
+        val mutedMap = HashMap<String, TextLayoutResult>(8)
+
+        mutedMap["·"] = textMeasurer.measure("·", mutedValStyle)
+
+        fun measureCell(valueSi: Double?, isConsensus: Boolean) {
+            if (valueSi == null) return
+            val isQuietDry = metric == MetricKind.RAIN && valueSi < 0.05
+            val str = formatMetricValue(valueSi, metric, settings, compact = true)
+            if (isQuietDry) {
+                if (str !in mutedMap) mutedMap[str] = textMeasurer.measure(str, mutedValStyle)
+            } else if (isConsensus) {
+                if (str !in consensusMap) consensusMap[str] = textMeasurer.measure(str, consensusValStyle)
+            } else {
+                if (str !in modelMap) modelMap[str] = textMeasurer.measure(str, modelValStyle)
+            }
+        }
+
+        columns.forEachIndexed { colIdx, col ->
+            val startsNewDay = colIdx == 0 || !isSameLocalDay(
+                columns[colIdx - 1].primary.epochMillis,
+                col.primary.epochMillis,
+                tzId,
+            )
+            if (startsNewDay) {
+                val dayText = formatWeekday(col.primary.epochMillis, tzId, short = true)
+                if (dayText !in dayMap) dayMap[dayText] = textMeasurer.measure(dayText, dayStyle)
+            }
+            val hourText = formatHourShort(col.primary.epochMillis, tzId, use24Hour)
+            if (hourText !in hourMap) hourMap[hourText] = textMeasurer.measure(hourText, hourStyle)
+            measureCell(col.consensusValue, isConsensus = true)
+            for (model in models) {
+                measureCell(col.modelValues[model], isConsensus = false)
+            }
+        }
+        MatrixMeasuredCache(dayMap, hourMap, consensusMap, modelMap, mutedMap)
+    }
+
+    val matrixA11yDescription = remember(columns, metric, unitStr, models.size) {
+        "Hourly ${metric.label.lowercase()} table in $unitStr across ${models.size} models and ${columns.size} time slots"
+    }
+    val matrixA11yState = remember(columns, selectedColIndex, metric, settings, tzId, use24Hour) {
+        val colIdx = selectedColIndex ?: return@remember ""
+        val col = columns.getOrNull(colIdx) ?: return@remember ""
+        val time = formatDayAndTime(col.primary.epochMillis, tzId, use24Hour)
+        val value = col.consensusValue?.let { formatMetricValue(it, metric, settings) } ?: "no data"
+        "$time consensus $value"
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -219,6 +295,7 @@ fun HourlyMatrixSection(
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
                     maxLines = 1,
+                    modifier = Modifier.semantics { heading() },
                 )
                 Text(
                     text = "${metric.label} ($unitStr)",
@@ -232,7 +309,8 @@ fun HourlyMatrixSection(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(colors.wash)
-                    .padding(3.dp),
+                    .padding(3.dp)
+                    .selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -243,6 +321,7 @@ fun HourlyMatrixSection(
                             .heightIn(min = 38.dp)
                             .clip(CircleShape)
                             .background(if (active) colors.paper else Color.Transparent)
+                            .semantics { selected = active }
                             .clickable(role = Role.RadioButton, onClick = { onStepHoursChange(step) })
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center,
@@ -350,6 +429,42 @@ fun HourlyMatrixSection(
                     modifier = Modifier
                         .width(canvasWidth)
                         .height(totalHeight)
+                        .semantics {
+                            contentDescription = matrixA11yDescription
+                            if (matrixA11yState.isNotEmpty()) {
+                                stateDescription = matrixA11yState
+                            }
+                            if (columns.isNotEmpty()) {
+                                val actions = ArrayList<CustomAccessibilityAction>(3)
+                                val cur = selectedColIndex
+                                if (cur == null || cur < columns.lastIndex) {
+                                    actions.add(
+                                        CustomAccessibilityAction("Next time slot") {
+                                            val nextCol = if (cur == null) 0 else (cur + 1).coerceAtMost(columns.lastIndex)
+                                            currentOnSelect(columns[nextCol].localStartIndex)
+                                            true
+                                        },
+                                    )
+                                }
+                                if (cur != null && cur > 0) {
+                                    actions.add(
+                                        CustomAccessibilityAction("Previous time slot") {
+                                            currentOnSelect(columns[(cur - 1).coerceAtLeast(0)].localStartIndex)
+                                            true
+                                        },
+                                    )
+                                }
+                                if (cur != null) {
+                                    actions.add(
+                                        CustomAccessibilityAction("Clear selected time slot") {
+                                            currentOnSelect(null)
+                                            true
+                                        },
+                                    )
+                                }
+                                customActions = actions
+                            }
+                        }
                         .pointerInput(Unit) {
                             detectTapGestures { offset ->
                                 val cw = currentColWidthPx
@@ -423,7 +538,7 @@ fun HourlyMatrixSection(
                                 )
                             }
                             val dayText = formatWeekday(col.primary.epochMillis, tzId, short = true)
-                            val measuredDay = textMeasurer.measure(dayText, dayStyle)
+                            val measuredDay = measuredCache.days[dayText] ?: textMeasurer.measure(dayText, dayStyle)
                             val dayX = (colCenterX - measuredDay.size.width / 2f)
                                 .coerceIn(colLeft + 2.dp.toPx(), colLeft + colWidthPx - measuredDay.size.width - 2.dp.toPx())
                             drawText(measuredDay, topLeft = Offset(dayX, 2.dp.toPx()))
@@ -431,7 +546,7 @@ fun HourlyMatrixSection(
 
                         // Hour label
                         val hourText = formatHourShort(col.primary.epochMillis, tzId, use24Hour)
-                        val measuredHour = textMeasurer.measure(hourText, hourStyle)
+                        val measuredHour = measuredCache.hours[hourText] ?: textMeasurer.measure(hourText, hourStyle)
                         drawText(
                             measuredHour,
                             topLeft = Offset(
@@ -451,6 +566,7 @@ fun HourlyMatrixSection(
                             rowTop = rowTop(0),
                             rowHeightPx = rowPx,
                             isConsensus = true,
+                            measuredCache = measuredCache,
                             textMeasurer = textMeasurer,
                             valStyle = consensusValStyle,
                             mutedStyle = mutedValStyle,
@@ -472,6 +588,7 @@ fun HourlyMatrixSection(
                                 rowTop = rowTop(mIdx + 1),
                                 rowHeightPx = rowPx,
                                 isConsensus = false,
+                                measuredCache = measuredCache,
                                 textMeasurer = textMeasurer,
                                 valStyle = modelValStyle,
                                 mutedStyle = mutedValStyle,
@@ -487,6 +604,14 @@ fun HourlyMatrixSection(
     }
 }
 
+private class MatrixMeasuredCache(
+    val days: Map<String, TextLayoutResult>,
+    val hours: Map<String, TextLayoutResult>,
+    val consensus: Map<String, TextLayoutResult>,
+    val model: Map<String, TextLayoutResult>,
+    val muted: Map<String, TextLayoutResult>,
+)
+
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMatrixCell(
     valueSi: Double?,
     windDir: Double?,
@@ -497,6 +622,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMatrixCell(
     rowTop: Float,
     rowHeightPx: Float,
     isConsensus: Boolean,
+    measuredCache: MatrixMeasuredCache,
     textMeasurer: androidx.compose.ui.text.TextMeasurer,
     valStyle: androidx.compose.ui.text.TextStyle,
     mutedStyle: androidx.compose.ui.text.TextStyle,
@@ -506,7 +632,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMatrixCell(
 ) {
     val cx = colLeft + colWidthPx / 2f
     if (valueSi == null) {
-        val dash = textMeasurer.measure("·", mutedStyle)
+        val dash = measuredCache.muted["·"] ?: textMeasurer.measure("·", mutedStyle)
         drawText(
             dash,
             topLeft = Offset(cx - dash.size.width / 2f, rowTop + (rowHeightPx - dash.size.height) / 2f),
@@ -516,7 +642,11 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawMatrixCell(
 
     val isQuietDry = metric == MetricKind.RAIN && valueSi < 0.05
     val textStr = formatMetricValue(valueSi, metric, settings, compact = true)
-    val measured = textMeasurer.measure(textStr, if (isQuietDry) mutedStyle else valStyle)
+    val measured = when {
+        isQuietDry -> measuredCache.muted[textStr] ?: textMeasurer.measure(textStr, mutedStyle)
+        isConsensus -> measuredCache.consensus[textStr] ?: textMeasurer.measure(textStr, valStyle)
+        else -> measuredCache.model[textStr] ?: textMeasurer.measure(textStr, valStyle)
+    }
     val showWindArrow = metric == MetricKind.WIND && windDir != null
 
     val textY = if (showWindArrow) {

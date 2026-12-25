@@ -4917,5 +4917,19 @@ enum RunTests {
             expectEqual(outgoing.preferences?.quietHoursStartHour, 23)
             expectEqual(outgoing.preferences?.weightConsensusByAccuracy, true)
         }
+
+        test("TimeLabels caches 24-hour preference consistently across locales") {
+            let deLocale = Locale(identifier: "de_DE")
+            let usLocale = Locale(identifier: "en_US")
+            let firstDe = TimeLabels.prefers24Hours(deLocale)
+            let secondDe = TimeLabels.prefers24Hours(deLocale)
+            expectEqual(firstDe, secondDe)
+            expect(firstDe)
+
+            let firstUs = TimeLabels.prefers24Hours(usLocale)
+            let secondUs = TimeLabels.prefers24Hours(usLocale)
+            expectEqual(firstUs, secondUs)
+            expect(!firstUs)
+        }
     }
 }

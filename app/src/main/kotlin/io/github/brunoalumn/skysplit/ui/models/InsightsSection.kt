@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -25,6 +26,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -125,6 +128,7 @@ fun InsightsSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
+                .selectableGroup()
                 .padding(top = 2.dp, bottom = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -136,6 +140,7 @@ fun InsightsSection(
                         .heightIn(min = 36.dp)
                         .clip(CircleShape)
                         .background(if (active) colors.strongWash else colors.wash.copy(alpha = 0.55f))
+                        .semantics { selected = active }
                         .clickable(role = Role.RadioButton, onClick = { onSelectOutdoorPreset(preset) })
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
@@ -173,6 +178,7 @@ private fun InsightRow(
             .heightIn(min = 60.dp)
             .background(if (isSelected) colors.wash else androidx.compose.ui.graphics.Color.Transparent)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { selected = isSelected }
             .padding(vertical = 12.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

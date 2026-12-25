@@ -1,5 +1,6 @@
 package io.github.brunoalumn.skysplit.data.network
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -19,21 +20,27 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Wi-Fi-only preload policy for adjacent radar animation frames.
@@ -306,6 +313,18 @@ class TileCache internal constructor(
         memory.evictAll()
     }
 
+    /**
+     * Releases decoded tile bitmaps under system memory pressure or when the UI goes to background.
+     * Disk cache remains warm so reopening Radar stays fast without re-downloading tiles.
+     */
+    @Suppress("DEPRECATION")
+    fun trimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> memory.evictAll()
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> memory.trimToSize(memory.maxSize() / 2)
+        }
+    }
+
     private fun shouldSkip(url: String, nowMillis: Long): Boolean {
         if (url.isBlank()) return true
         if (memory.get(url) != null) return true
@@ -395,17 +414,35 @@ class TileCache internal constructor(
         }
     }
 
-    private suspend fun downloadBytes(url: String): ByteArray = withContext(Dispatchers.IO) {
+    private suspend fun downloadBytes(url: String): ByteArray = suspendCancellableCoroutine { cont ->
         val request = Request.Builder()
             .url(url)
             .get()
             .build()
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw HttpStatusException(response.code, "Tile HTTP ${response.code}")
+        val call = httpClient.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
             }
-            response.body.bytes()
-        }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { res ->
+                    if (!res.isSuccessful) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(HttpStatusException(res.code, "Tile HTTP ${res.code}"))
+                        }
+                        return
+                    }
+                    try {
+                        val bytes = res.body.bytes()
+                        if (cont.isActive) cont.resume(bytes)
+                    } catch (e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+                }
+            }
+        })
     }
 
     private fun decodeTileBitmap(bytes: ByteArray, isOsm: Boolean): Bitmap? {

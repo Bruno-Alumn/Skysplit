@@ -44,6 +44,15 @@ struct ChartSection: View {
                     ChartScrubLayer(scrubber: store.scrubber, data: data)
                 }
                 .frame(height: 176)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(chartAccessibilityLabel(for: data))
+                .accessibilityValue(chartAccessibilityValue(for: data))
+                .accessibilityAdjustableAction { direction in
+                    let maxHour = max(data.hours - 1, 0)
+                    let current = scrubber.hour ?? (direction == .increment ? -1 : maxHour + 1)
+                    let next = min(max(current + (direction == .increment ? 1 : -1), 0), maxHour)
+                    scrubber.pinned = next
+                }
                 legend
             }
             .padding(.top, 6)
@@ -93,6 +102,7 @@ struct ChartSection: View {
                 }
                 .buttonStyle(.plain)
                 .help("Clear model comparison")
+                .accessibilityLabel("Clear model comparison")
             }
         }
         .padding(.horizontal, 8)
@@ -130,6 +140,7 @@ struct ChartSection: View {
             }
             .buttonStyle(.plain)
             .help("Return the chart and hourly table to the next 48 hours")
+            .accessibilityLabel("Back to 48 hour view")
         }
         .padding(.horizontal, 6)
         .padding(.top, 2)
@@ -140,6 +151,28 @@ struct ChartSection: View {
             return day.hours.lowerBound == 0 ? "next 24 h" : store.timeLabels.weekday(day.start)
         }
         return "next 48 h"
+    }
+
+    private func chartAccessibilityLabel(for data: ChartData) -> String {
+        let medians = (0..<data.hours).compactMap { data.comparison.consensus[$0][data.metric]?.median }
+        guard let lo = medians.min(), let hi = medians.max() else {
+            return "\(store.metric.name) forecast chart for \(horizonLabel)"
+        }
+        let loStr = store.formatter.detailed(lo, metric: store.metric)
+        let hiStr = store.formatter.detailed(hi, metric: store.metric)
+        return "\(store.metric.name) forecast chart for \(horizonLabel), consensus ranging from \(loStr) to \(hiStr) across \(data.models.count) models"
+    }
+
+    private func chartAccessibilityValue(for data: ChartData) -> String {
+        guard let hour = scrubber.hour, hour < data.hours else { return "Use arrow keys to inspect hours" }
+        let timeStr = data.labels.dayTime(data.comparison.grid.time(at: hour))
+        guard let env = data.comparison.consensus[hour][data.metric] else { return "\(timeStr), no data" }
+        let val = data.formatter.detailed(env.median, metric: data.metric)
+        if env.count >= 2 {
+            let spread = data.formatter.delta(env.spread, metric: data.metric)
+            return "\(timeStr): \(val), spread \(spread)"
+        }
+        return "\(timeStr): \(val)"
     }
 
     private var legend: some View {
@@ -185,6 +218,39 @@ struct ChartData: Equatable {
     let labels: TimeLabels
     let scheme: ColorScheme
     let focusedModelID: String?
+    /// Precomputed once per data update so pointer hovering never rescans all models × hours.
+    let scale: ChartScale
+
+    init(
+        comparison: Comparison,
+        models: [WeatherModel],
+        metric: Metric,
+        formatter: UnitFormatter,
+        daylight: [Bool],
+        labels: TimeLabels,
+        scheme: ColorScheme,
+        focusedModelID: String?
+    ) {
+        self.comparison = comparison
+        self.models = models
+        self.metric = metric
+        self.formatter = formatter
+        self.daylight = daylight
+        self.labels = labels
+        self.scheme = scheme
+        self.focusedModelID = focusedModelID
+
+        var values: [Double] = []
+        values.reserveCapacity(models.count * comparison.grid.size)
+        for model in models {
+            for hour in comparison.grid.indices {
+                if let raw = comparison.sample(model.id, at: hour)?[metric] {
+                    values.append(formatter.convert(raw, metric: metric))
+                }
+            }
+        }
+        self.scale = ChartScale(values: values, metric: metric)
+    }
 
     var hours: Int { comparison.grid.size }
 
@@ -200,13 +266,6 @@ struct ChartData: Equatable {
             formatter.convert(envelope.max, metric: metric),
             envelope.count
         )
-    }
-
-    var scale: ChartScale {
-        let values = models.flatMap { model in
-            comparison.grid.indices.compactMap { value(of: model, at: $0) }
-        }
-        return ChartScale(values: values, metric: metric)
     }
 }
 

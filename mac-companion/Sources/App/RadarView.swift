@@ -438,16 +438,19 @@ private struct MapBadge<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayAccessibility) private var displayAccessibility
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
         content
             .font(.system(size: 11, weight: .medium))
             .monospacedDigit()
             .lineLimit(1)
             .padding(.horizontal, 8)
             .frame(height: 24)
-            .background(MapGlass.fill(scheme, reduceTransparency: reduceTransparency), in: Capsule())
-            .overlay(Capsule().strokeBorder(MapGlass.edge(scheme, contrast: contrast), lineWidth: contrast == .increased ? 1 : 0.5))
+            .background(MapGlass.fill(scheme, reduceTransparency: effectiveReduceTransparency), in: Capsule())
+            .overlay(Capsule().strokeBorder(MapGlass.edge(scheme, contrast: effectiveContrast), lineWidth: effectiveContrast == .increased ? 1 : 0.5))
             .shadow(color: MapGlass.shadow(scheme), radius: 4, y: 1)
     }
 }
@@ -590,21 +593,24 @@ private struct MapButton: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var isHovered = false
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(tint ?? .primary)
                 .frame(width: 28, height: 28)
-                .background(MapGlass.fill(scheme, reduceTransparency: reduceTransparency), in: Circle())
+                .background(MapGlass.fill(scheme, reduceTransparency: effectiveReduceTransparency), in: Circle())
                 .overlay(
                     Circle().strokeBorder(
                         isActive
                             ? (tint ?? Theme.accent(scheme)).opacity(scheme == .dark ? 0.75 : 0.55)
-                            : MapGlass.edge(scheme, contrast: contrast, isHovered: isHovered),
-                        lineWidth: isActive || contrast == .increased ? 1 : 0.5
+                            : MapGlass.edge(scheme, contrast: effectiveContrast, isHovered: isHovered),
+                        lineWidth: isActive || effectiveContrast == .increased ? 1 : 0.5
                     )
                 )
                 .shadow(color: MapGlass.shadow(scheme), radius: 4, y: 1)
@@ -624,8 +630,11 @@ private struct Attribution: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayAccessibility) private var displayAccessibility
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
         HStack(spacing: 3) {
             Link("© OpenStreetMap", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
             Text("·")
@@ -636,8 +645,8 @@ private struct Attribution: View {
         .tint(.secondary)
         .padding(.horizontal, 6)
         .frame(height: 18)
-        .background(MapGlass.fill(scheme, reduceTransparency: reduceTransparency), in: Capsule())
-        .overlay(Capsule().strokeBorder(MapGlass.edge(scheme, contrast: contrast), lineWidth: 0.5))
+        .background(MapGlass.fill(scheme, reduceTransparency: effectiveReduceTransparency), in: Capsule())
+        .overlay(Capsule().strokeBorder(MapGlass.edge(scheme, contrast: effectiveContrast), lineWidth: effectiveContrast == .increased ? 1 : 0.5))
     }
 }
 
@@ -919,6 +928,8 @@ private struct RadarLegend: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Precipitation intensity scale in \(showDbz ? "decibels" : "millimeters per hour")")
 
                 Button {
                     showDbz.toggle()
@@ -933,6 +944,7 @@ private struct RadarLegend: View {
                 }
                 .buttonStyle(.plain)
                 .help("Click to toggle calibrated radar intensity scale between mm/h and dBZ")
+                .accessibilityLabel("Switch radar intensity unit to \(showDbz ? "millimeters per hour" : "decibels")")
             }
 
             HStack {
@@ -954,6 +966,5 @@ private struct RadarLegend: View {
             .lineLimit(1)
         }
         .help("Calibrated reflectivity scale: Light 20 dBZ (0.5 mm/h) · Moderate 30 dBZ (2.5 mm/h) · Heavy 40 dBZ (12 mm/h) · Storm 50+ dBZ (50+ mm/h)")
-        .accessibilityElement(children: .combine)
     }
 }

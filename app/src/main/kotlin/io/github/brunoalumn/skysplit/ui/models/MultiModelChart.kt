@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -44,9 +45,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -312,21 +317,24 @@ fun MultiModelChart(
 
     val locale = LocalLocale.current.platformLocale
 
-    // Pre-measure axis text height & max Y-tick label width so 1.5x–2x font never clips
-    val sampleMetrics = remember(axisStyle, density, chartData.scale, locale) {
-        val sampleH = textMeasurer.measure("00", axisStyle).size.height
-        val widestY = chartData.scale.ticks.maxOfOrNull { tick ->
+    // Pre-measure Y-tick TextLayoutResults outside Canvas draw loop (zero per-frame text measurement).
+    val measuredYTicks = remember(axisStyle, density, chartData.scale, locale) {
+        chartData.scale.ticks.map { tick ->
             val formatted = if (chartData.scale.decimals == 0) {
                 "${tick.roundToInt()}"
             } else {
                 String.format(locale, "%.1f", tick)
             }
-            textMeasurer.measure(formatted, axisStyle).size.width
-        } ?: 28
-        Pair(sampleH, widestY)
+            tick to textMeasurer.measure(formatted, axisStyle)
+        }
     }
-    val axisHeightPx = sampleMetrics.first.toFloat()
-    val yAxisWidthPx = sampleMetrics.second.toFloat() + with(density) { 10.dp.toPx() }
+    val axisHeightPx = remember(axisStyle, density) {
+        textMeasurer.measure("00", axisStyle).size.height.toFloat()
+    }
+    val yAxisWidthPx = remember(measuredYTicks, density) {
+        val widest = measuredYTicks.maxOfOrNull { it.second.size.width } ?: 28
+        widest.toFloat() + with(density) { 10.dp.toPx() }
+    }
     val topPadPx = (axisHeightPx * 0.55f).coerceAtLeast(with(density) { 8.dp.toPx() })
     val bottomPadPx = axisHeightPx + with(density) { 10.dp.toPx() }
     val rightPadPx = with(density) { 8.dp.toPx() }
@@ -340,8 +348,8 @@ fun MultiModelChart(
 
     val tzId = comparison.city.timeZoneId
 
-    // Precompute bottom axis labels outside the draw loop
-    val xLabels = remember(window, tzId, use24Hour) {
+    // Precompute and pre-measure bottom X-axis labels outside the draw loop.
+    val measuredXLabels = remember(window, tzId, use24Hour, axisStyle, dayAxisStyle, density) {
         val pts = window.points
         val step = if (pts.size <= 26) 3 else 6
         pts.indices.map { i ->
@@ -354,8 +362,31 @@ fun MultiModelChart(
                 hourOfDay % step == 0 -> formatHourShort(epoch, tzId, use24Hour)
                 else -> null
             }
-            Triple(label, isMidnight, i == 0)
+            val measured = label?.let { textMeasurer.measure(it, if (isMidnight) dayAxisStyle else axisStyle) }
+            Pair(measured, isMidnight)
         }
+    }
+
+    val chartA11ySummary = remember(window, metric, settings, tzId, use24Hour) {
+        val pts = window.points
+        val values = pts.mapNotNull { it.envelopeFor(metric)?.median }
+        if (values.isEmpty()) {
+            "${metric.label} multi-model forecast chart"
+        } else {
+            val lo = formatMetricValue(values.min(), metric, settings)
+            val hi = formatMetricValue(values.max(), metric, settings)
+            val horizon = if (window.isSingleDay) "selected day" else "${pts.size} hours"
+            "${metric.label} forecast chart for $horizon, consensus ranging from $lo to $hi across ${comparison.models.size} models"
+        }
+    }
+    val chartA11yState = remember(window, activeLocalIndex, metric, settings, tzId, use24Hour) {
+        val idx = activeLocalIndex ?: return@remember ""
+        val pt = window.points.getOrNull(idx) ?: return@remember ""
+        val env = pt.envelopeFor(metric)
+        val timeStr = formatDayAndTime(pt.epochMillis, tzId, use24Hour)
+        val valStr = env?.median?.let { formatMetricValue(it, metric, settings) } ?: "no data"
+        val spreadStr = env?.takeIf { it.count >= 2 }?.let { ", spread ${formatSpread(it.spread, metric, settings)}" }.orEmpty()
+        "$timeStr: $valStr$spreadStr"
     }
 
     val scaledHeight = chartHeight * density.fontScale.coerceIn(1f, 1.25f)
@@ -365,7 +396,41 @@ fun MultiModelChart(
             .fillMaxWidth()
             .height(scaledHeight)
             .semantics {
-                contentDescription = "${metric.label} multi-model forecast chart"
+                contentDescription = chartA11ySummary
+                if (chartA11yState.isNotEmpty()) {
+                    stateDescription = chartA11yState
+                }
+                val count = chartData.count
+                if (count > 0) {
+                    val actions = ArrayList<CustomAccessibilityAction>(3)
+                    val cur = activeLocalIndex
+                    if (cur == null || cur < count - 1) {
+                        actions.add(
+                            CustomAccessibilityAction("Next hour") {
+                                val next = if (cur == null) 0 else (cur + 1).coerceAtMost(count - 1)
+                                currentOnIndexChange(next)
+                                true
+                            },
+                        )
+                    }
+                    if (cur != null && cur > 0) {
+                        actions.add(
+                            CustomAccessibilityAction("Previous hour") {
+                                currentOnIndexChange((cur - 1).coerceAtLeast(0))
+                                true
+                            },
+                        )
+                    }
+                    if (cur != null) {
+                        actions.add(
+                            CustomAccessibilityAction("Clear selected hour") {
+                                currentOnIndexChange(null)
+                                true
+                            },
+                        )
+                    }
+                    customActions = actions
+                }
             }
             .pointerInput(Unit) {
                 fun hourAt(xPx: Float): Int? {
@@ -458,9 +523,9 @@ fun MultiModelChart(
                 )
             }
 
-            // 2. Horizontal hairline grid + Y-axis labels
+            // 2. Horizontal hairline grid + pre-measured Y-axis labels
             val hairlinePx = 1.dp.toPx()
-            for (tick in scale.ticks) {
+            for ((tick, measured) in measuredYTicks) {
                 val y = yFor(tick)
                 if (y < plotTop - 2f || y > plotBottom + 2f) continue
                 drawLine(
@@ -469,22 +534,16 @@ fun MultiModelChart(
                     end = Offset(plotRight, y),
                     strokeWidth = hairlinePx,
                 )
-                val labelText = if (scale.decimals == 0) {
-                    "${tick.roundToInt()}"
-                } else {
-                    String.format(locale, "%.1f", tick)
-                }
-                val measured = textMeasurer.measure(labelText, axisStyle)
                 val tx = (plotLeft - measured.size.width - 8.dp.toPx()).coerceAtLeast(0f)
                 val ty = (y - measured.size.height / 2f).coerceIn(0f, size.height - measured.size.height)
                 drawText(measured, topLeft = Offset(tx, ty))
             }
 
-            // 3. Midnight vertical dividers + non-overlapping X-axis labels
+            // 3. Midnight vertical dividers + pre-measured non-overlapping X-axis labels
             var lastRightEdge = -1000f
             val labelTopY = plotBottom + 5.dp.toPx()
             for (i in 0 until n) {
-                val (label, isMidnight, _) = xLabels[i]
+                val (measured, isMidnight) = measuredXLabels[i]
                 val x = xFor(i)
                 if (isMidnight) {
                     drawLine(
@@ -494,9 +553,7 @@ fun MultiModelChart(
                         strokeWidth = hairlinePx,
                     )
                 }
-                if (label != null) {
-                    val style = if (isMidnight) dayAxisStyle else axisStyle
-                    val measured = textMeasurer.measure(label, style)
+                if (measured != null) {
                     val desiredLeft = (x - measured.size.width / 2f)
                         .coerceIn(plotLeft, (size.width - measured.size.width).coerceAtLeast(plotLeft))
                     if (desiredLeft >= lastRightEdge + 6.dp.toPx()) {
@@ -782,7 +839,8 @@ fun ChartThumbControls(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+                .horizontalScroll(rememberScrollState())
+                .selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -791,6 +849,7 @@ fun ChartThumbControls(
                 Column(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
+                        .semantics { selected = isSelected }
                         .clickable(
                             role = Role.Tab,
                             onClick = {

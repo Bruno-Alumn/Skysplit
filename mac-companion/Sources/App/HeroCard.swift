@@ -7,6 +7,7 @@ struct HeroCard: View {
     let summary: ConsensusSummary
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -43,7 +44,7 @@ struct HeroCard: View {
                         .font(.system(size: 48, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
-                        .contentTransition(.numericText())
+                        .contentTransition(reduceMotion ? .identity : .numericText())
                         .padding(.vertical, -4)
                     if let temperature = summary.temperature, temperature.count >= 2 {
                         Text(range(of: temperature))
@@ -83,6 +84,7 @@ struct HeroCard: View {
             .foregroundStyle(iconPrimaryColor(for: symbol), iconSecondaryColor(for: symbol))
             .font(.system(size: 26, weight: .medium))
             .frame(height: 30)
+            .accessibilityHidden(true)
     }
 
     private func iconPrimaryColor(for symbol: String) -> Color {
@@ -144,6 +146,7 @@ struct HeroCard: View {
                 )
             )
             .help("Models seeing at least 0.1 mm in the next \(ConsensusSummary.rainOutlookHours) hours")
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -238,6 +241,7 @@ private struct AgreementPill: View {
             )
         )
         .help("± is half the gap between the coldest and the warmest model")
+        .accessibilityElement(children: .combine)
     }
 
     private var text: String {
@@ -261,7 +265,12 @@ private struct InsightPill: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var isHovered = false
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
         Button {
@@ -298,8 +307,8 @@ private struct InsightPill: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
-                        isSelected ? Theme.accent(scheme) : Theme.border(scheme, contrast: contrast),
-                        lineWidth: isSelected ? 1 : 0.5
+                        isSelected ? Theme.accent(scheme) : Theme.border(scheme, contrast: effectiveContrast),
+                        lineWidth: isSelected ? 1 : (effectiveContrast == .increased ? 1 : 0.5)
                     )
             )
             .contentShape(Rectangle())
@@ -325,7 +334,12 @@ private struct RainApproachingChip: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var isHovered = false
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
         let rainTint = Theme.rain(scheme)
@@ -368,8 +382,8 @@ private struct RainApproachingChip: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
-                        rainTint.opacity(contrast == .increased ? 0.65 : (scheme == .dark ? 0.36 : 0.24)),
-                        lineWidth: contrast == .increased ? 1 : 0.6
+                        rainTint.opacity(effectiveContrast == .increased ? 0.65 : (scheme == .dark ? 0.36 : 0.24)),
+                        lineWidth: effectiveContrast == .increased ? 1 : 0.6
                     )
             )
             .contentShape(Rectangle())

@@ -16,7 +16,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
@@ -251,7 +254,12 @@ fun ChevronRightGlyph(
     size: Dp = 14.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer { if (isRtl) scaleX = -1f },
+    ) {
         val w = this.size.width
         val h = this.size.height
         val strokePx = (w * 0.12f).coerceAtLeast(1.3f)
@@ -538,5 +546,178 @@ fun TabAccuracyGlyph(
         drawRoundRect(color.copy(alpha = 0.6f), Offset(w * 0.16f, h * 0.52f), Size(barW, h * 0.32f), r)
         drawRoundRect(color, Offset(w * 0.42f, h * 0.22f), Size(barW, h * 0.62f), r)
         drawRoundRect(color.copy(alpha = 0.75f), Offset(w * 0.68f, h * 0.38f), Size(barW, h * 0.46f), r)
+    }
+}
+
+@Composable
+fun SearchGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val strokePx = (w * 0.10f).coerceAtLeast(1.4f)
+        drawCircle(
+            color = color,
+            radius = w * 0.27f,
+            center = Offset(w * 0.43f, w * 0.43f),
+            style = Stroke(strokePx),
+        )
+        drawLine(
+            color = color,
+            start = Offset(w * 0.63f, w * 0.63f),
+            end = Offset(w * 0.85f, w * 0.85f),
+            strokeWidth = strokePx,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+fun TargetLocationGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val c = w * 0.5f
+        val strokePx = (w * 0.095f).coerceAtLeast(1.4f)
+        drawCircle(color, radius = w * 0.27f, center = Offset(c, c), style = Stroke(strokePx))
+        drawCircle(color, radius = w * 0.09f, center = Offset(c, c))
+        drawLine(color, Offset(c, w * 0.10f), Offset(c, w * 0.22f), strokePx, StrokeCap.Round)
+        drawLine(color, Offset(c, w * 0.78f), Offset(c, w * 0.90f), strokePx, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.10f, c), Offset(w * 0.22f, c), strokePx, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.78f, c), Offset(w * 0.90f, c), strokePx, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun VisibilityGlyph(
+    visible: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+) {
+    val path = remember { Path() }
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokePx = (w * 0.095f).coerceAtLeast(1.4f)
+        val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        path.reset()
+        path.moveTo(w * 0.12f, h * 0.50f)
+        path.cubicTo(w * 0.28f, h * 0.22f, w * 0.72f, h * 0.22f, w * 0.88f, h * 0.50f)
+        path.cubicTo(w * 0.72f, h * 0.78f, w * 0.28f, h * 0.78f, w * 0.12f, h * 0.50f)
+        drawPath(path, color, style = stroke)
+        drawCircle(color, radius = w * 0.11f, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
+        if (!visible) {
+            drawLine(
+                color = color,
+                start = Offset(w * 0.20f, h * 0.82f),
+                end = Offset(w * 0.80f, h * 0.18f),
+                strokeWidth = strokePx,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
+fun PlusGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val c = w * 0.5f
+        val pad = w * 0.22f
+        val strokePx = (w * 0.10f).coerceAtLeast(1.5f)
+        drawLine(color, Offset(pad, c), Offset(w - pad, c), strokePx, StrokeCap.Round)
+        drawLine(color, Offset(c, pad), Offset(c, w - pad), strokePx, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun MinusGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val c = w * 0.5f
+        val pad = w * 0.22f
+        val strokePx = (w * 0.10f).coerceAtLeast(1.5f)
+        drawLine(color, Offset(pad, c), Offset(w - pad, c), strokePx, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun WindFlowGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+) {
+    val path = remember { Path() }
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokePx = (w * 0.09f).coerceAtLeast(1.4f)
+        val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        path.reset()
+        path.moveTo(w * 0.14f, h * 0.40f)
+        path.lineTo(w * 0.64f, h * 0.40f)
+        path.cubicTo(w * 0.78f, h * 0.40f, w * 0.80f, h * 0.20f, w * 0.66f, h * 0.20f)
+        path.cubicTo(w * 0.58f, h * 0.20f, w * 0.54f, h * 0.26f, w * 0.54f, h * 0.30f)
+        drawPath(path, color, style = stroke)
+
+        path.reset()
+        path.moveTo(w * 0.14f, h * 0.58f)
+        path.lineTo(w * 0.74f, h * 0.58f)
+        path.cubicTo(w * 0.88f, h * 0.58f, w * 0.88f, h * 0.78f, w * 0.74f, h * 0.78f)
+        path.cubicTo(w * 0.66f, h * 0.78f, w * 0.63f, h * 0.72f, w * 0.63f, h * 0.68f)
+        drawPath(path, color, style = stroke)
+
+        drawLine(color.copy(alpha = 0.7f), Offset(w * 0.20f, h * 0.74f), Offset(w * 0.46f, h * 0.74f), strokePx, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun PlayGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+) {
+    val path = remember { Path() }
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        path.reset()
+        path.moveTo(w * 0.30f, h * 0.20f)
+        path.lineTo(w * 0.80f, h * 0.50f)
+        path.lineTo(w * 0.30f, h * 0.80f)
+        path.close()
+        drawPath(path, color)
+    }
+}
+
+@Composable
+fun PauseGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val barW = w * 0.18f
+        val barH = h * 0.56f
+        val top = (h - barH) * 0.5f
+        val r = CornerRadius(barW * 0.4f, barW * 0.4f)
+        drawRoundRect(color, Offset(w * 0.26f, top), Size(barW, barH), r)
+        drawRoundRect(color, Offset(w * 0.56f, top), Size(barW, barH), r)
     }
 }

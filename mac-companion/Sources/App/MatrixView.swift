@@ -94,13 +94,15 @@ struct MatrixView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         HStack(alignment: .top, spacing: 0) {
             labels
             Rectangle()
-                .fill(Theme.border(scheme, contrast: contrast))
-                .frame(width: 0.5, height: data.height)
+                .fill(Theme.border(scheme, contrast: effectiveContrast))
+                .frame(width: effectiveContrast == .increased ? 1 : 0.5, height: data.height)
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     ZStack(alignment: .topLeading) {
@@ -179,6 +181,8 @@ private struct MatrixHighlight: View {
     let data: MatrixData
     let proxy: ScrollViewProxy
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         let index = scrubber.hour.flatMap(data.columnIndex(containing:))
         let accent = Theme.accent(data.scheme)
@@ -198,8 +202,12 @@ private struct MatrixHighlight: View {
         .onValueChange(of: index) { index in
             // The matrix follows the chart and the insights, not its own pointer.
             guard let index, !scrubber.isHoveringMatrix else { return }
-            withAnimation(.easeOut(duration: 0.15)) {
+            if reduceMotion {
                 proxy.scrollTo(index, anchor: .center)
+            } else {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    proxy.scrollTo(index, anchor: .center)
+                }
             }
         }
     }

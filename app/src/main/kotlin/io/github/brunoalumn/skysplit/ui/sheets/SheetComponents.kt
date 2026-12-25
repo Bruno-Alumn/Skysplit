@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicSecureTextField
@@ -28,9 +30,6 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
@@ -48,6 +47,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 
 /**
@@ -128,14 +130,13 @@ internal fun SheetHeader(
             modifier = Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onDismiss),
+                .clickable(role = Role.Button, onClick = onDismiss)
+                .semantics { contentDescription = "Close $title" },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Close $title",
-                tint = colors.softInk,
-                modifier = Modifier.size(20.dp),
+            CloseGlyph(
+                color = colors.softInk,
+                size = 18.dp,
             )
         }
     }
@@ -151,17 +152,18 @@ internal fun SheetSectionLabel(
         text = text.uppercase(),
         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
         color = colors.softInk,
-        modifier = modifier,
+        modifier = modifier.semantics { heading() },
     )
 }
 
 /**
  * Custom monochrome minimalist toggle switch with a guaranteed 48dp accessible hit area.
+ * Pass `onCheckedChange = null` when embedded inside a parent row that already owns [toggleable].
  */
 @Composable
 internal fun MinimalSwitch(
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    onCheckedChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
@@ -182,16 +184,23 @@ internal fun MinimalSwitch(
         label = "minimalSwitchOffset",
     )
 
+    val interactiveMod = if (onCheckedChange != null) {
+        Modifier.toggleable(
+            value = checked,
+            enabled = enabled,
+            role = Role.Switch,
+            onValueChange = onCheckedChange,
+        )
+    } else {
+        Modifier
+    }
+
     Box(
         modifier = modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .alpha(if (enabled) 1f else 0.45f)
             .clip(CircleShape)
-            .clickable(
-                enabled = enabled,
-                role = Role.Switch,
-                onClick = { onCheckedChange(!checked) },
-            ),
+            .then(interactiveMod),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -237,7 +246,8 @@ internal fun <T> MinimalSegmentedStrip(
             .clip(RoundedCornerShape(14.dp))
             .background(colors.wash)
             .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-            .padding(3.dp),
+            .padding(3.dp)
+            .selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

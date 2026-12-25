@@ -14,10 +14,18 @@ final class StatusController: NSObject, NSPopoverDelegate {
     private let syncWindow: SyncWindowController
     private let appearance = AppearanceMonitor()
     private var keyMonitor: Any?
+    private struct MenuBarSignature: Equatable {
+        let title: String
+        let symbolName: String?
+        let increaseContrast: Bool
+        let tooltip: String
+    }
+
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private var timer: Timer?
     private var observation: AnyCancellable?
+    private var lastMenuBarSignature: MenuBarSignature?
 
     init(
         store: WeatherStore,
@@ -91,18 +99,28 @@ final class StatusController: NSObject, NSPopoverDelegate {
 
     // MARK: - Menu bar
 
-    private func updateButton() {
+    private func updateButton(force: Bool = false) {
         guard let button = statusItem.button else { return }
         let summary = store.summary
         let title = summary?.menuBarTitle(store.formatter, style: store.menuBarStyle) ?? (store.city == nil ? "" : "--°")
         let showSymbol = store.showMenuBarSymbol || title.isEmpty
         let increaseContrast = appearance.accessibility?.increaseContrast
             ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let symbolName = showSymbol ? (summary?.symbolName ?? "cloud.sun.fill") : nil
+        let tip = tooltip(summary)
+        let signature = MenuBarSignature(
+            title: title,
+            symbolName: symbolName,
+            increaseContrast: increaseContrast,
+            tooltip: tip
+        )
+        guard force || signature != lastMenuBarSignature else { return }
+        lastMenuBarSignature = signature
 
-        if showSymbol {
+        if let symbolName {
             let symbolWeight: NSFont.Weight = increaseContrast ? .semibold : .medium
             let image = NSImage(
-                systemSymbolName: summary?.symbolName ?? "cloud.sun.fill",
+                systemSymbolName: symbolName,
                 accessibilityDescription: "Skysplit"
             )?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: symbolWeight))
             image?.isTemplate = true
@@ -119,11 +137,11 @@ final class StatusController: NSObject, NSPopoverDelegate {
             string: displayTitle,
             attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: titleWeight)]
         )
-        button.toolTip = tooltip(summary)
+        button.toolTip = tip
     }
 
     private func handleAppearanceChange() {
-        updateButton()
+        updateButton(force: true)
         statusItem.button?.needsDisplay = true
         guard popover.isShown, let view = popover.contentViewController?.view else { return }
         view.needsLayout = true

@@ -36,12 +36,12 @@ struct AtmosphereSolarSection: View {
                 longitude: city.longitude,
                 timeZone: city.timeZone
             )
-            let elevationCurve = Solar.elevationCurve(
-                start: solarDay.dayStart,
-                end: solarDay.dayEnd,
+            let elevationCurve = SolarCurveCache.curve(
+                cityID: city.id,
+                dayStart: solarDay.dayStart,
+                dayEnd: solarDay.dayEnd,
                 latitude: city.latitude,
-                longitude: city.longitude,
-                count: 49
+                longitude: city.longitude
             )
             let trend = ConsensusEngine.pressureTrend(in: comparison, at: index)
             let actualTemp = consensus[.temperature]?.median
@@ -54,7 +54,14 @@ struct AtmosphereSolarSection: View {
                 elevation: solarDay.currentElevation,
                 cloudCover: consensus[.clouds]?.median
             )
-            let peakUV = peakUVForDay(solarDay: solarDay, city: city)
+            let peakUV = SolarCurveCache.peakUV(
+                cityID: city.id,
+                dayStart: solarDay.dayStart,
+                dayEnd: solarDay.dayEnd,
+                source: store.extendedComparison ?? comparison,
+                latitude: city.latitude,
+                longitude: city.longitude
+            )
             let hairlineColor = Theme.border(scheme, contrast: effectiveContrast)
             let hairlineSize: CGFloat = effectiveContrast == .increased ? 1 : 0.5
 
@@ -136,22 +143,6 @@ struct AtmosphereSolarSection: View {
             return "Solar noon \(store.timeLabels.time(noon))"
         }
         return ""
-    }
-
-    private func peakUVForDay(solarDay: SolarDay, city: City) -> Double? {
-        let source = store.extendedComparison ?? comparison
-        var peak: Double?
-        for i in source.grid.indices {
-            let t = source.grid.time(at: i)
-            guard t >= solarDay.dayStart, t < solarDay.dayEnd else { continue }
-            let c = source.consensus[i]
-            let u = c.uvIndex ?? Solar.estimateUVIndex(
-                elevation: Solar.elevation(at: t, latitude: city.latitude, longitude: city.longitude),
-                cloudCover: c[.clouds]?.median
-            )
-            if peak == nil || u > peak! { peak = u }
-        }
-        return peak
     }
 
     // MARK: - Cells
@@ -308,6 +299,77 @@ struct AtmosphereSolarSection: View {
         if celsius <= 20 { return scheme == .dark ? Color(hex: 0xF5BE41) : Color(hex: 0xE0A21B) }
         if celsius <= 28 { return scheme == .dark ? Color(hex: 0xFF8148) : Color(hex: 0xEC6A2C) }
         return scheme == .dark ? Color(hex: 0xFF5068) : Color(hex: 0xC9243F)
+    }
+}
+
+/// Memoizes per-day solar elevation curves and daily peak UV on the main actor so
+/// pointer scrubbing across hours of the same day avoids redundant astronomical sweeps.
+@MainActor
+private enum SolarCurveCache {
+    private struct CurveKey: Hashable {
+        let cityID: Int
+        let dayStart: TimeInterval
+        let dayEnd: TimeInterval
+    }
+
+    private struct UVKey: Hashable {
+        let cityID: Int
+        let dayStart: TimeInterval
+        let gridStart: TimeInterval
+        let gridSize: Int
+        let modelCount: Int
+    }
+
+    private static var curves: [CurveKey: [Double]] = [:]
+    private static var peaks: [UVKey: Double] = [:]
+
+    static func curve(
+        cityID: Int,
+        dayStart: Date,
+        dayEnd: Date,
+        latitude: Double,
+        longitude: Double
+    ) -> [Double] {
+        let key = CurveKey(cityID: cityID, dayStart: dayStart.timeIntervalSince1970, dayEnd: dayEnd.timeIntervalSince1970)
+        if let cached = curves[key] { return cached }
+        let computed = Solar.elevationCurve(start: dayStart, end: dayEnd, latitude: latitude, longitude: longitude, count: 49)
+        if curves.count >= 16 { curves.removeAll() }
+        curves[key] = computed
+        return computed
+    }
+
+    static func peakUV(
+        cityID: Int,
+        dayStart: Date,
+        dayEnd: Date,
+        source: Comparison,
+        latitude: Double,
+        longitude: Double
+    ) -> Double? {
+        let key = UVKey(
+            cityID: cityID,
+            dayStart: dayStart.timeIntervalSince1970,
+            gridStart: source.grid.start.timeIntervalSince1970,
+            gridSize: source.grid.size,
+            modelCount: source.modelIDs.count
+        )
+        if let cached = peaks[key] { return cached }
+        var peak: Double?
+        for i in source.grid.indices {
+            let t = source.grid.time(at: i)
+            guard t >= dayStart, t < dayEnd else { continue }
+            let c = source.consensus[i]
+            let u = c.uvIndex ?? Solar.estimateUVIndex(
+                elevation: Solar.elevation(at: t, latitude: latitude, longitude: longitude),
+                cloudCover: c[.clouds]?.median
+            )
+            if peak == nil || u > peak! { peak = u }
+        }
+        if let peak {
+            if peaks.count >= 16 { peaks.removeAll() }
+            peaks[key] = peak
+        }
+        return peak
     }
 }
 

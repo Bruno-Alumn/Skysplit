@@ -26,6 +26,7 @@ struct CitySearchView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(store: WeatherStore, isPresented: Binding<Bool>, query: String = "") {
         self.store = store
@@ -93,10 +94,14 @@ struct CitySearchView: View {
                     }
                     .padding(8)
                 }
-                .onChange(of: highlightedIndex) { newIndex in
+                .onValueChange(of: highlightedIndex) { newIndex in
                     if let newIndex, navigableItems.indices.contains(newIndex) {
-                        withAnimation(.easeOut(duration: 0.12)) {
+                        if reduceMotion {
                             proxy.scrollTo(navigableItems[newIndex], anchor: .center)
+                        } else {
+                            withAnimation(.easeOut(duration: 0.12)) {
+                                proxy.scrollTo(navigableItems[newIndex], anchor: .center)
+                            }
                         }
                     }
                 }
@@ -302,6 +307,7 @@ private struct CurrentLocationRow: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     var body: some View {
@@ -344,6 +350,8 @@ private struct CurrentLocationRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(rowFill)
@@ -377,6 +385,7 @@ private struct CityRow: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     var body: some View {
@@ -411,6 +420,8 @@ private struct CityRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             if let onRemove, isHovered {
                 Button(action: onRemove) {
@@ -540,5 +551,6 @@ private struct ShortcutKeycap: View {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .strokeBorder(Theme.border(scheme, contrast: contrast), lineWidth: 0.5)
             )
+            .accessibilityHidden(true)
     }
 }

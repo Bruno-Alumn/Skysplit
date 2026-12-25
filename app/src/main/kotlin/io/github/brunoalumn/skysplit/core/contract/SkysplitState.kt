@@ -29,6 +29,7 @@ import io.github.brunoalumn.skysplit.core.model.WindUnit
  */
 @Immutable
 data class SkysplitUiState(
+    val isHydrated: Boolean = false,
     val activeCity: City? = null,
     val currentLocationCity: City? = null,
     val savedCities: List<City> = emptyList(),

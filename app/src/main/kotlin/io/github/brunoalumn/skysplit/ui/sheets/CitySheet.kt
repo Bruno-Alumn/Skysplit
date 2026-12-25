@@ -22,13 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MyLocation
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +34,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,8 +48,12 @@ import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.CityGlance
+import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.models.RainDropGlyph
+import io.github.brunoalumn.skysplit.ui.models.SearchGlyph
+import io.github.brunoalumn.skysplit.ui.models.TargetLocationGlyph
 import io.github.brunoalumn.skysplit.ui.models.WeatherConditionGlyph
+import io.github.brunoalumn.skysplit.ui.models.agreementLabel
 import io.github.brunoalumn.skysplit.ui.models.formatClockTime
 import io.github.brunoalumn.skysplit.ui.models.formatTemperature
 import io.github.brunoalumn.skysplit.ui.models.resolve24Hour
@@ -138,11 +140,9 @@ fun CitySheet(
                 placeholder = "Search city or region…",
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 leading = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = colors.softInk,
-                        modifier = Modifier.size(18.dp),
+                    SearchGlyph(
+                        color = colors.softInk,
+                        size = 18.dp,
                     )
                 },
                 trailing = {
@@ -161,14 +161,13 @@ fun CitySheet(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .clickable(role = Role.Button) { actions.updateCitySearchQuery("") },
+                                    .clickable(role = Role.Button) { actions.updateCitySearchQuery("") }
+                                    .semantics { contentDescription = "Clear search" },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Clear search",
-                                    tint = colors.softInk,
-                                    modifier = Modifier.size(18.dp),
+                                CloseGlyph(
+                                    color = colors.softInk,
+                                    size = 16.dp,
                                 )
                             }
                         }
@@ -190,15 +189,16 @@ fun CitySheet(
                             shape = RoundedCornerShape(16.dp),
                         )
                         .clickable(role = Role.Button, onClick = ::requestOrUseCurrentLocation)
+                        .semantics(mergeDescendants = true) {
+                            selected = state.isUsingCurrentLocation
+                        }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MyLocation,
-                        contentDescription = null,
-                        tint = colors.ink,
-                        modifier = Modifier.size(18.dp),
+                    TargetLocationGlyph(
+                        color = colors.ink,
+                        size = 18.dp,
                     )
                     val currentLocationCity = state.currentLocationCity
                         ?: state.activeCity?.takeIf { state.isUsingCurrentLocation }
@@ -327,75 +327,91 @@ fun CitySheet(
                             HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                         }
                         val isActive = !state.isUsingCurrentLocation && state.activeCity?.id == city.id
+                        val glance = state.cityGlances[city.id]
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .sizeIn(minHeight = 56.dp)
-                                .clickable(role = Role.Button) { actions.selectCity(city) }
                                 .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(
-                                modifier = Modifier.size(10.dp),
-                                contentAlignment = Alignment.Center,
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .sizeIn(minHeight = 48.dp)
+                                    .clickable(role = Role.Button) { actions.selectCity(city) }
+                                    .semantics(mergeDescendants = true) {
+                                        selected = isActive
+                                        val agrNote = glance?.agreement?.let { ", ${agreementLabel(it)} agreement" }.orEmpty()
+                                        if (agrNote.isNotEmpty()) {
+                                            contentDescription = "${city.name}${if (city.subtitle.isNotBlank()) ", ${city.subtitle}" else ""}" +
+                                                (glance?.temperatureC?.let { ", ${formatTemperature(it, state.settings.tempUnit)}" }.orEmpty()) +
+                                                agrNote
+                                        }
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                if (isActive) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.ink),
-                                    )
+                                Box(
+                                    modifier = Modifier.size(10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (isActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.ink),
+                                        )
+                                    }
                                 }
-                            }
 
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = city.name,
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (city.subtitle.isNotBlank()) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
                                     Text(
-                                        text = city.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.softInk,
+                                        text = city.name,
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = colors.ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (city.subtitle.isNotBlank()) {
+                                        Text(
+                                            text = city.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.softInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
-                            }
 
-                            val glance = state.cityGlances[city.id]
-                            if (glance != null) {
-                                CityGlancePreview(
-                                    glance = glance,
-                                    timeZoneId = city.timeZoneId,
-                                    settings = state.settings,
-                                    use24Hour = use24Hour,
-                                )
+                                if (glance != null) {
+                                    CityGlancePreview(
+                                        glance = glance,
+                                        timeZoneId = city.timeZoneId,
+                                        settings = state.settings,
+                                        use24Hour = use24Hour,
+                                    )
+                                }
                             }
 
                             Box(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .clickable(role = Role.Button) { actions.removeCity(city) },
+                                    .clickable(role = Role.Button) { actions.removeCity(city) }
+                                    .semantics { contentDescription = "Remove ${city.name}" },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Remove ${city.name}",
-                                    tint = colors.softInk,
-                                    modifier = Modifier.size(18.dp),
+                                CloseGlyph(
+                                    color = colors.softInk,
+                                    size = 16.dp,
                                 )
                             }
                         }
