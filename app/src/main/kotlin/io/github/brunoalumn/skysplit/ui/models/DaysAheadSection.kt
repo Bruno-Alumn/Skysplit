@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,12 +30,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -133,41 +136,43 @@ fun DaysAheadSection(
 
             Column(modifier = Modifier.fillMaxWidth()) {
                 days.forEachIndexed { idx, day ->
-                    val isChartFocused = selectedDayIndex > 0 && selectedDayIndex == day.dayIndex
-                    val isExpanded = expandedDayIndex == day.dayIndex
-                    if (idx > 0) {
-                        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-                    }
-                    DayOutlookRow(
-                        day = day,
-                        isToday = idx == 0,
-                        isExpanded = isExpanded,
-                        isChartFocused = isChartFocused,
-                        globalRange = globalRange,
-                        timeZoneId = tzId,
-                        settings = settings,
-                        twoLine = useTwoLineLayout,
-                        onClick = {
-                            expandedDayIndex = if (isExpanded) null else day.dayIndex
-                        },
-                    )
-                    AnimatedVisibility(
-                        visible = isExpanded,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut(),
-                    ) {
-                        DayExpandedEnvelopePanel(
+                    key(day.dayIndex) {
+                        val isChartFocused = selectedDayIndex > 0 && selectedDayIndex == day.dayIndex
+                        val isExpanded = expandedDayIndex == day.dayIndex
+                        if (idx > 0) {
+                            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                        }
+                        DayOutlookRow(
                             day = day,
                             isToday = idx == 0,
+                            isExpanded = isExpanded,
                             isChartFocused = isChartFocused,
+                            globalRange = globalRange,
                             timeZoneId = tzId,
                             settings = settings,
-                            use24Hour = use24Hour,
-                            onToggleFocusChart = {
-                                val nextIndex = if (day.dayIndex == 0 || isChartFocused) 0 else day.dayIndex
-                                onSelectDay(nextIndex)
+                            twoLine = useTwoLineLayout,
+                            onClick = {
+                                expandedDayIndex = if (isExpanded) null else day.dayIndex
                             },
                         )
+                        AnimatedVisibility(
+                            visible = isExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
+                        ) {
+                            DayExpandedEnvelopePanel(
+                                day = day,
+                                isToday = idx == 0,
+                                isChartFocused = isChartFocused,
+                                timeZoneId = tzId,
+                                settings = settings,
+                                use24Hour = use24Hour,
+                                onToggleFocusChart = {
+                                    val nextIndex = if (day.dayIndex == 0 || isChartFocused) 0 else day.dayIndex
+                                    onSelectDay(nextIndex)
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -439,18 +444,25 @@ private fun DayExpandedEnvelopePanel(
             }
 
             if (day.dayIndex > 0 || isChartFocused) {
-                Text(
-                    text = if (isChartFocused) stringResource(R.string.back_to_48h) else stringResource(R.string.focus_in_chart),
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (isChartFocused) colors.paper else colors.ink,
-                    maxLines = 1,
+                Box(
                     modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(CircleShape)
-                        .background(if (isChartFocused) colors.ink else colors.paper)
-                        .border(0.75.dp, if (isChartFocused) colors.ink else colors.hairline, CircleShape)
-                        .clickable(role = Role.Button, onClick = onToggleFocusChart)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                )
+                        .clickable(role = Role.Button, onClick = onToggleFocusChart),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (isChartFocused) stringResource(R.string.back_to_48h) else stringResource(R.string.focus_in_chart),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isChartFocused) colors.paper else colors.ink,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (isChartFocused) colors.ink else colors.paper)
+                            .border(0.75.dp, if (isChartFocused) colors.ink else colors.hairline, CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
             }
         }
 
@@ -479,10 +491,12 @@ private fun DayExpandedEnvelopePanel(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 day.modelSummaries.forEach { summary ->
-                    DayModelPill(
-                        summary = summary,
-                        settings = settings,
-                    )
+                    key(summary.model) {
+                        DayModelPill(
+                            summary = summary,
+                            settings = settings,
+                        )
+                    }
                 }
             }
         }
@@ -541,6 +555,12 @@ private fun DailyEnvelopeSparkline(
     val bandPath = remember { Path() }
     val medianPath = remember { Path() }
     val zeroDash = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f) }
+    val medianStroke = remember(density) {
+        with(density) { Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round) }
+    }
+    val thermalGradientColors = remember(validTemps, colors) {
+        listOf(colors.thermalColor(validTemps.second), colors.thermalColor(validTemps.first))
+    }
 
     val spoken = remember(dayFullName, validTemps, settings.tempUnit) {
         val lo = formatTemperature(validTemps.first, settings.tempUnit)
@@ -548,165 +568,166 @@ private fun DailyEnvelopeSparkline(
         "$dayFullName hourly multi-model temperature envelope spanning $lo to $hi across models."
     }
 
-    Canvas(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(82.dp)
-            .semantics { contentDescription = spoken },
-    ) {
-        val w = size.width
-        val h = size.height
-        if (w <= 20f || h <= 20f) return@Canvas
-
-        val axisLabelW = maxOf(topLabel.size.width, bottomLabel.size.width) + 8.dp.toPx()
-        val padRight = 6.dp.toPx()
-        val agreementStripH = 4.dp.toPx()
-        val padTop = agreementStripH + 6.dp.toPx()
-        val axisBottomH = (measuredTicks.firstOrNull()?.second?.size?.height ?: 12) + 4.dp.toPx()
-        val plotLeft = axisLabelW
-        val plotW = (w - plotLeft - padRight).coerceAtLeast(10f)
-        val plotBottom = (h - axisBottomH).coerceAtLeast(padTop + 10f)
-        val plotH = (plotBottom - padTop).coerceAtLeast(10f)
-
-        val minT = validTemps.first
-        val maxT = validTemps.second
-        val spanT = (maxT - minT).coerceAtLeast(1.0)
-        val n = sparkline.size
-        val stepX = if (n > 1) plotW / (n - 1).toFloat() else plotW
-
-        fun xFor(i: Int): Float = plotLeft + i * stepX
-        fun yFor(tempC: Double): Float {
-            val frac = ((tempC - minT) / spanT).toFloat().coerceIn(0f, 1f)
-            return plotBottom - frac * plotH
-        }
-
-        // Top per-hour agreement hairline ribbon
-        val segW = (plotW / n.toFloat()).coerceAtLeast(2f)
-        for (i in 0 until n) {
-            val sx = plotLeft + i * segW
-            drawRoundRect(
-                color = colors.agreementColor(sparkline[i].agreement).copy(alpha = if (colors.isDark) 0.72f else 0.62f),
-                topLeft = Offset(sx + 0.5f, 1.dp.toPx()),
-                size = Size((segW - 1f).coerceAtLeast(1f), agreementStripH - 1.dp.toPx()),
-                cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
-            )
-        }
-
-        // Subtle horizontal baseline & top hairlines
-        drawLine(colors.hairline, Offset(plotLeft, padTop), Offset(w - padRight, padTop), 0.75.dp.toPx())
-        drawLine(colors.hairline, Offset(plotLeft, plotBottom), Offset(w - padRight, plotBottom), 0.75.dp.toPx())
-
-        // 0°C freezing reference line if inside the day's temperature range
-        if (0.0 in (minT + 0.2)..(maxT - 0.2)) {
-            val zy = yFor(0.0)
-            drawLine(
-                color = snowColor.copy(alpha = 0.55f),
-                start = Offset(plotLeft, zy),
-                end = Offset(w - padRight, zy),
-                strokeWidth = 1.dp.toPx(),
-                pathEffect = zeroDash,
-            )
-        }
-
-        // Baseline rain / snow micro-capsules
-        if (maxPrecip >= 0.08) {
-            val maxBarH = plotH * 0.34f
-            val barW = (stepX * 0.52f).coerceIn(2.dp.toPx(), 6.dp.toPx())
-            for (i in 0 until n) {
-                val pt = sparkline[i]
-                val mm = pt.precipMedianMm
-                if (mm < 0.08) continue
-                val intensity = sqrt((mm / maxOf(maxPrecip, 2.5)).coerceIn(0.0, 1.0)).toFloat()
-                val bh = (maxBarH * (0.22f + 0.78f * intensity)).coerceAtLeast(3.dp.toPx())
-                val cx = xFor(i)
-                val barColor = if (pt.snowFraction >= 0.5) snowColor else colors.rainColor
-                drawRoundRect(
-                    color = barColor.copy(alpha = if (colors.isDark) 0.58f else 0.48f),
-                    topLeft = Offset((cx - barW / 2f).coerceIn(plotLeft, w - padRight - barW), plotBottom - bh),
-                    size = Size(barW, bh),
-                    cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-                )
-            }
-        }
-
-        // Multi-model min..max temperature spread envelope band
-        bandPath.reset()
-        var startedBand = false
-        val validIndices = ArrayList<Int>(n)
-        for (i in 0 until n) {
-            val pt = sparkline[i]
-            val hi = pt.tempMaxC ?: pt.tempMedianC ?: continue
-            val x = xFor(i)
-            val y = yFor(hi)
-            if (!startedBand) {
-                bandPath.moveTo(x, y)
-                startedBand = true
-            } else {
-                bandPath.lineTo(x, y)
-            }
-            validIndices.add(i)
-        }
-        if (validIndices.size >= 2) {
-            for (k in validIndices.lastIndex downTo 0) {
-                val idx = validIndices[k]
-                val pt = sparkline[idx]
-                val lo = pt.tempMinC ?: pt.tempMedianC ?: continue
-                bandPath.lineTo(xFor(idx), yFor(lo))
-            }
-            bandPath.close()
-            drawPath(
-                path = bandPath,
-                color = colors.ink.copy(alpha = if (colors.isDark) 0.14f else 0.10f),
-            )
-        }
-
-        // Bold thermal-tinted consensus median curve
-        medianPath.reset()
-        var startedLine = false
-        for (i in 0 until n) {
-            val med = sparkline[i].tempMedianC ?: continue
-            val x = xFor(i)
-            val y = yFor(med)
-            if (!startedLine) {
-                medianPath.moveTo(x, y)
-                startedLine = true
-            } else {
-                medianPath.lineTo(x, y)
-            }
-        }
-        if (startedLine) {
-            val loCol = colors.thermalColor(minT)
-            val hiCol = colors.thermalColor(maxT)
-            drawPath(
-                path = medianPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(hiCol, loCol),
+            .semantics { contentDescription = spoken }
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val agreementStripH = 4.dp.toPx()
+                val padTop = agreementStripH + 6.dp.toPx()
+                val axisBottomH = (measuredTicks.firstOrNull()?.second?.size?.height ?: 12) + 4.dp.toPx()
+                val plotBottom = (h - axisBottomH).coerceAtLeast(padTop + 10f)
+                val medianBrush = Brush.verticalGradient(
+                    colors = thermalGradientColors,
                     startY = padTop,
                     endY = plotBottom,
-                ),
-                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
-        }
+                )
 
-        // Y-axis max / min temperature labels
-        drawText(topLabel, topLeft = Offset(0f, padTop - topLabel.size.height * 0.25f))
-        drawText(bottomLabel, topLeft = Offset(0f, plotBottom - bottomLabel.size.height * 0.75f))
+                onDrawBehind {
+                    if (w <= 20f || h <= 20f) return@onDrawBehind
 
-        // X-axis hour ticks
-        val tickY = plotBottom + 3.dp.toPx()
-        var lastTickRight = -100f
-        for ((idx, measured) in measuredTicks) {
-            val rawX = when (idx) {
-                0 -> plotLeft
-                n - 1 -> (w - padRight - measured.size.width).coerceAtLeast(plotLeft)
-                else -> (xFor(idx) - measured.size.width / 2f).coerceIn(plotLeft, (w - padRight - measured.size.width).coerceAtLeast(plotLeft))
-            }
-            if (rawX >= lastTickRight + 4.dp.toPx()) {
-                drawText(measured, topLeft = Offset(rawX, tickY))
-                lastTickRight = rawX + measured.size.width
-            }
-        }
-    }
+                    val axisLabelW = maxOf(topLabel.size.width, bottomLabel.size.width) + 8.dp.toPx()
+                    val padRight = 6.dp.toPx()
+                    val plotLeft = axisLabelW
+                    val plotW = (w - plotLeft - padRight).coerceAtLeast(10f)
+                    val plotH = (plotBottom - padTop).coerceAtLeast(10f)
+
+                    val minT = validTemps.first
+                    val maxT = validTemps.second
+                    val spanT = (maxT - minT).coerceAtLeast(1.0)
+                    val n = sparkline.size
+                    val stepX = if (n > 1) plotW / (n - 1).toFloat() else plotW
+
+                    fun xFor(i: Int): Float = plotLeft + i * stepX
+                    fun yFor(tempC: Double): Float {
+                        val frac = ((tempC - minT) / spanT).toFloat().coerceIn(0f, 1f)
+                        return plotBottom - frac * plotH
+                    }
+
+                    // Top per-hour agreement hairline ribbon
+                    val segW = (plotW / n.toFloat()).coerceAtLeast(2f)
+                    for (i in 0 until n) {
+                        val sx = plotLeft + i * segW
+                        drawRoundRect(
+                            color = colors.agreementColor(sparkline[i].agreement).copy(alpha = if (colors.isDark) 0.72f else 0.62f),
+                            topLeft = Offset(sx + 0.5f, 1.dp.toPx()),
+                            size = Size((segW - 1f).coerceAtLeast(1f), agreementStripH - 1.dp.toPx()),
+                            cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                        )
+                    }
+
+                    // Subtle horizontal baseline & top hairlines
+                    drawLine(colors.hairline, Offset(plotLeft, padTop), Offset(w - padRight, padTop), 0.75.dp.toPx())
+                    drawLine(colors.hairline, Offset(plotLeft, plotBottom), Offset(w - padRight, plotBottom), 0.75.dp.toPx())
+
+                    // 0°C freezing reference line if inside the day's temperature range
+                    if (0.0 in (minT + 0.2)..(maxT - 0.2)) {
+                        val zy = yFor(0.0)
+                        drawLine(
+                            color = snowColor.copy(alpha = 0.55f),
+                            start = Offset(plotLeft, zy),
+                            end = Offset(w - padRight, zy),
+                            strokeWidth = 1.dp.toPx(),
+                            pathEffect = zeroDash,
+                        )
+                    }
+
+                    // Baseline rain / snow micro-capsules
+                    if (maxPrecip >= 0.08) {
+                        val maxBarH = plotH * 0.34f
+                        val barW = (stepX * 0.52f).coerceIn(2.dp.toPx(), 6.dp.toPx())
+                        for (i in 0 until n) {
+                            val pt = sparkline[i]
+                            val mm = pt.precipMedianMm
+                            if (mm < 0.08) continue
+                            val intensity = sqrt((mm / maxOf(maxPrecip, 2.5)).coerceIn(0.0, 1.0)).toFloat()
+                            val bh = (maxBarH * (0.22f + 0.78f * intensity)).coerceAtLeast(3.dp.toPx())
+                            val cx = xFor(i)
+                            val barColor = if (pt.snowFraction >= 0.5) snowColor else colors.rainColor
+                            drawRoundRect(
+                                color = barColor.copy(alpha = if (colors.isDark) 0.58f else 0.48f),
+                                topLeft = Offset((cx - barW / 2f).coerceIn(plotLeft, w - padRight - barW), plotBottom - bh),
+                                size = Size(barW, bh),
+                                cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                            )
+                        }
+                    }
+
+                    // Multi-model min..max temperature spread envelope band (zero allocation)
+                    bandPath.reset()
+                    var validCount = 0
+                    for (i in 0 until n) {
+                        val pt = sparkline[i]
+                        val hi = pt.tempMaxC ?: pt.tempMedianC ?: continue
+                        val x = xFor(i)
+                        val y = yFor(hi)
+                        if (validCount == 0) {
+                            bandPath.moveTo(x, y)
+                        } else {
+                            bandPath.lineTo(x, y)
+                        }
+                        validCount++
+                    }
+                    if (validCount >= 2) {
+                        for (i in (n - 1) downTo 0) {
+                            val pt = sparkline[i]
+                            if (pt.tempMaxC == null && pt.tempMedianC == null) continue
+                            val lo = pt.tempMinC ?: pt.tempMedianC ?: continue
+                            bandPath.lineTo(xFor(i), yFor(lo))
+                        }
+                        bandPath.close()
+                        drawPath(
+                            path = bandPath,
+                            color = colors.ink.copy(alpha = if (colors.isDark) 0.14f else 0.10f),
+                        )
+                    }
+
+                    // Bold thermal-tinted consensus median curve
+                    medianPath.reset()
+                    var startedLine = false
+                    for (i in 0 until n) {
+                        val med = sparkline[i].tempMedianC ?: continue
+                        val x = xFor(i)
+                        val y = yFor(med)
+                        if (!startedLine) {
+                            medianPath.moveTo(x, y)
+                            startedLine = true
+                        } else {
+                            medianPath.lineTo(x, y)
+                        }
+                    }
+                    if (startedLine) {
+                        drawPath(
+                            path = medianPath,
+                            brush = medianBrush,
+                            style = medianStroke,
+                        )
+                    }
+
+                    // Y-axis max / min temperature labels
+                    drawText(topLabel, topLeft = Offset(0f, padTop - topLabel.size.height * 0.25f))
+                    drawText(bottomLabel, topLeft = Offset(0f, plotBottom - bottomLabel.size.height * 0.75f))
+
+                    // X-axis hour ticks
+                    val tickY = plotBottom + 3.dp.toPx()
+                    var lastTickRight = -100f
+                    for ((idx, measured) in measuredTicks) {
+                        val rawX = when (idx) {
+                            0 -> plotLeft
+                            n - 1 -> (w - padRight - measured.size.width).coerceAtLeast(plotLeft)
+                            else -> (xFor(idx) - measured.size.width / 2f).coerceIn(plotLeft, (w - padRight - measured.size.width).coerceAtLeast(plotLeft))
+                        }
+                        if (rawX >= lastTickRight + 4.dp.toPx()) {
+                            drawText(measured, topLeft = Offset(rawX, tickY))
+                            lastTickRight = rawX + measured.size.width
+                        }
+                    }
+                }
+            },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -928,57 +949,79 @@ private fun ThermalRangeBar(
     val colors = LocalSkysplitColors.current
     val lowEnv = day.lowTempC
     val highEnv = day.highTempC
-
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val cy = size.height / 2f
-        val trackH = 2.dp.toPx()
-
-        // Subtle baseline track
-        drawRoundRect(
-            color = colors.hairline,
-            topLeft = Offset(0f, cy - trackH / 2f),
-            size = Size(w, trackH),
-            cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
-        )
-
-        if (globalRange == null || lowEnv == null || highEnv == null) return@Canvas
-        val minT = globalRange.first
-        val span = (globalRange.second - minT).coerceAtLeast(0.5)
-
-        fun frac(c: Double): Float = ((c - minT) / span).toFloat().coerceIn(0f, 1f)
-
-        // Thin full model range line (low.min .. high.max)
-        val spreadStartX = w * frac(lowEnv.min)
-        val spreadEndX = (w * frac(highEnv.max)).coerceAtLeast(spreadStartX + 4.dp.toPx())
-        val spreadH = 2.dp.toPx()
-        drawRoundRect(
-            color = colors.strongLine,
-            topLeft = Offset(spreadStartX, cy - spreadH / 2f),
-            size = Size((spreadEndX - spreadStartX).coerceAtMost(w - spreadStartX), spreadH),
-            cornerRadius = CornerRadius(spreadH / 2f, spreadH / 2f),
-        )
-
-        // Bold thermal-colored consensus bar (low.median .. high.median)
-        val barStartX = w * frac(lowEnv.median)
-        val minBarW = 7.dp.toPx()
-        val barEndX = (w * frac(highEnv.median)).coerceAtLeast(barStartX + minBarW)
-        val clampedStart = barStartX.coerceAtMost((w - minBarW).coerceAtLeast(0f))
-        val barW = (barEndX - clampedStart).coerceIn(minBarW, (w - clampedStart).coerceAtLeast(minBarW))
-        val barH = 6.dp.toPx()
-
-        val loColor = colors.thermalColor(lowEnv.median)
-        val hiColor = colors.thermalColor(highEnv.median)
-        val brush = Brush.horizontalGradient(
-            colors = listOf(loColor, hiColor),
-            startX = clampedStart,
-            endX = clampedStart + barW,
-        )
-        drawRoundRect(
-            brush = brush,
-            topLeft = Offset(clampedStart, cy - barH / 2f),
-            size = Size(barW, barH),
-            cornerRadius = CornerRadius(barH / 2f, barH / 2f),
-        )
+    val gradientColors = remember(lowEnv?.median, highEnv?.median, colors) {
+        if (lowEnv != null && highEnv != null) {
+            listOf(colors.thermalColor(lowEnv.median), colors.thermalColor(highEnv.median))
+        } else {
+            null
+        }
     }
+
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val cy = size.height / 2f
+            val trackH = 2.dp.toPx()
+            val barH = 6.dp.toPx()
+            val minBarW = 7.dp.toPx()
+
+            val cachedBar = if (globalRange != null && lowEnv != null && highEnv != null && gradientColors != null) {
+                val minT = globalRange.first
+                val span = (globalRange.second - minT).coerceAtLeast(0.5)
+                fun frac(c: Double): Float = ((c - minT) / span).toFloat().coerceIn(0f, 1f)
+
+                val spreadStartX = w * frac(lowEnv.min)
+                val spreadEndX = (w * frac(highEnv.max)).coerceAtLeast(spreadStartX + 4.dp.toPx())
+                val spreadW = (spreadEndX - spreadStartX).coerceAtMost(w - spreadStartX)
+
+                val barStartX = w * frac(lowEnv.median)
+                val barEndX = (w * frac(highEnv.median)).coerceAtLeast(barStartX + minBarW)
+                val clampedStart = barStartX.coerceAtMost((w - minBarW).coerceAtLeast(0f))
+                val barW = (barEndX - clampedStart).coerceIn(minBarW, (w - clampedStart).coerceAtLeast(minBarW))
+                val brush = Brush.horizontalGradient(
+                    colors = gradientColors,
+                    startX = clampedStart,
+                    endX = clampedStart + barW,
+                )
+                CachedThermalBar(spreadStartX, spreadW, clampedStart, barW, brush)
+            } else {
+                null
+            }
+
+            onDrawBehind {
+                // Subtle baseline track
+                drawRoundRect(
+                    color = colors.hairline,
+                    topLeft = Offset(0f, cy - trackH / 2f),
+                    size = Size(w, trackH),
+                    cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+                )
+
+                val bar = cachedBar ?: return@onDrawBehind
+                // Thin full model range line (low.min .. high.max)
+                drawRoundRect(
+                    color = colors.strongLine,
+                    topLeft = Offset(bar.spreadStartX, cy - trackH / 2f),
+                    size = Size(bar.spreadWidth, trackH),
+                    cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+                )
+
+                // Bold thermal-colored consensus bar (low.median .. high.median)
+                drawRoundRect(
+                    brush = bar.brush,
+                    topLeft = Offset(bar.barStartX, cy - barH / 2f),
+                    size = Size(bar.barWidth, barH),
+                    cornerRadius = CornerRadius(barH / 2f, barH / 2f),
+                )
+            }
+        },
+    )
 }
+
+private class CachedThermalBar(
+    val spreadStartX: Float,
+    val spreadWidth: Float,
+    val barStartX: Float,
+    val barWidth: Float,
+    val brush: Brush,
+)

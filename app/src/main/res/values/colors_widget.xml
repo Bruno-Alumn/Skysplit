@@ -5,6 +5,7 @@
     <color name="widget_ink">#0D1014</color>
     <color name="widget_soft_ink">#666B73</color>
     <color name="widget_hairline">#E7E8EA</color>
+    <color name="widget_strong_line">#C3C6CB</color>
     <color name="widget_agreement_high">#1A8F5C</color>
     <color name="widget_agreement_medium">#C98500</color>
     <color name="widget_agreement_low">#D6453A</color>

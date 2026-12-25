@@ -90,6 +90,21 @@ internal fun RadarMapCanvas(
     val trackDashEffect = remember(density) {
         with(density) { PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f) }
     }
+    val ringStroke = remember(density, ringDashEffect) {
+        with(density) { Stroke(width = 1.dp.toPx(), pathEffect = ringDashEffect) }
+    }
+    val ringHaloStroke = remember(density) {
+        with(density) { Stroke(width = 2.4.dp.toPx()) }
+    }
+    val stormHaloStroke = remember(density) {
+        with(density) { Stroke(width = 4.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round) }
+    }
+    val stormTrackStroke = remember(density) {
+        with(density) { Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round) }
+    }
+    val markerHaloStroke = remember(density) {
+        with(density) { Stroke(width = 1.dp.toPx()) }
+    }
     val stormArrowPath = remember { Path() }
 
     val rangeRings = remember(markerPoint, zoom, tileDrawSizePx, density.density, useImperialDistance, radarState.showRangeRings) {
@@ -198,15 +213,38 @@ internal fun RadarMapCanvas(
         ).mapNotNull { idx -> radarState.frames.getOrNull(idx) }
     }
 
-    val visibleUrls = remember(osmTileSet, radarTileSet, radarState.host, activeFrame) {
-        buildList {
-            for (tile in osmTileSet.visible) {
-                add(RadarMath.osmTileUrl(tile.coord))
+    val osmVisibleWithUrls = remember(osmTileSet) {
+        osmTileSet.visible.map { tile -> tile to RadarMath.osmTileUrl(tile.coord) }
+    }
+
+    val activeRadarVisibleWithUrls = remember(radarTileSet, radarState.host, activeFrame) {
+        if (radarState.host.isNotBlank() && activeFrame != null) {
+            radarTileSet.visible.map { tile ->
+                tile to RadarMath.rainViewerTileUrl(radarState.host, activeFrame.path, tile.coord)
             }
-            if (radarState.host.isNotBlank() && activeFrame != null) {
-                for (tile in radarTileSet.visible) {
-                    add(RadarMath.rainViewerTileUrl(radarState.host, activeFrame.path, tile.coord))
-                }
+        } else {
+            emptyList()
+        }
+    }
+
+    val outgoingFrame = previousFrame?.takeIf { activeFrame != null && it.path != activeFrame.path }
+    val outgoingRadarUrls = remember(radarTileSet, radarState.host, outgoingFrame) {
+        if (radarState.host.isNotBlank() && outgoingFrame != null) {
+            radarTileSet.visible.map { tile ->
+                RadarMath.rainViewerTileUrl(radarState.host, outgoingFrame.path, tile.coord)
+            }
+        } else {
+            emptyList()
+        }
+    }
+
+    val visibleUrls = remember(osmVisibleWithUrls, activeRadarVisibleWithUrls) {
+        buildList(osmVisibleWithUrls.size + activeRadarVisibleWithUrls.size) {
+            for (i in osmVisibleWithUrls.indices) {
+                add(osmVisibleWithUrls[i].second)
+            }
+            for (i in activeRadarVisibleWithUrls.indices) {
+                add(activeRadarVisibleWithUrls[i].second)
             }
         }
     }
@@ -345,9 +383,9 @@ internal fun RadarMapCanvas(
             return wrapped
         }
 
-        // 1. OSM base map tiles
-        for (tile in osmTileSet.visible) {
-            val url = RadarMath.osmTileUrl(tile.coord)
+        // 1. OSM base map tiles (precomputed URLs — zero string allocation per frame)
+        for (i in osmVisibleWithUrls.indices) {
+            val (tile, url) = osmVisibleWithUrls[i]
             val image = resolveImageBitmap(url) ?: continue
             val left = floor(tile.leftPx).toInt()
             val top = floor(tile.topPx).toInt()
@@ -363,12 +401,13 @@ internal fun RadarMapCanvas(
         }
 
         // 2. RainViewer precipitation overlay tiles with smooth frame crossfade + flicker-free fallback
-        if (radarState.host.isNotBlank() && activeFrame != null) {
+        if (activeRadarVisibleWithUrls.isNotEmpty()) {
             val radarAlpha = if (colors.isDark) 0.80f else 0.72f
             val blend = crossfadeAnim.value.coerceIn(0f, 1f)
-            val outgoing = previousFrame?.takeIf { it.path != activeFrame.path }
+            val hasOutgoing = outgoingRadarUrls.size == activeRadarVisibleWithUrls.size
 
-            for (tile in radarTileSet.visible) {
+            for (i in activeRadarVisibleWithUrls.indices) {
+                val (tile, activeUrl) = activeRadarVisibleWithUrls[i]
                 val left = floor(tile.leftPx).toInt()
                 val top = floor(tile.topPx).toInt()
                 val right = ceil(tile.leftPx + tile.sizePx).toInt()
@@ -376,14 +415,11 @@ internal fun RadarMapCanvas(
                 val dstOffset = IntOffset(left, top)
                 val dstSize = IntSize((right - left).coerceAtLeast(1), (bottom - top).coerceAtLeast(1))
 
-                val activeUrl = RadarMath.rainViewerTileUrl(radarState.host, activeFrame.path, tile.coord)
                 val activeImage = resolveImageBitmap(activeUrl)
                 val activeIsReady = activeImage != null
                 val activeHasRain = activeImage != null && !(activeImage.width <= 1 && activeImage.height <= 1)
 
-                val prevImage = outgoing?.let {
-                    resolveImageBitmap(RadarMath.rainViewerTileUrl(radarState.host, it.path, tile.coord))
-                }
+                val prevImage = if (hasOutgoing) resolveImageBitmap(outgoingRadarUrls[i]) else null
                 val prevHasRain = prevImage != null && !(prevImage.width <= 1 && prevImage.height <= 1)
 
                 if (!activeIsReady) {
@@ -408,7 +444,7 @@ internal fun RadarMapCanvas(
                         )
                     }
                     if (activeHasRain) {
-                        val incomingAlpha = if (outgoing != null && blend < 0.99f) radarAlpha * blend else radarAlpha
+                        val incomingAlpha = if (hasOutgoing && blend < 0.99f) radarAlpha * blend else radarAlpha
                         drawImage(
                             image = activeImage,
                             dstOffset = dstOffset,
@@ -445,8 +481,6 @@ internal fun RadarMapCanvas(
                 } else {
                     Color.White.copy(alpha = 0.65f)
                 }
-                val ringStroke = Stroke(width = 1.dp.toPx(), pathEffect = ringDashEffect)
-                val ringHaloStroke = Stroke(width = 2.4.dp.toPx())
                 val pillBg = if (colors.isDark) Color(0xCC0D1014) else Color(0xD9FFFFFF)
                 val pillPadX = 4.dp.toPx()
                 val pillPadY = 1.5.dp.toPx()
@@ -534,12 +568,12 @@ internal fun RadarMapCanvas(
                 drawPath(
                     path = stormArrowPath,
                     color = haloColor,
-                    style = Stroke(width = 4.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    style = stormHaloStroke,
                 )
                 drawPath(
                     path = stormArrowPath,
                     color = trackColor,
-                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    style = stormTrackStroke,
                 )
             }
 
@@ -575,7 +609,7 @@ internal fun RadarMapCanvas(
                     color = Color.White.copy(alpha = 0.22f),
                     radius = haloRadius,
                     center = pos,
-                    style = Stroke(width = 1.dp.toPx()),
+                    style = markerHaloStroke,
                 )
             }
         }

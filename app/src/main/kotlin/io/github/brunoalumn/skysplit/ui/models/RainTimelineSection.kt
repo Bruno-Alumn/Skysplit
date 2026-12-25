@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -351,6 +352,12 @@ private fun RainStripsBlock(
     val labelColWidth = (74.dp * density.fontScale.coerceIn(1f, 1.3f))
     val rowHeight = 22.dp
     val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(4f, 3f), 0f) }
+    val missingStroke = remember(density, dashEffect) {
+        with(density) { Stroke(width = 0.8.dp.toPx(), pathEffect = dashEffect) }
+    }
+    val selectedStroke = remember(density) {
+        with(density) { Stroke(width = 1.25.dp.toPx()) }
+    }
 
     val currentHourCount by rememberUpdatedState(hourCount)
     val currentOnSelect by rememberUpdatedState(onSelectHour)
@@ -382,135 +389,136 @@ private fun RainStripsBlock(
         Box(modifier = Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 timeline.rows.forEach { row ->
-                    val firstRainHour = remember(row.hourlyAmountsMm) {
-                        row.hourlyAmountsMm.indexOfFirst { it != null && it >= 0.095 }.takeIf { it >= 0 }
-                    }
-                    val spokenRowSummary = remember(row, timeline.startMillis, timeZoneId, use24Hour) {
-                        val wetHours = row.hourlyAmountsMm.indices.filter {
-                            val v = row.hourlyAmountsMm[it]
-                            v != null && v >= 0.095
+                    key(row.model) {
+                        val firstRainHour = remember(row.hourlyAmountsMm) {
+                            row.hourlyAmountsMm.indexOfFirst { it != null && it >= 0.095 }.takeIf { it >= 0 }
                         }
-                        val missingCount = row.hourlyAmountsMm.count { it == null }
-                        buildString {
-                            append(row.model.displayName)
-                            append(": ")
-                            if (wetHours.isEmpty()) {
-                                append("dry for $hourCount hours")
-                            } else {
-                                val firstStr = formatClockTime(timeline.startMillis + wetHours.first() * 3_600_000L, timeZoneId, use24Hour)
-                                val lastStr = formatClockTime(timeline.startMillis + (wetHours.last() + 1) * 3_600_000L, timeZoneId, use24Hour)
-                                append("rain from $firstStr to $lastStr (${wetHours.size} ${if (wetHours.size == 1) "hour" else "hours"})")
+                        val spokenRowSummary = remember(row, timeline.startMillis, timeZoneId, use24Hour) {
+                            val wetHours = row.hourlyAmountsMm.indices.filter {
+                                val v = row.hourlyAmountsMm[it]
+                                v != null && v >= 0.095
                             }
-                            if (missingCount > 0) {
-                                append(", no data for $missingCount ${if (missingCount == 1) "hour" else "hours"}")
-                            }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(rowHeight)
-                            .semantics(mergeDescendants = true) {
-                                contentDescription = spokenRowSummary
-                                if (firstRainHour != null) {
-                                    customActions = listOf(
-                                        CustomAccessibilityAction("Jump to first rain hour") {
-                                            currentOnSelect(firstRainHour)
-                                            true
-                                        },
-                                    )
+                            val missingCount = row.hourlyAmountsMm.count { it == null }
+                            buildString {
+                                append(row.model.displayName)
+                                append(": ")
+                                if (wetHours.isEmpty()) {
+                                    append("dry for $hourCount hours")
+                                } else {
+                                    val firstStr = formatClockTime(timeline.startMillis + wetHours.first() * 3_600_000L, timeZoneId, use24Hour)
+                                    val lastStr = formatClockTime(timeline.startMillis + (wetHours.last() + 1) * 3_600_000L, timeZoneId, use24Hour)
+                                    append("rain from $firstStr to $lastStr (${wetHours.size} ${if (wetHours.size == 1) "hour" else "hours"})")
                                 }
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier.width(labelColWidth),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.modelColor(row.model)),
-                            )
-                            Text(
-                                text = row.model.shortName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.softInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                                if (missingCount > 0) {
+                                    append(", no data for $missingCount ${if (missingCount == 1) "hour" else "hours"}")
+                                }
+                            }
                         }
-
-                        Canvas(
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .height(rowHeight)
-                                .pointerInput(Unit) {
-                                    detectTapGestures { offset ->
-                                        if (size.width > 0) {
-                                            val idx = floor((offset.x / size.width) * currentHourCount)
-                                                .toInt()
-                                                .coerceIn(0, currentHourCount - 1)
-                                            currentOnSelect(idx)
-                                        }
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = spokenRowSummary
+                                    if (firstRainHour != null) {
+                                        customActions = listOf(
+                                            CustomAccessibilityAction("Jump to first rain hour") {
+                                                currentOnSelect(firstRainHour)
+                                                true
+                                            },
+                                        )
                                     }
                                 },
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val colW = size.width / hourCount
-                            val gapX = 1.dp.toPx()
-                            val dropMaxW = (colW - gapX * 2f).coerceAtLeast(2f)
-                            val maxH = (size.height - 4.dp.toPx()).coerceAtLeast(4f)
-                            val dryColor = colors.ink.copy(alpha = if (colors.isDark) 0.11f else 0.08f)
-                            val missingStroke = Stroke(width = 0.8.dp.toPx(), pathEffect = dashEffect)
-
-                            for (i in 0 until hourCount) {
-                                val mm = row.hourlyAmountsMm.getOrNull(i)
-                                val cellLeft = i * colW + gapX
-                                val cx = cellLeft + dropMaxW / 2f
-
-                                if (mm == null) {
-                                    drawRoundRect(
-                                        color = colors.strongLine.copy(alpha = 0.6f),
-                                        topLeft = Offset(cellLeft, 3.dp.toPx()),
-                                        size = Size(dropMaxW, size.height - 6.dp.toPx()),
-                                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
-                                        style = missingStroke,
-                                    )
-                                } else if (mm < 0.095) {
-                                    // Quiet dry dash
-                                    val dryH = 2.dp.toPx()
-                                    drawRoundRect(
-                                        color = dryColor,
-                                        topLeft = Offset(cellLeft, size.height - dryH - 3.dp.toPx()),
-                                        size = Size(dropMaxW, dryH),
-                                        cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
-                                    )
-                                } else {
-                                    // Raindrop capsule scaling cleanly in height & opacity with mm/h
-                                    val intensity = sqrt((mm / 6.0).coerceIn(0.0, 1.0)).toFloat()
-                                    val dropH = (maxH * (0.28f + 0.72f * intensity)).coerceAtLeast(4.dp.toPx())
-                                    val dropW = (dropMaxW * (0.62f + 0.38f * intensity)).coerceAtLeast(2.5.dp.toPx())
-                                    val alpha = (0.38f + 0.62f * intensity).coerceIn(0.35f, 1f)
-                                    drawRoundRect(
-                                        color = colors.rainColor.copy(alpha = alpha),
-                                        topLeft = Offset(cx - dropW / 2f, size.height - dropH - 2.dp.toPx()),
-                                        size = Size(dropW, dropH),
-                                        cornerRadius = CornerRadius(dropW / 2f, dropW / 2f),
-                                    )
-                                }
+                            Row(
+                                modifier = Modifier.width(labelColWidth),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.modelColor(row.model)),
+                                )
+                                Text(
+                                    text = row.model.shortName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.softInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
 
-                            if (selectedHour != null && selectedHour in 0 until hourCount) {
-                                val sx = selectedHour * colW
-                                drawRoundRect(
-                                    color = colors.ink.copy(alpha = 0.75f),
-                                    topLeft = Offset(sx, 0.5.dp.toPx()),
-                                    size = Size(colW.coerceAtLeast(2f), size.height - 1.dp.toPx()),
-                                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                                    style = Stroke(width = 1.25.dp.toPx()),
-                                )
+                            Canvas(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(rowHeight)
+                                    .pointerInput(Unit) {
+                                        detectTapGestures { offset ->
+                                            if (size.width > 0) {
+                                                val idx = floor((offset.x / size.width) * currentHourCount)
+                                                    .toInt()
+                                                    .coerceIn(0, currentHourCount - 1)
+                                                currentOnSelect(idx)
+                                            }
+                                        }
+                                    },
+                            ) {
+                                val colW = size.width / hourCount
+                                val gapX = 1.dp.toPx()
+                                val dropMaxW = (colW - gapX * 2f).coerceAtLeast(2f)
+                                val maxH = (size.height - 4.dp.toPx()).coerceAtLeast(4f)
+                                val dryColor = colors.ink.copy(alpha = if (colors.isDark) 0.11f else 0.08f)
+
+                                for (i in 0 until hourCount) {
+                                    val mm = row.hourlyAmountsMm.getOrNull(i)
+                                    val cellLeft = i * colW + gapX
+                                    val cx = cellLeft + dropMaxW / 2f
+
+                                    if (mm == null) {
+                                        drawRoundRect(
+                                            color = colors.strongLine.copy(alpha = 0.6f),
+                                            topLeft = Offset(cellLeft, 3.dp.toPx()),
+                                            size = Size(dropMaxW, size.height - 6.dp.toPx()),
+                                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                                            style = missingStroke,
+                                        )
+                                    } else if (mm < 0.095) {
+                                        // Quiet dry dash
+                                        val dryH = 2.dp.toPx()
+                                        drawRoundRect(
+                                            color = dryColor,
+                                            topLeft = Offset(cellLeft, size.height - dryH - 3.dp.toPx()),
+                                            size = Size(dropMaxW, dryH),
+                                            cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+                                        )
+                                    } else {
+                                        // Raindrop capsule scaling cleanly in height & opacity with mm/h
+                                        val intensity = sqrt((mm / 6.0).coerceIn(0.0, 1.0)).toFloat()
+                                        val dropH = (maxH * (0.28f + 0.72f * intensity)).coerceAtLeast(4.dp.toPx())
+                                        val dropW = (dropMaxW * (0.62f + 0.38f * intensity)).coerceAtLeast(2.5.dp.toPx())
+                                        val alpha = (0.38f + 0.62f * intensity).coerceIn(0.35f, 1f)
+                                        drawRoundRect(
+                                            color = colors.rainColor.copy(alpha = alpha),
+                                            topLeft = Offset(cx - dropW / 2f, size.height - dropH - 2.dp.toPx()),
+                                            size = Size(dropW, dropH),
+                                            cornerRadius = CornerRadius(dropW / 2f, dropW / 2f),
+                                        )
+                                    }
+                                }
+
+                                if (selectedHour != null && selectedHour in 0 until hourCount) {
+                                    val sx = selectedHour * colW
+                                    drawRoundRect(
+                                        color = colors.ink.copy(alpha = 0.75f),
+                                        topLeft = Offset(sx, 0.5.dp.toPx()),
+                                        size = Size(colW.coerceAtLeast(2f), size.height - 1.dp.toPx()),
+                                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                                        style = selectedStroke,
+                                    )
+                                }
                             }
                         }
                     }

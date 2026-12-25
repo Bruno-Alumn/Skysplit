@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -67,6 +69,7 @@ import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.CityGlanceEngine
 import io.github.brunoalumn.skysplit.core.model.ActiveSheet
+import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import kotlin.math.roundToInt
 import io.github.brunoalumn.skysplit.ui.accuracy.AccuracyTab
@@ -95,6 +98,8 @@ fun SkysplitApp(
 ) {
     val colors = LocalSkysplitColors.current
     val backdrop = rememberOptionalGlassBackdrop()
+    val onOpenCities = remember(actions) { { actions.openSheet(ActiveSheet.CITY) } }
+    val onOpenSettings = remember(actions) { { actions.openSheet(ActiveSheet.SETTINGS) } }
 
     val canHandleBack = state.activeSheet != ActiveSheet.NONE ||
         (state.activeTab == SkysplitTab.MODELS && (state.selectedHourIndex != null || state.selectedDayIndex != 0)) ||
@@ -131,11 +136,16 @@ fun SkysplitApp(
             ) {
                 if (showTopBar) {
                     SkysplitTopBar(
-                        state = state,
-                        onOpenCities = { actions.openSheet(ActiveSheet.CITY) },
+                        activeCity = state.activeCity,
+                        currentLocationCity = state.currentLocationCity,
+                        savedCities = state.savedCities,
+                        isUsingCurrentLocation = state.isUsingCurrentLocation,
+                        isRefreshing = state.isRefreshing,
+                        hasUpdate = state.updateState.availableVersion != null,
+                        onOpenCities = onOpenCities,
                         onStepCity = actions::stepCity,
                         onRefresh = actions::refresh,
-                        onOpenSettings = { actions.openSheet(ActiveSheet.SETTINGS) },
+                        onOpenSettings = onOpenSettings,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = sideRailInset),
@@ -160,6 +170,7 @@ fun SkysplitApp(
                             state = state,
                             actions = actions,
                             isTabletop = postureState.isTabletop,
+                            usesSideRail = postureState.usesSideRail,
                             modifier = Modifier.fillMaxSize(),
                         )
                         SkysplitTab.ACCURACY -> AccuracyTab(
@@ -225,7 +236,12 @@ fun SkysplitApp(
 
 @Composable
 private fun SkysplitTopBar(
-    state: SkysplitUiState,
+    activeCity: City?,
+    currentLocationCity: City?,
+    savedCities: List<City>,
+    isUsingCurrentLocation: Boolean,
+    isRefreshing: Boolean,
+    hasUpdate: Boolean,
     onOpenCities: () -> Unit,
     onStepCity: (Int) -> Unit,
     onRefresh: () -> Unit,
@@ -237,15 +253,15 @@ private fun SkysplitTopBar(
     val haptic = LocalHapticFeedback.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-    val switchableCities = remember(state.currentLocationCity, state.savedCities, state.activeCity) {
+    val switchableCities = remember(currentLocationCity, savedCities, activeCity) {
         CityGlanceEngine.switchableCities(
-            currentLocationCity = state.currentLocationCity,
-            savedCities = state.savedCities,
-            activeCity = state.activeCity,
+            currentLocationCity = currentLocationCity,
+            savedCities = savedCities,
+            activeCity = activeCity,
         )
     }
-    val activeIndex = remember(switchableCities, state.activeCity) {
-        CityGlanceEngine.activeCityIndex(switchableCities, state.activeCity)
+    val activeIndex = remember(switchableCities, activeCity) {
+        CityGlanceEngine.activeCityIndex(switchableCities, activeCity)
     }
     val canSwitchCities = switchableCities.size >= 2 && activeIndex >= 0
     val canStepPrev = canSwitchCities && activeIndex > 0
@@ -256,13 +272,12 @@ private fun SkysplitTopBar(
     val swipeThresholdPx = with(density) { 40.dp.toPx() }
     val maxNudgePx = with(density) { 14.dp.toPx() }
 
-    val cityTitle = state.activeCity?.name
-        ?: if (state.isUsingCurrentLocation) {
+    val cityTitle = activeCity?.name
+        ?: if (isUsingCurrentLocation) {
             stringResource(R.string.current_location)
         } else {
             stringResource(R.string.app_name)
         }
-    val hasUpdate = state.updateState.availableVersion != null
     val citiesCd = stringResource(R.string.action_cities)
     val prevCityLabel = stringResource(R.string.action_previous_city)
     val nextCityLabel = stringResource(R.string.action_next_city)
@@ -328,7 +343,7 @@ private fun SkysplitTopBar(
                                 dragOffsetPx = 0f
                                 totalDrag = 0f
                                 if (delta != 0) {
-                                    val target = CityGlanceEngine.stepCity(switchableCities, state.activeCity, delta)
+                                    val target = CityGlanceEngine.stepCity(switchableCities, activeCity, delta)
                                     if (target != null) {
                                         lastStepDirection = delta
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -376,7 +391,7 @@ private fun SkysplitTopBar(
                     horizontalAlignment = Alignment.Start,
                 ) {
                     AnimatedContent(
-                        targetState = Pair(state.activeCity?.id ?: cityTitle, cityTitle),
+                        targetState = Pair(activeCity?.id ?: cityTitle, cityTitle),
                         transitionSpec = {
                             val dir = if (isRtl) -lastStepDirection else lastStepDirection
                             (
@@ -396,8 +411,8 @@ private fun SkysplitTopBar(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             LocationPinGlyph(
-                                color = if (state.isUsingCurrentLocation) colors.ink else colors.softInk,
-                                filled = state.isUsingCurrentLocation,
+                                color = if (isUsingCurrentLocation) colors.ink else colors.softInk,
+                                filled = isUsingCurrentLocation,
                                 size = 15.dp,
                             )
                             Text(
@@ -432,14 +447,19 @@ private fun SkysplitTopBar(
                     .size(48.dp)
                     .clip(CircleShape)
                     .clickable(
-                        enabled = !state.isRefreshing,
+                        enabled = !isRefreshing,
                         role = Role.Button,
                         onClick = onRefresh,
                     )
-                    .semantics { contentDescription = refreshCd },
+                    .semantics {
+                        contentDescription = refreshCd
+                        if (isRefreshing) {
+                            stateDescription = "Refreshing"
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                if (state.isRefreshing) {
+                if (isRefreshing) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         color = colors.softInk,
@@ -518,19 +538,21 @@ private fun CityPagerDots(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         for (i in 0 until count) {
-            val isActive = i == activeIndex
-            val dotWidth by animateDpAsState(
-                targetValue = if (isActive) 10.dp else 3.5.dp,
-                animationSpec = tween(160),
-                label = "CityDotWidth",
-            )
-            Box(
-                modifier = Modifier
-                    .width(dotWidth)
-                    .height(3.5.dp)
-                    .clip(CircleShape)
-                    .background(if (isActive) colors.ink else colors.strongLine),
-            )
+            key(i) {
+                val isActive = i == activeIndex
+                val dotWidth by animateDpAsState(
+                    targetValue = if (isActive) 10.dp else 3.5.dp,
+                    animationSpec = tween(160),
+                    label = "CityDotWidth",
+                )
+                Box(
+                    modifier = Modifier
+                        .width(dotWidth)
+                        .height(3.5.dp)
+                        .clip(CircleShape)
+                        .background(if (isActive) colors.ink else colors.strongLine),
+                )
+            }
         }
     }
 }

@@ -215,22 +215,51 @@ object SparklineBitmapRenderer {
         canvas.drawCircle(nowX, nowY, 4.2f * scale, dotHaloPaint)
         canvas.drawCircle(nowX, nowY, 2.7f * scale, dotPaint)
 
-        // Bottom X-axis time ticks
+        // Bottom X-axis time ticks with overlap prevention on narrow widgets & 12h AM/PM labels
         val axisY = rawH - 2f * scale
         val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.softInk.toArgb()
             textSize = 9.5f * scale
             this.typeface = typeface
         }
+        val minTickGapPx = 6f * scale
+        var lastTickRight = Float.NEGATIVE_INFINITY
+        val lastTickIdx = model.axisTicks.lastIndex
         for ((idx, tick) in model.axisTicks.withIndex()) {
-            val x = plot.left + plot.width() * tick.fraction
+            val rawX = plot.left + plot.width() * tick.fraction
             axisPaint.typeface = if (idx == 0) mediumTypeface else typeface
-            axisPaint.textAlign = when {
-                tick.fraction <= 0.02f -> Paint.Align.LEFT
-                tick.fraction >= 0.98f -> Paint.Align.RIGHT
-                else -> Paint.Align.CENTER
+            val labelWidth = axisPaint.measureText(tick.label)
+            val leftEdge: Float
+            val drawX: Float
+            when {
+                tick.fraction <= 0.02f -> {
+                    axisPaint.textAlign = Paint.Align.LEFT
+                    drawX = rawX
+                    leftEdge = rawX
+                }
+                tick.fraction >= 0.98f -> {
+                    axisPaint.textAlign = Paint.Align.RIGHT
+                    drawX = rawX
+                    leftEdge = rawX - labelWidth
+                }
+                else -> {
+                    axisPaint.textAlign = Paint.Align.CENTER
+                    drawX = rawX
+                    leftEdge = rawX - labelWidth / 2f
+                }
             }
-            canvas.drawText(tick.label, x, axisY, axisPaint)
+            // Always draw first and last ticks if they fit; drop interior ticks that would collide.
+            val collidesWithPrev = leftEdge < lastTickRight + minTickGapPx
+            val collidesWithEnd = idx in 1 until lastTickIdx && lastTickIdx > 0 && run {
+                val endTick = model.axisTicks[lastTickIdx]
+                val endWidth = axisPaint.measureText(endTick.label)
+                val endLeft = plot.left + plot.width() * endTick.fraction - endWidth
+                (leftEdge + labelWidth + minTickGapPx) > endLeft
+            }
+            if (!collidesWithPrev && !collidesWithEnd) {
+                canvas.drawText(tick.label, drawX, axisY, axisPaint)
+                lastTickRight = leftEdge + labelWidth
+            }
         }
 
         return bitmap

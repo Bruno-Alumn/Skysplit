@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -168,6 +169,28 @@ fun ModelsTab(
         }
     }
 
+    val latestSelectedDayIndex by rememberUpdatedState(state.selectedDayIndex)
+    val latestSelectedHourIndex by rememberUpdatedState(state.selectedHourIndex)
+
+    val onScrubActiveChange: (Boolean) -> Unit = remember { { isScrubbingActively = it } }
+    val onClearPinnedHour: () -> Unit = remember(actions) { { actions.selectHour(null) } }
+    val onBackTo48h: () -> Unit = remember(actions) { { actions.selectDay(0) } }
+    val onOpenModels: () -> Unit = remember(actions) { { actions.openSheet(ActiveSheet.MODELS) } }
+    val onOpenCities: () -> Unit = remember(actions) { { actions.openSheet(ActiveSheet.CITY) } }
+    val onOpenRadar: () -> Unit = remember(actions) { { actions.selectTab(SkysplitTab.RADAR) } }
+    val onJumpToHour: (Int) -> Unit = remember(actions) {
+        { globalIdx ->
+            if (latestSelectedDayIndex != 0) actions.selectDay(0)
+            actions.selectHour(globalIdx)
+        }
+    }
+    val onToggleHour: (Int) -> Unit = remember(actions) {
+        { globalIdx ->
+            if (latestSelectedDayIndex != 0) actions.selectDay(0)
+            actions.selectHour(if (latestSelectedHourIndex == globalIdx) null else globalIdx)
+        }
+    }
+
     val onShareClick: () -> Unit = remember(comparison, state.selectedMetric, state.selectedDayIndex, state.settings, colors.isDark, use24Hour, actions) {
         {
             if (comparison != null) {
@@ -216,13 +239,13 @@ fun ModelsTab(
                 ModelsErrorState(
                     message = state.errorMessage,
                     onRetry = actions::refresh,
-                    onChooseCity = { actions.openSheet(ActiveSheet.CITY) },
+                    onChooseCity = onOpenCities,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
             comparison == null -> {
                 ModelsEmptyState(
-                    onChooseCity = { actions.openSheet(ActiveSheet.CITY) },
+                    onChooseCity = onOpenCities,
                     onUseCurrentLocation = actions::useCurrentLocation,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -244,7 +267,13 @@ fun ModelsTab(
                         focusedModel = activeFocusedModel,
                         onToggleFocusedModel = onToggleFocusedModel,
                         onScrubLocalIndex = onScrubLocalIndex,
-                        onScrubActiveChange = { isScrubbingActively = it },
+                        onScrubActiveChange = onScrubActiveChange,
+                        onClearPinnedHour = onClearPinnedHour,
+                        onBackTo48h = onBackTo48h,
+                        onOpenModels = onOpenModels,
+                        onOpenRadar = onOpenRadar,
+                        onJumpToHour = onJumpToHour,
+                        onToggleHour = onToggleHour,
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         posture = posture,
@@ -263,7 +292,13 @@ fun ModelsTab(
                         focusedModel = activeFocusedModel,
                         onToggleFocusedModel = onToggleFocusedModel,
                         onScrubLocalIndex = onScrubLocalIndex,
-                        onScrubActiveChange = { isScrubbingActively = it },
+                        onScrubActiveChange = onScrubActiveChange,
+                        onClearPinnedHour = onClearPinnedHour,
+                        onBackTo48h = onBackTo48h,
+                        onOpenModels = onOpenModels,
+                        onOpenRadar = onOpenRadar,
+                        onJumpToHour = onJumpToHour,
+                        onToggleHour = onToggleHour,
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         posture = posture,
@@ -283,7 +318,13 @@ fun ModelsTab(
                         focusedModel = activeFocusedModel,
                         onToggleFocusedModel = onToggleFocusedModel,
                         onScrubLocalIndex = onScrubLocalIndex,
-                        onScrubActiveChange = { isScrubbingActively = it },
+                        onScrubActiveChange = onScrubActiveChange,
+                        onClearPinnedHour = onClearPinnedHour,
+                        onBackTo48h = onBackTo48h,
+                        onOpenModels = onOpenModels,
+                        onOpenRadar = onOpenRadar,
+                        onJumpToHour = onJumpToHour,
+                        onToggleHour = onToggleHour,
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         bottomClearance = bottomChromeClearance,
@@ -309,6 +350,12 @@ private fun CompactModelsContent(
     onToggleFocusedModel: (WeatherModel) -> Unit,
     onScrubLocalIndex: (Int?) -> Unit,
     onScrubActiveChange: (Boolean) -> Unit,
+    onClearPinnedHour: () -> Unit,
+    onBackTo48h: () -> Unit,
+    onOpenModels: () -> Unit,
+    onOpenRadar: () -> Unit,
+    onJumpToHour: (Int) -> Unit,
+    onToggleHour: (Int) -> Unit,
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     bottomClearance: androidx.compose.ui.unit.Dp,
@@ -345,10 +392,7 @@ private fun CompactModelsContent(
                         advisories = severeAdvisories,
                         timeZoneId = comparison.city.timeZoneId,
                         use24Hour = use24Hour,
-                        onJumpToHour = { globalIdx ->
-                            if (state.selectedDayIndex != 0) actions.selectDay(0)
-                            actions.selectHour(globalIdx)
-                        },
+                        onJumpToHour = onJumpToHour,
                         modifier = Modifier.padding(bottom = 12.dp),
                     )
                 }
@@ -360,7 +404,7 @@ private fun CompactModelsContent(
                     metric = state.selectedMetric,
                     scrubbedHour = scrubbedHour,
                     isScrubbingActively = isScrubbingActively,
-                    onClearPinnedHour = { actions.selectHour(null) },
+                    onClearPinnedHour = onClearPinnedHour,
                     settings = state.settings,
                     use24Hour = use24Hour,
                     focusedModel = focusedModel,
@@ -372,7 +416,7 @@ private fun CompactModelsContent(
                         nowcast = rainNowcast,
                         timeZoneId = comparison.city.timeZoneId,
                         use24Hour = use24Hour,
-                        onOpenRadar = { actions.selectTab(SkysplitTab.RADAR) },
+                        onOpenRadar = onOpenRadar,
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -386,7 +430,7 @@ private fun CompactModelsContent(
                     } ?: "Day ${state.selectedDayIndex + 1}"
                     SelectedDayBanner(
                         dayLabel = label,
-                        onBackTo48h = { actions.selectDay(0) },
+                        onBackTo48h = onBackTo48h,
                     )
                 }
 
@@ -408,7 +452,7 @@ private fun CompactModelsContent(
                     selectedMetric = state.selectedMetric,
                     enabledModelCount = state.settings.enabledModels.size,
                     onSelectMetric = actions::selectMetric,
-                    onOpenModels = { actions.openSheet(ActiveSheet.MODELS) },
+                    onOpenModels = onOpenModels,
                     onShare = onShareClick,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -421,10 +465,7 @@ private fun CompactModelsContent(
                     settings = state.settings,
                     use24Hour = use24Hour,
                     selectedGlobalHourIndex = state.selectedHourIndex,
-                    onJumpToHour = { globalIdx ->
-                        if (state.selectedDayIndex != 0) actions.selectDay(0)
-                        actions.selectHour(if (state.selectedHourIndex == globalIdx) null else globalIdx)
-                    },
+                    onJumpToHour = onToggleHour,
                     onSelectOutdoorPreset = actions::selectOutdoorPreset,
                     onUpdateCustomOutdoorThresholds = actions::updateCustomOutdoorThresholds,
                 )
@@ -439,10 +480,7 @@ private fun CompactModelsContent(
                     use24Hour = use24Hour,
                     airQuality = state.airQuality,
                     onSetAqiScale = actions::setAqiScale,
-                    onSelectHour = { hour ->
-                        if (state.selectedDayIndex != 0) actions.selectDay(0)
-                        actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
-                    },
+                    onSelectHour = onToggleHour,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -454,10 +492,7 @@ private fun CompactModelsContent(
                         activeGlobalHourIndex = state.selectedHourIndex,
                         use24Hour = use24Hour,
                         precipUnit = state.settings.precipUnit,
-                        onSelectHour = { hour ->
-                            if (state.selectedDayIndex != 0) actions.selectDay(0)
-                            actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
-                        },
+                        onSelectHour = onToggleHour,
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 }
@@ -517,6 +552,12 @@ private fun WideSplitModelsContent(
     onToggleFocusedModel: (WeatherModel) -> Unit,
     onScrubLocalIndex: (Int?) -> Unit,
     onScrubActiveChange: (Boolean) -> Unit,
+    onClearPinnedHour: () -> Unit,
+    onBackTo48h: () -> Unit,
+    onOpenModels: () -> Unit,
+    onOpenRadar: () -> Unit,
+    onJumpToHour: (Int) -> Unit,
+    onToggleHour: (Int) -> Unit,
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     posture: FoldPostureState,
@@ -550,10 +591,7 @@ private fun WideSplitModelsContent(
                     advisories = severeAdvisories,
                     timeZoneId = comparison.city.timeZoneId,
                     use24Hour = use24Hour,
-                    onJumpToHour = { globalIdx ->
-                        if (state.selectedDayIndex != 0) actions.selectDay(0)
-                        actions.selectHour(globalIdx)
-                    },
+                    onJumpToHour = onJumpToHour,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
             }
@@ -563,7 +601,7 @@ private fun WideSplitModelsContent(
                 metric = state.selectedMetric,
                 scrubbedHour = scrubbedHour,
                 isScrubbingActively = isScrubbingActively,
-                onClearPinnedHour = { actions.selectHour(null) },
+                onClearPinnedHour = onClearPinnedHour,
                 settings = state.settings,
                 use24Hour = use24Hour,
                 focusedModel = focusedModel,
@@ -576,7 +614,7 @@ private fun WideSplitModelsContent(
                     nowcast = rainNowcast,
                     timeZoneId = comparison.city.timeZoneId,
                     use24Hour = use24Hour,
-                    onOpenRadar = { actions.selectTab(SkysplitTab.RADAR) },
+                    onOpenRadar = onOpenRadar,
                 )
             }
 
@@ -589,7 +627,7 @@ private fun WideSplitModelsContent(
                 } ?: "Day ${state.selectedDayIndex + 1}"
                 SelectedDayBanner(
                     dayLabel = label,
-                    onBackTo48h = { actions.selectDay(0) },
+                    onBackTo48h = onBackTo48h,
                 )
             }
 
@@ -612,7 +650,7 @@ private fun WideSplitModelsContent(
                 selectedMetric = state.selectedMetric,
                 enabledModelCount = state.settings.enabledModels.size,
                 onSelectMetric = actions::selectMetric,
-                onOpenModels = { actions.openSheet(ActiveSheet.MODELS) },
+                onOpenModels = onOpenModels,
                 onShare = onShareClick,
             )
         }
@@ -648,10 +686,7 @@ private fun WideSplitModelsContent(
                     settings = state.settings,
                     use24Hour = use24Hour,
                     selectedGlobalHourIndex = state.selectedHourIndex,
-                    onJumpToHour = { globalIdx ->
-                        if (state.selectedDayIndex != 0) actions.selectDay(0)
-                        actions.selectHour(if (state.selectedHourIndex == globalIdx) null else globalIdx)
-                    },
+                    onJumpToHour = onToggleHour,
                     onSelectOutdoorPreset = actions::selectOutdoorPreset,
                     onUpdateCustomOutdoorThresholds = actions::updateCustomOutdoorThresholds,
                 )
@@ -666,10 +701,7 @@ private fun WideSplitModelsContent(
                     use24Hour = use24Hour,
                     airQuality = state.airQuality,
                     onSetAqiScale = actions::setAqiScale,
-                    onSelectHour = { hour ->
-                        if (state.selectedDayIndex != 0) actions.selectDay(0)
-                        actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
-                    },
+                    onSelectHour = onToggleHour,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -681,10 +713,7 @@ private fun WideSplitModelsContent(
                         activeGlobalHourIndex = state.selectedHourIndex,
                         use24Hour = use24Hour,
                         precipUnit = state.settings.precipUnit,
-                        onSelectHour = { hour ->
-                            if (state.selectedDayIndex != 0) actions.selectDay(0)
-                            actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
-                        },
+                        onSelectHour = onToggleHour,
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 }
@@ -740,6 +769,12 @@ private fun TabletopModelsContent(
     onToggleFocusedModel: (WeatherModel) -> Unit,
     onScrubLocalIndex: (Int?) -> Unit,
     onScrubActiveChange: (Boolean) -> Unit,
+    onClearPinnedHour: () -> Unit,
+    onBackTo48h: () -> Unit,
+    onOpenModels: () -> Unit,
+    onOpenRadar: () -> Unit,
+    onJumpToHour: (Int) -> Unit,
+    onToggleHour: (Int) -> Unit,
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     posture: FoldPostureState,
@@ -772,7 +807,7 @@ private fun TabletopModelsContent(
                     metric = state.selectedMetric,
                     scrubbedHour = scrubbedHour,
                     isScrubbingActively = isScrubbingActively,
-                    onClearPinnedHour = { actions.selectHour(null) },
+                    onClearPinnedHour = onClearPinnedHour,
                     settings = state.settings,
                     use24Hour = use24Hour,
                     compact = true,
@@ -789,7 +824,7 @@ private fun TabletopModelsContent(
                     } ?: "Day ${state.selectedDayIndex + 1}"
                     SelectedDayBanner(
                         dayLabel = label,
-                        onBackTo48h = { actions.selectDay(0) },
+                        onBackTo48h = onBackTo48h,
                     )
                 }
                 MultiModelChart(
@@ -833,10 +868,7 @@ private fun TabletopModelsContent(
                         advisories = severeAdvisories,
                         timeZoneId = comparison.city.timeZoneId,
                         use24Hour = use24Hour,
-                        onJumpToHour = { globalIdx ->
-                            if (state.selectedDayIndex != 0) actions.selectDay(0)
-                            actions.selectHour(globalIdx)
-                        },
+                        onJumpToHour = onJumpToHour,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                 }
@@ -845,7 +877,7 @@ private fun TabletopModelsContent(
                         nowcast = rainNowcast,
                         timeZoneId = comparison.city.timeZoneId,
                         use24Hour = use24Hour,
-                        onOpenRadar = { actions.selectTab(SkysplitTab.RADAR) },
+                        onOpenRadar = onOpenRadar,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                 }
@@ -853,7 +885,7 @@ private fun TabletopModelsContent(
                     selectedMetric = state.selectedMetric,
                     enabledModelCount = state.settings.enabledModels.size,
                     onSelectMetric = actions::selectMetric,
-                    onOpenModels = { actions.openSheet(ActiveSheet.MODELS) },
+                    onOpenModels = onOpenModels,
                     onShare = onShareClick,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -866,10 +898,7 @@ private fun TabletopModelsContent(
                     settings = state.settings,
                     use24Hour = use24Hour,
                     selectedGlobalHourIndex = state.selectedHourIndex,
-                    onJumpToHour = { globalIdx ->
-                        if (state.selectedDayIndex != 0) actions.selectDay(0)
-                        actions.selectHour(if (state.selectedHourIndex == globalIdx) null else globalIdx)
-                    },
+                    onJumpToHour = onToggleHour,
                     onSelectOutdoorPreset = actions::selectOutdoorPreset,
                     onUpdateCustomOutdoorThresholds = actions::updateCustomOutdoorThresholds,
                 )
@@ -884,10 +913,7 @@ private fun TabletopModelsContent(
                     use24Hour = use24Hour,
                     airQuality = state.airQuality,
                     onSetAqiScale = actions::setAqiScale,
-                    onSelectHour = { hour ->
-                        if (state.selectedDayIndex != 0) actions.selectDay(0)
-                        actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
-                    },
+                    onSelectHour = onToggleHour,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -899,10 +925,7 @@ private fun TabletopModelsContent(
                         activeGlobalHourIndex = state.selectedHourIndex,
                         use24Hour = use24Hour,
                         precipUnit = state.settings.precipUnit,
-                        onSelectHour = { hour ->
-                            if (state.selectedDayIndex != 0) actions.selectDay(0)
-                            actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
-                        },
+                        onSelectHour = onToggleHour,
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 }
@@ -1069,15 +1092,21 @@ private fun OfflineOrPartialBanner(
             modifier = Modifier.weight(1f),
         )
         Spacer(modifier = Modifier.width(10.dp))
-        Text(
-            text = stringResource(R.string.action_retry),
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.ink,
+        Box(
             modifier = Modifier
+                .heightIn(min = 44.dp)
+                .widthIn(min = 48.dp)
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onRetry)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-        )
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(R.string.action_retry),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+            )
+        }
     }
 }
 

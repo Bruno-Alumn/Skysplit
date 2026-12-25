@@ -279,7 +279,7 @@ fun SelectedDayBanner(
 
         Row(
             modifier = Modifier
-                .heightIn(min = 36.dp)
+                .heightIn(min = 44.dp)
                 .clip(CircleShape)
                 .background(colors.wash)
                 .clickable(role = Role.Button, onClick = onBackTo48h)
@@ -336,10 +336,40 @@ fun MultiModelChart(
         }
     }
 
-    // Reused Paths — zero per-frame allocations inside Canvas draw loop
+    // Reused Paths & Strokes — zero per-frame allocations inside Canvas draw loop
     val bandPath = remember { Path() }
     val linePath = remember { Path() }
     val diamondPath = remember { Path() }
+
+    val gustDashStroke = remember(density) {
+        with(density) {
+            Stroke(
+                width = 1.25.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.5.dp.toPx(), 3.5.dp.toPx())),
+            )
+        }
+    }
+    val markerStroke = remember(density) { with(density) { Stroke(width = 1.25.dp.toPx()) } }
+    val modelStroke = remember(density) {
+        with(density) {
+            Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        }
+    }
+    val focusedModelStroke = remember(density) {
+        with(density) {
+            Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        }
+    }
+    val consensusStroke = focusedModelStroke
+    val ringStroke = markerStroke
+    val consensusDotStroke = remember(density) { with(density) { Stroke(width = 2.dp.toPx()) } }
+    val scrubGustStroke = remember(density) { with(density) { Stroke(width = 1.75.dp.toPx()) } }
+    val legendDashEffect = remember(density) {
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(2.5.dp.toPx(), 2.dp.toPx())) }
+    }
+    val legendStroke = remember(density) { with(density) { Stroke(width = 1.2.dp.toPx()) } }
 
     val axisStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk)
     val dayAxisStyle = MaterialTheme.typography.labelSmall.copy(
@@ -708,12 +738,6 @@ fun MultiModelChart(
             // 5c. Interactive Wind Gust Envelope Ceiling & Markers (only on WIND metric)
             if (metric == MetricKind.WIND && chartData.hasGusts) {
                 val gustLineColor = colors.softInk.copy(alpha = if (colors.isDark) 0.56f else 0.48f)
-                val gustDashStroke = Stroke(
-                    width = 1.25.dp.toPx(),
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.5.dp.toPx(), 3.5.dp.toPx())),
-                )
                 linePath.reset()
                 var drawingGusts = false
                 for (i in 0 until n) {
@@ -736,7 +760,6 @@ fun MultiModelChart(
                 // Whiskers + geometric diamond markers at local gust peaks and every 3rd hour
                 val markerStep = if (n <= 26) 2 else 3
                 val markerR = 2.6.dp.toPx()
-                val markerStroke = Stroke(width = 1.25.dp.toPx())
                 val whiskerWidth = 1.dp.toPx()
                 for (i in 0 until n) {
                     val g = chartData.gustMedian[i]
@@ -774,18 +797,9 @@ fun MultiModelChart(
             }
 
             // 6. Thin per-model lines (emphasize focused model & dim peers when comparing against consensus)
-            val modelStroke = Stroke(
-                width = 1.5.dp.toPx(),
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            )
-            val focusedModelStroke = Stroke(
-                width = 2.4.dp.toPx(),
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            )
-            chartData.models.forEachIndexed { mIdx, model ->
-                if (mIdx == focusedModelIdx) return@forEachIndexed
+            for (mIdx in chartData.models.indices) {
+                if (mIdx == focusedModelIdx) continue
+                val model = chartData.models[mIdx]
                 val series = chartData.modelSeries[mIdx]
                 val mColor = colors.modelColor(model).copy(
                     alpha = if (focusedModelIdx != null) 0.24f else 1f,
@@ -811,11 +825,6 @@ fun MultiModelChart(
             }
 
             // 7. Bold consensus curve
-            val consensusStroke = Stroke(
-                width = 2.4.dp.toPx(),
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            )
             linePath.reset()
             var drawingConsensus = false
             for (i in 0 until n) {
@@ -897,8 +906,8 @@ fun MultiModelChart(
 
                 // Model dots
                 val dotR = 3.5.dp.toPx()
-                val ringStroke = Stroke(width = 1.25.dp.toPx())
-                chartData.models.forEachIndexed { mIdx, model ->
+                for (mIdx in chartData.models.indices) {
+                    val model = chartData.models[mIdx]
                     val v = chartData.modelSeries[mIdx][scrubIdx]
                     if (!v.isNaN()) {
                         val isFocused = mIdx == focusedModelIdx
@@ -918,7 +927,7 @@ fun MultiModelChart(
                         color = colors.ink,
                         radius = 4.75.dp.toPx(),
                         center = center,
-                        style = Stroke(width = 2.dp.toPx()),
+                        style = consensusDotStroke,
                     )
                 }
 
@@ -949,7 +958,7 @@ fun MultiModelChart(
                         diamondPath.lineTo(sx - r, gy)
                         diamondPath.close()
                         drawPath(diamondPath, color = colors.paper)
-                        drawPath(diamondPath, color = gustTint, style = Stroke(width = 1.75.dp.toPx()))
+                        drawPath(diamondPath, color = gustTint, style = scrubGustStroke)
                     }
                 }
             }
@@ -972,7 +981,7 @@ fun MultiModelChart(
                         start = Offset(0f, cy),
                         end = Offset(size.width, cy),
                         strokeWidth = 1.25.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.5.dp.toPx(), 2.dp.toPx())),
+                        pathEffect = legendDashEffect,
                     )
                     val r = 2.6.dp.toPx()
                     val cx = size.width / 2f
@@ -983,7 +992,7 @@ fun MultiModelChart(
                     legendDiamond.lineTo(cx - r, cy)
                     legendDiamond.close()
                     drawPath(legendDiamond, color = colors.paper)
-                    drawPath(legendDiamond, color = colors.softInk, style = Stroke(width = 1.2.dp.toPx()))
+                    drawPath(legendDiamond, color = colors.softInk, style = legendStroke)
                 }
                 Text(
                     text = stringResource(R.string.wind_gusts_legend),

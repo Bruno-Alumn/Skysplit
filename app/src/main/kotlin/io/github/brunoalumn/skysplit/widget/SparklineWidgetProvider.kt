@@ -138,6 +138,8 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         val effectiveWidthDp = if (minWidthDp > 0) minWidthDp else DEFAULT_WIDTH_DP
         val effectiveHeightDp = if (minHeightDp > 0) minHeightDp else DEFAULT_HEIGHT_DP
         val isCompactWidth = minWidthDp in 1 until COMPACT_WIDTH_THRESHOLD_DP
+        val fontScale = context.resources.configuration.fontScale.coerceIn(0.85f, 2.5f)
+        val fontDampen = if (fontScale > 1.25f) (1.25f / fontScale).coerceAtLeast(0.64f) else 1f
 
         // Tap anywhere on the card to launch Skysplit cleanly.
         val launchIntent = Intent(context, MainActivity::class.java).apply {
@@ -180,10 +182,12 @@ class SparklineWidgetProvider : AppWidgetProvider() {
             views.setViewVisibility(R.id.widget_sparkline_horizon, View.GONE)
         }
 
-        // Hero temperature + agreement & rain line
+        // Hero temperature + agreement & rain line (safe under narrow width & 2x font scale)
         views.setTextViewText(R.id.widget_sparkline_temp, base.temperatureText)
-        val tempTextSizeSp = if (isCompactWidth) 26f else 30f
+        val tempTextSizeSp = (if (isCompactWidth) 25f else 30f) * fontDampen
         views.setTextViewTextSize(R.id.widget_sparkline_temp, TypedValue.COMPLEX_UNIT_SP, tempTextSizeSp)
+        views.setTextViewTextSize(R.id.widget_sparkline_badge, TypedValue.COMPLEX_UNIT_SP, 11.5f * fontDampen)
+        views.setTextViewTextSize(R.id.widget_sparkline_rain, TypedValue.COMPLEX_UNIT_SP, 11f * fontDampen)
 
         val dotDrawableRes = when (base.agreementTone) {
             WidgetAgreementTone.HIGH -> R.drawable.widget_dot_high
@@ -194,7 +198,13 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         views.setImageViewResource(R.id.widget_sparkline_dot, dotDrawableRes)
         views.setTextViewText(R.id.widget_sparkline_badge, base.badgeText)
 
-        val secondaryLine = if (base.isPlaceholder) base.updatedText else base.rainOutlookText
+        val secondaryLine = when {
+            base.isPlaceholder -> base.updatedText
+            base.isStale && base.updatedText.isNotBlank() ->
+                listOfNotNull(base.rainOutlookText?.takeIf { !isCompactWidth }, "Cached · ${base.updatedText}")
+                    .joinToString(" · ")
+            else -> base.rainOutlookText
+        }
         if (!secondaryLine.isNullOrBlank()) {
             views.setViewVisibility(R.id.widget_sparkline_rain, View.VISIBLE)
             views.setTextViewText(R.id.widget_sparkline_rain, secondaryLine)
@@ -234,7 +244,7 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         themeMode: ThemeMode,
         base: WidgetDisplayModel,
     ) {
-        val rainColorRes = if (base.isRainLikely) R.color.widget_rain else R.color.widget_soft_ink
+        val rainColorRes = if (base.isRainLikely && !base.isStale) R.color.widget_rain else R.color.widget_soft_ink
         if (themeMode == ThemeMode.SYSTEM) {
             views.setInt(R.id.widget_sparkline_root, "setBackgroundResource", R.drawable.widget_bg)
             views.setInt(R.id.widget_sparkline_horizon, "setBackgroundResource", R.drawable.widget_pill_bg)
@@ -263,7 +273,7 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         }
 
         views.setTextColor(R.id.widget_sparkline_city, ink)
-        views.setTextColor(R.id.widget_sparkline_horizon, softInk)
+        views.setTextColor(R.id.widget_sparkline_horizon, ink)
         views.setTextColor(R.id.widget_sparkline_temp, ink)
         views.setTextColor(R.id.widget_sparkline_badge, ink)
         views.setTextColor(R.id.widget_sparkline_rain, rainOrSoft)

@@ -34,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -368,15 +370,17 @@ fun AccuracyTab(
 
                 Column(modifier = Modifier.fillMaxWidth()) {
                     rankedScores.forEachIndexed { index, score ->
-                        if (index > 0) {
-                            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                        key(score.model) {
+                            if (index > 0) {
+                                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                            }
+                            AccuracyModelRow(
+                                rank = if (isWarming) null else (score.rank ?: (index + 1)),
+                                score = score,
+                                selectedMetric = selectedMetric,
+                                settings = settings,
+                            )
                         }
-                        AccuracyModelRow(
-                            rank = if (isWarming) null else (score.rank ?: (index + 1)),
-                            score = score,
-                            selectedMetric = selectedMetric,
-                            settings = settings,
-                        )
                     }
                 }
             }
@@ -731,19 +735,30 @@ private fun formatWindDelta(deltaMs: Double, unit: WindUnit): String {
     return String.format(Locale.getDefault(), "%.1f %s", value, unit.symbol)
 }
 
+private val accuracyDateFormatCache = object : ThreadLocal<HashMap<String, SimpleDateFormat>>() {
+    override fun initialValue(): HashMap<String, SimpleDateFormat> = HashMap(8)
+}
+
+private fun cachedAccuracyDateFormat(pattern: String, timeZoneId: String): SimpleDateFormat {
+    val tz = timeZoneId.ifBlank { "UTC" }
+    val locale = Locale.getDefault()
+    val key = "$pattern|$tz|${locale.toLanguageTag()}"
+    val map = accuracyDateFormatCache.get()!!
+    return map.getOrPut(key) {
+        if (map.size >= 16) map.clear()
+        SimpleDateFormat(pattern, locale).apply {
+            timeZone = TimeZone.getTimeZone(tz)
+        }
+    }
+}
+
 private fun formatShortTime(epochMillis: Long, timeZoneId: String, use24Hour: Boolean): String {
     val pattern = if (use24Hour) "HH:mm" else "h:mm a"
-    val formatter = SimpleDateFormat(pattern, Locale.getDefault()).apply {
-        timeZone = TimeZone.getTimeZone(timeZoneId.ifBlank { "UTC" })
-    }
-    return formatter.format(Date(epochMillis))
+    return cachedAccuracyDateFormat(pattern, timeZoneId).format(Date(epochMillis))
 }
 
 private fun formatShortDate(epochMillis: Long, timeZoneId: String): String {
-    val formatter = SimpleDateFormat("MMM d", Locale.getDefault()).apply {
-        timeZone = TimeZone.getTimeZone(timeZoneId.ifBlank { "UTC" })
-    }
-    return formatter.format(Date(epochMillis))
+    return cachedAccuracyDateFormat("MMM d", timeZoneId).format(Date(epochMillis))
 }
 
 @Composable
@@ -906,8 +921,12 @@ private fun AccuracyTrendSparklineCard(
             }
 
             val gridColor = colors.hairline
+            val density = LocalDensity.current
             val modelColors = remember(trend.series, colors) { trend.series.map { colors.modelColor(it.model) } }
             val sparkPath = remember { Path() }
+            val pathStroke = remember(density) {
+                with(density) { Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round) }
+            }
             Canvas(
                 modifier = Modifier
                     .weight(1f)
@@ -930,14 +949,14 @@ private fun AccuracyTrendSparklineCard(
                     )
                 }
 
-                val strokePx = 1.8.dp.toPx()
                 val dotRadius = 2.6.dp.toPx()
-                val pathStroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                trend.series.forEachIndexed { idx, modelTrend ->
+                for (idx in trend.series.indices) {
+                    val modelTrend = trend.series[idx]
                     val lineColor = modelColors[idx]
                     sparkPath.reset()
                     var lastOffset: Offset? = null
-                    modelTrend.points.forEachIndexed { ptIdx, pt ->
+                    for (ptIdx in modelTrend.points.indices) {
+                        val pt = modelTrend.points[ptIdx]
                         val x = padX + ((pt.utcDay - firstDay).toFloat() / spanDays.toFloat()) * w
                         val normY = ((pt.score - domainMin) / scoreSpan).toFloat().coerceIn(0f, 1f)
                         val y = padY + (1f - normY) * h
@@ -965,39 +984,41 @@ private fun AccuracyTrendSparklineCard(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             trend.series.forEach { series ->
-                val dotColor = colors.modelColor(series.model)
-                val delta = series.deltaPoints
-                val deltaText = when {
-                    delta == null || abs(delta) < 0.5 -> null
-                    delta > 0 -> "+${delta.roundToInt()}"
-                    else -> "−${abs(delta).roundToInt()}"
-                }
-                val deltaColor = when {
-                    delta == null || abs(delta) < 0.5 -> colors.softInk
-                    delta > 0 -> colors.positive
-                    else -> colors.caution
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(dotColor),
-                    )
-                    Text(
-                        text = "${series.model.shortName} ${series.latestScore.roundToInt()}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                        color = colors.ink,
-                    )
-                    if (deltaText != null) {
-                        Text(
-                            text = deltaText,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = deltaColor,
+                key(series.model) {
+                    val dotColor = colors.modelColor(series.model)
+                    val delta = series.deltaPoints
+                    val deltaText = when {
+                        delta == null || abs(delta) < 0.5 -> null
+                        delta > 0 -> "+${delta.roundToInt()}"
+                        else -> "−${abs(delta).roundToInt()}"
+                    }
+                    val deltaColor = when {
+                        delta == null || abs(delta) < 0.5 -> colors.softInk
+                        delta > 0 -> colors.positive
+                        else -> colors.caution
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
                         )
+                        Text(
+                            text = "${series.model.shortName} ${series.latestScore.roundToInt()}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink,
+                        )
+                        if (deltaText != null) {
+                            Text(
+                                text = deltaText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = deltaColor,
+                            )
+                        }
                     }
                 }
             }
@@ -1015,8 +1036,5 @@ private fun formatTempValue(tempC: Double, unit: TempUnit): String {
 
 private fun formatUtcDay(utcDay: Int): String {
     val millis = utcDay.toLong() * ForecastAligner.DAY_MILLIS
-    val formatter = SimpleDateFormat("MMM d", Locale.getDefault()).apply {
-        timeZone = TimeZone.getTimeZone("UTC")
-    }
-    return formatter.format(Date(millis))
+    return cachedAccuracyDateFormat("MMM d", "UTC").format(Date(millis))
 }

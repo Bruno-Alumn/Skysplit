@@ -1,5 +1,6 @@
 package io.github.brunoalumn.skysplit.ui.radar
 
+import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -70,11 +72,22 @@ internal fun RadarWindLayer(
     }
 
     val colors = LocalSkysplitColors.current
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val seeds = remember { generateWindSeeds() }
+    val reduceMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
     var elapsedSeconds by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(lifecycleOwner, enabled) {
+    LaunchedEffect(lifecycleOwner, enabled, reduceMotion) {
+        if (reduceMotion) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNanos = 0L
             while (true) {

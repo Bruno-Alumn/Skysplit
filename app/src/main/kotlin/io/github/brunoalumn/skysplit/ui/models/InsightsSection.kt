@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,6 +34,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +51,23 @@ import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private val WindLimitKmhPresets = listOf(15.0, 20.0, 25.0, 35.0, 50.0)
+private val CloudLimitPresets = listOf(
+    20.0 to "≤20%",
+    40.0 to "≤40%",
+    60.0 to "≤60%",
+    80.0 to "≤80%",
+    100.0 to "Any",
+)
+private val TempBandPresets = listOf(
+    -5.0 to 15.0,
+    5.0 to 25.0,
+    5.0 to 30.0,
+    12.0 to 28.0,
+    -15.0 to 40.0,
+)
+private val DaylightModeOptions = OutdoorDaylightMode.entries.map { it to it.label }
 
 /**
  * Editorial hairline-separated insights: Biggest Split and Best Outdoor Window
@@ -152,36 +171,38 @@ fun InsightsSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             OutdoorPreset.entries.forEach { preset ->
-                val active = preset == settings.outdoorPreset
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 36.dp)
-                        .clip(CircleShape)
-                        .background(if (active) colors.strongWash else colors.wash.copy(alpha = 0.55f))
-                        .semantics { selected = active }
-                        .clickable(
-                            role = Role.RadioButton,
-                            onClick = {
-                                if (preset == OutdoorPreset.CUSTOM && active) {
-                                    isEditingCustom = !isEditingCustom
-                                } else {
-                                    if (preset == OutdoorPreset.CUSTOM) isEditingCustom = true
-                                    onSelectOutdoorPreset(preset)
-                                }
-                            },
+                key(preset) {
+                    val active = preset == settings.outdoorPreset
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .clip(CircleShape)
+                            .background(if (active) colors.strongWash else colors.wash.copy(alpha = 0.55f))
+                            .semantics { selected = active }
+                            .clickable(
+                                role = Role.RadioButton,
+                                onClick = {
+                                    if (preset == OutdoorPreset.CUSTOM && active) {
+                                        isEditingCustom = !isEditingCustom
+                                    } else {
+                                        if (preset == OutdoorPreset.CUSTOM) isEditingCustom = true
+                                        onSelectOutdoorPreset(preset)
+                                    }
+                                },
+                            )
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (active) colors.ink else colors.softInk,
+                            maxLines = 1,
+                            softWrap = false,
                         )
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = preset.label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
-                        color = if (active) colors.ink else colors.softInk,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                    }
                 }
             }
         }
@@ -231,8 +252,11 @@ private fun CustomOutdoorThresholdsCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 36.dp)
-                .clickable(role = Role.Button, onClick = onToggleExpanded),
+                .heightIn(min = 44.dp)
+                .clickable(role = Role.Button, onClick = onToggleExpanded)
+                .semantics(mergeDescendants = true) {
+                    stateDescription = if (expanded) "Expanded" else "Collapsed"
+                },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -265,19 +289,19 @@ private fun CustomOutdoorThresholdsCard(
             // Sky window (Day / Night / Any)
             ThresholdChipGroup(
                 label = "Time of day",
-                options = OutdoorDaylightMode.entries.map { it to it.label },
+                options = DaylightModeOptions,
                 selected = norm.daylightMode,
                 onSelect = { mode -> onUpdate(norm.copy(daylightMode = mode)) },
             )
 
             // Max wind speed
             val windOptions = remember(settings.windUnit) {
-                listOf(15.0, 20.0, 25.0, 35.0, 50.0).map { kmh ->
+                WindLimitKmhPresets.map { kmh ->
                     kmh to "≤${formatWindLimitLabel(kmh, settings.windUnit)}"
                 }
             }
             val selectedWind = remember(norm.maxWindKmh) {
-                listOf(15.0, 20.0, 25.0, 35.0, 50.0).minByOrNull { abs(it - norm.maxWindKmh) } ?: 25.0
+                WindLimitKmhPresets.minByOrNull { abs(it - norm.maxWindKmh) } ?: 25.0
             }
             ThresholdChipGroup(
                 label = "Max wind",
@@ -287,32 +311,19 @@ private fun CustomOutdoorThresholdsCard(
             )
 
             // Max cloud cover
-            val cloudOptions = listOf(
-                20.0 to "≤20%",
-                40.0 to "≤40%",
-                60.0 to "≤60%",
-                80.0 to "≤80%",
-                100.0 to "Any",
-            )
             val selectedCloud = remember(norm.maxCloudPct) {
-                cloudOptions.minByOrNull { abs(it.first - norm.maxCloudPct) }?.first ?: 80.0
+                CloudLimitPresets.minByOrNull { abs(it.first - norm.maxCloudPct) }?.first ?: 80.0
             }
             ThresholdChipGroup(
                 label = "Max clouds",
-                options = cloudOptions,
+                options = CloudLimitPresets,
                 selected = selectedCloud,
                 onSelect = { pct -> onUpdate(norm.copy(maxCloudPct = pct)) },
             )
 
             // Temperature comfort band
             val tempBands = remember(settings.tempUnit) {
-                listOf(
-                    (-5.0 to 15.0),
-                    (5.0 to 25.0),
-                    (5.0 to 30.0),
-                    (12.0 to 28.0),
-                    (-15.0 to 40.0),
-                ).map { band ->
+                TempBandPresets.map { band ->
                     val label = if (band.first <= -14.0 && band.second >= 39.0) {
                         "Any"
                     } else {
@@ -362,13 +373,13 @@ private fun <T> ThresholdChipGroup(
                 val active = value == selected
                 Box(
                     modifier = Modifier
-                        .heightIn(min = 34.dp)
+                        .heightIn(min = 40.dp)
                         .clip(CircleShape)
                         .background(if (active) colors.ink else colors.paper)
                         .border(1.dp, if (active) colors.ink else colors.hairline, CircleShape)
                         .semantics { this.selected = active }
                         .clickable(role = Role.RadioButton) { onSelect(value) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

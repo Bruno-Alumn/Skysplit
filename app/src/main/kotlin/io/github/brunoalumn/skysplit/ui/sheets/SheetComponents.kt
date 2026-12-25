@@ -117,6 +117,7 @@ internal fun SheetHeader(
                 text = title,
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
                 color = colors.ink,
+                modifier = Modifier.semantics { heading() },
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(

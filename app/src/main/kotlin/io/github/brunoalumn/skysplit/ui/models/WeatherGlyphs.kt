@@ -1,10 +1,12 @@
 package io.github.brunoalumn.skysplit.ui.models
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -46,77 +48,82 @@ fun WeatherConditionGlyph(
     val snowColor = if (colors.isDark) Color(0xFF9BD2FF) else Color(0xFF3D8FE0)
     val path = remember { Path() }
 
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.068f).coerceAtLeast(1.4f)
-        val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val code = weatherCode ?: 0
-
-        when {
-            code == 0 -> {
-                if (isDaylight) {
-                    drawSun(Offset(w * 0.5f, h * 0.5f), w * 0.21f, w * 0.38f, sunColor, stroke)
-                } else {
-                    drawMoon(path, Offset(w * 0.52f, h * 0.5f), w * 0.28f, moonColor, stroke)
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.068f).coerceAtLeast(1.4f)
+                val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val code = weatherCode ?: 0
+                onDrawBehind {
+                    when {
+                        code == 0 -> {
+                            if (isDaylight) {
+                                drawSun(Offset(w * 0.5f, h * 0.5f), w * 0.21f, w * 0.38f, sunColor, stroke)
+                            } else {
+                                drawMoon(path, Offset(w * 0.52f, h * 0.5f), w * 0.28f, moonColor, stroke)
+                            }
+                        }
+                        code in 1..2 -> {
+                            if (isDaylight) {
+                                drawSun(Offset(w * 0.64f, h * 0.34f), w * 0.14f, w * 0.26f, sunColor, stroke)
+                            } else {
+                                drawMoon(path, Offset(w * 0.66f, h * 0.32f), w * 0.17f, moonColor, stroke)
+                            }
+                            drawCloud(path, Offset(w * 0.44f, h * 0.62f), w * 0.60f, cloudColor, stroke)
+                        }
+                        code == 3 -> {
+                            drawCloud(path, Offset(w * 0.5f, h * 0.54f), w * 0.72f, cloudColor, stroke)
+                        }
+                        code in 45..48 -> {
+                            drawCloud(path, Offset(w * 0.5f, h * 0.42f), w * 0.64f, cloudColor, stroke)
+                            val y1 = h * 0.70f
+                            val y2 = h * 0.83f
+                            drawLine(colors.softInk, Offset(w * 0.22f, y1), Offset(w * 0.78f, y1), strokePx, StrokeCap.Round)
+                            drawLine(colors.softInk, Offset(w * 0.30f, y2), Offset(w * 0.70f, y2), strokePx, StrokeCap.Round)
+                        }
+                        code in 51..67 || code in 80..82 -> {
+                            drawCloud(path, Offset(w * 0.5f, h * 0.40f), w * 0.68f, cloudColor, stroke)
+                            val heavy = code in 63..65 || code == 82
+                            val drops = if (heavy) 3 else 2
+                            val startX = if (heavy) w * 0.32f else w * 0.38f
+                            val step = w * 0.18f
+                            for (i in 0 until drops) {
+                                val x = startX + i * step
+                                drawLine(
+                                    color = accentRain,
+                                    start = Offset(x, h * 0.66f),
+                                    end = Offset(x - w * 0.06f, h * 0.86f),
+                                    strokeWidth = strokePx,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        }
+                        code in 71..77 || code in 85..86 -> {
+                            drawCloud(path, Offset(w * 0.5f, h * 0.40f), w * 0.68f, cloudColor, stroke)
+                            val dotRadius = strokePx * 0.78f
+                            drawCircle(snowColor, dotRadius, Offset(w * 0.34f, h * 0.74f))
+                            drawCircle(snowColor, dotRadius, Offset(w * 0.50f, h * 0.82f))
+                            drawCircle(snowColor, dotRadius, Offset(w * 0.66f, h * 0.74f))
+                        }
+                        code >= 95 -> {
+                            drawCloud(path, Offset(w * 0.5f, h * 0.38f), w * 0.68f, cloudColor, stroke)
+                            path.reset()
+                            path.moveTo(w * 0.54f, h * 0.58f)
+                            path.lineTo(w * 0.42f, h * 0.75f)
+                            path.lineTo(w * 0.53f, h * 0.75f)
+                            path.lineTo(w * 0.45f, h * 0.92f)
+                            drawPath(path, sunColor, style = stroke)
+                        }
+                        else -> {
+                            drawCloud(path, Offset(w * 0.5f, h * 0.54f), w * 0.68f, cloudColor, stroke)
+                        }
+                    }
                 }
-            }
-            code in 1..2 -> {
-                if (isDaylight) {
-                    drawSun(Offset(w * 0.64f, h * 0.34f), w * 0.14f, w * 0.26f, sunColor, stroke)
-                } else {
-                    drawMoon(path, Offset(w * 0.66f, h * 0.32f), w * 0.17f, moonColor, stroke)
-                }
-                drawCloud(path, Offset(w * 0.44f, h * 0.62f), w * 0.60f, cloudColor, stroke)
-            }
-            code == 3 -> {
-                drawCloud(path, Offset(w * 0.5f, h * 0.54f), w * 0.72f, cloudColor, stroke)
-            }
-            code in 45..48 -> {
-                drawCloud(path, Offset(w * 0.5f, h * 0.42f), w * 0.64f, cloudColor, stroke)
-                val y1 = h * 0.70f
-                val y2 = h * 0.83f
-                drawLine(colors.softInk, Offset(w * 0.22f, y1), Offset(w * 0.78f, y1), strokePx, StrokeCap.Round)
-                drawLine(colors.softInk, Offset(w * 0.30f, y2), Offset(w * 0.70f, y2), strokePx, StrokeCap.Round)
-            }
-            code in 51..67 || code in 80..82 -> {
-                drawCloud(path, Offset(w * 0.5f, h * 0.40f), w * 0.68f, cloudColor, stroke)
-                val heavy = code in 63..65 || code == 82
-                val drops = if (heavy) 3 else 2
-                val startX = if (heavy) w * 0.32f else w * 0.38f
-                val step = w * 0.18f
-                for (i in 0 until drops) {
-                    val x = startX + i * step
-                    drawLine(
-                        color = accentRain,
-                        start = Offset(x, h * 0.66f),
-                        end = Offset(x - w * 0.06f, h * 0.86f),
-                        strokeWidth = strokePx,
-                        cap = StrokeCap.Round,
-                    )
-                }
-            }
-            code in 71..77 || code in 85..86 -> {
-                drawCloud(path, Offset(w * 0.5f, h * 0.40f), w * 0.68f, cloudColor, stroke)
-                val dotRadius = strokePx * 0.78f
-                drawCircle(snowColor, dotRadius, Offset(w * 0.34f, h * 0.74f))
-                drawCircle(snowColor, dotRadius, Offset(w * 0.50f, h * 0.82f))
-                drawCircle(snowColor, dotRadius, Offset(w * 0.66f, h * 0.74f))
-            }
-            code >= 95 -> {
-                drawCloud(path, Offset(w * 0.5f, h * 0.38f), w * 0.68f, cloudColor, stroke)
-                path.reset()
-                path.moveTo(w * 0.54f, h * 0.58f)
-                path.lineTo(w * 0.42f, h * 0.75f)
-                path.lineTo(w * 0.53f, h * 0.75f)
-                path.lineTo(w * 0.45f, h * 0.92f)
-                drawPath(path, sunColor, style = stroke)
-            }
-            else -> {
-                drawCloud(path, Offset(w * 0.5f, h * 0.54f), w * 0.68f, cloudColor, stroke)
-            }
-        }
-    }
+            },
+    )
 }
 
 private fun DrawScope.drawSun(
@@ -966,24 +973,27 @@ fun ChevronDisclosureGlyph(
     size: Dp = 14.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.12f).coerceAtLeast(1.4f)
-        path.reset()
-        if (expanded) {
-            path.moveTo(w * 0.22f, h * 0.64f)
-            path.lineTo(w * 0.50f, h * 0.36f)
-            path.lineTo(w * 0.78f, h * 0.64f)
-        } else {
-            path.moveTo(w * 0.22f, h * 0.36f)
-            path.lineTo(w * 0.50f, h * 0.64f)
-            path.lineTo(w * 0.78f, h * 0.36f)
-        }
-        drawPath(
-            path = path,
-            color = color,
-            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.12f).coerceAtLeast(1.4f)
+                val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    path.reset()
+                    if (expanded) {
+                        path.moveTo(w * 0.22f, h * 0.64f)
+                        path.lineTo(w * 0.50f, h * 0.36f)
+                        path.lineTo(w * 0.78f, h * 0.64f)
+                    } else {
+                        path.moveTo(w * 0.22f, h * 0.36f)
+                        path.lineTo(w * 0.50f, h * 0.64f)
+                        path.lineTo(w * 0.78f, h * 0.36f)
+                    }
+                    drawPath(path = path, color = color, style = stroke)
+                }
+            },
+    )
 }

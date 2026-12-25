@@ -41,6 +41,7 @@
             android:fontFamily="sans-serif"
             android:maxLines="1"
             android:text="@string/consensus_label"
+            android:textAlignment="viewEnd"
             android:textColor="@color/widget_soft_ink"
             android:textSize="11sp" />
     </LinearLayout>
@@ -110,6 +111,7 @@
                 android:fontFamily="sans-serif"
                 android:maxLines="1"
                 android:text="@string/widget_no_cache"
+                android:textAlignment="viewEnd"
                 android:textColor="@color/widget_soft_ink"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -145,6 +147,7 @@
             android:ellipsize="end"
             android:fontFamily="sans-serif"
             android:maxLines="1"
+            android:textAlignment="viewEnd"
             android:textColor="@color/widget_soft_ink"
             android:textSize="11sp" />
     </LinearLayout>

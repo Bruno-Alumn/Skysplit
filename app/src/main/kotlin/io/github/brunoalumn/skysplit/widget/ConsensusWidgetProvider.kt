@@ -104,8 +104,13 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
 
         val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
         val minHeightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0
-        val isCompactHeight = minHeightDp in 1 until COMPACT_HEIGHT_THRESHOLD_DP
-        val isCompactWidth = minWidthDp in 1 until COMPACT_WIDTH_THRESHOLD_DP
+        val fontScale = context.resources.configuration.fontScale
+        val layoutSpec = ConsensusWidgetFormatter.computeLayoutSpec(
+            minWidthDp = minWidthDp,
+            minHeightDp = minHeightDp,
+            fontScale = fontScale,
+            model = model,
+        )
 
         // Click anywhere on the card to open Skysplit cleanly.
         val launchIntent = Intent(context, MainActivity::class.java).apply {
@@ -122,16 +127,14 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
 
         // Header
         views.setTextViewText(R.id.widget_city, model.cityName)
-        val showUpdated = !isCompactWidth && model.updatedText.isNotBlank() && !model.isPlaceholder
-        views.setViewVisibility(R.id.widget_updated, if (showUpdated) View.VISIBLE else View.GONE)
-        if (showUpdated) {
+        views.setViewVisibility(R.id.widget_updated, if (layoutSpec.showUpdatedInHeader) View.VISIBLE else View.GONE)
+        if (layoutSpec.showUpdatedInHeader) {
             views.setTextViewText(R.id.widget_updated, model.updatedText)
         }
 
-        // Hero temperature & responsive sizing (2x1 compact vs 4x2 wide)
+        // Hero temperature & responsive sizing (narrow/2x1 compact vs 4x2 wide + 2x font safety)
         views.setTextViewText(R.id.widget_temp, model.temperatureText)
-        val tempTextSizeSp = if (isCompactHeight || isCompactWidth) 28f else 36f
-        views.setTextViewTextSize(R.id.widget_temp, TypedValue.COMPLEX_UNIT_SP, tempTextSizeSp)
+        views.setTextViewTextSize(R.id.widget_temp, TypedValue.COMPLEX_UNIT_SP, layoutSpec.tempTextSizeSp)
 
         // Agreement dot & spread/agreement line
         val dotDrawableRes = when (model.agreementTone) {
@@ -142,25 +145,24 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
         }
         views.setImageViewResource(R.id.widget_agreement_dot, dotDrawableRes)
         views.setTextViewText(R.id.widget_badge_text, model.badgeText)
+        views.setTextViewTextSize(R.id.widget_badge_text, TypedValue.COMPLEX_UNIT_SP, layoutSpec.badgeTextSizeSp)
 
         // Rain outlook (or placeholder subtitle)
         val secondaryLine = if (model.isPlaceholder) model.updatedText else model.rainOutlookText
         if (!secondaryLine.isNullOrBlank()) {
             views.setViewVisibility(R.id.widget_rain_outlook, View.VISIBLE)
             views.setTextViewText(R.id.widget_rain_outlook, secondaryLine)
+            views.setTextViewTextSize(R.id.widget_rain_outlook, TypedValue.COMPLEX_UNIT_SP, layoutSpec.badgeTextSizeSp)
         } else {
             views.setViewVisibility(R.id.widget_rain_outlook, View.GONE)
         }
 
         // Footer: today's high/low and model count (hidden on compact 1-row sizes)
-        val showFooter = !isCompactHeight && !model.isPlaceholder &&
-            (!model.highLowText.isNullOrBlank() || !model.modelCountText.isNullOrBlank())
-        views.setViewVisibility(R.id.widget_footer, if (showFooter) View.VISIBLE else View.GONE)
-        if (showFooter) {
+        views.setViewVisibility(R.id.widget_footer, if (layoutSpec.showFooter) View.VISIBLE else View.GONE)
+        if (layoutSpec.showFooter) {
             views.setTextViewText(R.id.widget_high_low, model.highLowText.orEmpty())
-            val showCount = !isCompactWidth && !model.modelCountText.isNullOrBlank()
-            views.setViewVisibility(R.id.widget_models_count, if (showCount) View.VISIBLE else View.GONE)
-            if (showCount) {
+            views.setViewVisibility(R.id.widget_models_count, if (layoutSpec.showModelCount) View.VISIBLE else View.GONE)
+            if (layoutSpec.showModelCount) {
                 views.setTextViewText(R.id.widget_models_count, model.modelCountText.orEmpty())
             }
         }
@@ -225,8 +227,6 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
     companion object {
         private const val WIDGET_CLICK_REQUEST_CODE = 21001
         private const val WIDGET_MAX_CACHE_AGE_MILLIS = 24L * 3_600_000L
-        private const val COMPACT_WIDTH_THRESHOLD_DP = 190
-        private const val COMPACT_HEIGHT_THRESHOLD_DP = 95
 
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -40,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -118,6 +120,7 @@ fun RadarTab(
     actions: SkysplitActions,
     isTabletop: Boolean,
     modifier: Modifier = Modifier,
+    usesSideRail: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
     val context = LocalContext.current
@@ -506,6 +509,8 @@ fun RadarTab(
             }
 
             // Shared top Row ensures timestamp badge and zoom/wind controls NEVER overlap
+            val startOverlayPad = if (usesSideRail) 84.dp else 16.dp
+            val bottomScrubberPad = if (usesSideRail) 16.dp else 84.dp
             RadarTopOverlayRow(
                 timestampLabel = timestampLabel,
                 rainNowcast = rainNowcast,
@@ -533,15 +538,15 @@ fun RadarTab(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(start = startOverlayPad, end = 16.dp, top = 12.dp, bottom = 12.dp),
             )
 
-            // Bottom floating Liquid Glass playback scrubber above GlassNavBar
+            // Bottom floating Liquid Glass playback scrubber above GlassNavBar (or inset cleanly beside GlassRail)
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 84.dp)
+                    .padding(start = startOverlayPad, end = 16.dp, bottom = bottomScrubberPad)
                     .widthIn(max = 520.dp)
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -878,62 +883,65 @@ private fun RadarCityPinsOverlay(
         val pillBorder = if (colors.isDark) Color.White.copy(alpha = 0.20f) else Color(0xFF0D1014).copy(alpha = 0.16f)
 
         placed.forEach { pin ->
-            val payload = pin.payload
-            val label = payload.city.name
-            val cd = if (payload.tempText != null) {
-                "Switch radar to $label, ${payload.tempText}"
-            } else {
-                "Switch radar to $label"
-            }
-            val approxHalfWidthPx = with(density) { 46.dp.toPx() }
-            val approxHeightPx = with(density) { 28.dp.toPx() }
-            val offsetX = (pin.screenX - approxHalfWidthPx).roundToInt()
-                .coerceIn(4, (widthPx - approxHalfWidthPx * 2f).roundToInt().coerceAtLeast(4))
-            val offsetY = (pin.screenY - approxHeightPx / 2f).roundToInt()
-                .coerceIn(4, (heightPx - approxHeightPx).roundToInt().coerceAtLeast(4))
+            key(pin.id) {
+                val payload = pin.payload
+                val label = payload.city.name
+                val cd = if (payload.tempText != null) {
+                    "Switch radar to $label, ${payload.tempText}"
+                } else {
+                    "Switch radar to $label"
+                }
+                val approxHalfWidthPx = with(density) { 46.dp.toPx() }
+                val approxHeightPx = with(density) { 28.dp.toPx() }
+                val offsetX = (pin.screenX - approxHalfWidthPx).roundToInt()
+                    .coerceIn(4, (widthPx - approxHalfWidthPx * 2f).roundToInt().coerceAtLeast(4))
+                val offsetY = (pin.screenY - approxHeightPx / 2f).roundToInt()
+                    .coerceIn(4, (heightPx - approxHeightPx).roundToInt().coerceAtLeast(4))
 
-            Row(
-                modifier = Modifier
-                    .offset { IntOffset(offsetX, offsetY) }
-                    .clip(CircleShape)
-                    .background(pillBg)
-                    .border(1.dp, pillBorder, CircleShape)
-                    .clickable(role = Role.Button, onClick = { onSelectCity(payload.city) })
-                    .semantics(mergeDescendants = true) { contentDescription = cd }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(6.dp)
+                        .offset { IntOffset(offsetX, offsetY) }
+                        .heightIn(min = 36.dp)
                         .clip(CircleShape)
-                        .background(
-                            payload.agreement?.let { colors.agreementColor(it) } ?: colors.softInk,
-                        ),
-                )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 84.dp),
-                )
-                if (payload.tempText != null) {
+                        .background(pillBg)
+                        .border(1.dp, pillBorder, CircleShape)
+                        .clickable(role = Role.Button, onClick = { onSelectCity(payload.city) })
+                        .semantics(mergeDescendants = true) { contentDescription = cd }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                payload.agreement?.let { colors.agreementColor(it) } ?: colors.softInk,
+                            ),
+                    )
                     Text(
-                        text = payload.tempText,
+                        text = label,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Medium,
                         ),
                         color = colors.ink,
                         maxLines = 1,
-                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 84.dp),
                     )
+                    if (payload.tempText != null) {
+                        Text(
+                            text = payload.tempText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = colors.ink,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }
@@ -979,6 +987,13 @@ private fun RadarScrubberControls(
     onCycleSpeed: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val density = LocalDensity.current
+    val forecastDashEffect = remember(density) {
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 3.dp.toPx()), 0f) }
+    }
+    val forecastDotStroke = remember(density) {
+        with(density) { Stroke(width = 1.dp.toPx()) }
+    }
     val frameCount = radarState.frames.size
     val canScrub = frameCount > 1
     val safeIndex = radarState.activeFrameIndex.coerceIn(0, (frameCount - 1).coerceAtLeast(0))
@@ -1108,14 +1123,13 @@ private fun RadarScrubberControls(
 
                         // Forecast segment (visually distinguished with warm caution dashed track)
                         if (hasForecast && pastEndX < size.width - 1f) {
-                            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 3.dp.toPx()), 0f)
                             drawLine(
                                 color = forecastInactiveColor,
                                 start = Offset(pastEndX + 2.dp.toPx(), cy),
                                 end = Offset(size.width, cy),
                                 strokeWidth = trackH,
                                 cap = StrokeCap.Round,
-                                pathEffect = dashEffect,
+                                pathEffect = forecastDashEffect,
                             )
                             if (activeX > pastEndX) {
                                 drawLine(
@@ -1148,7 +1162,7 @@ private fun RadarScrubberControls(
                                         color = if (i <= safeIndex) colors.paper else forecastActiveColor,
                                         radius = dotR,
                                         center = Offset(fx, cy),
-                                        style = Stroke(width = 1.dp.toPx()),
+                                        style = forecastDotStroke,
                                     )
                                 } else {
                                     drawCircle(
@@ -1249,12 +1263,14 @@ private fun RadarLegendAndAttributionRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 40.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(role = Role.Button) { showDbz = !showDbz }
-                .semantics {
+                .semantics(mergeDescendants = true) {
+                    stateDescription = "Showing $unitLabel"
                     contentDescription = "Precipitation intensity scale calibrated in $unitLabel. Tap to toggle between rainfall rate and dBZ."
                 }
-                .padding(vertical = 2.dp),
+                .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {

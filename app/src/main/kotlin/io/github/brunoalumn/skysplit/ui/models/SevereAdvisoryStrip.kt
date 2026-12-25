@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -86,7 +88,10 @@ fun SevereAdvisoryStrip(
                     role = Role.Button,
                     onClickLabel = if (expanded) "Collapse advisory" else "Expand advisory",
                 ) { expanded = !expanded }
-                .semantics(mergeDescendants = true) { contentDescription = a11yLabel }
+                .semantics(mergeDescendants = true) {
+                    contentDescription = a11yLabel
+                    stateDescription = if (expanded) "Expanded" else "Collapsed"
+                }
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -132,7 +137,8 @@ fun SevereAdvisoryStrip(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            ChevronDownGlyph(
+            ChevronDisclosureGlyph(
+                expanded = expanded,
                 color = accent,
                 size = 12.dp,
             )
@@ -147,16 +153,18 @@ fun SevereAdvisoryStrip(
             ) {
                 HorizontalDivider(thickness = 1.dp, color = accent.copy(alpha = 0.22f))
                 advisories.forEachIndexed { index, advisory ->
-                    if (index > 0) {
-                        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    key(advisory.id) {
+                        if (index > 0) {
+                            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                        }
+                        AdvisoryDetailRow(
+                            advisory = advisory,
+                            showHeader = index > 0,
+                            timeZoneId = timeZoneId,
+                            use24Hour = use24Hour,
+                            onJumpToHour = onJumpToHour,
+                        )
                     }
-                    AdvisoryDetailRow(
-                        advisory = advisory,
-                        showHeader = index > 0,
-                        timeZoneId = timeZoneId,
-                        use24Hour = use24Hour,
-                        onJumpToHour = onJumpToHour,
-                    )
                 }
             }
         }
@@ -257,15 +265,20 @@ private fun AdvisoryDetailRow(
 
             val peakIdx = advisory.peakHourIndex
             if (peakIdx != null) {
-                Text(
-                    text = stringResource(R.string.advisory_inspect_hour),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = accent,
+                Box(
                     modifier = Modifier
+                        .heightIn(min = 44.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button) { onJumpToHour(peakIdx) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.advisory_inspect_hour),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = accent,
+                    )
+                }
             }
         }
     }

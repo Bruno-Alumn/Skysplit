@@ -511,4 +511,55 @@ class ConsensusWidgetTest {
         assertEquals(WidgetHorizon.H48, WidgetHorizon.fromStored("H48"))
         assertEquals(WidgetHorizon.H12, WidgetHorizon.fromStored("unknown"))
     }
+
+    @Test
+    fun `stale cache flags isStale and keeps updated header visible even on narrow widths`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to buildForecast(WeatherModel.ECMWF, fetchedAtMillis = dayStartUtc, tempAt = { 17.0 }),
+            WeatherModel.GFS to buildForecast(WeatherModel.GFS, fetchedAtMillis = dayStartUtc, tempAt = { 18.0 }),
+        )
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = dayStartUtc,
+        )
+
+        val fresh = ConsensusWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(),
+            nowMillis = dayStartUtc + 30L * 60_000L,
+            locale = Locale.US,
+        )
+        assertFalse(fresh.isStale)
+        val freshNarrowSpec = ConsensusWidgetFormatter.computeLayoutSpec(
+            minWidthDp = 150,
+            minHeightDp = 70,
+            fontScale = 1.0f,
+            model = fresh,
+        )
+        assertFalse(freshNarrowSpec.showUpdatedInHeader)
+        assertFalse(freshNarrowSpec.showFooter)
+
+        val stale = ConsensusWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(),
+            nowMillis = dayStartUtc + 3L * 3_600_000L,
+            locale = Locale.US,
+        )
+        assertTrue(stale.isStale)
+        assertTrue(stale.contentDescription.contains("Cached forecast"))
+
+        val staleNarrowSpec = ConsensusWidgetFormatter.computeLayoutSpec(
+            minWidthDp = 130,
+            minHeightDp = 64,
+            fontScale = 2.0f,
+            model = stale,
+        )
+        assertTrue(staleNarrowSpec.showUpdatedInHeader)
+        assertTrue(staleNarrowSpec.tempTextSizeSp < 20f)
+        assertTrue(staleNarrowSpec.badgeTextSizeSp < 10f)
+    }
 }

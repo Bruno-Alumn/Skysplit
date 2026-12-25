@@ -35,6 +35,7 @@ data class WidgetDisplayModel(
     val updatedText: String,
     val modelCountText: String?,
     val contentDescription: String,
+    val isStale: Boolean = false,
 ) {
     /** Compact spread + agreement line (e.g. `"±0.8° · High"` or `"ECMWF"` for a single model). */
     val badgeText: String
@@ -43,6 +44,15 @@ data class WidgetDisplayModel(
             agreementText.takeIf { it.isNotBlank() },
         ).joinToString(" · ")
 }
+
+/** Responsive typography & visibility decisions for narrow/short cells and 2x system font. */
+data class ConsensusWidgetLayoutSpec(
+    val tempTextSizeSp: Float,
+    val badgeTextSizeSp: Float,
+    val showUpdatedInHeader: Boolean,
+    val showFooter: Boolean,
+    val showModelCount: Boolean,
+)
 
 /**
  * Pure, JVM-testable formatter turning cached forecast state into a [WidgetDisplayModel].
@@ -53,6 +63,44 @@ object ConsensusWidgetFormatter {
     private const val PLACEHOLDER_TEMP = "--°"
     private const val PLACEHOLDER_BADGE = "Tap to load"
     private const val PLACEHOLDER_SUBTITLE = "No cached forecast"
+    internal const val STALE_THRESHOLD_MILLIS = 90L * 60_000L
+
+    fun computeLayoutSpec(
+        minWidthDp: Int,
+        minHeightDp: Int,
+        fontScale: Float,
+        model: WidgetDisplayModel,
+    ): ConsensusWidgetLayoutSpec {
+        val isCompactHeight = minHeightDp in 1 until 95
+        val isVeryShort = minHeightDp in 1 until 70
+        val isCompactWidth = minWidthDp in 1 until 190
+        val isVeryNarrow = minWidthDp in 1 until 145
+        val safeFontScale = fontScale.coerceIn(0.85f, 2.5f)
+        // Dampen sp under high font scales (> 1.3x) so 2x system font stays crisp without clipping in fixed home-screen cells.
+        val fontDampen = if (safeFontScale > 1.25f) {
+            (1.25f / safeFontScale).coerceAtLeast(0.62f)
+        } else {
+            1f
+        }
+        val baseTempSp = when {
+            isVeryShort || isVeryNarrow -> 24f
+            isCompactHeight || isCompactWidth -> 28f
+            else -> 36f
+        }
+        val baseBadgeSp = if (isVeryNarrow) 11f else 12f
+        val showUpdated = !model.isPlaceholder && model.updatedText.isNotBlank() && (!isCompactWidth || model.isStale)
+        val showFooter = !isCompactHeight && !model.isPlaceholder &&
+            (!model.highLowText.isNullOrBlank() || !model.modelCountText.isNullOrBlank())
+        val showModelCount = showFooter && !isCompactWidth && !model.modelCountText.isNullOrBlank()
+
+        return ConsensusWidgetLayoutSpec(
+            tempTextSizeSp = baseTempSp * fontDampen,
+            badgeTextSizeSp = baseBadgeSp * fontDampen,
+            showUpdatedInHeader = showUpdated,
+            showFooter = showFooter,
+            showModelCount = showModelCount,
+        )
+    }
 
     fun format(
         city: City?,
@@ -142,6 +190,8 @@ object ConsensusWidgetFormatter {
         }
         val highLowText = if (highText != null && lowText != null) "H $highText · L $lowText" else null
 
+        val isStale = comparison.lastUpdatedMillis > 0L &&
+            (nowMillis - comparison.lastUpdatedMillis) > STALE_THRESHOLD_MILLIS
         val updatedText = if (comparison.lastUpdatedMillis > 0L) {
             Formatters.formatRelativeUpdateTime(comparison.lastUpdatedMillis, nowMillis, locale)
         } else {
@@ -157,7 +207,9 @@ object ConsensusWidgetFormatter {
             if (badgeSummary.isNotBlank()) add(badgeSummary)
             rainOutlook.label?.let { add(it) }
             highLowText?.let { add(it) }
-            if (updatedText.isNotBlank()) add("Updated $updatedText")
+            if (updatedText.isNotBlank()) {
+                add(if (isStale) "Cached forecast, updated $updatedText" else "Updated $updatedText")
+            }
         }.joinToString(". ")
 
         return WidgetDisplayModel(
@@ -174,6 +226,7 @@ object ConsensusWidgetFormatter {
             updatedText = updatedText,
             modelCountText = modelCountText,
             contentDescription = contentDescription,
+            isStale = isStale,
         )
     }
 

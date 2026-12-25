@@ -27,6 +27,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -267,48 +268,50 @@ fun CitySheet(
                 } else {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         deduplicatedResults.forEachIndexed { index, city ->
-                            if (index > 0) {
-                                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-                            }
-                            val labelKey = "${city.name.lowercase(Locale.ROOT)}|${city.subtitle.lowercase(Locale.ROOT)}"
-                            val showCoords = labelKey in duplicateLabelKeys || city.subtitle.isBlank()
-                            val detail = buildList {
-                                if (city.subtitle.isNotBlank()) add(city.subtitle)
-                                if (showCoords) add(formatRoundedCoords(city))
-                            }.joinToString(" · ")
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .sizeIn(minHeight = 56.dp)
-                                    .clickable(role = Role.Button) { actions.addCity(city) }
-                                    .padding(vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = city.name,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.ink,
-                                    )
-                                    if (detail.isNotBlank()) {
-                                        Text(
-                                            text = detail,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.softInk,
-                                        )
-                                    }
+                            key(city.id) {
+                                if (index > 0) {
+                                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                                 }
-                                Text(
-                                    text = "Add",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink,
-                                    modifier = Modifier.padding(start = 12.dp),
-                                )
+                                val labelKey = "${city.name.lowercase(Locale.ROOT)}|${city.subtitle.lowercase(Locale.ROOT)}"
+                                val showCoords = labelKey in duplicateLabelKeys || city.subtitle.isBlank()
+                                val detail = buildList {
+                                    if (city.subtitle.isNotBlank()) add(city.subtitle)
+                                    if (showCoords) add(formatRoundedCoords(city))
+                                }.joinToString(" · ")
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .sizeIn(minHeight = 56.dp)
+                                        .clickable(role = Role.Button) { actions.addCity(city) }
+                                        .padding(vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = city.name,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.ink,
+                                        )
+                                        if (detail.isNotBlank()) {
+                                            Text(
+                                                text = detail,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.softInk,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Add",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.ink,
+                                        modifier = Modifier.padding(start = 12.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -323,96 +326,98 @@ fun CitySheet(
                 SheetSectionLabel(text = "Saved")
                 Column(modifier = Modifier.fillMaxWidth()) {
                     state.savedCities.forEachIndexed { index, city ->
-                        if (index > 0) {
-                            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-                        }
-                        val isActive = !state.isUsingCurrentLocation && state.activeCity?.id == city.id
-                        val glance = state.cityGlances[city.id]
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .sizeIn(minHeight = 56.dp)
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                        key(city.id) {
+                            if (index > 0) {
+                                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                            }
+                            val isActive = !state.isUsingCurrentLocation && state.activeCity?.id == city.id
+                            val glance = state.cityGlances[city.id]
                             Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .sizeIn(minHeight = 48.dp)
-                                    .clickable(role = Role.Button) { actions.selectCity(city) }
-                                    .semantics(mergeDescendants = true) {
-                                        selected = isActive
-                                        val agrNote = glance?.agreement?.let { ", ${agreementLabel(it)} agreement" }.orEmpty()
-                                        if (agrNote.isNotEmpty()) {
-                                            contentDescription = "${city.name}${if (city.subtitle.isNotBlank()) ", ${city.subtitle}" else ""}" +
-                                                (glance?.temperatureC?.let { ", ${formatTemperature(it, state.settings.tempUnit)}" }.orEmpty()) +
-                                                agrNote
-                                        }
-                                    },
+                                    .fillMaxWidth()
+                                    .sizeIn(minHeight = 56.dp)
+                                    .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier.size(10.dp),
-                                    contentAlignment = Alignment.Center,
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .sizeIn(minHeight = 48.dp)
+                                        .clickable(role = Role.Button) { actions.selectCity(city) }
+                                        .semantics(mergeDescendants = true) {
+                                            selected = isActive
+                                            val agrNote = glance?.agreement?.let { ", ${agreementLabel(it)} agreement" }.orEmpty()
+                                            if (agrNote.isNotEmpty()) {
+                                                contentDescription = "${city.name}${if (city.subtitle.isNotBlank()) ", ${city.subtitle}" else ""}" +
+                                                    (glance?.temperatureC?.let { ", ${formatTemperature(it, state.settings.tempUnit)}" }.orEmpty()) +
+                                                    agrNote
+                                            }
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    if (isActive) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(colors.ink),
-                                        )
+                                    Box(
+                                        modifier = Modifier.size(10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (isActive) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(colors.ink),
+                                            )
+                                        }
                                     }
-                                }
 
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = city.name,
-                                        style = MaterialTheme.typography.titleSmall.copy(
-                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                                        ),
-                                        color = colors.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (city.subtitle.isNotBlank()) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
                                         Text(
-                                            text = city.subtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.softInk,
+                                            text = city.name,
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = colors.ink,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        if (city.subtitle.isNotBlank()) {
+                                            Text(
+                                                text = city.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.softInk,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+
+                                    if (glance != null) {
+                                        CityGlancePreview(
+                                            glance = glance,
+                                            timeZoneId = city.timeZoneId,
+                                            settings = state.settings,
+                                            use24Hour = use24Hour,
+                                        )
                                     }
                                 }
 
-                                if (glance != null) {
-                                    CityGlancePreview(
-                                        glance = glance,
-                                        timeZoneId = city.timeZoneId,
-                                        settings = state.settings,
-                                        use24Hour = use24Hour,
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) { actions.removeCity(city) }
+                                        .semantics { contentDescription = "Remove ${city.name}" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    CloseGlyph(
+                                        color = colors.softInk,
+                                        size = 16.dp,
                                     )
                                 }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .clickable(role = Role.Button) { actions.removeCity(city) }
-                                    .semantics { contentDescription = "Remove ${city.name}" },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CloseGlyph(
-                                    color = colors.softInk,
-                                    size = 16.dp,
-                                )
                             }
                         }
                     }

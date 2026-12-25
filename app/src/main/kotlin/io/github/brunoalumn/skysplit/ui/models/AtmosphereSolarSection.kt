@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -52,8 +55,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -427,11 +432,36 @@ private fun SolarDaylightArcBlock(
         append(" Moon phase ${moonPhase.kind.label}, ${moonPhase.illuminationPct}% illuminated.")
     }
 
+    val density = LocalDensity.current
     val dayPath = remember { Path() }
     val dayFillPath = remember { Path() }
     val nightPath = remember { Path() }
     val goldenPath = remember { Path() }
     val bluePath = remember { Path() }
+    val nightStroke = remember(density) {
+        with(density) {
+            Stroke(
+                width = 1.25.dp.toPx(),
+                cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())),
+            )
+        }
+    }
+    val dayStroke = remember(density) {
+        with(density) { Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round) }
+    }
+    val blueStroke = remember(density) {
+        with(density) { Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round) }
+    }
+    val goldenStroke = remember(density) {
+        with(density) { Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round) }
+    }
+    val dayWashColors = remember(sunColor, colors.isDark) {
+        listOf(
+            sunColor.copy(alpha = if (colors.isDark) 0.24f else 0.18f),
+            sunColor.copy(alpha = 0.02f),
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -439,249 +469,231 @@ private fun SolarDaylightArcBlock(
             .semantics(mergeDescendants = true) { contentDescription = arcDescription },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Canvas(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(72.dp),
-        ) {
-            val w = size.width
-            val h = size.height
-            if (w <= 2f || h <= 2f || elevationSamples.size < 2) return@Canvas
-
-            val padX = 8.dp.toPx()
-            val padTop = 10.dp.toPx()
-            val padBottom = 10.dp.toPx()
-            val plotW = (w - padX * 2f).coerceAtLeast(1f)
-            val plotH = (h - padTop - padBottom).coerceAtLeast(1f)
-
-            var minElev = -12.0
-            var maxElev = 12.0
-            for (e in elevationSamples) {
-                if (e < minElev) minElev = e
-                if (e > maxElev) maxElev = e
-            }
-            val horizonFrac = when {
-                solarDay.isPolarDay -> 0.84f
-                solarDay.isPolarNight -> 0.22f
-                else -> 0.62f
-            }
-            val horizonY = padTop + plotH * horizonFrac
-            val aboveSpan = (maxElev - SolarCalculator.DAYLIGHT_HORIZON_DEG).coerceAtLeast(8.0)
-            val belowSpan = (SolarCalculator.DAYLIGHT_HORIZON_DEG - minElev).coerceAtLeast(8.0)
-
-            fun xForFrac(frac: Double): Float = padX + plotW * frac.coerceIn(0.0, 1.0).toFloat()
-            fun yForElev(elev: Double): Float {
-                return if (elev >= SolarCalculator.DAYLIGHT_HORIZON_DEG) {
-                    val t = ((elev - SolarCalculator.DAYLIGHT_HORIZON_DEG) / aboveSpan).coerceIn(0.0, 1.0).toFloat()
-                    horizonY - (horizonY - padTop) * t
-                } else {
-                    val t = ((SolarCalculator.DAYLIGHT_HORIZON_DEG - elev) / belowSpan).coerceIn(0.0, 1.0).toFloat()
-                    horizonY + (padTop + plotH - horizonY) * t
-                }
-            }
-
-            // Horizon hairline
-            drawLine(
-                color = colors.strongLine.copy(alpha = 0.7f),
-                start = Offset(padX, horizonY),
-                end = Offset(w - padX, horizonY),
-                strokeWidth = 1.dp.toPx(),
-            )
-
-            val n = elevationSamples.size
-            val denom = (n - 1).toDouble()
-
-            // Night curve (dashed muted line) + Daylight curve + warm daylight fill
-            nightPath.reset()
-            dayPath.reset()
-            dayFillPath.reset()
-
-            var inNight = false
-            var inDay = false
-            var dayStartX = 0f
-            var lastDayX = 0f
-
-            for (i in 0 until n) {
-                val frac = i / denom
-                val x = xForFrac(frac)
-                val elev = elevationSamples[i]
-                val y = yForElev(elev)
-                val isAbove = elev >= SolarCalculator.DAYLIGHT_HORIZON_DEG
-
-                if (isAbove) {
-                    if (!inDay) {
-                        dayPath.moveTo(x, y)
-                        dayFillPath.moveTo(x, horizonY)
-                        dayFillPath.lineTo(x, y)
-                        dayStartX = x
-                        inDay = true
-                    } else {
-                        dayPath.lineTo(x, y)
-                        dayFillPath.lineTo(x, y)
+                .height(72.dp)
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val padTop = 10.dp.toPx()
+                    val padBottom = 10.dp.toPx()
+                    val plotH = (h - padTop - padBottom).coerceAtLeast(1f)
+                    val horizonFrac = when {
+                        solarDay.isPolarDay -> 0.84f
+                        solarDay.isPolarNight -> 0.22f
+                        else -> 0.62f
                     }
-                    lastDayX = x
-                    inNight = false
-                } else {
-                    if (inDay) {
-                        dayFillPath.lineTo(x, horizonY)
-                        dayFillPath.lineTo(dayStartX, horizonY)
-                        dayFillPath.close()
-                        inDay = false
-                    }
-                    if (!inNight) {
-                        nightPath.moveTo(x, y)
-                        inNight = true
-                    } else {
-                        nightPath.lineTo(x, y)
-                    }
-                }
-            }
-            if (inDay) {
-                dayFillPath.lineTo(lastDayX, horizonY)
-                dayFillPath.lineTo(dayStartX, horizonY)
-                dayFillPath.close()
-            }
-
-            // Soft daylight wash above horizon
-            if (!solarDay.isPolarNight) {
-                drawPath(
-                    path = dayFillPath,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            sunColor.copy(alpha = if (colors.isDark) 0.24f else 0.18f),
-                            sunColor.copy(alpha = 0.02f),
-                        ),
+                    val horizonY = padTop + plotH * horizonFrac
+                    val dayWashBrush = Brush.verticalGradient(
+                        colors = dayWashColors,
                         startY = padTop,
                         endY = horizonY,
-                    ),
-                )
-            }
+                    )
 
-            // Dashed below-horizon arc
-            drawPath(
-                path = nightPath,
-                color = colors.strongLine,
-                style = Stroke(
-                    width = 1.25.dp.toPx(),
-                    cap = StrokeCap.Round,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())),
-                ),
-            )
+                    onDrawBehind {
+                        if (w <= 2f || h <= 2f || elevationSamples.size < 2) return@onDrawBehind
 
-            // Crisp daylight arc
-            drawPath(
-                path = dayPath,
-                color = sunColor,
-                style = Stroke(
-                    width = 2.dp.toPx(),
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round,
-                ),
-            )
+                        val padX = 8.dp.toPx()
+                        val plotW = (w - padX * 2f).coerceAtLeast(1f)
 
-            // Subtle Blue Hour (-6°..-0.833°) & Golden Hour (-0.833°..+6°) horizon twilight accents
-            val daySpan = (solarDay.dayEndMillis - solarDay.dayStartMillis).coerceAtLeast(1L).toDouble()
-            val bandThickness = 3.dp.toPx()
+                        var minElev = -12.0
+                        var maxElev = 12.0
+                        for (e in elevationSamples) {
+                            if (e < minElev) minElev = e
+                            if (e > maxElev) maxElev = e
+                        }
+                        val aboveSpan = (maxElev - SolarCalculator.DAYLIGHT_HORIZON_DEG).coerceAtLeast(8.0)
+                        val belowSpan = (SolarCalculator.DAYLIGHT_HORIZON_DEG - minElev).coerceAtLeast(8.0)
 
-            fun drawHorizonBand(range: Pair<Long, Long>?, color: Color, yOffset: Float) {
-                if (range == null) return
-                val x1 = xForFrac((range.first - solarDay.dayStartMillis) / daySpan)
-                val x2 = xForFrac((range.second - solarDay.dayStartMillis) / daySpan)
-                if (x2 - x1 < 1.5f) return
-                drawLine(
-                    color = color,
-                    start = Offset(x1, horizonY + yOffset),
-                    end = Offset(x2, horizonY + yOffset),
-                    strokeWidth = bandThickness,
-                    cap = StrokeCap.Round,
-                )
-            }
+                        fun xForFrac(frac: Double): Float = padX + plotW * frac.coerceIn(0.0, 1.0).toFloat()
+                        fun yForElev(elev: Double): Float {
+                            return if (elev >= SolarCalculator.DAYLIGHT_HORIZON_DEG) {
+                                val t = ((elev - SolarCalculator.DAYLIGHT_HORIZON_DEG) / aboveSpan).coerceIn(0.0, 1.0).toFloat()
+                                horizonY - (horizonY - padTop) * t
+                            } else {
+                                val t = ((SolarCalculator.DAYLIGHT_HORIZON_DEG - elev) / belowSpan).coerceIn(0.0, 1.0).toFloat()
+                                horizonY + (padTop + plotH - horizonY) * t
+                            }
+                        }
 
-            drawHorizonBand(solarDay.morningBlueRange, blueHourColor.copy(alpha = if (colors.isDark) 0.72f else 0.62f), bandThickness * 0.65f)
-            drawHorizonBand(solarDay.eveningBlueRange, blueHourColor.copy(alpha = if (colors.isDark) 0.72f else 0.62f), bandThickness * 0.65f)
-            drawHorizonBand(solarDay.morningGoldenRange, goldenColor.copy(alpha = if (colors.isDark) 0.85f else 0.75f), -bandThickness * 0.65f)
-            drawHorizonBand(solarDay.eveningGoldenRange, goldenColor.copy(alpha = if (colors.isDark) 0.85f else 0.75f), -bandThickness * 0.65f)
+                        // Horizon hairline
+                        drawLine(
+                            color = colors.strongLine.copy(alpha = 0.7f),
+                            start = Offset(padX, horizonY),
+                            end = Offset(w - padX, horizonY),
+                            strokeWidth = 1.dp.toPx(),
+                        )
 
-            // Emphasize Golden Hour / Blue Hour curve segments softly
-            goldenPath.reset()
-            bluePath.reset()
-            var inGolden = false
-            var inBlue = false
-            for (i in 0 until n) {
-                val x = xForFrac(i / denom)
-                val elev = elevationSamples[i]
-                val y = yForElev(elev)
-                if (elev > SolarCalculator.DAYLIGHT_HORIZON_DEG && elev <= SolarCalculator.GOLDEN_HOUR_TOP_DEG) {
-                    if (!inGolden) { goldenPath.moveTo(x, y); inGolden = true } else goldenPath.lineTo(x, y)
-                } else {
-                    inGolden = false
-                }
-                if (elev >= SolarCalculator.CIVIL_TWILIGHT_DEG && elev <= SolarCalculator.DAYLIGHT_HORIZON_DEG) {
-                    if (!inBlue) { bluePath.moveTo(x, y); inBlue = true } else bluePath.lineTo(x, y)
-                } else {
-                    inBlue = false
-                }
-            }
-            drawPath(
-                path = bluePath,
-                color = blueHourColor.copy(alpha = if (colors.isDark) 0.85f else 0.75f),
-                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
-            )
-            drawPath(
-                path = goldenPath,
-                color = goldenColor,
-                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
-            )
+                        val n = elevationSamples.size
+                        val denom = (n - 1).toDouble()
 
-            // Solar noon subtle tick
-            solarDay.solarNoonMillis?.let { noon ->
-                val noonFrac = ((noon - solarDay.dayStartMillis) / daySpan).coerceIn(0.0, 1.0)
-                val nx = xForFrac(noonFrac)
-                val ny = yForElev(solarDay.maxElevationDeg)
-                drawLine(
-                    color = colors.hairline,
-                    start = Offset(nx, ny + 4.dp.toPx()),
-                    end = Offset(nx, horizonY),
-                    strokeWidth = 1.dp.toPx(),
-                )
-            }
+                        // Night curve (dashed muted line) + Daylight curve + warm daylight fill
+                        nightPath.reset()
+                        dayPath.reset()
+                        dayFillPath.reset()
 
-            // Horizon anchor ticks at Sunrise and Sunset
-            val tickHalf = 3.dp.toPx()
-            listOfNotNull(solarDay.sunriseMillis, solarDay.sunsetMillis).forEach { eventMillis ->
-                val frac = ((eventMillis - solarDay.dayStartMillis) / daySpan).coerceIn(0.0, 1.0)
-                val ex = xForFrac(frac)
-                drawLine(
-                    color = sunColor,
-                    start = Offset(ex, horizonY - tickHalf),
-                    end = Offset(ex, horizonY + tickHalf),
-                    strokeWidth = 1.5.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            }
+                        var inNight = false
+                        var inDay = false
+                        var dayStartX = 0f
+                        var lastDayX = 0f
 
-            // Active Sun Marker
-            val curX = xForFrac(solarDay.dayFraction)
-            val curY = yForElev(solarDay.currentElevationDeg)
-            val activeColor = if (solarDay.isDaylight) sunColor else nightDotColor
-            if (solarDay.isDaylight) {
-                drawCircle(
-                    color = sunColor.copy(alpha = if (colors.isDark) 0.28f else 0.22f),
-                    radius = 9.dp.toPx(),
-                    center = Offset(curX, curY),
-                )
-            }
-            drawCircle(
-                color = colors.paper,
-                radius = 5.dp.toPx(),
-                center = Offset(curX, curY),
-            )
-            drawCircle(
-                color = activeColor,
-                radius = 3.5.dp.toPx(),
-                center = Offset(curX, curY),
-            )
-        }
+                        for (i in 0 until n) {
+                            val frac = i / denom
+                            val x = xForFrac(frac)
+                            val elev = elevationSamples[i]
+                            val y = yForElev(elev)
+                            val isAbove = elev >= SolarCalculator.DAYLIGHT_HORIZON_DEG
+
+                            if (isAbove) {
+                                if (!inDay) {
+                                    dayPath.moveTo(x, y)
+                                    dayFillPath.moveTo(x, horizonY)
+                                    dayFillPath.lineTo(x, y)
+                                    dayStartX = x
+                                    inDay = true
+                                } else {
+                                    dayPath.lineTo(x, y)
+                                    dayFillPath.lineTo(x, y)
+                                }
+                                lastDayX = x
+                                inNight = false
+                            } else {
+                                if (inDay) {
+                                    dayFillPath.lineTo(x, horizonY)
+                                    dayFillPath.lineTo(dayStartX, horizonY)
+                                    dayFillPath.close()
+                                    inDay = false
+                                }
+                                if (!inNight) {
+                                    nightPath.moveTo(x, y)
+                                    inNight = true
+                                } else {
+                                    nightPath.lineTo(x, y)
+                                }
+                            }
+                        }
+                        if (inDay) {
+                            dayFillPath.lineTo(lastDayX, horizonY)
+                            dayFillPath.lineTo(dayStartX, horizonY)
+                            dayFillPath.close()
+                        }
+
+                        // Soft daylight wash above horizon
+                        if (!solarDay.isPolarNight) {
+                            drawPath(path = dayFillPath, brush = dayWashBrush)
+                        }
+
+                        // Dashed below-horizon arc
+                        drawPath(path = nightPath, color = colors.strongLine, style = nightStroke)
+
+                        // Crisp daylight arc
+                        drawPath(path = dayPath, color = sunColor, style = dayStroke)
+
+                        // Subtle Blue Hour (-6°..-0.833°) & Golden Hour (-0.833°..+6°) horizon twilight accents
+                        val daySpan = (solarDay.dayEndMillis - solarDay.dayStartMillis).coerceAtLeast(1L).toDouble()
+                        val bandThickness = 3.dp.toPx()
+
+                        fun drawHorizonBand(range: Pair<Long, Long>?, color: Color, yOffset: Float) {
+                            if (range == null) return
+                            val x1 = xForFrac((range.first - solarDay.dayStartMillis) / daySpan)
+                            val x2 = xForFrac((range.second - solarDay.dayStartMillis) / daySpan)
+                            if (x2 - x1 < 1.5f) return
+                            drawLine(
+                                color = color,
+                                start = Offset(x1, horizonY + yOffset),
+                                end = Offset(x2, horizonY + yOffset),
+                                strokeWidth = bandThickness,
+                                cap = StrokeCap.Round,
+                            )
+                        }
+
+                        drawHorizonBand(solarDay.morningBlueRange, blueHourColor.copy(alpha = if (colors.isDark) 0.72f else 0.62f), bandThickness * 0.65f)
+                        drawHorizonBand(solarDay.eveningBlueRange, blueHourColor.copy(alpha = if (colors.isDark) 0.72f else 0.62f), bandThickness * 0.65f)
+                        drawHorizonBand(solarDay.morningGoldenRange, goldenColor.copy(alpha = if (colors.isDark) 0.85f else 0.75f), -bandThickness * 0.65f)
+                        drawHorizonBand(solarDay.eveningGoldenRange, goldenColor.copy(alpha = if (colors.isDark) 0.85f else 0.75f), -bandThickness * 0.65f)
+
+                        // Emphasize Golden Hour / Blue Hour curve segments softly
+                        goldenPath.reset()
+                        bluePath.reset()
+                        var inGolden = false
+                        var inBlue = false
+                        for (i in 0 until n) {
+                            val x = xForFrac(i / denom)
+                            val elev = elevationSamples[i]
+                            val y = yForElev(elev)
+                            if (elev > SolarCalculator.DAYLIGHT_HORIZON_DEG && elev <= SolarCalculator.GOLDEN_HOUR_TOP_DEG) {
+                                if (!inGolden) { goldenPath.moveTo(x, y); inGolden = true } else goldenPath.lineTo(x, y)
+                            } else {
+                                inGolden = false
+                            }
+                            if (elev >= SolarCalculator.CIVIL_TWILIGHT_DEG && elev <= SolarCalculator.DAYLIGHT_HORIZON_DEG) {
+                                if (!inBlue) { bluePath.moveTo(x, y); inBlue = true } else bluePath.lineTo(x, y)
+                            } else {
+                                inBlue = false
+                            }
+                        }
+                        drawPath(
+                            path = bluePath,
+                            color = blueHourColor.copy(alpha = if (colors.isDark) 0.85f else 0.75f),
+                            style = blueStroke,
+                        )
+                        drawPath(path = goldenPath, color = goldenColor, style = goldenStroke)
+
+                        // Solar noon subtle tick
+                        solarDay.solarNoonMillis?.let { noon ->
+                            val noonFrac = ((noon - solarDay.dayStartMillis) / daySpan).coerceIn(0.0, 1.0)
+                            val nx = xForFrac(noonFrac)
+                            val ny = yForElev(solarDay.maxElevationDeg)
+                            drawLine(
+                                color = colors.hairline,
+                                start = Offset(nx, ny + 4.dp.toPx()),
+                                end = Offset(nx, horizonY),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                        }
+
+                        // Horizon anchor ticks at Sunrise and Sunset (zero list allocation)
+                        val tickHalf = 3.dp.toPx()
+                        fun drawAnchorTick(eventMillis: Long?) {
+                            if (eventMillis == null) return
+                            val frac = ((eventMillis - solarDay.dayStartMillis) / daySpan).coerceIn(0.0, 1.0)
+                            val ex = xForFrac(frac)
+                            drawLine(
+                                color = sunColor,
+                                start = Offset(ex, horizonY - tickHalf),
+                                end = Offset(ex, horizonY + tickHalf),
+                                strokeWidth = 1.5.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                        drawAnchorTick(solarDay.sunriseMillis)
+                        drawAnchorTick(solarDay.sunsetMillis)
+
+                        // Active Sun Marker
+                        val curX = xForFrac(solarDay.dayFraction)
+                        val curY = yForElev(solarDay.currentElevationDeg)
+                        val activeColor = if (solarDay.isDaylight) sunColor else nightDotColor
+                        if (solarDay.isDaylight) {
+                            drawCircle(
+                                color = sunColor.copy(alpha = if (colors.isDark) 0.28f else 0.22f),
+                                radius = 9.dp.toPx(),
+                                center = Offset(curX, curY),
+                            )
+                        }
+                        drawCircle(
+                            color = colors.paper,
+                            radius = 5.dp.toPx(),
+                            center = Offset(curX, curY),
+                        )
+                        drawCircle(
+                            color = activeColor,
+                            radius = 3.5.dp.toPx(),
+                            center = Offset(curX, curY),
+                        )
+                    }
+                },
+        )
 
         // Sunrise · Daylight · Sunset footer
         Row(
@@ -1148,6 +1160,30 @@ private fun BarometricPressureChartBlock(
     val fillPath = remember { Path() }
     val trianglePath = remember { Path() }
     val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f) }
+    val lineStroke = remember(density) {
+        with(density) { Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round) }
+    }
+    val fillGradientColors = remember(lineColor, colors.isDark) {
+        listOf(
+            lineColor.copy(alpha = if (colors.isDark) 0.18f else 0.13f),
+            lineColor.copy(alpha = 0.01f),
+        )
+    }
+    val frontMarkerPositions = remember(points, history.frontMarkers) {
+        history.frontMarkers.mapNotNull { marker ->
+            val idx = points.indexOfFirst { it.hourIndex == marker.hourIndex }
+            if (idx >= 0) idx to marker else null
+        }
+    }
+    val activeIdx = remember(points, activeGlobalHourIndex) {
+        activeGlobalHourIndex?.let { target ->
+            points.indexOfFirst { it.hourIndex == target }.takeIf { it >= 0 }
+        } ?: 0
+    }
+    val activeStateDesc = remember(points, activeIdx, timeZoneId, use24Hour) {
+        val pt = points[activeIdx]
+        "${formatDayAndTime(pt.epochMillis, timeZoneId, use24Hour)}: ${formatPressureHpa(pt.medianHpa)}"
+    }
 
     val rangeText = "${history.minHpa.roundToInt()}–${history.maxHpa.roundToInt()} hPa"
     val netText = "${formatPressureDelta(history.netChangeHpa)} hPa / 48 h"
@@ -1210,7 +1246,7 @@ private fun BarometricPressureChartBlock(
             )
         }
 
-        Canvas(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(92.dp)
@@ -1225,165 +1261,178 @@ private fun BarometricPressureChartBlock(
                         cb(points[idx].hourIndex)
                     }
                 }
-                .semantics { contentDescription = spoken },
-        ) {
-            val w = size.width
-            val h = size.height
-            if (w <= 20f || h <= 20f) return@Canvas
-
-            val axisLabelW = maxOf(topYLabel.size.width, bottomYLabel.size.width) + 8.dp.toPx()
-            val padRight = 6.dp.toPx()
-            val padTop = 8.dp.toPx()
-            val axisBottomH = (measuredTicks.firstOrNull()?.second?.size?.height ?: 12) + 4.dp.toPx()
-            val plotLeft = axisLabelW
-            val plotW = (w - plotLeft - padRight).coerceAtLeast(10f)
-            val plotBottom = (h - axisBottomH).coerceAtLeast(padTop + 12f)
-            val plotH = (plotBottom - padTop).coerceAtLeast(12f)
-
-            val span = (paddedMax - paddedMin).coerceAtLeast(2.0)
-            val n = points.size
-            val stepX = plotW / (n - 1).coerceAtLeast(1).toFloat()
-
-            fun xForIdx(i: Int): Float = plotLeft + i * stepX
-            fun yForHpa(hpa: Double): Float {
-                val frac = ((hpa - paddedMin) / span).toFloat().coerceIn(0f, 1f)
-                return plotBottom - frac * plotH
-            }
-
-            // Top & bottom subtle hairlines
-            drawLine(colors.hairline, Offset(plotLeft, padTop), Offset(w - padRight, padTop), 0.75.dp.toPx())
-            drawLine(colors.hairline, Offset(plotLeft, plotBottom), Offset(w - padRight, plotBottom), 0.75.dp.toPx())
-
-            // Standard sea-level atmosphere 1013 hPa reference line when inside range
-            if (1013.25 in (paddedMin + 0.8)..(paddedMax - 0.8)) {
-                val refY = yForHpa(1013.25)
-                drawLine(
-                    color = colors.strongLine.copy(alpha = 0.65f),
-                    start = Offset(plotLeft, refY),
-                    end = Offset(w - padRight, refY),
-                    strokeWidth = 0.9.dp.toPx(),
-                    pathEffect = dashEffect,
-                )
-                drawText(
-                    stdRefLabel,
-                    topLeft = Offset(w - padRight - stdRefLabel.size.width, (refY - stdRefLabel.size.height - 1.dp.toPx()).coerceAtLeast(padTop)),
-                )
-            }
-
-            // Multi-model pressure spread band
-            if (history.hasEnvelopeSpread) {
-                bandPath.reset()
-                for (i in 0 until n) {
-                    val x = xForIdx(i)
-                    val y = yForHpa(points[i].maxHpa)
-                    if (i == 0) bandPath.moveTo(x, y) else bandPath.lineTo(x, y)
+                .semantics {
+                    contentDescription = spoken
+                    stateDescription = activeStateDesc
+                    if (currentOnSelectHour != null && points.size > 1) {
+                        val actions = ArrayList<CustomAccessibilityAction>(2)
+                        if (activeIdx < points.lastIndex) {
+                            actions.add(
+                                CustomAccessibilityAction("Next pressure hour") {
+                                    currentOnSelectHour?.invoke(points[(activeIdx + 1).coerceAtMost(points.lastIndex)].hourIndex)
+                                    true
+                                },
+                            )
+                        }
+                        if (activeIdx > 0) {
+                            actions.add(
+                                CustomAccessibilityAction("Previous pressure hour") {
+                                    currentOnSelectHour?.invoke(points[(activeIdx - 1).coerceAtLeast(0)].hourIndex)
+                                    true
+                                },
+                            )
+                        }
+                        customActions = actions
+                    }
                 }
-                for (i in (n - 1) downTo 0) {
-                    bandPath.lineTo(xForIdx(i), yForHpa(points[i].minHpa))
-                }
-                bandPath.close()
-                drawPath(bandPath, color = lineColor.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
-            }
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val padTop = 8.dp.toPx()
+                    val axisBottomH = (measuredTicks.firstOrNull()?.second?.size?.height ?: 12) + 4.dp.toPx()
+                    val plotBottom = (h - axisBottomH).coerceAtLeast(padTop + 12f)
+                    val fillBrush = Brush.verticalGradient(
+                        colors = fillGradientColors,
+                        startY = padTop,
+                        endY = plotBottom,
+                    )
 
-            // Consensus pressure line & soft gradient fill
-            linePath.reset()
-            fillPath.reset()
-            for (i in 0 until n) {
-                val x = xForIdx(i)
-                val y = yForHpa(points[i].medianHpa)
-                if (i == 0) {
-                    linePath.moveTo(x, y)
-                    fillPath.moveTo(x, plotBottom)
-                    fillPath.lineTo(x, y)
-                } else {
-                    linePath.lineTo(x, y)
-                    fillPath.lineTo(x, y)
-                }
-            }
-            fillPath.lineTo(xForIdx(n - 1), plotBottom)
-            fillPath.close()
+                    onDrawBehind {
+                        if (w <= 20f || h <= 20f) return@onDrawBehind
 
-            drawPath(
-                path = fillPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        lineColor.copy(alpha = if (colors.isDark) 0.18f else 0.13f),
-                        lineColor.copy(alpha = 0.01f),
-                    ),
-                    startY = padTop,
-                    endY = plotBottom,
-                ),
-            )
-            drawPath(
-                path = linePath,
-                color = lineColor,
-                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-            )
+                        val axisLabelW = maxOf(topYLabel.size.width, bottomYLabel.size.width) + 8.dp.toPx()
+                        val padRight = 6.dp.toPx()
+                        val plotLeft = axisLabelW
+                        val plotW = (w - plotLeft - padRight).coerceAtLeast(10f)
+                        val plotH = (plotBottom - padTop).coerceAtLeast(12f)
 
-            // Rapid-drop storm-front vertical dashed markers & downward chevrons
-            for (marker in history.frontMarkers) {
-                val idx = points.indexOfFirst { it.hourIndex == marker.hourIndex }
-                if (idx < 0) continue
-                val mx = xForIdx(idx)
-                val my = yForHpa(marker.pressureHpa)
-                val markerColor = if (marker.isSevere) colors.danger else colors.caution
+                        val span = (paddedMax - paddedMin).coerceAtLeast(2.0)
+                        val n = points.size
+                        val stepX = plotW / (n - 1).coerceAtLeast(1).toFloat()
 
-                drawLine(
-                    color = markerColor.copy(alpha = 0.72f),
-                    start = Offset(mx, padTop),
-                    end = Offset(mx, plotBottom),
-                    strokeWidth = 1.1.dp.toPx(),
-                    pathEffect = dashEffect,
-                )
+                        fun xForIdx(i: Int): Float = plotLeft + i * stepX
+                        fun yForHpa(hpa: Double): Float {
+                            val frac = ((hpa - paddedMin) / span).toFloat().coerceIn(0f, 1f)
+                            return plotBottom - frac * plotH
+                        }
 
-                // Downward storm-front triangle indicator near top of plot
-                val triSize = 4.2.dp.toPx()
-                val triTop = padTop + 1.dp.toPx()
-                trianglePath.reset()
-                trianglePath.moveTo(mx - triSize, triTop)
-                trianglePath.lineTo(mx + triSize, triTop)
-                trianglePath.lineTo(mx, triTop + triSize * 1.25f)
-                trianglePath.close()
-                drawPath(trianglePath, color = markerColor)
+                        // Top & bottom subtle hairlines
+                        drawLine(colors.hairline, Offset(plotLeft, padTop), Offset(w - padRight, padTop), 0.75.dp.toPx())
+                        drawLine(colors.hairline, Offset(plotLeft, plotBottom), Offset(w - padRight, plotBottom), 0.75.dp.toPx())
 
-                drawCircle(color = colors.paper, radius = 4.2.dp.toPx(), center = Offset(mx, my))
-                drawCircle(color = markerColor, radius = 2.8.dp.toPx(), center = Offset(mx, my))
-            }
+                        // Standard sea-level atmosphere 1013 hPa reference line when inside range
+                        if (1013.25 in (paddedMin + 0.8)..(paddedMax - 0.8)) {
+                            val refY = yForHpa(1013.25)
+                            drawLine(
+                                color = colors.strongLine.copy(alpha = 0.65f),
+                                start = Offset(plotLeft, refY),
+                                end = Offset(w - padRight, refY),
+                                strokeWidth = 0.9.dp.toPx(),
+                                pathEffect = dashEffect,
+                            )
+                            drawText(
+                                stdRefLabel,
+                                topLeft = Offset(w - padRight - stdRefLabel.size.width, (refY - stdRefLabel.size.height - 1.dp.toPx()).coerceAtLeast(padTop)),
+                            )
+                        }
 
-            // Active / scrubbed hour highlight
-            val activeIdx = activeGlobalHourIndex?.let { target ->
-                points.indexOfFirst { it.hourIndex == target }.takeIf { it >= 0 }
-            } ?: 0
-            val ax = xForIdx(activeIdx)
-            val ay = yForHpa(points[activeIdx].medianHpa)
-            drawLine(
-                color = colors.ink.copy(alpha = 0.35f),
-                start = Offset(ax, padTop),
-                end = Offset(ax, plotBottom),
-                strokeWidth = 1.dp.toPx(),
-            )
-            drawCircle(color = colors.paper, radius = 4.8.dp.toPx(), center = Offset(ax, ay))
-            drawCircle(color = colors.ink, radius = 3.dp.toPx(), center = Offset(ax, ay))
+                        // Multi-model pressure spread band
+                        if (history.hasEnvelopeSpread) {
+                            bandPath.reset()
+                            for (i in 0 until n) {
+                                val x = xForIdx(i)
+                                val y = yForHpa(points[i].maxHpa)
+                                if (i == 0) bandPath.moveTo(x, y) else bandPath.lineTo(x, y)
+                            }
+                            for (i in (n - 1) downTo 0) {
+                                bandPath.lineTo(xForIdx(i), yForHpa(points[i].minHpa))
+                            }
+                            bandPath.close()
+                            drawPath(bandPath, color = lineColor.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+                        }
 
-            // Y-axis labels
-            drawText(topYLabel, topLeft = Offset(0f, padTop - topYLabel.size.height * 0.25f))
-            drawText(bottomYLabel, topLeft = Offset(0f, plotBottom - bottomYLabel.size.height * 0.75f))
+                        // Consensus pressure line & soft gradient fill
+                        linePath.reset()
+                        fillPath.reset()
+                        for (i in 0 until n) {
+                            val x = xForIdx(i)
+                            val y = yForHpa(points[i].medianHpa)
+                            if (i == 0) {
+                                linePath.moveTo(x, y)
+                                fillPath.moveTo(x, plotBottom)
+                                fillPath.lineTo(x, y)
+                            } else {
+                                linePath.lineTo(x, y)
+                                fillPath.lineTo(x, y)
+                            }
+                        }
+                        fillPath.lineTo(xForIdx(n - 1), plotBottom)
+                        fillPath.close()
 
-            // X-axis labels
-            val tickY = plotBottom + 3.dp.toPx()
-            var lastRight = -100f
-            for ((idx, measured) in measuredTicks) {
-                val rawX = when (idx) {
-                    0 -> plotLeft
-                    n - 1 -> (w - padRight - measured.size.width).coerceAtLeast(plotLeft)
-                    else -> (xForIdx(idx) - measured.size.width / 2f).coerceIn(plotLeft, (w - padRight - measured.size.width).coerceAtLeast(plotLeft))
-                }
-                if (rawX >= lastRight + 6.dp.toPx()) {
-                    drawText(measured, topLeft = Offset(rawX, tickY))
-                    lastRight = rawX + measured.size.width
-                }
-            }
-        }
+                        drawPath(path = fillPath, brush = fillBrush)
+                        drawPath(path = linePath, color = lineColor, style = lineStroke)
+
+                        // Rapid-drop storm-front vertical dashed markers & downward chevrons
+                        for (mIdx in frontMarkerPositions.indices) {
+                            val (idx, marker) = frontMarkerPositions[mIdx]
+                            val mx = xForIdx(idx)
+                            val my = yForHpa(marker.pressureHpa)
+                            val markerColor = if (marker.isSevere) colors.danger else colors.caution
+
+                            drawLine(
+                                color = markerColor.copy(alpha = 0.72f),
+                                start = Offset(mx, padTop),
+                                end = Offset(mx, plotBottom),
+                                strokeWidth = 1.1.dp.toPx(),
+                                pathEffect = dashEffect,
+                            )
+
+                            val triSize = 4.2.dp.toPx()
+                            val triTop = padTop + 1.dp.toPx()
+                            trianglePath.reset()
+                            trianglePath.moveTo(mx - triSize, triTop)
+                            trianglePath.lineTo(mx + triSize, triTop)
+                            trianglePath.lineTo(mx, triTop + triSize * 1.25f)
+                            trianglePath.close()
+                            drawPath(trianglePath, color = markerColor)
+
+                            drawCircle(color = colors.paper, radius = 4.2.dp.toPx(), center = Offset(mx, my))
+                            drawCircle(color = markerColor, radius = 2.8.dp.toPx(), center = Offset(mx, my))
+                        }
+
+                        // Active / scrubbed hour highlight
+                        val ax = xForIdx(activeIdx)
+                        val ay = yForHpa(points[activeIdx].medianHpa)
+                        drawLine(
+                            color = colors.ink.copy(alpha = 0.35f),
+                            start = Offset(ax, padTop),
+                            end = Offset(ax, plotBottom),
+                            strokeWidth = 1.dp.toPx(),
+                        )
+                        drawCircle(color = colors.paper, radius = 4.8.dp.toPx(), center = Offset(ax, ay))
+                        drawCircle(color = colors.ink, radius = 3.dp.toPx(), center = Offset(ax, ay))
+
+                        // Y-axis labels
+                        drawText(topYLabel, topLeft = Offset(0f, padTop - topYLabel.size.height * 0.25f))
+                        drawText(bottomYLabel, topLeft = Offset(0f, plotBottom - bottomYLabel.size.height * 0.75f))
+
+                        // X-axis labels
+                        val tickY = plotBottom + 3.dp.toPx()
+                        var lastRight = -100f
+                        for ((idx, measured) in measuredTicks) {
+                            val rawX = when (idx) {
+                                0 -> plotLeft
+                                n - 1 -> (w - padRight - measured.size.width).coerceAtLeast(plotLeft)
+                                else -> (xForIdx(idx) - measured.size.width / 2f).coerceIn(plotLeft, (w - padRight - measured.size.width).coerceAtLeast(plotLeft))
+                            }
+                            if (rawX >= lastRight + 6.dp.toPx()) {
+                                drawText(measured, topLeft = Offset(rawX, tickY))
+                                lastRight = rawX + measured.size.width
+                            }
+                        }
+                    }
+                },
+        )
 
         if (history.frontMarkers.isNotEmpty()) {
             FlowRow(
@@ -1396,13 +1445,17 @@ private fun BarometricPressureChartBlock(
                     val whenLabel = formatDayAndTime(marker.epochMillis, timeZoneId, use24Hour)
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(tint.copy(alpha = if (colors.isDark) 0.18f else 0.10f))
-                            .border(0.75.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                            .border(0.75.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                             .clickable(enabled = onSelectHour != null, role = Role.Button) {
                                 onSelectHour?.invoke(marker.hourIndex)
                             }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "${marker.label} around $whenLabel. Tap to inspect hour."
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -1433,36 +1486,42 @@ fun PressureTrendArrowGlyph(
     size: Dp = 15.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.13f).coerceAtLeast(1.6f)
-        val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        path.reset()
-        when (direction) {
-            PressureTrendDirection.RISING -> {
-                drawLine(color, Offset(w * 0.18f, h * 0.78f), Offset(w * 0.80f, h * 0.22f), strokePx, StrokeCap.Round)
-                path.moveTo(w * 0.44f, h * 0.22f)
-                path.lineTo(w * 0.80f, h * 0.22f)
-                path.lineTo(w * 0.80f, h * 0.58f)
-                drawPath(path, color, style = stroke)
-            }
-            PressureTrendDirection.FALLING -> {
-                drawLine(color, Offset(w * 0.18f, h * 0.22f), Offset(w * 0.80f, h * 0.78f), strokePx, StrokeCap.Round)
-                path.moveTo(w * 0.44f, h * 0.78f)
-                path.lineTo(w * 0.80f, h * 0.78f)
-                path.lineTo(w * 0.80f, h * 0.42f)
-                drawPath(path, color, style = stroke)
-            }
-            PressureTrendDirection.STEADY -> {
-                drawLine(color, Offset(w * 0.16f, h * 0.50f), Offset(w * 0.82f, h * 0.50f), strokePx, StrokeCap.Round)
-                path.moveTo(w * 0.58f, h * 0.26f)
-                path.lineTo(w * 0.82f, h * 0.50f)
-                path.lineTo(w * 0.58f, h * 0.74f)
-                drawPath(path, color, style = stroke)
-            }
-        }
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.13f).coerceAtLeast(1.6f)
+                val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    path.reset()
+                    when (direction) {
+                        PressureTrendDirection.RISING -> {
+                            drawLine(color, Offset(w * 0.18f, h * 0.78f), Offset(w * 0.80f, h * 0.22f), strokePx, StrokeCap.Round)
+                            path.moveTo(w * 0.44f, h * 0.22f)
+                            path.lineTo(w * 0.80f, h * 0.22f)
+                            path.lineTo(w * 0.80f, h * 0.58f)
+                            drawPath(path, color, style = stroke)
+                        }
+                        PressureTrendDirection.FALLING -> {
+                            drawLine(color, Offset(w * 0.18f, h * 0.22f), Offset(w * 0.80f, h * 0.78f), strokePx, StrokeCap.Round)
+                            path.moveTo(w * 0.44f, h * 0.78f)
+                            path.lineTo(w * 0.80f, h * 0.78f)
+                            path.lineTo(w * 0.80f, h * 0.42f)
+                            drawPath(path, color, style = stroke)
+                        }
+                        PressureTrendDirection.STEADY -> {
+                            drawLine(color, Offset(w * 0.16f, h * 0.50f), Offset(w * 0.82f, h * 0.50f), strokePx, StrokeCap.Round)
+                            path.moveTo(w * 0.58f, h * 0.26f)
+                            path.lineTo(w * 0.82f, h * 0.50f)
+                            path.lineTo(w * 0.58f, h * 0.74f)
+                            drawPath(path, color, style = stroke)
+                        }
+                    }
+                }
+            },
+    )
 }
 
 @Composable
@@ -1544,39 +1603,44 @@ private fun UvScaleBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    val lowColor = colors.positive
-    val modColor = colors.caution
-    val highColor = if (colors.isDark) Color(0xFFFF8148) else Color(0xFFEC6A2C)
-    val extremeColor = colors.danger
-
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        if (w <= 4f) return@Canvas
-        val barH = 3.5.dp.toPx()
-        val barY = (h - barH) / 2f
-        val r = CornerRadius(barH / 2f, barH / 2f)
-
-        drawRoundRect(
-            brush = Brush.horizontalGradient(
-                colors = listOf(lowColor, modColor, highColor, extremeColor),
-            ),
-            topLeft = Offset(0f, barY),
-            size = Size(w, barH),
-            cornerRadius = r,
-            alpha = if (colors.isDark) 0.72f else 0.65f,
-        )
-
-        val frac = (uvIndex / 11.0).coerceIn(0.0, 1.0).toFloat()
-        val dotX = (w * frac).coerceIn(4.dp.toPx(), (w - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
-        val cy = h / 2f
-        drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = Offset(dotX, cy))
-        drawCircle(
-            color = if (uvIndex >= 3.0) accentColor else markerColor,
-            radius = 2.8.dp.toPx(),
-            center = Offset(dotX, cy),
-        )
+    val gradientColors = remember(colors) {
+        val highColor = if (colors.isDark) Color(0xFFFF8148) else Color(0xFFEC6A2C)
+        listOf(colors.positive, colors.caution, highColor, colors.danger)
     }
+
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val barBrush = Brush.horizontalGradient(colors = gradientColors)
+            val barAlpha = if (colors.isDark) 0.72f else 0.65f
+
+            onDrawBehind {
+                if (w <= 4f) return@onDrawBehind
+                val barH = 3.5.dp.toPx()
+                val barY = (h - barH) / 2f
+                val r = CornerRadius(barH / 2f, barH / 2f)
+
+                drawRoundRect(
+                    brush = barBrush,
+                    topLeft = Offset(0f, barY),
+                    size = Size(w, barH),
+                    cornerRadius = r,
+                    alpha = barAlpha,
+                )
+
+                val frac = (uvIndex / 11.0).coerceIn(0.0, 1.0).toFloat()
+                val dotX = (w * frac).coerceIn(4.dp.toPx(), (w - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+                val cy = h / 2f
+                drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = Offset(dotX, cy))
+                drawCircle(
+                    color = if (uvIndex >= 3.0) accentColor else markerColor,
+                    radius = 2.8.dp.toPx(),
+                    center = Offset(dotX, cy),
+                )
+            }
+        },
+    )
 }
 
 private fun uvAccentColor(uv: Double, colors: SkysplitColors): Color = when {
@@ -1661,15 +1725,10 @@ private fun AirQualityPollenBlock(
             )
 
             if (canSwitchScale) {
-                Text(
-                    text = resolvedScale.shortLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                    maxLines = 1,
+                Box(
                     modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 40.dp)
                         .clip(CircleShape)
-                        .background(colors.wash)
-                        .border(0.75.dp, colors.hairline, CircleShape)
                         .clickable(
                             role = Role.Button,
                             onClickLabel = "Switch AQI scale",
@@ -1677,9 +1736,21 @@ private fun AirQualityPollenBlock(
                         )
                         .semantics {
                             contentDescription = "${resolvedScale.displayName}. Tap to switch between European and US AQI."
-                        }
-                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                )
+                        },
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Text(
+                        text = resolvedScale.shortLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.wash)
+                            .border(0.75.dp, colors.hairline, CircleShape)
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
             } else {
                 Text(
                     text = resolvedScale.shortLabel,
@@ -1748,35 +1819,40 @@ private fun AqiScaleBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    val good = colors.positive
-    val fair = colors.caution
-    val moderate = if (colors.isDark) Color(0xFFFF8148) else Color(0xFFEC6A2C)
-    val poor = colors.danger
-    val extreme = if (colors.isDark) Color(0xFFB36BFF) else Color(0xFF7B2CBF)
-
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        if (w <= 4f) return@Canvas
-        val barH = 3.5.dp.toPx()
-        val barY = (h - barH) / 2f
-        val r = CornerRadius(barH / 2f, barH / 2f)
-
-        drawRoundRect(
-            brush = Brush.horizontalGradient(
-                colors = listOf(good, fair, moderate, poor, extreme),
-            ),
-            topLeft = Offset(0f, barY),
-            size = Size(w, barH),
-            cornerRadius = r,
-            alpha = if (colors.isDark) 0.72f else 0.65f,
-        )
-
-        val dotX = (w * fraction.coerceIn(0f, 1f)).coerceIn(4.dp.toPx(), (w - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
-        val cy = h / 2f
-        drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = Offset(dotX, cy))
-        drawCircle(color = accentColor, radius = 2.8.dp.toPx(), center = Offset(dotX, cy))
+    val gradientColors = remember(colors) {
+        val moderate = if (colors.isDark) Color(0xFFFF8148) else Color(0xFFEC6A2C)
+        val extreme = if (colors.isDark) Color(0xFFB36BFF) else Color(0xFF7B2CBF)
+        listOf(colors.positive, colors.caution, moderate, colors.danger, extreme)
     }
+
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val barBrush = Brush.horizontalGradient(colors = gradientColors)
+            val barAlpha = if (colors.isDark) 0.72f else 0.65f
+
+            onDrawBehind {
+                if (w <= 4f) return@onDrawBehind
+                val barH = 3.5.dp.toPx()
+                val barY = (h - barH) / 2f
+                val r = CornerRadius(barH / 2f, barH / 2f)
+
+                drawRoundRect(
+                    brush = barBrush,
+                    topLeft = Offset(0f, barY),
+                    size = Size(w, barH),
+                    cornerRadius = r,
+                    alpha = barAlpha,
+                )
+
+                val dotX = (w * fraction.coerceIn(0f, 1f)).coerceIn(4.dp.toPx(), (w - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+                val cy = h / 2f
+                drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = Offset(dotX, cy))
+                drawCircle(color = accentColor, radius = 2.8.dp.toPx(), center = Offset(dotX, cy))
+            }
+        },
+    )
 }
 
 private fun aqiTierColor(tier: Int, colors: SkysplitColors): Color = when (tier) {
