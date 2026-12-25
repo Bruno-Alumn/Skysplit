@@ -609,6 +609,113 @@ class ConsensusEngineTest {
         assertNull(ConsensusEngine.findOutdoorWindow(hours, OutdoorPreset.CUSTOM, customThresholds = strictWind))
     }
 
+    @Test
+    fun `daily outlook populates 7-day envelope sparklines, rain-snow split, and per-model summaries`() {
+        val start = utcMidnight(2026, 1, 15)
+        val hours = 7 * 24
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, hours, start) { h ->
+                val day = h / 24
+                val hod = h % 24
+                ForecastPoint(
+                    epochMillis = start + h * hourMs,
+                    temperatureC = if (day == 1) -2.0 + (hod % 6) * 0.2 else 8.0 + (hod % 12) * 0.5,
+                    precipitationMm = if (day == 1 && hod in 6..11) 1.0 else if (day == 2 && hod in 0..3) 0.5 else 0.0,
+                    weatherCode = if (day == 1 && hod in 6..11) 73 else if (day == 2 && hod in 0..3) 61 else 1,
+                )
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, hours, start) { h ->
+                val day = h / 24
+                val hod = h % 24
+                ForecastPoint(
+                    epochMillis = start + h * hourMs,
+                    temperatureC = if (day == 1) -1.0 + (hod % 6) * 0.2 else 11.0 + (hod % 12) * 0.5,
+                    precipitationMm = if (day == 1 && hod in 6..11) 2.0 else if (day == 2 && hod in 0..3) 1.5 else 0.0,
+                    weatherCode = if (day == 1 && hod in 6..11) 75 else if (day == 2 && hod in 0..3) 63 else 2,
+                )
+            },
+        )
+        val comp = ConsensusEngine.compute(lisbon, forecasts, forecasts.keys, nowMillis = start)
+        assertEquals(7, comp.days.size)
+
+        // Day 1: cold snow day -> 100% snow share, precipitation envelope 6..12 mm (median 9 mm)
+        val snowDay = comp.days[1]
+        assertEquals(24, snowDay.sparkline.size)
+        assertNotNull(snowDay.precipitationEnvelopeMm)
+        assertEquals(6.0, snowDay.precipitationEnvelopeMm!!.min, 1e-6)
+        assertEquals(12.0, snowDay.precipitationEnvelopeMm.max, 1e-6)
+        assertEquals(9.0, snowDay.precipitationEnvelopeMm.median, 1e-6)
+        assertTrue(snowDay.hasSnow)
+        assertFalse(snowDay.hasRain)
+        assertEquals(1.0f, snowDay.snowShare, 1e-4f)
+        assertEquals(2, snowDay.modelSummaries.size)
+        assertTrue(snowDay.modelSummaries.all { it.isRainy && it.lowTempC != null && it.highTempC != null })
+
+        // Day 2: mild rain day -> 100% rain share, sparkline envelope reflects 3°C model spread
+        val rainDay = comp.days[2]
+        assertTrue(rainDay.hasRain)
+        assertFalse(rainDay.hasSnow)
+        assertEquals(1.0f, rainDay.rainShare, 1e-4f)
+        val firstSpark = rainDay.sparkline.first()
+        assertEquals(8.0, firstSpark.tempMinC!!, 1e-6)
+        assertEquals(11.0, firstSpark.tempMaxC!!, 1e-6)
+        assertEquals(9.5, firstSpark.tempMedianC!!, 1e-6)
+
+        // Day 3: completely dry
+        val dryDay = comp.days[3]
+        assertFalse(dryDay.hasAccumulation)
+        assertEquals(0, dryDay.rainyModelCount)
+    }
+
+    @Test
+    fun `pressureHistory48h builds multi-model envelope and detects deduplicated rapid-drop storm fronts`() {
+        val hours = (0 until 48).map { h ->
+            val p: Double = when {
+                h < 10 -> 1020.0
+                h in 10..15 -> 1020.0 - (h - 9) * 2.2 // steepest drop -6.6 hPa / 3h -> severe storm front
+                h in 16..28 -> 1006.8 + (h - 15) * 0.5
+                h in 29..34 -> 1013.3 - (h - 28) * 1.4 // moderate rapid drop -4.2 hPa / 3h
+                else -> 1005.0
+            }
+            HourlyConsensus(
+                epochMillis = summerMorningUtc + h * hourMs,
+                pressureHpa = p,
+                modelValues = mapOf(
+                    WeatherModel.ECMWF to ForecastPoint(summerMorningUtc + h * hourMs, pressureHpa = p - 1.0),
+                    WeatherModel.GFS to ForecastPoint(summerMorningUtc + h * hourMs, pressureHpa = p + 1.0),
+                ),
+            )
+        }
+
+        val history = ConsensusEngine.pressureHistory48h(hours)
+        assertNotNull(history)
+        assertEquals(48, history!!.points.size)
+        assertTrue(history.hasEnvelopeSpread)
+        assertTrue(history.hasRapidDrop)
+        // Two distinct frontal drops separated by > 6h -> exactly 2 deduplicated markers
+        assertEquals(2, history.frontMarkers.size)
+        assertTrue(history.frontMarkers[0].isSevere)
+        assertFalse(history.frontMarkers[1].isSevere)
+        assertTrue(history.frontMarkers[1].hourIndex - history.frontMarkers[0].hourIndex >= ConsensusEngine.PRESSURE_FRONT_MIN_SEPARATION_HOURS)
+        assertEquals(-15.0, history.netChangeHpa, 1e-6)
+
+        // Calm steady pressure produces zero front markers
+        val calmHours = (0 until 24).map { h ->
+            HourlyConsensus(epochMillis = summerMorningUtc + h * hourMs, pressureHpa = 1015.0 + h * 0.05)
+        }
+        val calmHistory = ConsensusEngine.pressureHistory48h(calmHours)
+        assertNotNull(calmHistory)
+        assertFalse(calmHistory!!.hasRapidDrop)
+        assertTrue(calmHistory.frontMarkers.isEmpty())
+    }
+
+    private fun utcMidnight(year: Int, month: Int, day: Int): Long {
+        return java.util.Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(year, month - 1, day, 0, 0, 0)
+        }.timeInMillis
+    }
+
     private fun makeDayHour(
         offset: Int,
         rainMm: Double = 0.0,

@@ -12,8 +12,14 @@ struct SnapshotOptions {
     var pinnedHour: Int?
     /// Focuses a single model against consensus on the chart (e.g. `ecmwf_ifs025`, `gfs_seamless`).
     var focusedModelID: String?
-    /// Focuses a day in Days Ahead (0 = Today, 1 = Tomorrow, ..., 5 = Day 5).
+    /// Focuses a day in Days Ahead (0 = Today, 1 = Tomorrow, ..., 6 = Day 6).
     var selectedDay: Int?
+    /// Expands a day inline inside Days Ahead to show its multi-model envelope sparkline.
+    var expandedDay: Int?
+    /// Expands the 48-hour barometric pressure history chart inside Atmosphere & Solar.
+    var showPressureChart = false
+    /// Injects a realistic 48-hour pressure drop with storm-front markers for visual QA.
+    var hasPressureFrontDemo = false
     var tab: PopoverTab?
     /// Fills the Accuracy tab with made-up checks, as it takes days to get real ones.
     var hasAccuracyDemo = false
@@ -53,6 +59,9 @@ struct SnapshotOptions {
         pinnedHour = value(of: "--pin").flatMap { Int($0) }
         focusedModelID = value(of: "--focus-model")
         selectedDay = value(of: "--day").flatMap { Int($0) }
+        expandedDay = value(of: "--expand-day").flatMap { Int($0) }
+        showPressureChart = arguments.contains("--pressure-chart")
+        hasPressureFrontDemo = arguments.contains("--pressure-front-demo")
         tab = value(of: "--tab").flatMap(PopoverTab.init(rawValue:))
         hasAccuracyDemo = arguments.contains("--accuracy-demo")
         hasNowcastDemo = arguments.contains("--nowcast-demo")
@@ -149,6 +158,15 @@ enum Snapshot {
                 }
                 if options.isShareCard {
                     if let day = options.selectedDay { store.toggleDaySelection(at: day) }
+        if let expanded = options.expandedDay, store.days.indices.contains(expanded) {
+            store.expandedDayIndex = expanded
+        }
+        if options.showPressureChart || options.hasPressureFrontDemo {
+            store.showPressureChart = true
+        }
+        if options.hasPressureFrontDemo {
+            store.demoPressureHistory = makeDemoPressureFrontHistory(start: store.comparison?.grid.start ?? Date())
+        }
                     if let snapshot = store.buildShareCardSnapshot(),
                        let png = ShareCardRenderer.renderPNGData(snapshot, isDark: options.isDark) {
                         do {
@@ -301,6 +319,15 @@ enum Snapshot {
         // Lets SwiftUI settle. The day or hour is selected once the matrix is there, so that it scrolls like after a click.
         try? await Task.sleep(nanoseconds: 500_000_000)
         if let day = options.selectedDay { store.toggleDaySelection(at: day) }
+        if let expanded = options.expandedDay, store.days.indices.contains(expanded) {
+            store.expandedDayIndex = expanded
+        }
+        if options.showPressureChart || options.hasPressureFrontDemo {
+            store.showPressureChart = true
+        }
+        if options.hasPressureFrontDemo {
+            store.demoPressureHistory = makeDemoPressureFrontHistory(start: store.comparison?.grid.start ?? Date())
+        }
         if options.hasNowcastDemo {
             store.demoRainNowcast = RainNowcast(
                 start: Date().addingTimeInterval(35 * 60),
@@ -357,6 +384,53 @@ enum Snapshot {
         }
 
         return write(hosting, frame: frame, to: options.output)
+    }
+
+    private static func makeDemoPressureFrontHistory(start: Date) -> PressureHistory48h {
+        var points: [PressureHistoryPoint] = []
+        for h in 0..<48 {
+            let t = start.addingTimeInterval(Double(h) * 3600)
+            let median: Double
+            if h < 14 {
+                median = 1018.5 - Double(h) * 0.25
+            } else if h < 22 {
+                // Rapid storm-front drop (~ -6.4 hPa / 3h around h=19)
+                median = 1015.0 - Double(h - 14) * 2.15
+            } else if h < 30 {
+                median = 997.8 + Double(h - 22) * 0.9
+            } else {
+                median = 1005.0 + Double(h - 30) * 0.55
+            }
+            let spread = h >= 14 && h <= 26 ? 2.4 : 0.9
+            points.append(
+                PressureHistoryPoint(
+                    hourIndex: h,
+                    time: t,
+                    medianHpa: median,
+                    minHpa: median - spread * 0.5,
+                    maxHpa: median + spread * 0.5,
+                    modelCount: 5,
+                    delta3hHpa: h >= 3 ? median - points[h - 3].medianHpa : nil
+                )
+            )
+        }
+        let markerIdx = 19
+        let marker = PressureFrontMarker(
+            hourIndex: markerIdx,
+            time: points[markerIdx].time,
+            pressureHpa: points[markerIdx].medianHpa,
+            dropHpa: -6.4,
+            windowHours: 3,
+            isSevere: true,
+            label: "Steep front · −6.4 hPa / 3h"
+        )
+        return PressureHistory48h(
+            points: points,
+            minHpa: points.map(\.minHpa).min() ?? 996.0,
+            maxHpa: points.map(\.maxHpa).max() ?? 1019.0,
+            netChangeHpa: (points.last?.medianHpa ?? 1014.0) - (points.first?.medianHpa ?? 1018.5),
+            frontMarkers: [marker]
+        )
     }
 
     private static func seedCitiesDemo(into store: WeatherStore) {

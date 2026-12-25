@@ -61,4 +61,9 @@
     <string name="advisory_consensus_tag">Consensus</string>
     <string name="advisory_until_prefix">Until</string>
     <string name="advisory_inspect_hour">Inspect hour</string>
+    <string name="days_ahead_tap_to_expand">Tap day to expand</string>
+    <string name="focus_in_chart">Focus chart</string>
+    <string name="pressure_history_48h">48 h pressure</string>
+    <string name="pressure_toggle_label">48 h</string>
+    <string name="storm_front_badge">Storm front</string>
 </resources>

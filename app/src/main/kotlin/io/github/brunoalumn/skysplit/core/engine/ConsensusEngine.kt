@@ -6,7 +6,9 @@ import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds
+import io.github.brunoalumn.skysplit.core.model.DailyModelSummary
 import io.github.brunoalumn.skysplit.core.model.DailyOutlookDay
+import io.github.brunoalumn.skysplit.core.model.DailySparklinePoint
 import io.github.brunoalumn.skysplit.core.model.ForecastPoint
 import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
 import io.github.brunoalumn.skysplit.core.model.MetricEnvelope
@@ -16,6 +18,9 @@ import io.github.brunoalumn.skysplit.core.model.OutdoorDaylightMode
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.OutdoorWindow
 import io.github.brunoalumn.skysplit.core.model.PrecipitationTotals24h
+import io.github.brunoalumn.skysplit.core.model.PressureFrontMarker
+import io.github.brunoalumn.skysplit.core.model.PressureHistory48h
+import io.github.brunoalumn.skysplit.core.model.PressureHistoryPoint
 import io.github.brunoalumn.skysplit.core.model.PressureTrend
 import io.github.brunoalumn.skysplit.core.model.PressureTrendDirection
 import io.github.brunoalumn.skysplit.core.model.RainIntensityTier
@@ -385,6 +390,13 @@ object ConsensusEngine {
     /** 3-hour barometric tendency threshold in hPa (±1.0 hPa marks rising or falling). */
     const val PRESSURE_TREND_THRESHOLD_HPA = 1.0
 
+    /** Rapid barometric pressure drop thresholds signaling approaching storm fronts. */
+    const val PRESSURE_RAPID_DROP_3H_HPA = -4.0
+    const val PRESSURE_SEVERE_DROP_3H_HPA = -6.0
+    const val PRESSURE_RAPID_DROP_6H_HPA = -6.0
+    const val PRESSURE_SEVERE_DROP_6H_HPA = -10.0
+    const val PRESSURE_FRONT_MIN_SEPARATION_HOURS = 6
+
     /**
      * Computes the 3-hour surface/MSL barometric pressure trend at [hourIndex] in [hourly].
      * Uses the upcoming 3-hour change `p(i+3) - p(i)` when available, falling back to the trailing
@@ -406,6 +418,115 @@ object ConsensusEngine {
             else -> PressureTrendDirection.STEADY
         }
         return PressureTrend(direction = direction, deltaHpa = delta)
+    }
+
+    /**
+     * Builds the 48-hour sea-level barometric pressure curve, multi-model pressure envelope,
+     * and rapid-drop storm-front markers directly from already-aligned [hourly] forecasts.
+     * Parity-aligned with `mac-companion/Sources/Core/ConsensusEngine.swift`.
+     */
+    fun pressureHistory48h(
+        hourly: List<HourlyConsensus>,
+        maxHours: Int = INSIGHTS_LOOKAHEAD_HOURS,
+    ): PressureHistory48h? {
+        val limit = minOf(hourly.size, maxHours)
+        if (limit < 2) return null
+
+        val points = ArrayList<PressureHistoryPoint>(limit)
+        var minHpa = Double.POSITIVE_INFINITY
+        var maxHpa = Double.NEGATIVE_INFINITY
+
+        for (i in 0 until limit) {
+            val h = hourly[i]
+            val median = h.pressureHpa ?: continue
+            var lo = median
+            var hi = median
+            var count = 0
+            for (pt in h.modelValues.values) {
+                val p = pt.pressureHpa ?: continue
+                count++
+                if (p < lo) lo = p
+                if (p > hi) hi = p
+            }
+            if (lo < minHpa) minHpa = lo
+            if (hi > maxHpa) maxHpa = hi
+
+            val trailing3h = if (i >= 3) hourly[i - 3].pressureHpa?.let { median - it } else null
+            val forward3h = if (trailing3h == null && i + 3 < limit) hourly[i + 3].pressureHpa?.let { it - median } else null
+
+            points.add(
+                PressureHistoryPoint(
+                    hourIndex = i,
+                    epochMillis = h.epochMillis,
+                    medianHpa = median,
+                    minHpa = lo,
+                    maxHpa = hi,
+                    modelCount = count.coerceAtLeast(1),
+                    delta3hHpa = trailing3h ?: forward3h,
+                )
+            )
+        }
+
+        if (points.size < 2) return null
+
+        // Detect rapid-drop storm-front candidates (3h drop <= -4 hPa or 6h drop <= -6 hPa).
+        val rawCandidates = ArrayList<PressureFrontMarker>()
+        for (i in 0 until limit) {
+            val cur = hourly[i].pressureHpa ?: continue
+            val drop3 = if (i >= 3) hourly[i - 3].pressureHpa?.let { cur - it } else null
+            val drop6 = if (i >= 6) hourly[i - 6].pressureHpa?.let { cur - it } else null
+
+            val rapid3 = drop3?.takeIf { it <= PRESSURE_RAPID_DROP_3H_HPA + EPSILON }
+            val rapid6 = drop6?.takeIf { it <= PRESSURE_RAPID_DROP_6H_HPA + EPSILON }
+            if (rapid3 == null && rapid6 == null) continue
+
+            val use3h = when {
+                rapid3 != null && rapid6 != null -> (rapid3 / 3.0) <= (rapid6 / 6.0)
+                rapid3 != null -> true
+                else -> false
+            }
+            val chosenDrop = if (use3h) (rapid3 ?: 0.0) else (rapid6 ?: 0.0)
+            val windowH = if (use3h) 3 else 6
+            val isSevere = (drop3 != null && drop3 <= PRESSURE_SEVERE_DROP_3H_HPA + EPSILON) ||
+                (drop6 != null && drop6 <= PRESSURE_SEVERE_DROP_6H_HPA + EPSILON)
+            val prefix = if (isSevere) "Steep front" else "Rapid drop"
+            val formattedDrop = String.format(Locale.US, "\u2212%.1f", kotlin.math.abs(chosenDrop))
+            rawCandidates.add(
+                PressureFrontMarker(
+                    hourIndex = i,
+                    epochMillis = hourly[i].epochMillis,
+                    pressureHpa = cur,
+                    dropHpa = chosenDrop,
+                    windowHours = windowH,
+                    isSevere = isSevere,
+                    label = "$prefix · $formattedDrop hPa / ${windowH}h",
+                )
+            )
+        }
+
+        // Collapse adjacent rapid-drop hours into single steepest-drop front markers (>= 6h apart).
+        val markers = ArrayList<PressureFrontMarker>()
+        for (cand in rawCandidates) {
+            val last = markers.lastOrNull()
+            if (last != null && cand.hourIndex - last.hourIndex < PRESSURE_FRONT_MIN_SEPARATION_HOURS) {
+                val candRate = cand.dropHpa / cand.windowHours.toDouble()
+                val lastRate = last.dropHpa / last.windowHours.toDouble()
+                if (candRate < lastRate - EPSILON) {
+                    markers[markers.lastIndex] = cand
+                }
+            } else {
+                markers.add(cand)
+            }
+        }
+
+        val netChange = points.last().medianHpa - points.first().medianHpa
+        return PressureHistory48h(
+            points = points,
+            minHpa = minHpa,
+            maxHpa = maxHpa,
+            netChangeHpa = netChange,
+            frontMarkers = markers,
+        )
     }
 
     /**
@@ -828,6 +949,9 @@ object ConsensusEngine {
             var rainTotalModels = 0
             var rainyModels = 0
             var precipN = 0
+            var dayAllPrecipSum = 0.0
+            var dayAllSnowSum = 0.0
+            val modelSummaries = ArrayList<DailyModelSummary>(models.size)
 
             for (mIdx in models.indices) {
                 val model = models[mIdx]
@@ -838,9 +962,11 @@ object ConsensusEngine {
                 var rainCount = 0
                 var rainPeak = Double.NEGATIVE_INFINITY
                 var precipSum = 0.0
+                var snowSum = 0.0
 
                 for (h in block) {
-                    val pt = hourly[h].modelValues[model] ?: continue
+                    val hour = hourly[h]
+                    val pt = hour.modelValues[model] ?: continue
                     pt.temperatureC?.let { t ->
                         tempCount++
                         if (t > modelMax) modelMax = t
@@ -850,10 +976,18 @@ object ConsensusEngine {
                         rainCount++
                         if (r > rainPeak) rainPeak = r
                     }
-                    pt.precipitationMm?.let { p -> precipSum += p }
+                    pt.precipitationMm?.let { p ->
+                        if (p > 0.0) {
+                            precipSum += p
+                            val sf = snowFraction(pt.weatherCode, pt.temperatureC ?: hour.temperatureC?.median)
+                            snowSum += p * sf
+                        }
+                    }
                 }
 
-                if (coversDay(tempCount, dayHours)) {
+                val hasTemp = coversDay(tempCount, dayHours)
+                val hasRain = coversDay(rainCount, dayHours)
+                if (hasTemp) {
                     highBuf[highN] = modelMax
                     highWBuf[highN] = w
                     highN++
@@ -861,12 +995,25 @@ object ConsensusEngine {
                     lowWBuf[lowN] = w
                     lowN++
                 }
-                if (coversDay(rainCount, dayHours)) {
+                if (hasRain) {
                     rainTotalModels++
                     if (isRain(rainPeak)) rainyModels++
                     precipTotalBuf[precipN] = precipSum
                     precipWBuf[precipN] = w
                     precipN++
+                    dayAllPrecipSum += precipSum
+                    dayAllSnowSum += snowSum
+                }
+                if (hasTemp || hasRain) {
+                    modelSummaries.add(
+                        DailyModelSummary(
+                            model = model,
+                            lowTempC = if (hasTemp) modelMin else null,
+                            highTempC = if (hasTemp) modelMax else null,
+                            totalPrecipMm = if (hasRain) precipSum else null,
+                            isRainy = hasRain && isRain(rainPeak),
+                        )
+                    )
                 }
             }
 
@@ -874,10 +1021,48 @@ object ConsensusEngine {
 
             val highEnv = if (useWeights) weightedEnvelopeFromBuffer(highBuf, highWBuf, highN) else envelopeFromBuffer(highBuf, highN)
             val lowEnv = if (useWeights) weightedEnvelopeFromBuffer(lowBuf, lowWBuf, lowN) else envelopeFromBuffer(lowBuf, lowN)
+            val precipEnv = if (useWeights) weightedEnvelopeFromBuffer(precipTotalBuf, precipWBuf, precipN) else envelopeFromBuffer(precipTotalBuf, precipN)
+            val precipMedian = precipEnv?.median
+            val snowRatio = if (dayAllPrecipSum > EPSILON) (dayAllSnowSum / dayAllPrecipSum).coerceIn(0.0, 1.0) else 0.0
+            val rainMm = (precipMedian ?: 0.0) * (1.0 - snowRatio)
+            val snowWaterEqMm = (precipMedian ?: 0.0) * snowRatio
+
             val highAgreement = agreementLevel(highEnv, rainyModels, rainTotalModels)
             val lowAgreement = agreementLevel(lowEnv, rainyModels, rainTotalModels)
             val dayAgreement = weaker(highAgreement, lowAgreement) ?: AgreementLevel.LOW
             val dominantCode = dominantWeatherCode(hourly, block)
+
+            val sparkline = ArrayList<DailySparklinePoint>(dayHours)
+            for (h in block) {
+                val hour = hourly[h]
+                var hourPrecipSum = 0.0
+                var hourSnowSum = 0.0
+                for (pt in hour.modelValues.values) {
+                    val p = pt.precipitationMm ?: continue
+                    if (p > 0.0) {
+                        hourPrecipSum += p
+                        val sf = snowFraction(pt.weatherCode, pt.temperatureC ?: hour.temperatureC?.median)
+                        hourSnowSum += p * sf
+                    }
+                }
+                val hourSnowFrac = if (hourPrecipSum > EPSILON) {
+                    (hourSnowSum / hourPrecipSum).coerceIn(0.0, 1.0)
+                } else {
+                    snowFraction(null, hour.temperatureC?.median)
+                }
+                sparkline.add(
+                    DailySparklinePoint(
+                        epochMillis = hour.epochMillis,
+                        tempMedianC = hour.temperatureC?.median,
+                        tempMinC = hour.temperatureC?.min,
+                        tempMaxC = hour.temperatureC?.max,
+                        precipMedianMm = hour.precipitationMm?.median ?: 0.0,
+                        precipMaxMm = hour.precipitationMm?.max ?: 0.0,
+                        snowFraction = hourSnowFrac,
+                        agreement = hour.agreement,
+                    )
+                )
+            }
 
             result.add(
                 DailyOutlookDay(
@@ -888,11 +1073,16 @@ object ConsensusEngine {
                     lastHourIndex = block.last,
                     highTempC = highEnv,
                     lowTempC = lowEnv,
-                    precipitationMedianMm = if (useWeights) weightedMeanFromBuffer(precipTotalBuf, precipWBuf, precipN) else medianFromBuffer(precipTotalBuf, precipN),
+                    precipitationMedianMm = precipMedian,
+                    precipitationEnvelopeMm = precipEnv,
+                    rainMm = rainMm,
+                    snowWaterEqMm = snowWaterEqMm,
                     rainyModelCount = rainyModels,
                     totalModelCount = maxOf(rainTotalModels, highEnv?.count ?: 0),
                     agreement = dayAgreement,
                     dominantWeatherCode = dominantCode,
+                    sparkline = sparkline,
+                    modelSummaries = modelSummaries,
                 )
             )
         }

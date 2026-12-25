@@ -439,6 +439,10 @@ private fun CompactModelsContent(
                     use24Hour = use24Hour,
                     airQuality = state.airQuality,
                     onSetAqiScale = actions::setAqiScale,
+                    onSelectHour = { hour ->
+                        if (state.selectedDayIndex != 0) actions.selectDay(0)
+                        actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
+                    },
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -466,6 +470,7 @@ private fun CompactModelsContent(
                         selectedDayIndex = state.selectedDayIndex,
                         settings = state.settings,
                         onSelectDay = actions::selectDay,
+                        use24Hour = use24Hour,
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 }
@@ -661,6 +666,10 @@ private fun WideSplitModelsContent(
                     use24Hour = use24Hour,
                     airQuality = state.airQuality,
                     onSetAqiScale = actions::setAqiScale,
+                    onSelectHour = { hour ->
+                        if (state.selectedDayIndex != 0) actions.selectDay(0)
+                        actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
+                    },
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -688,6 +697,7 @@ private fun WideSplitModelsContent(
                         selectedDayIndex = state.selectedDayIndex,
                         settings = state.settings,
                         onSelectDay = actions::selectDay,
+                        use24Hour = use24Hour,
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 }
@@ -874,6 +884,10 @@ private fun TabletopModelsContent(
                     use24Hour = use24Hour,
                     airQuality = state.airQuality,
                     onSetAqiScale = actions::setAqiScale,
+                    onSelectHour = { hour ->
+                        if (state.selectedDayIndex != 0) actions.selectDay(0)
+                        actions.selectHour(if (state.selectedHourIndex == hour) null else hour)
+                    },
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -901,6 +915,7 @@ private fun TabletopModelsContent(
                         selectedDayIndex = state.selectedDayIndex,
                         settings = state.settings,
                         onSelectDay = actions::selectDay,
+                        use24Hour = use24Hour,
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 }

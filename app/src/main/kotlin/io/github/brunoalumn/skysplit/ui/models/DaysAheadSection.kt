@@ -1,12 +1,20 @@
 package io.github.brunoalumn.skysplit.ui.models
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,11 +23,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,29 +40,44 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.DailyModelSummary
 import io.github.brunoalumn.skysplit.core.model.DailyOutlookDay
+import io.github.brunoalumn.skysplit.core.model.DailySparklinePoint
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import io.github.brunoalumn.skysplit.ui.theme.thermalColor
+import java.util.Locale
+import kotlin.math.sqrt
 
 /**
- * 7-day "Days ahead" outlook with shared-scale thermal range bars (thin line = full model spread,
- * bold thermal-gradient bar = consensus low–high). Wraps cleanly onto two lines on narrow or
- * 2x-font screens. Tapping any day focuses the chart and hourly matrix on that day.
+ * 7-day "Days ahead" outlook with shared-scale thermal range bars and interactive inline
+ * multi-model envelope sparkline expansion (temperature spread band, per-hour agreement ticks,
+ * daily rain/snow split bar, per-model breakdown, and 1-tap focus in the main chart).
  */
 @Composable
 fun DaysAheadSection(
@@ -59,6 +86,7 @@ fun DaysAheadSection(
     settings: AppSettings,
     onSelectDay: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    use24Hour: Boolean = true,
 ) {
     val days = comparison.days
     if (days.isEmpty()) return
@@ -66,6 +94,7 @@ fun DaysAheadSection(
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
     val tzId = comparison.city.timeZoneId
+    var expandedDayIndex by remember(comparison.city.id) { mutableStateOf<Int?>(null) }
 
     val globalRange = remember(days) {
         val lo = days.mapNotNull { it.lowTempC?.min }.minOrNull()
@@ -92,7 +121,7 @@ fun DaysAheadSection(
                 modifier = Modifier.semantics { heading() },
             )
             Text(
-                text = "Tap day to inspect",
+                text = stringResource(R.string.days_ahead_tap_to_expand),
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.softInk,
                 maxLines = 1,
@@ -104,23 +133,42 @@ fun DaysAheadSection(
 
             Column(modifier = Modifier.fillMaxWidth()) {
                 days.forEachIndexed { idx, day ->
-                    val isSelected = selectedDayIndex > 0 && selectedDayIndex == day.dayIndex
+                    val isChartFocused = selectedDayIndex > 0 && selectedDayIndex == day.dayIndex
+                    val isExpanded = expandedDayIndex == day.dayIndex
                     if (idx > 0) {
                         HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                     }
                     DayOutlookRow(
                         day = day,
                         isToday = idx == 0,
-                        isSelected = isSelected,
+                        isExpanded = isExpanded,
+                        isChartFocused = isChartFocused,
                         globalRange = globalRange,
                         timeZoneId = tzId,
                         settings = settings,
                         twoLine = useTwoLineLayout,
                         onClick = {
-                            val nextIndex = if (day.dayIndex == 0 || isSelected) 0 else day.dayIndex
-                            onSelectDay(nextIndex)
+                            expandedDayIndex = if (isExpanded) null else day.dayIndex
                         },
                     )
+                    AnimatedVisibility(
+                        visible = isExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        DayExpandedEnvelopePanel(
+                            day = day,
+                            isToday = idx == 0,
+                            isChartFocused = isChartFocused,
+                            timeZoneId = tzId,
+                            settings = settings,
+                            use24Hour = use24Hour,
+                            onToggleFocusChart = {
+                                val nextIndex = if (day.dayIndex == 0 || isChartFocused) 0 else day.dayIndex
+                                onSelectDay(nextIndex)
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -131,7 +179,8 @@ fun DaysAheadSection(
 private fun DayOutlookRow(
     day: DailyOutlookDay,
     isToday: Boolean,
-    isSelected: Boolean,
+    isExpanded: Boolean,
+    isChartFocused: Boolean,
     globalRange: Pair<Double, Double>?,
     timeZoneId: String,
     settings: AppSettings,
@@ -150,15 +199,17 @@ private fun DayOutlookRow(
         if (day.totalModelCount > 0) {
             append(", ${day.rainyModelCount} of ${day.totalModelCount} models see rain")
         }
+        if (isChartFocused) append(", focused in main chart")
     }
 
     val rowModifier = Modifier
         .fillMaxWidth()
         .heightIn(min = 52.dp)
-        .background(if (isSelected) colors.wash else Color.Transparent)
+        .background(if (isExpanded || isChartFocused) colors.wash else Color.Transparent)
         .clickable(role = Role.Button, onClick = onClick)
         .semantics(mergeDescendants = true) {
-            selected = isSelected
+            selected = isChartFocused
+            stateDescription = if (isExpanded) "Expanded" else "Collapsed"
             contentDescription = rowA11yDescription
         }
         .padding(vertical = 10.dp, horizontal = 4.dp)
@@ -180,7 +231,7 @@ private fun DayOutlookRow(
                     Text(
                         text = dayName,
                         style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Medium,
+                            fontWeight = if (isExpanded || isChartFocused || isToday) FontWeight.SemiBold else FontWeight.Medium,
                         ),
                         color = colors.ink,
                         maxLines = 1,
@@ -215,8 +266,9 @@ private fun DayOutlookRow(
                             )
                         }
                     }
-                    ChevronRightGlyph(
-                        color = if (isSelected) colors.ink else colors.strongLine,
+                    ChevronDisclosureGlyph(
+                        expanded = isExpanded,
+                        color = if (isExpanded || isChartFocused) colors.ink else colors.strongLine,
                         size = 13.dp,
                     )
                 }
@@ -257,7 +309,7 @@ private fun DayOutlookRow(
             Text(
                 text = dayName,
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Medium,
+                    fontWeight = if (isExpanded || isChartFocused || isToday) FontWeight.SemiBold else FontWeight.Medium,
                 ),
                 color = colors.ink,
                 maxLines = 1,
@@ -318,10 +370,551 @@ private fun DayOutlookRow(
                 modifier = Modifier.width(34.dp),
             )
 
-            ChevronRightGlyph(
-                color = if (isSelected) colors.ink else colors.strongLine,
+            ChevronDisclosureGlyph(
+                expanded = isExpanded,
+                color = if (isExpanded || isChartFocused) colors.ink else colors.strongLine,
                 size = 13.dp,
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DayExpandedEnvelopePanel(
+    day: DailyOutlookDay,
+    isToday: Boolean,
+    isChartFocused: Boolean,
+    timeZoneId: String,
+    settings: AppSettings,
+    use24Hour: Boolean,
+    onToggleFocusChart: () -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    val locale = LocalLocale.current.platformLocale
+    val dayFullName = if (isToday) "Today" else formatWeekday(day.startMillis, timeZoneId, short = false)
+    val maxSpreadC = maxOf(day.highTempC?.spread ?: 0.0, day.lowTempC?.spread ?: 0.0)
+    val spreadText = if (maxSpreadC >= 0.05) {
+        val delta = convertTemperatureDelta(maxSpreadC, settings.tempUnit)
+        String.format(locale, "%.1f° spread", delta)
+    } else {
+        null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.wash.copy(alpha = if (colors.isDark) 0.55f else 0.72f))
+            .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Header: Agreement summary + Focus chart pill
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(colors.agreementColor(day.agreement)),
+                )
+                val summaryTitle = buildString {
+                    append("$dayFullName · ${agreementLabel(day.agreement)}")
+                    if (spreadText != null) append(" · $spreadText")
+                }
+                Text(
+                    text = summaryTitle,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (day.dayIndex > 0 || isChartFocused) {
+                Text(
+                    text = if (isChartFocused) stringResource(R.string.back_to_48h) else stringResource(R.string.focus_in_chart),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (isChartFocused) colors.paper else colors.ink,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (isChartFocused) colors.ink else colors.paper)
+                        .border(0.75.dp, if (isChartFocused) colors.ink else colors.hairline, CircleShape)
+                        .clickable(role = Role.Button, onClick = onToggleFocusChart)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            }
+        }
+
+        // Multi-model temperature envelope & agreement sparkline
+        if (day.sparkline.size >= 2) {
+            DailyEnvelopeSparkline(
+                sparkline = day.sparkline,
+                timeZoneId = timeZoneId,
+                settings = settings,
+                use24Hour = use24Hour,
+                dayFullName = dayFullName,
+            )
+        }
+
+        // Daily precipitation accumulation & rain/snow split bar
+        DayPrecipitationSplitBlock(
+            day = day,
+            precipUnit = settings.precipUnit,
+        )
+
+        // Per-model compact breakdown chips
+        if (day.modelSummaries.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                day.modelSummaries.forEach { summary ->
+                    DayModelPill(
+                        summary = summary,
+                        settings = settings,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyEnvelopeSparkline(
+    sparkline: List<DailySparklinePoint>,
+    timeZoneId: String,
+    settings: AppSettings,
+    use24Hour: Boolean,
+    dayFullName: String,
+) {
+    val colors = LocalSkysplitColors.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+
+    val validTemps = remember(sparkline) {
+        val lo = sparkline.mapNotNull { it.tempMinC ?: it.tempMedianC }.minOrNull()
+        val hi = sparkline.mapNotNull { it.tempMaxC ?: it.tempMedianC }.maxOrNull()
+        if (lo != null && hi != null) Pair(lo, maxOf(hi, lo + 1.5)) else null
+    }
+    if (validTemps == null) return
+
+    val maxPrecip = remember(sparkline) {
+        sparkline.maxOfOrNull { maxOf(it.precipMedianMm, it.precipMaxMm * 0.5) } ?: 0.0
+    }
+    val snowColor = if (colors.isDark) Color(0xFF9ACCF8) else Color(0xFF5D92C2)
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk)
+
+    val topLabel = remember(validTemps.second, settings.tempUnit, labelStyle, density) {
+        textMeasurer.measure(formatTemperature(validTemps.second, settings.tempUnit), labelStyle)
+    }
+    val bottomLabel = remember(validTemps.first, settings.tempUnit, labelStyle, density) {
+        textMeasurer.measure(formatTemperature(validTemps.first, settings.tempUnit), labelStyle)
+    }
+
+    val tickIndices = remember(sparkline.size) {
+        val last = sparkline.lastIndex
+        when {
+            last <= 3 -> listOf(0, last).distinct()
+            last <= 8 -> listOf(0, last / 2, last).distinct()
+            else -> listOf(0, last / 3, (last * 2) / 3, last).distinct()
+        }
+    }
+    val measuredTicks = remember(sparkline, tickIndices, timeZoneId, use24Hour, labelStyle, density) {
+        tickIndices.map { idx ->
+            idx to textMeasurer.measure(
+                formatHourShort(sparkline[idx].epochMillis, timeZoneId, use24Hour),
+                labelStyle,
+            )
+        }
+    }
+
+    val bandPath = remember { Path() }
+    val medianPath = remember { Path() }
+    val zeroDash = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f) }
+
+    val spoken = remember(dayFullName, validTemps, settings.tempUnit) {
+        val lo = formatTemperature(validTemps.first, settings.tempUnit)
+        val hi = formatTemperature(validTemps.second, settings.tempUnit)
+        "$dayFullName hourly multi-model temperature envelope spanning $lo to $hi across models."
+    }
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(82.dp)
+            .semantics { contentDescription = spoken },
+    ) {
+        val w = size.width
+        val h = size.height
+        if (w <= 20f || h <= 20f) return@Canvas
+
+        val axisLabelW = maxOf(topLabel.size.width, bottomLabel.size.width) + 8.dp.toPx()
+        val padRight = 6.dp.toPx()
+        val agreementStripH = 4.dp.toPx()
+        val padTop = agreementStripH + 6.dp.toPx()
+        val axisBottomH = (measuredTicks.firstOrNull()?.second?.size?.height ?: 12) + 4.dp.toPx()
+        val plotLeft = axisLabelW
+        val plotW = (w - plotLeft - padRight).coerceAtLeast(10f)
+        val plotBottom = (h - axisBottomH).coerceAtLeast(padTop + 10f)
+        val plotH = (plotBottom - padTop).coerceAtLeast(10f)
+
+        val minT = validTemps.first
+        val maxT = validTemps.second
+        val spanT = (maxT - minT).coerceAtLeast(1.0)
+        val n = sparkline.size
+        val stepX = if (n > 1) plotW / (n - 1).toFloat() else plotW
+
+        fun xFor(i: Int): Float = plotLeft + i * stepX
+        fun yFor(tempC: Double): Float {
+            val frac = ((tempC - minT) / spanT).toFloat().coerceIn(0f, 1f)
+            return plotBottom - frac * plotH
+        }
+
+        // Top per-hour agreement hairline ribbon
+        val segW = (plotW / n.toFloat()).coerceAtLeast(2f)
+        for (i in 0 until n) {
+            val sx = plotLeft + i * segW
+            drawRoundRect(
+                color = colors.agreementColor(sparkline[i].agreement).copy(alpha = if (colors.isDark) 0.72f else 0.62f),
+                topLeft = Offset(sx + 0.5f, 1.dp.toPx()),
+                size = Size((segW - 1f).coerceAtLeast(1f), agreementStripH - 1.dp.toPx()),
+                cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+            )
+        }
+
+        // Subtle horizontal baseline & top hairlines
+        drawLine(colors.hairline, Offset(plotLeft, padTop), Offset(w - padRight, padTop), 0.75.dp.toPx())
+        drawLine(colors.hairline, Offset(plotLeft, plotBottom), Offset(w - padRight, plotBottom), 0.75.dp.toPx())
+
+        // 0°C freezing reference line if inside the day's temperature range
+        if (0.0 in (minT + 0.2)..(maxT - 0.2)) {
+            val zy = yFor(0.0)
+            drawLine(
+                color = snowColor.copy(alpha = 0.55f),
+                start = Offset(plotLeft, zy),
+                end = Offset(w - padRight, zy),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = zeroDash,
+            )
+        }
+
+        // Baseline rain / snow micro-capsules
+        if (maxPrecip >= 0.08) {
+            val maxBarH = plotH * 0.34f
+            val barW = (stepX * 0.52f).coerceIn(2.dp.toPx(), 6.dp.toPx())
+            for (i in 0 until n) {
+                val pt = sparkline[i]
+                val mm = pt.precipMedianMm
+                if (mm < 0.08) continue
+                val intensity = sqrt((mm / maxOf(maxPrecip, 2.5)).coerceIn(0.0, 1.0)).toFloat()
+                val bh = (maxBarH * (0.22f + 0.78f * intensity)).coerceAtLeast(3.dp.toPx())
+                val cx = xFor(i)
+                val barColor = if (pt.snowFraction >= 0.5) snowColor else colors.rainColor
+                drawRoundRect(
+                    color = barColor.copy(alpha = if (colors.isDark) 0.58f else 0.48f),
+                    topLeft = Offset((cx - barW / 2f).coerceIn(plotLeft, w - padRight - barW), plotBottom - bh),
+                    size = Size(barW, bh),
+                    cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                )
+            }
+        }
+
+        // Multi-model min..max temperature spread envelope band
+        bandPath.reset()
+        var startedBand = false
+        val validIndices = ArrayList<Int>(n)
+        for (i in 0 until n) {
+            val pt = sparkline[i]
+            val hi = pt.tempMaxC ?: pt.tempMedianC ?: continue
+            val x = xFor(i)
+            val y = yFor(hi)
+            if (!startedBand) {
+                bandPath.moveTo(x, y)
+                startedBand = true
+            } else {
+                bandPath.lineTo(x, y)
+            }
+            validIndices.add(i)
+        }
+        if (validIndices.size >= 2) {
+            for (k in validIndices.lastIndex downTo 0) {
+                val idx = validIndices[k]
+                val pt = sparkline[idx]
+                val lo = pt.tempMinC ?: pt.tempMedianC ?: continue
+                bandPath.lineTo(xFor(idx), yFor(lo))
+            }
+            bandPath.close()
+            drawPath(
+                path = bandPath,
+                color = colors.ink.copy(alpha = if (colors.isDark) 0.14f else 0.10f),
+            )
+        }
+
+        // Bold thermal-tinted consensus median curve
+        medianPath.reset()
+        var startedLine = false
+        for (i in 0 until n) {
+            val med = sparkline[i].tempMedianC ?: continue
+            val x = xFor(i)
+            val y = yFor(med)
+            if (!startedLine) {
+                medianPath.moveTo(x, y)
+                startedLine = true
+            } else {
+                medianPath.lineTo(x, y)
+            }
+        }
+        if (startedLine) {
+            val loCol = colors.thermalColor(minT)
+            val hiCol = colors.thermalColor(maxT)
+            drawPath(
+                path = medianPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(hiCol, loCol),
+                    startY = padTop,
+                    endY = plotBottom,
+                ),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+
+        // Y-axis max / min temperature labels
+        drawText(topLabel, topLeft = Offset(0f, padTop - topLabel.size.height * 0.25f))
+        drawText(bottomLabel, topLeft = Offset(0f, plotBottom - bottomLabel.size.height * 0.75f))
+
+        // X-axis hour ticks
+        val tickY = plotBottom + 3.dp.toPx()
+        var lastTickRight = -100f
+        for ((idx, measured) in measuredTicks) {
+            val rawX = when (idx) {
+                0 -> plotLeft
+                n - 1 -> (w - padRight - measured.size.width).coerceAtLeast(plotLeft)
+                else -> (xFor(idx) - measured.size.width / 2f).coerceIn(plotLeft, (w - padRight - measured.size.width).coerceAtLeast(plotLeft))
+            }
+            if (rawX >= lastTickRight + 4.dp.toPx()) {
+                drawText(measured, topLeft = Offset(rawX, tickY))
+                lastTickRight = rawX + measured.size.width
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DayPrecipitationSplitBlock(
+    day: DailyOutlookDay,
+    precipUnit: PrecipUnit,
+) {
+    val colors = LocalSkysplitColors.current
+    val snowColor = if (colors.isDark) Color(0xFF9ACCF8) else Color(0xFF5D92C2)
+    val snowHatchColor = if (colors.isDark) Color(0xFF0A0D12).copy(alpha = 0.42f) else Color.White.copy(alpha = 0.55f)
+
+    if (!day.hasAccumulation && day.rainyModelCount == 0) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            RainDropGlyph(color = colors.softInk, filled = false, size = 11.dp)
+            Text(
+                text = if (day.totalModelCount > 0) "All ${day.totalModelCount} models dry" else "Dry",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.softInk,
+            )
+        }
+        return
+    }
+
+    val env = day.precipitationEnvelopeMm
+    val medianMm = env?.median ?: day.precipitationMedianMm ?: 0.0
+    val totalText = formatDayAccum(medianMm, precipUnit)
+    val rangeText = if (env != null && env.count >= 2 && env.max - env.min >= 0.1) {
+        "(${formatDayAccumBare(env.min, precipUnit)}–${formatDayAccum(env.max, precipUnit)})"
+    } else {
+        null
+    }
+    val rainText = if (day.hasRain) "Rain ${formatDayAccum(day.rainMm, precipUnit)}" else null
+    val snowText = if (day.hasSnow) {
+        "Snow ~${formatDaySnowDepth(day.estimatedSnowCm, precipUnit)} (${formatDayAccum(day.snowWaterEqMm, precipUnit)} liq.)"
+    } else {
+        null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                contentDescription = buildString {
+                    append("Daily precipitation median $totalText")
+                    if (rangeText != null) append(", range ${rangeText.trim('(', ')')}")
+                    if (rainText != null) append(". $rainText")
+                    if (snowText != null) append(". $snowText")
+                }
+            },
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Precipitation (${day.rainyModelCount}/${day.totalModelCount} models)",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.softInk,
+                maxLines = 1,
+            )
+            Text(
+                text = if (rangeText != null) "$totalText $rangeText" else totalText,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+            )
+        }
+
+        if (medianMm >= 0.05) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(2.5.dp)),
+            ) {
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) return@Canvas
+                drawRect(color = colors.hairline, size = size)
+
+                val gapPx = if (day.hasRain && day.hasSnow) 2.dp.toPx() else 0f
+                val usableW = (w - gapPx).coerceAtLeast(0f)
+                val rainW = usableW * day.rainShare
+                val snowW = usableW * day.snowShare
+
+                if (rainW > 0.5f) {
+                    drawRect(color = colors.rainColor, topLeft = Offset.Zero, size = Size(rainW, h))
+                }
+                if (snowW > 0.5f) {
+                    val snowLeft = if (rainW > 0.5f) rainW + gapPx else 0f
+                    clipRect(left = snowLeft, top = 0f, right = (snowLeft + snowW).coerceAtMost(w), bottom = h) {
+                        drawRect(color = snowColor, topLeft = Offset(snowLeft, 0f), size = Size(snowW, h))
+                        val step = 5.5.dp.toPx()
+                        var x = snowLeft - h
+                        while (x < snowLeft + snowW + h) {
+                            drawLine(
+                                color = snowHatchColor,
+                                start = Offset(x, h),
+                                end = Offset(x + h, 0f),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                            x += step
+                        }
+                    }
+                }
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            if (rainText != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(colors.rainColor))
+                    Text(text = rainText, style = MaterialTheme.typography.labelSmall, color = colors.softInk)
+                }
+            }
+            if (snowText != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(modifier = Modifier.size(6.dp).clip(RoundedCornerShape(1.5.dp)).background(snowColor))
+                    Text(text = snowText, style = MaterialTheme.typography.labelSmall, color = colors.softInk)
+                }
+            }
+            if (medianMm < 0.05 && rangeText != null) {
+                Text(
+                    text = "Minority wet signal across models",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DayModelPill(
+    summary: DailyModelSummary,
+    settings: AppSettings,
+) {
+    val colors = LocalSkysplitColors.current
+    val lo = summary.lowTempC?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
+    val hi = summary.highTempC?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
+    val rainPart = summary.totalPrecipMm?.takeIf { it >= 0.1 }?.let { formatDayAccum(it, settings.precipUnit) }
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(colors.paper)
+            .border(0.75.dp, colors.hairline, RoundedCornerShape(6.dp))
+            .padding(horizontal = 7.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(colors.modelColor(summary.model)),
+        )
+        Text(
+            text = summary.model.shortName,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = colors.ink,
+            maxLines = 1,
+        )
+        Text(
+            text = "$lo/$hi",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.softInk,
+            maxLines = 1,
+        )
+        if (rainPart != null) {
+            Text(
+                text = rainPart,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = colors.rainColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+private fun formatDayAccumBare(mm: Double, unit: PrecipUnit): String {
+    val locale = Locale.getDefault()
+    return when (unit) {
+        PrecipUnit.MM -> if (mm >= 10.0) String.format(locale, "%.0f", mm) else String.format(locale, "%.1f", mm)
+        PrecipUnit.INCHES -> String.format(locale, "%.2f", mm / 25.4)
+    }
+}
+
+private fun formatDayAccum(mm: Double, unit: PrecipUnit): String =
+    "${formatDayAccumBare(mm, unit)} ${unit.symbol}"
+
+private fun formatDaySnowDepth(cm: Double, unit: PrecipUnit): String {
+    val locale = Locale.getDefault()
+    return when (unit) {
+        PrecipUnit.MM -> if (cm >= 10.0) String.format(locale, "%.0f cm", cm) else String.format(locale, "%.1f cm", cm)
+        PrecipUnit.INCHES -> {
+            val inches = cm / 2.54
+            if (inches >= 10.0) String.format(locale, "%.0f in", inches) else String.format(locale, "%.1f in", inches)
         }
     }
 }

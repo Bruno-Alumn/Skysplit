@@ -230,6 +230,12 @@ final class WeatherStore: ObservableObject {
     @Published private(set) var extendedComparison: Comparison?
     /// Index into `days` when the user focuses the chart and hourly table on a specific day; nil shows the next 48 h.
     @Published private(set) var selectedDayIndex: Int?
+    /// Index into `days` currently expanded inline inside Days Ahead to show its multi-model envelope sparkline.
+    @Published var expandedDayIndex: Int?
+    /// Whether the 48-hour sea-level barometric pressure curve is expanded inside Atmosphere & Solar.
+    @Published var showPressureChart = false
+    /// Optional demo override for 48h pressure curve with storm-front markers used only by `--pressure-front-demo` snapshots.
+    @Published var demoPressureHistory: PressureHistory48h?
     @Published private(set) var isRefreshing = false
     @Published private(set) var lastUpdated: Date?
     /// Transient confirmation banner after copying or saving a PNG forecast card.
@@ -1115,6 +1121,7 @@ final class WeatherStore: ObservableObject {
             extendedDaylight = []
             extendedComparison = nil
             selectedDayIndex = nil
+            expandedDayIndex = nil
             comparison = nil
             return
         }
@@ -1146,6 +1153,9 @@ final class WeatherStore: ObservableObject {
         days = DailyOutlook.days(in: fullComparison, timeZone: city.timeZone)
         if let index = selectedDayIndex, !days.indices.contains(index) {
             selectedDayIndex = nil
+        }
+        if let expanded = expandedDayIndex, !days.indices.contains(expanded) {
+            expandedDayIndex = nil
         }
         rainTimeline = RainTimeline(comparison: comparison)
         daylight = grid.indices.map { isDaylight(grid.time(at: $0)) }
