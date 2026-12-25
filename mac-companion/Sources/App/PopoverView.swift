@@ -143,9 +143,17 @@ private struct NoticeBar: View {
                     }.controlSize(.small)
                 }
             }
+            if let exportNotice = store.exportNotice {
+                notice("checkmark.circle.fill", exportNotice, tint: Theme.color(for: .high, scheme: scheme)) { EmptyView() }
+            }
         }
         .padding(.horizontal, Theme.margin)
-        .padding(.top, updates.status == .idle && store.locationState == .idle && loginItem.failure == nil && !store.notificationPermissionDenied ? 0 : 8)
+        .padding(.top, updates.status == .idle && store.locationState == .idle && loginItem.failure == nil && !store.notificationPermissionDenied && store.exportNotice == nil ? 0 : 8)
+        .task(id: store.exportNotice) {
+            guard store.exportNotice != nil else { return }
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if !Task.isCancelled { store.dismissExportNotice() }
+        }
         .task(id: store.notificationPermissionDenied) {
             guard store.notificationPermissionDenied else { return }
             try? await Task.sleep(nanoseconds: 15_000_000_000)
@@ -278,9 +286,44 @@ private struct HeaderBar: View {
                     .padding(.leading, 17)
                 }
             }
-            .frame(maxWidth: 235, alignment: .leading)
+            .frame(maxWidth: 212, alignment: .leading)
 
             Spacer(minLength: 4)
+
+            Menu {
+                Button {
+                    store.copyForecastCard(isDark: scheme == .dark)
+                } label: {
+                    Label("Copy Forecast Card", systemImage: "doc.on.doc")
+                }
+                .keyboardShortcut("c", modifiers: .command)
+
+                Button {
+                    shareForecastCard()
+                } label: {
+                    Label("Share Forecast Card…", systemImage: "square.and.arrow.up")
+                }
+
+                Button {
+                    saveForecastCard()
+                } label: {
+                    Label("Save PNG…", systemImage: "arrow.down.doc")
+                }
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .opacity(store.activeComparison == nil ? 0.35 : 0.72)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .disabled(store.activeComparison == nil)
+            .fixedSize()
+            .layoutPriority(1)
+            .help("Copy or share PNG forecast card (⌘C)")
+            .accessibilityLabel("Share forecast card")
 
             Button {
                 store.refresh(force: true)
@@ -414,6 +457,28 @@ private struct HeaderBar: View {
         }
         .padding(.horizontal, Theme.margin)
         .frame(height: 40)
+    }
+
+    private func shareForecastCard() {
+        guard let snapshot = store.buildShareCardSnapshot(),
+              let fileURL = ShareCardRenderer.writeTemporaryPNG(snapshot, isDark: scheme == .dark),
+              let contentView = NSApp.keyWindow?.contentView else {
+            return
+        }
+        let picker = NSSharingServicePicker(items: [fileURL])
+        let anchor = NSRect(x: contentView.bounds.maxX - 96, y: contentView.bounds.maxY - 36, width: 1, height: 1)
+        picker.show(relativeTo: anchor, of: contentView, preferredEdge: .minY)
+    }
+
+    private func saveForecastCard() {
+        guard let snapshot = store.buildShareCardSnapshot() else { return }
+        ShareCardRenderer.saveWithPanel(snapshot, isDark: scheme == .dark) { saved in
+            if saved {
+                Task { @MainActor in
+                    store.showExportNotice("Saved forecast card")
+                }
+            }
+        }
     }
 
     private func cityMenuAccessibilityLabel(switchable: [City], activeIndex: Int?) -> String {

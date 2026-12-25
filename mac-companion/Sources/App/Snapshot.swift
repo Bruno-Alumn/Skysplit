@@ -27,6 +27,8 @@ struct SnapshotOptions {
     var syncDemo: TailscaleSyncService.Demo?
     /// Shows the city search with this text typed in, instead of the forecast.
     var searchQuery: String?
+    /// Renders the minimalist PNG forecast share card instead of the popover (for visual QA).
+    var isShareCard = false
     /// Taller than the popover, to show what would need scrolling.
     var height: CGFloat?
     var isDark = false
@@ -54,6 +56,7 @@ struct SnapshotOptions {
             syncDemo = value(of: "--sync-demo").flatMap(TailscaleSyncService.Demo.init(rawValue:)) ?? .blank
         }
         searchQuery = value(of: "--search")
+        isShareCard = arguments.contains("--share-card")
         height = value(of: "--height").flatMap { Double($0) }.map { CGFloat($0) }
         isDark = arguments.contains("--dark")
     }
@@ -133,7 +136,21 @@ enum Snapshot {
                 if let summary = store.summary {
                     print("Menu bar: \(summary.symbolName) \(summary.menuBarTitle(store.formatter, style: store.menuBarStyle))")
                 }
-                failure = await render(store, options)
+                if options.isShareCard {
+                    if let day = options.selectedDay { store.toggleDaySelection(at: day) }
+                    if let snapshot = store.buildShareCardSnapshot(),
+                       let png = ShareCardRenderer.renderPNGData(snapshot, isDark: options.isDark) {
+                        do {
+                            try png.write(to: options.output)
+                        } catch {
+                            failure = "Couldn't write \(options.output.path): \(error.localizedDescription)"
+                        }
+                    } else {
+                        failure = "Couldn't render share card."
+                    }
+                } else {
+                    failure = await render(store, options)
+                }
             }
             if let demo { try? FileManager.default.removeItem(at: demo) }
 

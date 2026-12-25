@@ -148,6 +148,8 @@ final class WeatherStore: ObservableObject {
     @Published private(set) var selectedDayIndex: Int?
     @Published private(set) var isRefreshing = false
     @Published private(set) var lastUpdated: Date?
+    /// Transient confirmation banner after copying or saving a PNG forecast card.
+    @Published private(set) var exportNotice: String?
 
     // Set just before `comparison`, which is what tells views to update.
     private(set) var summary: ConsensusSummary?
@@ -315,6 +317,47 @@ final class WeatherStore: ObservableObject {
 
     var biggestSplit: PeakDivergence? {
         comparison.flatMap { ConsensusEngine.biggestSplit(in: $0, metric: metric) }
+    }
+
+    /// Builds a minimalist PNG forecast card snapshot for the active city, metric, and day selection.
+    func buildShareCardSnapshot() -> ShareCardSnapshot? {
+        guard let city, let active = activeComparison else { return nil }
+        let dayTitle: String? = selectedDay.map { day in
+            if let idx = selectedDayIndex, idx == 0 { return "Today" }
+            if let idx = selectedDayIndex, idx == 1 { return "Tomorrow" }
+            return timeLabels.weekday(day.start)
+        }
+        return ShareCardSnapshot.build(
+            city: city,
+            comparison: active,
+            summary: summary,
+            metric: metric,
+            formatter: formatter,
+            timeLabels: timeLabels,
+            selectedDayTitle: dayTitle,
+            biggestSplit: selectedDay == nil ? biggestSplit : nil,
+            updatedAt: lastUpdated
+        )
+    }
+
+    /// Copies the minimalist PNG forecast card to the system pasteboard and displays a calm confirmation banner.
+    @discardableResult
+    func copyForecastCard(isDark: Bool? = nil) -> Bool {
+        guard let snapshot = buildShareCardSnapshot() else { return false }
+        let dark = isDark ?? ShareCardRenderer.isSystemDark
+        let ok = ShareCardRenderer.copyToPasteboard(snapshot, isDark: dark)
+        if ok {
+            showExportNotice("Copied forecast card")
+        }
+        return ok
+    }
+
+    func showExportNotice(_ text: String) {
+        exportNotice = text
+    }
+
+    func dismissExportNotice() {
+        exportNotice = nil
     }
 
     /// Current hour air-quality point for the menu-bar tooltip when Air Quality is enabled.
@@ -813,6 +856,8 @@ final class WeatherStore: ObservableObject {
             stepCity(by: delta)
         case .openCitySearch:
             isSearching = true
+        case .copyForecastCard:
+            copyForecastCard()
         }
     }
 

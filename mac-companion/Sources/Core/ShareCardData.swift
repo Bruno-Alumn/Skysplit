@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import Foundation
+
+/// One model's current-hour value shown in the `MODELS COMPARED` grid of a forecast share card.
+struct ShareCardModelRow: Equatable, Sendable {
+    let model: WeatherModel
+    let valueText: String
+}
+
+/// One model's converted hourly series plotted inside a forecast share card chart.
+struct ShareCardSeries: Equatable, Sendable {
+    let model: WeatherModel
+    let values: [Double?]
+}
+
+/// Compact X-axis time label placed along `[0, 1]`.
+struct ShareCardAxisTick: Equatable, Sendable {
+    let fraction: Double
+    let label: String
+}
+
+/// Pure, platform-agnostic data snapshot driving macOS minimalist PNG forecast card rendering.
+struct ShareCardSnapshot: Equatable, Sendable {
+    let cityName: String
+    let subtitle: String
+    let heroTempText: String
+    let agreementLabel: String?
+    let confidence: Confidence?
+    let spreadDetailText: String?
+    let isAccuracyWeighted: Bool
+    let metric: Metric
+    let scale: ChartScale
+    let hourCount: Int
+    let envelopeMin: [Double?]
+    let envelopeMedian: [Double?]
+    let envelopeMax: [Double?]
+    let gustsMedian: [Double?]
+    let modelSeries: [ShareCardSeries]
+    let axisTicks: [ShareCardAxisTick]
+    let modelRows: [ShareCardModelRow]
+    let footerText: String
+    let suggestedFileName: String
+
+    static func build(
+        city: City,
+        comparison: Comparison,
+        summary: ConsensusSummary?,
+        metric: Metric,
+        formatter: UnitFormatter,
+        timeLabels: TimeLabels,
+        selectedDayTitle: String? = nil,
+        biggestSplit: PeakDivergence? = nil,
+        updatedAt: Date? = nil
+    ) -> ShareCardSnapshot {
+        let models = comparison.modelIDs.compactMap(WeatherModel.named)
+        let hourCount = comparison.grid.size
+
+        var allValues: [Double] = []
+        var envMin: [Double?] = []
+        var envMed: [Double?] = []
+        var envMax: [Double?] = []
+        var gustsMed: [Double?] = []
+        envMin.reserveCapacity(hourCount)
+        envMed.reserveCapacity(hourCount)
+        envMax.reserveCapacity(hourCount)
+        gustsMed.reserveCapacity(hourCount)
+
+        for i in 0..<hourCount {
+            let c = comparison.consensus[i]
+            if let env = c[metric] {
+                let lo = formatter.convert(env.min, metric: metric)
+                let md = formatter.convert(env.median, metric: metric)
+                let hi = formatter.convert(env.max, metric: metric)
+                envMin.append(lo)
+                envMed.append(md)
+                envMax.append(hi)
+                allValues.append(lo)
+                allValues.append(hi)
+            } else {
+                envMin.append(nil)
+                envMed.append(nil)
+                envMax.append(nil)
+            }
+
+            if metric == .wind, let g = c.windGusts {
+                let convertedGust = formatter.convert(g.median, metric: .wind)
+                gustsMed.append(convertedGust)
+                allValues.append(convertedGust)
+            } else {
+                gustsMed.append(nil)
+            }
+        }
+
+        let series: [ShareCardSeries] = models.map { model in
+            let samples = comparison.samples[model.id] ?? []
+            let values: [Double?] = (0..<hourCount).map { i in
+                guard i < samples.count, let raw = samples[i]?[metric] else { return nil }
+                return formatter.convert(raw, metric: metric)
+            }
+            return ShareCardSeries(model: model, values: values)
+        }
+
+        let scale = ChartScale(values: allValues, metric: metric)
+
+        let nowConsensus = comparison.consensus.first
+        let heroTempValue = summary?.temperature?.median ?? nowConsensus?[.temperature]?.median
+        let heroTempText = heroTempValue.map { formatter.temperature($0) } ?? "--°"
+
+        let confidence = summary?.confidence ?? nowConsensus?.confidence
+        let agreementLabel = confidence.map { "\($0.label) agreement" }
+        let tempEnv = summary?.temperature ?? nowConsensus?[.temperature]
+        let spreadDetailText: String? = tempEnv.flatMap { env in
+            guard env.count >= 2 else { return nil }
+            let prefix = comparison.isAccuracyWeighted ? "Weighted · " : ""
+            return "\(prefix)\(formatter.halfSpread(env)) across \(env.count) models"
+        }
+
+        let windowLabel = selectedDayTitle ?? "Next \(hourCount) h"
+        let updatedLabel = updatedAt.map { timeLabels.dayTime($0) } ?? timeLabels.dayTime(comparison.grid.start)
+        let subtitle = "\(metricName(metric)) · \(formatter.unitLabel(for: metric)) · \(windowLabel) · \(updatedLabel)"
+
+        let axisTicks = buildAxisTicks(grid: comparison.grid, timeLabels: timeLabels, selectedDayTitle: selectedDayTitle)
+
+        let modelRows: [ShareCardModelRow] = models.prefix(6).map { model in
+            let raw = comparison.samples[model.id]?.first??[metric]
+            let formatted = raw.map { formatter.detailed($0, metric: metric) } ?? "–"
+            return ShareCardModelRow(model: model, valueText: formatted)
+        }
+
+        let footerText = buildFooter(
+            summary: summary,
+            biggestSplit: biggestSplit,
+            modelCount: models.count,
+            formatter: formatter,
+            timeLabels: timeLabels
+        )
+
+        return ShareCardSnapshot(
+            cityName: city.name,
+            subtitle: subtitle,
+            heroTempText: heroTempText,
+            agreementLabel: agreementLabel,
+            confidence: confidence,
+            spreadDetailText: spreadDetailText,
+            isAccuracyWeighted: comparison.isAccuracyWeighted,
+            metric: metric,
+            scale: scale,
+            hourCount: hourCount,
+            envelopeMin: envMin,
+            envelopeMedian: envMed,
+            envelopeMax: envMax,
+            gustsMedian: gustsMed,
+            modelSeries: series,
+            axisTicks: axisTicks,
+            modelRows: modelRows,
+            footerText: footerText,
+            suggestedFileName: fileName(for: city.name)
+        )
+    }
+
+    private static func metricName(_ metric: Metric) -> String {
+        switch metric {
+        case .temperature: return "Temperature"
+        case .wind: return "Wind speed"
+        case .rain: return "Rain"
+        case .clouds: return "Cloud cover"
+        }
+    }
+
+    private static func buildAxisTicks(
+        grid: TimeGrid,
+        timeLabels: TimeLabels,
+        selectedDayTitle: String?
+    ) -> [ShareCardAxisTick] {
+        let last = grid.size - 1
+        guard last > 0 else { return [] }
+        let stepCount = last >= 36 ? 4 : 3
+        var indices: [Int] = []
+        for s in 0...stepCount {
+            let idx = Int((Double(last * s) / Double(stepCount)).rounded())
+            if indices.last != idx { indices.append(idx) }
+        }
+        return indices.map { idx in
+            let fraction = Double(idx) / Double(last)
+            let date = grid.time(at: idx)
+            let label: String
+            if idx == 0 && selectedDayTitle == nil {
+                label = "Now"
+            } else if selectedDayTitle != nil {
+                label = timeLabels.time(date)
+            } else {
+                label = "\(timeLabels.weekday(date)) \(timeLabels.hour(date))"
+            }
+            return ShareCardAxisTick(fraction: fraction, label: label)
+        }
+    }
+
+    private static func buildFooter(
+        summary: ConsensusSummary?,
+        biggestSplit: PeakDivergence?,
+        modelCount: Int,
+        formatter: UnitFormatter,
+        timeLabels: TimeLabels
+    ) -> String {
+        var parts: [String] = []
+        if let outlook = summary?.rainOutlook {
+            if summary?.isRainExpected == true {
+                parts.append("\(outlook.rainyModels)/\(outlook.totalModels) models see rain (12 h)")
+            } else {
+                parts.append("Dry outlook (12 h)")
+            }
+        }
+        if let split = biggestSplit {
+            parts.append("Biggest split \(timeLabels.dayTime(split.time)) · \(formatter.delta(split.spread, metric: split.metric))")
+        }
+        if !parts.isEmpty {
+            return parts.joined(separator: " · ")
+        }
+        let noun = modelCount == 1 ? "weather model" : "weather models"
+        return "\(modelCount) \(noun) · Open-Meteo & MET Norway"
+    }
+
+    /// Generates a safe, lowercase ASCII filename such as `"skysplit-lisbon-forecast.png"`.
+    static func fileName(for cityName: String) -> String {
+        let folded = cityName
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .lowercased()
+        var slug = ""
+        var previousWasDash = false
+        for scalar in folded.unicodeScalars {
+            if (scalar.value >= 97 && scalar.value <= 122) || (scalar.value >= 48 && scalar.value <= 57) {
+                slug.unicodeScalars.append(scalar)
+                previousWasDash = false
+            } else if !slug.isEmpty && !previousWasDash {
+                slug.append("-")
+                previousWasDash = true
+            }
+        }
+        while slug.hasSuffix("-") { slug.removeLast() }
+        if slug.isEmpty { return "skysplit-forecast.png" }
+        return "skysplit-\(slug)-forecast.png"
+    }
+}

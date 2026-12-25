@@ -272,6 +272,11 @@ final class StatusController: NSObject, NSPopoverDelegate {
         let refresh = NSMenuItem(title: "Refresh", action: #selector(refresh), keyEquivalent: "r")
         refresh.target = self
         menu.addItem(refresh)
+
+        let copyCard = NSMenuItem(title: "Copy Forecast Card", action: #selector(copyForecastCard), keyEquivalent: "c")
+        copyCard.target = self
+        copyCard.isEnabled = store.activeComparison != nil
+        menu.addItem(copyCard)
         menu.addItem(.separator())
 
         menu.addItem(menuBarSubmenuItem())
@@ -412,6 +417,10 @@ final class StatusController: NSObject, NSPopoverDelegate {
 
     @objc private func refresh() {
         store.refresh(force: true)
+    }
+
+    @objc private func copyForecastCard() {
+        store.copyForecastCard()
     }
 
     @objc private func tick() {

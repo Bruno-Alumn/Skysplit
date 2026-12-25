@@ -42,6 +42,10 @@
     <string name="share_chooser_title">Share Skysplit forecast</string>
     <string name="widget_consensus_name">Consensus weather</string>
     <string name="widget_consensus_description">Multi-model consensus temperature, spread, and 12-hour rain outlook.</string>
+    <string name="widget_sparkline_name">Consensus sparkline</string>
+    <string name="widget_sparkline_description">Interactive 12h / 48h multi-model consensus curve, spread band, and rain outlook.</string>
+    <string name="widget_sparkline_12h" translatable="false">12 h</string>
+    <string name="widget_sparkline_toggle_cd">Showing %1$s. Double-tap to switch to %2$s.</string>
     <string name="widget_placeholder_temp" translatable="false">--°</string>
     <string name="widget_tap_to_load">Tap to load</string>
     <string name="widget_no_cache">No cached forecast</string>

@@ -4,6 +4,13 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.8.0
+
+**Android & Mac app — Interactive 48h Widget, Lock-Screen Glance & Model-Spread Export**
+- **Interactive 12 h / 48 h Consensus Sparkline Widget & Lock-Screen Glance (Android):** added a minimalist 4×2 **Consensus sparkline** widget (`SparklineWidgetProvider`, pure `RemoteViews` + offscreen `Canvas` bitmap strictly under Binder limits, rendered directly from local disk cache with zero extra network calls or background wakeups) displaying the multi-model spread band, per-model curves, bold consensus curve with "Now" marker, baseline precipitation capsules, and a 1-tap `12 h` ↔ `48 h` horizon toggle right on the widget; both Skysplit widgets now also support lock-screen widget hosts (`home_screen|keyguard`) and honor accuracy-weighted consensus when enabled
+- **Quick PNG Forecast Card Copy, Share & Save (macOS):** added a crisp 1080×1350 (`2×` Retina) CoreGraphics editorial PNG forecast card renderer matching Skysplit for Android in crisp ink-on-white (Light) and true OLED `#000000` (Dark) — complete with spread band, per-model curves, consensus curve, rain capsules, dashed wind-gust ceiling, `MODELS COMPARED` snapshot grid, and rain/split footer — accessible instantly via `⌘C` anywhere in the popover, the new header Share menu (**Copy Forecast Card**, **Share Forecast Card…** via `NSSharingServicePicker`, **Save PNG…**), or the menu-bar right-click menu
+
+
 # Skysplit 2.7.0
 
 **Android & Mac app — Air Quality, Pollen & Wind Gusts Overlay**

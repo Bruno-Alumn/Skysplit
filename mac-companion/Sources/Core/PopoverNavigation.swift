@@ -48,6 +48,8 @@ enum PopoverCommand: Equatable, Sendable {
     case stepCity(Int)
     /// Opens the city search & glance sheet (`⌘K` / `⌘F`).
     case openCitySearch
+    /// Copies the minimalist PNG forecast card to the clipboard (`⌘C`).
+    case copyForecastCard
 }
 
 /// Keyboard commands handled while `CitySearchView` is active.
@@ -75,6 +77,7 @@ enum PopoverShortcuts {
             guard case let .character(character) = key else { return nil }
             switch character {
             case "r": return .refresh
+            case "c": return .copyForecastCard
             case "k", "f": return .openCitySearch
             case "[": return .stepCity(-1)
             case "]": return .stepCity(1)
