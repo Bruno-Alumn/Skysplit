@@ -56,4 +56,9 @@
     <string name="action_previous_city">Previous city</string>
     <string name="action_next_city">Next city</string>
     <string name="city_position_cd">%1$d of %2$d</string>
+    <string name="golden_hour_short">Golden</string>
+    <string name="blue_hour_short">Blue</string>
+    <string name="advisory_consensus_tag">Consensus</string>
+    <string name="advisory_until_prefix">Until</string>
+    <string name="advisory_inspect_hour">Inspect hour</string>
 </resources>

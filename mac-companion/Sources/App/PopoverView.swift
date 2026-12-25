@@ -41,6 +41,14 @@ struct PopoverView: View {
                     ScrollView(.vertical) {
                         VStack(spacing: 10) {
                             if let active = store.activeComparison, let summary = store.summary {
+                                let advisories = store.severeAdvisories
+                                if !advisories.isEmpty {
+                                    SevereAdvisoryStrip(
+                                        advisories: advisories,
+                                        timeLabels: store.timeLabels,
+                                        onJumpToHour: { hour in store.toggleInsightHour(hour) }
+                                    )
+                                }
                                 HeroCard(store: store, summary: summary)
                                 ModelChips(store: store)
                                 ChartSection(store: store, comparison: active)
@@ -378,6 +386,8 @@ private struct HeaderBar: View {
                         get: { store.alertSettings.divergenceAlertsEnabled },
                         set: { store.setDivergenceAlertsEnabled($0) }
                     ))
+                    Toggle("Severe Weather Advisories", isOn: $store.alertSettings.severeWeatherAlertsEnabled)
+                        .disabled(!store.alertSettings.divergenceAlertsEnabled)
                     Toggle("Rain Starting (<2 h)", isOn: $store.alertSettings.rainStartingAlertsEnabled)
                         .disabled(!store.alertSettings.divergenceAlertsEnabled)
                     Divider()

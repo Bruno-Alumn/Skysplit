@@ -136,7 +136,8 @@ enum SyncReconciler {
                         quietHoursEndHour: alerts.quietHoursEndHour,
                         weightConsensusByAccuracy: weightByAcc,
                         showAirQuality: local.showAirQuality ?? section.showAirQuality,
-                        aqiScale: local.aqiScale?.rawValue ?? section.aqiScale
+                        aqiScale: local.aqiScale?.rawValue ?? section.aqiScale,
+                        severeWeatherAlerts: alerts.severeWeatherAlertsEnabled
                     )
                 }
             } else {
@@ -155,7 +156,8 @@ enum SyncReconciler {
                     quietHoursEndHour: alerts.quietHoursEndHour,
                     weightConsensusByAccuracy: weightByAcc,
                     showAirQuality: local.showAirQuality,
-                    aqiScale: local.aqiScale?.rawValue
+                    aqiScale: local.aqiScale?.rawValue,
+                    severeWeatherAlerts: alerts.severeWeatherAlertsEnabled
                 )
             }
             record.preferencesFingerprint = prefsFp
@@ -203,6 +205,7 @@ enum SyncReconciler {
                 divergenceAlertsEnabled: prefs.divergenceAlerts,
                 divergenceStrictMode: prefs.divergenceStrict,
                 rainStartingAlertsEnabled: prefs.effectiveRainStartingAlerts,
+                severeWeatherAlertsEnabled: prefs.effectiveSevereWeatherAlerts,
                 rainThresholdMm: min(max(prefs.effectiveAlertRainThresholdMm, 0.5), 25.0),
                 tempSpreadThresholdC: min(max(prefs.effectiveAlertTempSpreadC, 1.5), 15.0),
                 quietHoursEnabled: prefs.effectiveQuietHoursEnabled,
@@ -280,7 +283,7 @@ enum SyncReconciler {
         let aqPart = (showAirQuality != nil || aqiScale != nil)
             ? "|\(showAirQuality ?? true)|\(aqiScale?.rawValue ?? "")"
             : ""
-        return "\(alerts.divergenceAlertsEnabled)|\(alerts.divergenceStrictMode)|\(alerts.rainStartingAlertsEnabled)|\(alerts.rainThresholdMm)|\(alerts.tempSpreadThresholdC)|\(alerts.quietHoursEnabled)|\(alerts.quietHoursStartHour)|\(alerts.quietHoursEndHour)|\(weightByAccuracy)\(aqPart)"
+        return "\(alerts.divergenceAlertsEnabled)|\(alerts.divergenceStrictMode)|\(alerts.rainStartingAlertsEnabled)|\(alerts.severeWeatherAlertsEnabled)|\(alerts.rainThresholdMm)|\(alerts.tempSpreadThresholdC)|\(alerts.quietHoursEnabled)|\(alerts.quietHoursStartHour)|\(alerts.quietHoursEndHour)|\(weightByAccuracy)\(aqPart)"
     }
 
     static func fingerprint(of cities: [City]) -> String {

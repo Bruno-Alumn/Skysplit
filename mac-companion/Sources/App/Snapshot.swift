@@ -19,6 +19,8 @@ struct SnapshotOptions {
     var hasAccuracyDemo = false
     /// Injects approaching-rain nowcast state (and synthetic forecast radar frames when needed) for visual QA.
     var hasNowcastDemo = false
+    /// Injects a calm minimalist official + consensus severe-weather advisory strip for visual QA.
+    var hasAdvisoryDemo = false
     /// Seeds multiple saved cities with cached glances (and header dots) for visual QA.
     var hasCitiesDemo = false
     /// Enables accuracy-weighted consensus toggle for visual QA.
@@ -50,6 +52,7 @@ struct SnapshotOptions {
         tab = value(of: "--tab").flatMap(PopoverTab.init(rawValue:))
         hasAccuracyDemo = arguments.contains("--accuracy-demo")
         hasNowcastDemo = arguments.contains("--nowcast-demo")
+        hasAdvisoryDemo = arguments.contains("--advisory-demo")
         hasCitiesDemo = arguments.contains("--cities-demo")
         isAccuracyWeighted = arguments.contains("--weighted")
         if arguments.contains("--sync-demo") {
@@ -300,6 +303,37 @@ enum Snapshot {
                 totalModels: 5,
                 source: .radarAndModels
             )
+        }
+        if options.hasAdvisoryDemo {
+            let now = Date()
+            store.demoAdvisories = [
+                WeatherAdvisory(
+                    id: "demo:official:wind",
+                    kind: .official,
+                    severity: .severe,
+                    title: "Wind Advisory",
+                    summary: "Gusts up to 82 km/h expected along exposed ridges · Until 21:00",
+                    description: "Official meteorological service advisory for strong afternoon gusts. Expect difficult travel for high-profile vehicles.",
+                    source: "NWS",
+                    onset: now,
+                    expires: now.addingTimeInterval(6 * 3600),
+                    peakHourIndex: nil,
+                    isOfficial: true
+                ),
+                WeatherAdvisory(
+                    id: "demo:consensus:rain",
+                    kind: .heavyRain,
+                    severity: .severe,
+                    title: "Heavy precipitation",
+                    summary: "Up to 11.4 mm/h around 18:00 · 5/5 models",
+                    description: "Multi-model consensus indicates intense precipitation near 18:00.",
+                    source: "Consensus",
+                    onset: now.addingTimeInterval(3 * 3600),
+                    expires: now.addingTimeInterval(8 * 3600),
+                    peakHourIndex: 3,
+                    isOfficial: false
+                ),
+            ]
         }
         store.scrubber.pinned = options.pinnedHour
         store.scrubber.pinnedModelID = options.focusedModelID

@@ -8,6 +8,7 @@ import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.OfficialWarningsCache
 import io.github.brunoalumn.skysplit.core.model.SyncPeer
 import io.github.brunoalumn.skysplit.core.sync.SyncSectionState
 import kotlinx.coroutines.CoroutineDispatcher
@@ -163,6 +164,32 @@ class AppStore(
         airQualityCacheFile(cityId).delete()
     }
 
+    // MARK: - Official Warnings Cache (30 min fresh, up to 6h offline readable)
+
+    suspend fun readOfficialWarningsCache(
+        cityId: String,
+        maxAgeMillis: Long = MAX_OFFLINE_CACHE_AGE_MILLIS,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): OfficialWarningsCache? = withContext(ioDispatcher) {
+        val file = officialWarningsCacheFile(cityId)
+        if (!file.isFile) return@withContext null
+        val cached = runCatching {
+            JSON.decodeFromString(OfficialWarningsCache.serializer(), file.readText(Charsets.UTF_8))
+        }.getOrNull() ?: return@withContext null
+        val age = nowMillis - cached.fetchedAtMillis
+        if (age < 0L || age > maxAgeMillis) return@withContext null
+        cached
+    }
+
+    suspend fun writeOfficialWarningsCache(cache: OfficialWarningsCache) = withContext(ioDispatcher) {
+        val encoded = JSON.encodeToString(OfficialWarningsCache.serializer(), cache)
+        atomicWriteText(officialWarningsCacheFile(cache.cityId), encoded, ownerOnly = false)
+    }
+
+    suspend fun deleteOfficialWarningsCache(cityId: String) = withContext(ioDispatcher) {
+        officialWarningsCacheFile(cityId).delete()
+    }
+
     // MARK: - Accuracy History
 
     suspend fun readAccuracyHistory(cityId: String): AccuracyHistoryFile = withContext(ioDispatcher) {
@@ -215,6 +242,8 @@ class AppStore(
     internal fun forecastCacheFile(cityId: String): File = File(cacheDir, "forecast_${safeKey(cityId)}.json")
 
     internal fun airQualityCacheFile(cityId: String): File = File(cacheDir, "air_quality_${safeKey(cityId)}.json")
+
+    internal fun officialWarningsCacheFile(cityId: String): File = File(cacheDir, "warnings_${safeKey(cityId)}.json")
 
     internal fun accuracyFile(cityId: String): File = File(accuracyDir, "accuracy_${safeKey(cityId)}.json")
 
@@ -301,6 +330,7 @@ class AppStore(
         const val MAX_OFFLINE_CACHE_AGE_MILLIS: Long = 6L * 3_600_000L
         const val FRESH_CACHE_AGE_MILLIS: Long = 15L * 60_000L
         const val AIR_QUALITY_FRESH_AGE_MILLIS: Long = 60L * 60_000L
+        const val OFFICIAL_WARNINGS_FRESH_AGE_MILLIS: Long = 30L * 60_000L
         const val ACCURACY_FILE_MAX_AGE_MILLIS: Long = 30L * 86_400_000L
 
         internal val JSON: Json = Json {

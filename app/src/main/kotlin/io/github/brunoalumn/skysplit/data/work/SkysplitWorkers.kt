@@ -23,6 +23,7 @@ import io.github.brunoalumn.skysplit.MainActivity
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.SevereWeatherEngine
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
@@ -127,6 +128,35 @@ class SkysplitBackgroundWorker(
                                 ClockFormat.H12
                             }
                         }
+                        val officialWarnings = if (persisted.settings.severeWeatherAlertsEnabled) {
+                            val fetchedWarnings = client.fetchOfficialWarnings(activeCity, nowMillis)
+                            if (fetchedWarnings != null) {
+                                store.writeOfficialWarningsCache(fetchedWarnings)
+                                fetchedWarnings.warnings
+                            } else {
+                                store.readOfficialWarningsCache(activeCity.id, nowMillis = nowMillis)?.warnings.orEmpty()
+                            }
+                        } else {
+                            emptyList()
+                        }
+                        val severeAlert = if (persisted.settings.severeWeatherAlertsEnabled) {
+                            val advisories = SevereWeatherEngine.evaluate(
+                                comparison = comparison,
+                                officialWarnings = officialWarnings,
+                                nowMillis = nowMillis,
+                                tempUnit = persisted.settings.tempUnit,
+                                windUnit = persisted.settings.windUnit,
+                                precipUnit = persisted.settings.precipUnit,
+                                clockFormat = resolvedClock,
+                            )
+                            SevereWeatherEngine.detectSevereWeatherAlert(
+                                cityName = activeCity.name,
+                                cityId = activeCity.id,
+                                advisories = advisories,
+                            )
+                        } else {
+                            null
+                        }
                         val rainAlert = if (persisted.settings.rainStartingAlertsEnabled) {
                             ConsensusEngine.detectRainStartingAlert(
                                 comparison = comparison,
@@ -143,29 +173,42 @@ class SkysplitBackgroundWorker(
                             tempSpreadThresholdC = persisted.settings.alertTempSpreadC,
                         )
 
-                        val chosen: Triple<String, String, Long>? = when {
-                            !rainAlert.isNullOrBlank() -> Triple(
-                                "${activeCity.name} · Rain starting soon",
-                                rainAlert,
-                                RAIN_ALERT_COOLDOWN_MILLIS,
+                        data class AlertCandidate(
+                            val title: String,
+                            val body: String,
+                            val fingerprint: String,
+                            val cooldownMillis: Long,
+                        )
+
+                        val chosen: AlertCandidate? = when {
+                            severeAlert != null -> AlertCandidate(
+                                title = severeAlert.first,
+                                body = severeAlert.second,
+                                fingerprint = severeAlert.third,
+                                cooldownMillis = SEVERE_ALERT_COOLDOWN_MILLIS,
                             )
-                            !divergenceAlert.isNullOrBlank() -> Triple(
-                                "${activeCity.name} · Models diverge",
-                                divergenceAlert,
-                                DIVERGENCE_ALERT_COOLDOWN_MILLIS,
+                            !rainAlert.isNullOrBlank() -> AlertCandidate(
+                                title = "${activeCity.name} · Rain starting soon",
+                                body = rainAlert,
+                                fingerprint = "${activeCity.id}|${activeCity.name} · Rain starting soon|$rainAlert",
+                                cooldownMillis = RAIN_ALERT_COOLDOWN_MILLIS,
+                            )
+                            !divergenceAlert.isNullOrBlank() -> AlertCandidate(
+                                title = "${activeCity.name} · Models diverge",
+                                body = divergenceAlert,
+                                fingerprint = "${activeCity.id}|${activeCity.name} · Models diverge|$divergenceAlert",
+                                cooldownMillis = DIVERGENCE_ALERT_COOLDOWN_MILLIS,
                             )
                             else -> null
                         }
                         if (chosen != null) {
-                            val (title, body, cooldown) = chosen
-                            val fingerprint = "${activeCity.id}|$title|$body"
-                            val recentlySent = persisted.lastAlertFingerprint == fingerprint &&
-                                (nowMillis - persisted.lastAlertMillis) in 0L until cooldown
+                            val recentlySent = persisted.lastAlertFingerprint == chosen.fingerprint &&
+                                (nowMillis - persisted.lastAlertMillis) in 0L until chosen.cooldownMillis
                             if (!recentlySent) {
-                                postAlertNotification(title, body)
+                                postAlertNotification(chosen.title, chosen.body)
                                 store.updateSettings { state ->
                                     state.copy(
-                                        lastAlertFingerprint = fingerprint,
+                                        lastAlertFingerprint = chosen.fingerprint,
                                         lastAlertMillis = nowMillis,
                                     )
                                 }
@@ -232,6 +275,7 @@ class SkysplitBackgroundWorker(
         const val UNIQUE_WORK_NAME: String = "skysplit_background_sync"
         const val CHANNEL_ID: String = "skysplit_divergence_alerts"
         private const val NOTIFICATION_ID: Int = 47835
+        private const val SEVERE_ALERT_COOLDOWN_MILLIS: Long = 4L * 3_600_000L
         private const val DIVERGENCE_ALERT_COOLDOWN_MILLIS: Long = 4L * 3_600_000L
         private const val RAIN_ALERT_COOLDOWN_MILLIS: Long = 2L * 3_600_000L
 

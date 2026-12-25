@@ -51,7 +51,8 @@ final class NotificationService: NSObject, ObservableObject {
         formatter: UnitFormatter,
         now: Date = Date(),
         radarStart: Date? = nil,
-        radarPeakMmH: Double? = nil
+        radarPeakMmH: Double? = nil,
+        officialWarnings: [WeatherAdvisory] = []
     ) {
         guard let center else { return }
         guard let notification = AlertEngine.evaluate(
@@ -62,6 +63,7 @@ final class NotificationService: NSObject, ObservableObject {
             now: now,
             radarStart: radarStart,
             radarPeakMmH: radarPeakMmH,
+            officialWarnings: officialWarnings,
             lastFingerprint: preferences.lastAlertFingerprint,
             lastSentAt: preferences.lastAlertAt
         ) else { return }

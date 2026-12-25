@@ -1,0 +1,272 @@
+package io.github.brunoalumn.skysplit.ui.models
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
+import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+
+/**
+ * Calm minimalist severe-weather advisory strip rendered with 1.dp hairlines and subtle semantic
+ * tinting (zero loud Material banners). Tap to expand full details or jump directly to the peak hour.
+ */
+@Composable
+fun SevereAdvisoryStrip(
+    advisories: List<WeatherAdvisory>,
+    timeZoneId: String,
+    use24Hour: Boolean,
+    onJumpToHour: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val primary = advisories.firstOrNull() ?: return
+    val colors = LocalSkysplitColors.current
+    var expanded by remember(primary.id, advisories.size) { mutableStateOf(false) }
+
+    val accent: Color = when (primary.severity) {
+        WeatherAdvisorySeverity.EXTREME -> colors.danger
+        WeatherAdvisorySeverity.SEVERE,
+        WeatherAdvisorySeverity.MODERATE -> colors.caution
+    }
+    val fillAlpha = if (colors.isDark) 0.14f else 0.08f
+    val borderAlpha = if (colors.isDark) 0.40f else 0.28f
+    val extraCount = (advisories.size - 1).coerceAtLeast(0)
+
+    val a11yLabel = buildString {
+        append(if (primary.isOfficial) "Official warning from ${primary.source}. " else "Severe weather advisory. ")
+        append("${primary.title}. ${primary.summary}")
+        if (extraCount > 0) append(". Plus $extraCount more advisories.")
+        append(if (expanded) " Double-tap to collapse." else " Double-tap for details.")
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(accent.copy(alpha = fillAlpha))
+            .border(1.dp, accent.copy(alpha = borderAlpha), RoundedCornerShape(14.dp)),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = if (expanded) "Collapse advisory" else "Expand advisory",
+                ) { expanded = !expanded }
+                .semantics(mergeDescendants = true) { contentDescription = a11yLabel }
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            WarningTriangleGlyph(
+                color = accent,
+                size = 15.dp,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = primary.title,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    AdvisorySourceBadge(
+                        text = if (primary.isOfficial) primary.source else stringResource(R.string.advisory_consensus_tag),
+                        accent = accent,
+                    )
+                    if (extraCount > 0) {
+                        Text(
+                            text = "+$extraCount",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = accent,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Text(
+                    text = primary.summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                    maxLines = if (expanded) 3 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            ChevronDownGlyph(
+                color = accent,
+                size = 12.dp,
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                HorizontalDivider(thickness = 1.dp, color = accent.copy(alpha = 0.22f))
+                advisories.forEachIndexed { index, advisory ->
+                    if (index > 0) {
+                        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    }
+                    AdvisoryDetailRow(
+                        advisory = advisory,
+                        showHeader = index > 0,
+                        timeZoneId = timeZoneId,
+                        use24Hour = use24Hour,
+                        onJumpToHour = onJumpToHour,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdvisorySourceBadge(
+    text: String,
+    accent: Color,
+) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(accent.copy(alpha = 0.16f))
+            .padding(horizontal = 6.dp, vertical = 1.5.dp),
+    ) {
+        Text(
+            text = text.uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.5.sp,
+            ),
+            color = accent,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun AdvisoryDetailRow(
+    advisory: WeatherAdvisory,
+    showHeader: Boolean,
+    timeZoneId: String,
+    use24Hour: Boolean,
+    onJumpToHour: (Int) -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    val accent = if (advisory.severity == WeatherAdvisorySeverity.EXTREME) colors.danger else colors.caution
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (showHeader) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = advisory.title,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                AdvisorySourceBadge(
+                    text = if (advisory.isOfficial) advisory.source else stringResource(R.string.advisory_consensus_tag),
+                    accent = accent,
+                )
+            }
+            Text(
+                text = advisory.summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.softInk,
+            )
+        }
+
+        val detail = advisory.description?.takeIf { it.isNotBlank() }
+        if (detail != null) {
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.softInk,
+                maxLines = 5,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            val expiryLabel = advisory.expiresMillis?.let {
+                "${stringResource(R.string.advisory_until_prefix)} ${formatDayAndTime(it, timeZoneId, use24Hour)}"
+            }
+            if (expiryLabel != null) {
+                Text(
+                    text = expiryLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+
+            val peakIdx = advisory.peakHourIndex
+            if (peakIdx != null) {
+                Text(
+                    text = stringResource(R.string.advisory_inspect_hour),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = accent,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button) { onJumpToHour(peakIdx) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}

@@ -1,5 +1,7 @@
 package io.github.brunoalumn.skysplit.core.engine
 
+import io.github.brunoalumn.skysplit.core.model.MoonPhaseInfo
+import io.github.brunoalumn.skysplit.core.model.MoonPhaseKind
 import io.github.brunoalumn.skysplit.core.model.SolarDay
 import java.util.Calendar
 import java.util.TimeZone
@@ -26,6 +28,15 @@ object SolarCalculator {
 
     /** Upper limb of the sun above the horizon including atmospheric refraction, in degrees. */
     const val DAYLIGHT_HORIZON_DEG = -0.833
+
+    /** Civil twilight lower bound (Blue Hour runs between -6.0° and -0.833°). */
+    const val CIVIL_TWILIGHT_DEG = -6.0
+
+    /** Photographic Golden Hour upper bound (Golden Hour runs between -0.833° and +6.0°). */
+    const val GOLDEN_HOUR_TOP_DEG = 6.0
+
+    /** Mean synodic lunar month in days. */
+    const val SYNODIC_MONTH_DAYS = 29.530588853
 
     /**
      * Solar elevation angle above the horizon in degrees at [epochMillis] for ([latitude], [longitude]).
@@ -87,6 +98,10 @@ object SolarCalculator {
 
         var sunrise: Long? = null
         var sunset: Long? = null
+        var morningBlueStart: Long? = null
+        var morningGoldenEnd: Long? = null
+        var eveningGoldenStart: Long? = null
+        var eveningBlueEnd: Long? = null
         var bestPeakTime = dayStart + daySpanMillis / 2L
         var bestPeakElev = Double.NEGATIVE_INFINITY
         var allAbove = true
@@ -108,11 +123,23 @@ object SolarCalculator {
                 bestPeakTime = t
             }
 
+            if (morningBlueStart == null && prevElev <= CIVIL_TWILIGHT_DEG && elev > CIVIL_TWILIGHT_DEG) {
+                morningBlueStart = bisectCrossing(prevTime, t, CIVIL_TWILIGHT_DEG, rising = true, latitude = latitude, longitude = longitude)
+            }
             if (sunrise == null && prevElev <= DAYLIGHT_HORIZON_DEG && elev > DAYLIGHT_HORIZON_DEG) {
-                sunrise = bisectCrossing(prevTime, t, rising = true, latitude = latitude, longitude = longitude)
+                sunrise = bisectCrossing(prevTime, t, DAYLIGHT_HORIZON_DEG, rising = true, latitude = latitude, longitude = longitude)
+            }
+            if (morningGoldenEnd == null && prevElev <= GOLDEN_HOUR_TOP_DEG && elev > GOLDEN_HOUR_TOP_DEG) {
+                morningGoldenEnd = bisectCrossing(prevTime, t, GOLDEN_HOUR_TOP_DEG, rising = true, latitude = latitude, longitude = longitude)
+            }
+            if (eveningGoldenStart == null && prevElev > GOLDEN_HOUR_TOP_DEG && elev <= GOLDEN_HOUR_TOP_DEG) {
+                eveningGoldenStart = bisectCrossing(prevTime, t, GOLDEN_HOUR_TOP_DEG, rising = false, latitude = latitude, longitude = longitude)
             }
             if (sunset == null && prevElev > DAYLIGHT_HORIZON_DEG && elev <= DAYLIGHT_HORIZON_DEG) {
-                sunset = bisectCrossing(prevTime, t, rising = false, latitude = latitude, longitude = longitude)
+                sunset = bisectCrossing(prevTime, t, DAYLIGHT_HORIZON_DEG, rising = false, latitude = latitude, longitude = longitude)
+            }
+            if (eveningBlueEnd == null && prevElev > CIVIL_TWILIGHT_DEG && elev <= CIVIL_TWILIGHT_DEG) {
+                eveningBlueEnd = bisectCrossing(prevTime, t, CIVIL_TWILIGHT_DEG, rising = false, latitude = latitude, longitude = longitude)
             }
 
             prevTime = t
@@ -188,6 +215,59 @@ object SolarCalculator {
             maxElevationDeg = maxElevation,
             isPolarDay = isPolarDay,
             isPolarNight = isPolarNight,
+            morningBlueStartMillis = if (isPolarDay || isPolarNight) null else morningBlueStart,
+            morningGoldenEndMillis = if (isPolarDay || isPolarNight) null else morningGoldenEnd,
+            eveningGoldenStartMillis = if (isPolarDay || isPolarNight) null else eveningGoldenStart,
+            eveningBlueEndMillis = if (isPolarDay || isPolarNight) null else eveningBlueEnd,
+        )
+    }
+
+    /**
+     * Pure offline astronomical Moon phase & illumination calculation (Meeus Ch. 48 principal terms,
+     * accurate to <0.5% illumination and ~1 hour phase without any network requests).
+     * Mirrors `mac-companion/Sources/Core/Solar.swift`.
+     */
+    fun computeMoonPhase(epochMillis: Long): MoonPhaseInfo {
+        val days = epochMillis.toDouble() / MS_PER_DAY - J2000_DAYS_OFFSET
+        val meanElongDeg = ForecastAligner.positiveMod(297.8502 + 12.19074912 * days, 360.0)
+        val sunAnomalyRad = ForecastAligner.positiveMod(357.5291 + 0.98560028 * days, 360.0) * DEG_TO_RAD
+        val moonAnomalyRad = ForecastAligner.positiveMod(134.9634 + 13.06499295 * days, 360.0) * DEG_TO_RAD
+        val elongRad = meanElongDeg * DEG_TO_RAD
+
+        // True ecliptic elongation from the Sun (0° = New Moon, 180° = Full Moon).
+        val trueElongDeg = ForecastAligner.positiveMod(
+            meanElongDeg +
+                6.289 * sin(moonAnomalyRad) -
+                2.100 * sin(sunAnomalyRad) +
+                1.274 * sin(2.0 * elongRad - moonAnomalyRad) +
+                0.658 * sin(2.0 * elongRad) +
+                0.214 * sin(2.0 * moonAnomalyRad) +
+                0.110 * sin(elongRad),
+            360.0,
+        )
+
+        val phaseFraction = (trueElongDeg / 360.0).coerceIn(0.0, 0.999999)
+        val illumination = ((1.0 - cos(trueElongDeg * DEG_TO_RAD)) * 0.5).coerceIn(0.0, 1.0)
+        val illuminationPct = (illumination * 100.0).roundToInt().coerceIn(0, 100)
+        val ageDays = phaseFraction * SYNODIC_MONTH_DAYS
+
+        val kind = when {
+            phaseFraction < 0.03 || phaseFraction >= 0.97 -> MoonPhaseKind.NEW_MOON
+            phaseFraction < 0.22 -> MoonPhaseKind.WAXING_CRESCENT
+            phaseFraction < 0.28 -> MoonPhaseKind.FIRST_QUARTER
+            phaseFraction < 0.47 -> MoonPhaseKind.WAXING_GIBBOUS
+            phaseFraction < 0.53 -> MoonPhaseKind.FULL_MOON
+            phaseFraction < 0.72 -> MoonPhaseKind.WANING_GIBBOUS
+            phaseFraction < 0.78 -> MoonPhaseKind.LAST_QUARTER
+            else -> MoonPhaseKind.WANING_CRESCENT
+        }
+
+        return MoonPhaseInfo(
+            phaseFraction = phaseFraction,
+            illumination = illumination,
+            illuminationPct = illuminationPct,
+            ageDays = ageDays,
+            kind = kind,
         )
     }
 
@@ -241,6 +321,7 @@ object SolarCalculator {
     private fun bisectCrossing(
         startMillis: Long,
         endMillis: Long,
+        thresholdDeg: Double,
         rising: Boolean,
         latitude: Double,
         longitude: Double,
@@ -249,7 +330,7 @@ object SolarCalculator {
         var hi = endMillis
         repeat(12) {
             val mid = lo + (hi - lo) / 2L
-            val above = elevationDegrees(mid, latitude, longitude) > DAYLIGHT_HORIZON_DEG
+            val above = elevationDegrees(mid, latitude, longitude) > thresholdDeg
             if (rising) {
                 if (above) hi = mid else lo = mid
             } else {

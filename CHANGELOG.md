@@ -4,6 +4,13 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.9.0
+
+**Android & Mac app — Severe Weather & Official Warnings Strip + Golden Hour / Moon Phase**
+- **Calm minimalist Severe Weather & Official Warnings strip (Android + macOS):** surfaces an understated hairline-bordered advisory strip whenever regional official meteorological warnings (NOAA NWS in the US, MET Norway MetAlerts in Norway, and DWD via Bright Sky in Germany — strictly country-gated and cached for 30 min with zero wasted traffic elsewhere) or 24-hour multi-model consensus extremes (severe/extreme wind gusts, heavy/extreme hourly or 6-hour precipitation, thunderstorms/hail, freezing rain, extreme heat, and extreme cold) trigger — automatically deduplicating overlapping consensus warnings against official advisories, expanding on tap with full details and 1-tap peak-hour inspection, enriching macOS menu-bar tooltips, and feeding into Quiet Hours–aware deduplicated notifications (synced backward-compatibly via Tailscale Sync `SyncPreferences`)
+- **Offline Golden Hour, Blue Hour & Moon Phase inside Atmosphere & Solar (Android + macOS):** extends the pure offline astronomical engine with civil twilight (`-6°` to `-0.833°` Blue Hour), photographic Golden Hour (`-0.833°` to `+6°`), and Meeus lunar phase & illumination (`0–100%`) with zero extra network requests — highlighting subtle Blue Hour & Golden Hour twilight bands along the Solar Daylight Arc canvas and showing active/upcoming Golden & Blue Hour windows alongside a custom geometric Canvas Moon phase disc
+
+
 # Skysplit 2.8.0
 
 **Android & Mac app — Interactive 48h Widget, Lock-Screen Glance & Model-Spread Export**

@@ -282,11 +282,15 @@ data class SyncPreferences(
     val weightConsensusByAccuracy: Boolean = false,
     val showAirQuality: Boolean? = null,
     val aqiScale: String? = null,
+    val severeWeatherAlerts: Boolean? = null,
 ) {
     fun toOutdoorPreset(): OutdoorPreset = OutdoorPreset.fromWireId(outdoorPreset)
 
     val effectiveShowAirQuality: Boolean
         get() = showAirQuality ?: true
+
+    val effectiveSevereWeatherAlerts: Boolean
+        get() = severeWeatherAlerts ?: true
 
     fun toAqiScale(): AqiScale? = AqiScale.fromWireCode(aqiScale)
 
@@ -307,6 +311,7 @@ data class SyncPreferences(
             weightConsensusByAccuracy = settings.weightConsensusByAccuracy,
             showAirQuality = settings.showAirQuality,
             aqiScale = settings.aqiScale.wireCode,
+            severeWeatherAlerts = settings.severeWeatherAlertsEnabled,
         )
     }
 }

@@ -56,11 +56,14 @@ import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.SevereWeatherEngine
 import io.github.brunoalumn.skysplit.core.model.ActiveSheet
+import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.RainNowcast
 import io.github.brunoalumn.skysplit.core.model.RainNowcastSource
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.shell.FoldPostureState
 import io.github.brunoalumn.skysplit.ui.shell.LayoutPosture
@@ -117,6 +120,25 @@ fun ModelsTab(
                 radarPeakRateMmH = state.radarState.radarNowcastPeakMmH,
             )
         }
+    }
+
+    val severeAdvisories = remember(
+        comparison,
+        state.officialWarnings,
+        state.settings.tempUnit,
+        state.settings.windUnit,
+        state.settings.precipUnit,
+        use24Hour,
+    ) {
+        SevereWeatherEngine.evaluate(
+            comparison = comparison,
+            officialWarnings = state.officialWarnings,
+            nowMillis = System.currentTimeMillis(),
+            tempUnit = state.settings.tempUnit,
+            windUnit = state.settings.windUnit,
+            precipUnit = state.settings.precipUnit,
+            clockFormat = if (use24Hour) ClockFormat.H24 else ClockFormat.H12,
+        )
     }
 
     val activeLocalIndex by remember(window, state.selectedHourIndex) {
@@ -214,6 +236,7 @@ fun ModelsTab(
                         state = state,
                         comparison = comparison,
                         rainNowcast = rainNowcast,
+                        severeAdvisories = severeAdvisories,
                         window = activeWindow,
                         activeLocalIndex = activeLocalIndex,
                         scrubbedHour = scrubbedHour,
@@ -232,6 +255,7 @@ fun ModelsTab(
                         state = state,
                         comparison = comparison,
                         rainNowcast = rainNowcast,
+                        severeAdvisories = severeAdvisories,
                         window = activeWindow,
                         activeLocalIndex = activeLocalIndex,
                         scrubbedHour = scrubbedHour,
@@ -251,6 +275,7 @@ fun ModelsTab(
                         state = state,
                         comparison = comparison,
                         rainNowcast = rainNowcast,
+                        severeAdvisories = severeAdvisories,
                         window = activeWindow,
                         activeLocalIndex = activeLocalIndex,
                         scrubbedHour = scrubbedHour,
@@ -275,6 +300,7 @@ private fun CompactModelsContent(
     state: SkysplitUiState,
     comparison: ComparisonData,
     rainNowcast: RainNowcast?,
+    severeAdvisories: List<WeatherAdvisory>,
     window: HourlyWindow,
     activeLocalIndex: Int?,
     scrubbedHour: io.github.brunoalumn.skysplit.core.model.HourlyConsensus?,
@@ -311,6 +337,21 @@ private fun CompactModelsContent(
                     errorMessage = state.errorMessage,
                     onRetry = actions::refresh,
                 )
+            }
+
+            if (severeAdvisories.isNotEmpty() && scrubbedHour == null) {
+                item(key = "severe_advisory") {
+                    SevereAdvisoryStrip(
+                        advisories = severeAdvisories,
+                        timeZoneId = comparison.city.timeZoneId,
+                        use24Hour = use24Hour,
+                        onJumpToHour = { globalIdx ->
+                            if (state.selectedDayIndex != 0) actions.selectDay(0)
+                            actions.selectHour(globalIdx)
+                        },
+                        modifier = Modifier.padding(bottom = 12.dp),
+                    )
+                }
             }
 
             item(key = "hero") {
@@ -460,6 +501,7 @@ private fun WideSplitModelsContent(
     state: SkysplitUiState,
     comparison: ComparisonData,
     rainNowcast: RainNowcast?,
+    severeAdvisories: List<WeatherAdvisory>,
     window: HourlyWindow,
     activeLocalIndex: Int?,
     scrubbedHour: io.github.brunoalumn.skysplit.core.model.HourlyConsensus?,
@@ -495,6 +537,19 @@ private fun WideSplitModelsContent(
                 errorMessage = state.errorMessage,
                 onRetry = actions::refresh,
             )
+
+            if (severeAdvisories.isNotEmpty() && scrubbedHour == null) {
+                SevereAdvisoryStrip(
+                    advisories = severeAdvisories,
+                    timeZoneId = comparison.city.timeZoneId,
+                    use24Hour = use24Hour,
+                    onJumpToHour = { globalIdx ->
+                        if (state.selectedDayIndex != 0) actions.selectDay(0)
+                        actions.selectHour(globalIdx)
+                    },
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+            }
 
             ConsensusHero(
                 comparison = comparison,
@@ -662,6 +717,7 @@ private fun TabletopModelsContent(
     state: SkysplitUiState,
     comparison: ComparisonData,
     rainNowcast: RainNowcast?,
+    severeAdvisories: List<WeatherAdvisory>,
     window: HourlyWindow,
     activeLocalIndex: Int?,
     scrubbedHour: io.github.brunoalumn.skysplit.core.model.HourlyConsensus?,
@@ -758,6 +814,18 @@ private fun TabletopModelsContent(
             ),
         ) {
             item(key = "tabletop_controls") {
+                if (severeAdvisories.isNotEmpty() && scrubbedHour == null) {
+                    SevereAdvisoryStrip(
+                        advisories = severeAdvisories,
+                        timeZoneId = comparison.city.timeZoneId,
+                        use24Hour = use24Hour,
+                        onJumpToHour = { globalIdx ->
+                            if (state.selectedDayIndex != 0) actions.selectDay(0)
+                            actions.selectHour(globalIdx)
+                        },
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
                 if (rainNowcast != null && scrubbedHour == null) {
                     RainApproachingChip(
                         nowcast = rainNowcast,

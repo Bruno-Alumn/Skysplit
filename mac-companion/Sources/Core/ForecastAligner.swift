@@ -33,6 +33,7 @@ enum ForecastAligner {
                 precipitation: accumulate(overlapping, time: time),
                 precipitationProbability: overlapping.compactMap(\.precipitationProbability).max(),
                 cloudCover: interpolate(time, previous, next, \.cloudCover),
+                weatherCode: previous?.weatherCode ?? next?.weatherCode,
                 precipitationStep: overlapping.compactMap(longStep).max { $0.total < $1.total }
             )
             return sample.isEmpty ? nil : sample

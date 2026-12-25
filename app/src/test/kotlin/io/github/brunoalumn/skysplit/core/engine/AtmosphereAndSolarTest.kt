@@ -41,6 +41,15 @@ class AtmosphereAndSolarTest {
         assertTrue(day.solarNoonMillis < day.sunsetMillis!!)
         // Around equinox, daylight is ~12 hours (715..745 minutes)
         assertTrue(day.daylightDurationMinutes in 715..745, "Expected ~12h daylight, got ${day.daylightDurationMinutes}m")
+        // Golden & Blue Hour bounds order cleanly around sunrise and sunset
+        assertNotNull(day.morningBlueRange)
+        assertNotNull(day.morningGoldenRange)
+        assertNotNull(day.eveningGoldenRange)
+        assertNotNull(day.eveningBlueRange)
+        assertTrue(day.morningBlueStartMillis!! < day.sunriseMillis)
+        assertTrue(day.sunriseMillis < day.morningGoldenEndMillis!!)
+        assertTrue(day.eveningGoldenStartMillis!! < day.sunsetMillis)
+        assertTrue(day.sunsetMillis < day.eveningBlueEndMillis!!)
         // At 10:00 UTC (~11:00 local), sun is up with ~6.5..8.5 hours remaining
         assertTrue(day.isDaylight)
         assertTrue(day.remainingDaylightMinutes in 390..510, "Expected ~7h left, got ${day.remainingDaylightMinutes}m")
@@ -50,6 +59,24 @@ class AtmosphereAndSolarTest {
         assertEquals(49, curve.size)
         assertTrue(curve.max() > 35.0)
         assertTrue(curve.min() < -30.0)
+    }
+
+    @Test
+    fun `moon phase calculation accurately tracks new moon, quarters, and full moon offline`() {
+        // Known New Moon: 2000-01-06 18:14 UTC
+        val newMoon = SolarCalculator.computeMoonPhase(utcMillis(2000, 1, 6, 18, 14))
+        assertEquals(io.github.brunoalumn.skysplit.core.model.MoonPhaseKind.NEW_MOON, newMoon.kind)
+        assertTrue(newMoon.illuminationPct <= 2, "Expected <=2% lit at New Moon, got ${newMoon.illuminationPct}%")
+
+        // Known Full Moon: 2026-12-24 01:28 UTC
+        val fullMoon = SolarCalculator.computeMoonPhase(utcMillis(2026, 12, 24, 1, 28))
+        assertEquals(io.github.brunoalumn.skysplit.core.model.MoonPhaseKind.FULL_MOON, fullMoon.kind)
+        assertTrue(fullMoon.illuminationPct >= 98, "Expected >=98% lit at Full Moon, got ${fullMoon.illuminationPct}%")
+
+        // Half a synodic cycle (~7.4 days) after New Moon is First Quarter (~50% lit, waxing)
+        val firstQuarter = SolarCalculator.computeMoonPhase(utcMillis(2000, 1, 14, 13, 34))
+        assertTrue(firstQuarter.isWaxing)
+        assertTrue(firstQuarter.illuminationPct in 42..58, "Expected ~50% lit at First Quarter, got ${firstQuarter.illuminationPct}%")
     }
 
     @Test

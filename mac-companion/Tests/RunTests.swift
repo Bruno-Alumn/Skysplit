@@ -5164,5 +5164,185 @@ enum RunTests {
             expectEqual(ShareCardSnapshot.fileName(for: "  Zürich / Altstadt  "), "skysplit-zurich-altstadt-forecast.png")
             expectEqual(ShareCardSnapshot.fileName(for: "   "), "skysplit-forecast.png")
         }
+
+        test("Solar computes Golden Hour, Blue Hour, and offline Meeus Moon phase accurately") {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = utc
+            let equinox = cal.date(from: DateComponents(year: 2026, month: 3, day: 21, hour: 10, minute: 0))!
+            let parisTZ = TimeZone(identifier: "Europe/Paris")!
+            let day = Solar.day(at: equinox, latitude: 48.8566, longitude: 2.3522, timeZone: parisTZ)
+            expect(day.morningBlueRange != nil)
+            expect(day.morningGoldenRange != nil)
+            expect(day.eveningGoldenRange != nil)
+            expect(day.eveningBlueRange != nil)
+            expect(day.morningBlueStart! < day.sunrise!)
+            expect(day.sunrise! < day.morningGoldenEnd!)
+            expect(day.eveningGoldenStart! < day.sunset!)
+            expect(day.sunset! < day.eveningBlueEnd!)
+
+            // Known New Moon: 2000-01-06 18:14 UTC
+            let newMoonDate = cal.date(from: DateComponents(year: 2000, month: 1, day: 6, hour: 18, minute: 14))!
+            let newMoon = Solar.moonPhase(at: newMoonDate)
+            expectEqual(newMoon.kind, .newMoon)
+            expect(newMoon.illuminationPct <= 2)
+
+            // Known Full Moon: 2026-12-24 01:28 UTC
+            let fullMoonDate = cal.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 1, minute: 28))!
+            let fullMoon = Solar.moonPhase(at: fullMoonDate)
+            expectEqual(fullMoon.kind, .fullMoon)
+            expect(fullMoon.illuminationPct >= 98)
+        }
+
+        test("SevereWeatherEngine detects consensus extremes, deduplicates official warnings, and respects Quiet Hours") {
+            let nyc = City(
+                id: 5128581,
+                name: "New York",
+                region: "New York",
+                country: "United States",
+                countryCode: "US",
+                latitude: 40.7128,
+                longitude: -74.0060,
+                timeZoneID: "UTC"
+            )
+            expectEqual(ForecastAPI.officialWarningsEndpoint(for: nyc)?.provider, .nws)
+            expectEqual(
+                ForecastAPI.officialWarningsEndpoint(for: City(id: 1, name: "Oslo", countryCode: "NO", latitude: 59.91, longitude: 10.75))?.provider,
+                .metNorway
+            )
+            expectEqual(
+                ForecastAPI.officialWarningsEndpoint(for: City(id: 2, name: "Berlin", countryCode: "DE", latitude: 52.52, longitude: 13.40))?.provider,
+                .brightSkyDWD
+            )
+            expectEqual(
+                ForecastAPI.officialWarningsEndpoint(for: City(id: 3, name: "Tokyo", countryCode: "JP", latitude: 35.68, longitude: 139.69)),
+                nil
+            )
+
+            let grid = TimeGrid(start: noon, size: 12)
+            let stormySamples = (0..<12).map { h in
+                HourlySample(
+                    temperature: 37.5,
+                    apparentTemperature: 38.2,
+                    windSpeed: 10.0,
+                    windGusts: h == 3 ? 26.5 : 6.0,
+                    precipitation: h == 4 ? 12.0 : 0.0,
+                    cloudCover: 80.0,
+                    weatherCode: h == 4 ? 95 : 2
+                )
+            }
+            let comp = Comparison(
+                grid: grid,
+                modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: stormySamples,
+                    WeatherModel.gfs.id: stormySamples,
+                ]
+            )
+            let formatter = UnitFormatter(temperature: .celsius, wind: .kmh)
+            let advisories = SevereWeatherEngine.evaluate(
+                comparison: comp,
+                formatter: formatter,
+                timeZone: utc,
+                now: noon
+            )
+            expectEqual(advisories.count, 4)
+            expectEqual(advisories[0].kind, .windGusts)
+            expectEqual(advisories[0].severity, .extreme)
+            expectEqual(advisories[0].peakHourIndex, 3)
+
+            let nwsJSON = """
+            {"features":[{"id":"w1","properties":{"status":"Actual","event":"High Wind Warning","headline":"High Wind Warning until 8 PM","severity":"Extreme","onset":"2026-12-22T11:00:00Z","expires":"2026-12-22T20:00:00Z"}}]}
+            """.data(using: .utf8)!
+            let official = SevereWeatherParser.parseNWS(nwsJSON, now: noon)
+            expectEqual(official.count, 1)
+            expectEqual(official[0].source, "NWS")
+            let merged = SevereWeatherEngine.evaluate(
+                comparison: comp,
+                officialWarnings: official,
+                formatter: formatter,
+                timeZone: utc,
+                now: noon
+            )
+            expectEqual(merged.first?.id, "nws:w1")
+            expect(!merged.contains { $0.kind == .windGusts })
+
+            // AlertEngine prioritizes severe warnings, enforces Quiet Hours, and deduplicates cooldowns
+            var alertSettings = AlertSettings()
+            alertSettings.divergenceAlertsEnabled = true
+            alertSettings.severeWeatherAlertsEnabled = true
+            alertSettings.quietHoursEnabled = true
+            alertSettings.quietHoursStartHour = 22
+            alertSettings.quietHoursEndHour = 7
+
+            let fired = AlertEngine.evaluate(
+                comparison: comp,
+                city: nyc,
+                settings: alertSettings,
+                formatter: formatter,
+                now: noon,
+                officialWarnings: official,
+                localTimeZone: utc
+            )
+            expectEqual(fired?.kind, .severeWeather)
+            expect(fired?.title.contains("High Wind Warning") == true)
+
+            // Same fingerprint within cooldown is suppressed
+            let deduped = AlertEngine.evaluate(
+                comparison: comp,
+                city: nyc,
+                settings: alertSettings,
+                formatter: formatter,
+                now: noon.addingTimeInterval(3600),
+                officialWarnings: official,
+                lastFingerprint: fired?.fingerprint,
+                lastSentAt: noon,
+                localTimeZone: utc
+            )
+            expectEqual(deduped, nil)
+
+            // Inside Quiet Hours (23:00) is suppressed
+            let quietNight = noon.addingTimeInterval(11 * 3600)
+            let quietSuppressed = AlertEngine.evaluate(
+                comparison: comp,
+                city: nyc,
+                settings: alertSettings,
+                formatter: formatter,
+                now: quietNight,
+                officialWarnings: official,
+                localTimeZone: utc
+            )
+            expectEqual(quietSuppressed, nil)
+
+            // Menu bar tooltip surfaces active severe advisory
+            let tooltip = AirQualityMetrics.menuBarTooltip(
+                cityName: nyc.name,
+                summary: ConsensusSummary(comparison: comp, isDaylight: true),
+                formatter: formatter,
+                topAdvisory: merged.first
+            )
+            expect(tooltip.contains("NWS: High Wind Warning"))
+        }
+
+        test("SyncPreferences backward-compatibly syncs severeWeatherAlerts between Android and macOS") {
+            let legacyJSON = #"{"updatedAt":1000,"outdoorPreset":"GENERAL","radarWindOverlay":false,"radarSpeed":1,"divergenceAlerts":true,"divergenceStrict":false}"#.data(using: .utf8)!
+            let decodedLegacy = try JSONDecoder().decode(SyncPreferences.self, from: legacyJSON)
+            expect(decodedLegacy.effectiveSevereWeatherAlerts)
+
+            var record = SyncRecord()
+            var local = macSettings()
+            var alerts = AlertSettings()
+            alerts.severeWeatherAlertsEnabled = false
+            local.alertSettings = alerts
+            local.weightConsensusByAccuracy = false
+            let outgoing = SyncReconciler.outgoing(record: &record, local: local, apiKeys: nil, now: syncNow)
+            expectEqual(outgoing.preferences?.severeWeatherAlerts, false)
+
+            var peerRecord = SyncRecord()
+            var peerLocal = macSettings()
+            peerLocal.alertSettings = AlertSettings()
+            peerLocal.weightConsensusByAccuracy = false
+            let outcome = SyncReconciler.incorporate(outgoing, record: &peerRecord, local: peerLocal)
+            expectEqual(outcome.settings.alertSettings?.severeWeatherAlertsEnabled, false)
+        }
     }
 }

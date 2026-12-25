@@ -158,7 +158,8 @@ final class StatusController: NSObject, NSPopoverDelegate {
             currentWindMs: nowConsensus?[.wind]?.median,
             currentGustsMs: nowConsensus?.windGusts?.median,
             airQualityPoint: store.currentAirQualityPoint,
-            aqiScale: store.aqiScale
+            aqiScale: store.aqiScale,
+            topAdvisory: store.severeAdvisories.first
         )
     }
 
@@ -354,6 +355,16 @@ final class StatusController: NSObject, NSPopoverDelegate {
         enableItem.state = store.alertSettings.divergenceAlertsEnabled ? .on : .off
         submenu.addItem(enableItem)
 
+        let severeItem = NSMenuItem(
+            title: "Severe Weather Advisories",
+            action: #selector(toggleSevereWeatherAlerts),
+            keyEquivalent: ""
+        )
+        severeItem.target = self
+        severeItem.state = store.alertSettings.severeWeatherAlertsEnabled ? .on : .off
+        severeItem.isEnabled = store.alertSettings.divergenceAlertsEnabled
+        submenu.addItem(severeItem)
+
         let rainItem = NSMenuItem(
             title: "Rain Starting (<2 h)",
             action: #selector(toggleRainStartingAlerts),
@@ -391,6 +402,10 @@ final class StatusController: NSObject, NSPopoverDelegate {
 
     @objc private func toggleDivergenceAlerts() {
         store.setDivergenceAlertsEnabled(!store.alertSettings.divergenceAlertsEnabled)
+    }
+
+    @objc private func toggleSevereWeatherAlerts() {
+        store.alertSettings.severeWeatherAlertsEnabled.toggle()
     }
 
     @objc private func toggleRainStartingAlerts() {

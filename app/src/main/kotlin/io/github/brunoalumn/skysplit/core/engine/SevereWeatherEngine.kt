@@ -1,0 +1,405 @@
+package io.github.brunoalumn.skysplit.core.engine
+
+import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.TempUnit
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisoryKind
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
+import io.github.brunoalumn.skysplit.core.model.WindUnit
+import java.util.Locale
+import java.util.TimeZone
+
+/**
+ * Pure severe-weather advisory engine combining:
+ * 1. Official meteorological warnings (NOAA NWS, MET Norway MetAlerts, Bright Sky DWD), and
+ * 2. Universal 24-hour multi-model consensus extreme thresholds (wind gusts, heavy precipitation,
+ *    thunderstorms/hail, extreme heat, extreme cold, and freezing rain) requiring zero extra network calls.
+ *
+ * Parity-aligned with `mac-companion/Sources/Core/SevereWeather.swift`.
+ */
+object SevereWeatherEngine {
+    const val LOOKAHEAD_HOURS = 24
+    const val PRECIP_ROLLING_WINDOW_HOURS = 6
+
+    // Canonical SI thresholds
+    const val SEVERE_GUST_MS = 70.0 / 3.6       // 70 km/h (~43 mph)
+    const val EXTREME_GUST_MS = 90.0 / 3.6      // 90 km/h (~56 mph)
+    const val SEVERE_HOURLY_RAIN_MM = 8.0
+    const val EXTREME_HOURLY_RAIN_MM = 15.0
+    const val SEVERE_6H_RAIN_MM = 25.0
+    const val EXTREME_6H_RAIN_MM = 40.0
+    const val SEVERE_HEAT_C = 36.0
+    const val EXTREME_HEAT_C = 40.0
+    const val SEVERE_COLD_C = -12.0
+    const val EXTREME_COLD_C = -20.0
+
+    private const val EPSILON = 1e-6
+
+    /**
+     * Evaluates active severe-weather advisories for [comparison] combined with [officialWarnings],
+     * filtering out expired warnings, deduplicating consensus hazards already covered by an official
+     * warning, and sorting by severity (Extreme → Severe → Moderate, official warnings first).
+     */
+    fun evaluate(
+        comparison: ComparisonData?,
+        officialWarnings: List<WeatherAdvisory> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis(),
+        tempUnit: TempUnit = TempUnit.CELSIUS,
+        windUnit: WindUnit = WindUnit.KMH,
+        precipUnit: PrecipUnit = PrecipUnit.MM,
+        clockFormat: ClockFormat = ClockFormat.H24,
+        locale: Locale = Locale.US,
+    ): List<WeatherAdvisory> {
+        val activeOfficial = officialWarnings
+            .filter { w -> w.expiresMillis == null || w.expiresMillis > nowMillis }
+            .distinctBy { it.id }
+
+        val consensusAdvisories = if (comparison != null) {
+            detectConsensusAdvisories(
+                comparison = comparison,
+                tempUnit = tempUnit,
+                windUnit = windUnit,
+                precipUnit = precipUnit,
+                clockFormat = clockFormat,
+                locale = locale,
+            )
+        } else {
+            emptyList()
+        }
+
+        // Avoid cluttering the strip by suppressing a consensus advisory when an official warning
+        // already covers the same meteorological hazard category.
+        val filteredConsensus = consensusAdvisories.filter { consensus ->
+            activeOfficial.none { official -> officialCoversKind(official, consensus.kind) }
+        }
+
+        return (activeOfficial + filteredConsensus).sortedWith(
+            compareByDescending<WeatherAdvisory> { it.severity.rank }
+                .thenByDescending { it.isOfficial }
+                .thenBy { it.onsetMillis ?: Long.MAX_VALUE },
+        )
+    }
+
+    /**
+     * Scans the next 24 hours of [comparison] for extreme multi-model consensus conditions.
+     */
+    fun detectConsensusAdvisories(
+        comparison: ComparisonData,
+        tempUnit: TempUnit = TempUnit.CELSIUS,
+        windUnit: WindUnit = WindUnit.KMH,
+        precipUnit: PrecipUnit = PrecipUnit.MM,
+        clockFormat: ClockFormat = ClockFormat.H24,
+        locale: Locale = Locale.US,
+    ): List<WeatherAdvisory> {
+        val hourly = comparison.hourly
+        if (hourly.isEmpty()) return emptyList()
+        val limit = minOf(hourly.size, LOOKAHEAD_HOURS)
+        val timeZone = ForecastAligner.resolveTimeZone(comparison.city.timeZoneId)
+        val advisories = ArrayList<WeatherAdvisory>(4)
+
+        // 1. Extreme / Severe Wind Gusts
+        var peakGustMs = -1.0
+        var peakGustIdx = -1
+        var gustSupportingModels = 0
+        var gustTotalModels = 0
+        for (i in 0 until limit) {
+            val h = hourly[i]
+            val medianGust = h.windGustsMs?.median ?: continue
+            if (medianGust > peakGustMs) {
+                peakGustMs = medianGust
+                peakGustIdx = i
+                var support = 0
+                var total = 0
+                for (pt in h.modelValues.values) {
+                    val g = pt.windGustsMs ?: continue
+                    total++
+                    if (g >= SEVERE_GUST_MS - EPSILON) support++
+                }
+                gustSupportingModels = support
+                gustTotalModels = total
+            }
+        }
+        if (peakGustIdx >= 0 && peakGustMs >= SEVERE_GUST_MS - EPSILON) {
+            val isExtreme = peakGustMs >= EXTREME_GUST_MS - EPSILON
+            val peakHour = hourly[peakGustIdx]
+            val clock = Formatters.formatClockTime(peakHour.epochMillis, timeZone, clockFormat, locale)
+            val gustText = Formatters.formatWindSpeed(peakGustMs, windUnit, locale = locale)
+            val modelSuffix = if (gustTotalModels >= 2) " · $gustSupportingModels/$gustTotalModels models" else ""
+            advisories.add(
+                WeatherAdvisory(
+                    id = "consensus:wind:${peakHour.epochMillis / ForecastAligner.HOUR_MILLIS}",
+                    kind = WeatherAdvisoryKind.WIND_GUSTS,
+                    severity = if (isExtreme) WeatherAdvisorySeverity.EXTREME else WeatherAdvisorySeverity.SEVERE,
+                    title = if (isExtreme) "Extreme wind gusts" else "Strong wind gusts",
+                    summary = "Gusts up to $gustText around $clock$modelSuffix",
+                    description = "Multi-model consensus forecasts wind gusts peaking at $gustText near $clock. Secure loose items and expect difficult travel or outdoor conditions.",
+                    source = "Consensus",
+                    onsetMillis = peakHour.epochMillis,
+                    expiresMillis = peakHour.epochMillis + 3L * ForecastAligner.HOUR_MILLIS,
+                    peakHourIndex = peakGustIdx,
+                    isOfficial = false,
+                ),
+            )
+        }
+
+        // 2. Heavy / Extreme Precipitation (hourly spike OR 6-hour cumulative accumulation)
+        var peakHourlyRainMm = -1.0
+        var peakHourlyRainIdx = -1
+        for (i in 0 until limit) {
+            val medianMm = hourly[i].precipitationMm?.median ?: continue
+            if (medianMm > peakHourlyRainMm) {
+                peakHourlyRainMm = medianMm
+                peakHourlyRainIdx = i
+            }
+        }
+        var peak6hRainMm = -1.0
+        var peak6hStartIdx = -1
+        if (limit >= PRECIP_ROLLING_WINDOW_HOURS) {
+            for (start in 0..(limit - PRECIP_ROLLING_WINDOW_HOURS)) {
+                var sum = 0.0
+                var hasAny = false
+                for (h in start until start + PRECIP_ROLLING_WINDOW_HOURS) {
+                    val v = hourly[h].precipitationMm?.median
+                    if (v != null) {
+                        sum += v
+                        hasAny = true
+                    }
+                }
+                if (hasAny && sum > peak6hRainMm) {
+                    peak6hRainMm = sum
+                    peak6hStartIdx = start
+                }
+            }
+        }
+        val hourlyTrigger = peakHourlyRainIdx >= 0 && peakHourlyRainMm >= SEVERE_HOURLY_RAIN_MM - EPSILON
+        val rollingTrigger = peak6hStartIdx >= 0 && peak6hRainMm >= SEVERE_6H_RAIN_MM - EPSILON
+        if (hourlyTrigger || rollingTrigger) {
+            val isExtreme = peakHourlyRainMm >= EXTREME_HOURLY_RAIN_MM - EPSILON ||
+                peak6hRainMm >= EXTREME_6H_RAIN_MM - EPSILON
+            val idx = if (hourlyTrigger) peakHourlyRainIdx else peak6hStartIdx
+            val peakHour = hourly[idx]
+            val clock = Formatters.formatClockTime(peakHour.epochMillis, timeZone, clockFormat, locale)
+            val detail = if (hourlyTrigger) {
+                val rateText = Formatters.formatPrecipitation(peakHourlyRainMm, precipUnit, locale = locale)
+                "Up to $rateText/h around $clock"
+            } else {
+                val sumText = Formatters.formatPrecipitation(peak6hRainMm, precipUnit, locale = locale)
+                "$sumText over 6 h from $clock"
+            }
+            val rainModels = if (peakHour.rainReportingModelCount >= 2) {
+                " · ${peakHour.rainyModelCount}/${peakHour.rainReportingModelCount} models"
+            } else {
+                ""
+            }
+            advisories.add(
+                WeatherAdvisory(
+                    id = "consensus:rain:${peakHour.epochMillis / ForecastAligner.HOUR_MILLIS}",
+                    kind = WeatherAdvisoryKind.HEAVY_RAIN,
+                    severity = if (isExtreme) WeatherAdvisorySeverity.EXTREME else WeatherAdvisorySeverity.SEVERE,
+                    title = if (isExtreme) "Extreme rainfall" else "Heavy precipitation",
+                    summary = "$detail$rainModels",
+                    description = "Multi-model consensus indicates intense precipitation ($detail). Watch for localized flooding and reduced visibility.",
+                    source = "Consensus",
+                    onsetMillis = peakHour.epochMillis,
+                    expiresMillis = peakHour.epochMillis + 6L * ForecastAligner.HOUR_MILLIS,
+                    peakHourIndex = idx,
+                    isOfficial = false,
+                ),
+            )
+        }
+
+        // 3. Thunderstorms / Hail (majority of code-reporting models show WMO 95/96/99)
+        var thunderIdx = -1
+        var thunderHasHail = false
+        var thunderCount = 0
+        var thunderReporting = 0
+        for (i in 0 until limit) {
+            val h = hourly[i]
+            var tCount = 0
+            var hailCount = 0
+            var reporting = 0
+            for (pt in h.modelValues.values) {
+                val code = pt.weatherCode ?: continue
+                reporting++
+                if (code >= 95) {
+                    tCount++
+                    if (code == 96 || code == 99) hailCount++
+                }
+            }
+            if (reporting > 0 && tCount * 2 >= reporting) {
+                if (thunderIdx < 0 || (hailCount > 0 && !thunderHasHail)) {
+                    thunderIdx = i
+                    thunderHasHail = hailCount > 0
+                    thunderCount = tCount
+                    thunderReporting = reporting
+                }
+            }
+        }
+        if (thunderIdx >= 0) {
+            val h = hourly[thunderIdx]
+            val clock = Formatters.formatClockTime(h.epochMillis, timeZone, clockFormat, locale)
+            val modelSuffix = if (thunderReporting >= 2) " · $thunderCount/$thunderReporting models" else ""
+            advisories.add(
+                WeatherAdvisory(
+                    id = "consensus:thunder:${h.epochMillis / ForecastAligner.HOUR_MILLIS}",
+                    kind = WeatherAdvisoryKind.THUNDERSTORM,
+                    severity = if (thunderHasHail) WeatherAdvisorySeverity.EXTREME else WeatherAdvisorySeverity.SEVERE,
+                    title = if (thunderHasHail) "Severe thunderstorm & hail" else "Thunderstorms expected",
+                    summary = "Convective activity near $clock$modelSuffix",
+                    description = "Weather models indicate thunderstorm risk around $clock. Expect lightning, sudden wind gusts, and brief downpours.",
+                    source = "Consensus",
+                    onsetMillis = h.epochMillis,
+                    expiresMillis = h.epochMillis + 3L * ForecastAligner.HOUR_MILLIS,
+                    peakHourIndex = thunderIdx,
+                    isOfficial = false,
+                ),
+            )
+        }
+
+        // 4. Freezing Rain / Ice (majority of code-reporting models show WMO 56/57/66/67)
+        var iceIdx = -1
+        var iceCount = 0
+        var iceReporting = 0
+        for (i in 0 until limit) {
+            val h = hourly[i]
+            var fCount = 0
+            var reporting = 0
+            for (pt in h.modelValues.values) {
+                val code = pt.weatherCode ?: continue
+                reporting++
+                if (code == 56 || code == 57 || code == 66 || code == 67) fCount++
+            }
+            if (reporting > 0 && fCount * 2 >= reporting) {
+                iceIdx = i
+                iceCount = fCount
+                iceReporting = reporting
+                break
+            }
+        }
+        if (iceIdx >= 0) {
+            val h = hourly[iceIdx]
+            val clock = Formatters.formatClockTime(h.epochMillis, timeZone, clockFormat, locale)
+            val modelSuffix = if (iceReporting >= 2) " · $iceCount/$iceReporting models" else ""
+            advisories.add(
+                WeatherAdvisory(
+                    id = "consensus:ice:${h.epochMillis / ForecastAligner.HOUR_MILLIS}",
+                    kind = WeatherAdvisoryKind.FREEZING_RAIN,
+                    severity = WeatherAdvisorySeverity.SEVERE,
+                    title = "Freezing rain risk",
+                    summary = "Icy precipitation around $clock$modelSuffix",
+                    description = "Models forecast freezing rain or drizzle near $clock. Roads and sidewalks may become slick rapidly.",
+                    source = "Consensus",
+                    onsetMillis = h.epochMillis,
+                    expiresMillis = h.epochMillis + 3L * ForecastAligner.HOUR_MILLIS,
+                    peakHourIndex = iceIdx,
+                    isOfficial = false,
+                ),
+            )
+        }
+
+        // 5. Extreme Heat / Extreme Cold (apparent temperature with actual temperature fallback)
+        var maxHeatC = Double.NEGATIVE_INFINITY
+        var maxHeatIdx = -1
+        var minColdC = Double.POSITIVE_INFINITY
+        var minColdIdx = -1
+        for (i in 0 until limit) {
+            val h = hourly[i]
+            val effectiveTemp = h.apparentTemperatureC ?: h.temperatureC?.median ?: continue
+            if (effectiveTemp > maxHeatC) {
+                maxHeatC = effectiveTemp
+                maxHeatIdx = i
+            }
+            if (effectiveTemp < minColdC) {
+                minColdC = effectiveTemp
+                minColdIdx = i
+            }
+        }
+        if (maxHeatIdx >= 0 && maxHeatC >= SEVERE_HEAT_C - EPSILON) {
+            val isExtreme = maxHeatC >= EXTREME_HEAT_C - EPSILON
+            val h = hourly[maxHeatIdx]
+            val clock = Formatters.formatClockTime(h.epochMillis, timeZone, clockFormat, locale)
+            val tempText = Formatters.formatTemperature(maxHeatC, tempUnit, locale = locale)
+            val usedApparent = h.apparentTemperatureC != null
+            val prefix = if (usedApparent) "Feels like $tempText" else "Peaks at $tempText"
+            advisories.add(
+                WeatherAdvisory(
+                    id = "consensus:heat:${h.epochMillis / ForecastAligner.HOUR_MILLIS}",
+                    kind = WeatherAdvisoryKind.EXTREME_HEAT,
+                    severity = if (isExtreme) WeatherAdvisorySeverity.EXTREME else WeatherAdvisorySeverity.SEVERE,
+                    title = if (isExtreme) "Extreme heat" else "Heat advisory",
+                    summary = "$prefix around $clock",
+                    description = "Consensus heat peaks near $tempText around $clock. Stay hydrated and limit strenuous midday exposure.",
+                    source = "Consensus",
+                    onsetMillis = h.epochMillis,
+                    expiresMillis = h.epochMillis + 4L * ForecastAligner.HOUR_MILLIS,
+                    peakHourIndex = maxHeatIdx,
+                    isOfficial = false,
+                ),
+            )
+        }
+        if (minColdIdx >= 0 && minColdC <= SEVERE_COLD_C + EPSILON) {
+            val isExtreme = minColdC <= EXTREME_COLD_C + EPSILON
+            val h = hourly[minColdIdx]
+            val clock = Formatters.formatClockTime(h.epochMillis, timeZone, clockFormat, locale)
+            val tempText = Formatters.formatTemperature(minColdC, tempUnit, locale = locale)
+            val usedApparent = h.apparentTemperatureC != null
+            val prefix = if (usedApparent) "Wind chill $tempText" else "Drops to $tempText"
+            advisories.add(
+                WeatherAdvisory(
+                    id = "consensus:cold:${h.epochMillis / ForecastAligner.HOUR_MILLIS}",
+                    kind = WeatherAdvisoryKind.EXTREME_COLD,
+                    severity = if (isExtreme) WeatherAdvisorySeverity.EXTREME else WeatherAdvisorySeverity.SEVERE,
+                    title = if (isExtreme) "Extreme cold" else "Cold advisory",
+                    summary = "$prefix around $clock",
+                    description = "Consensus cold dips to $tempText around $clock. Dress in insulated layers and protect exposed skin.",
+                    source = "Consensus",
+                    onsetMillis = h.epochMillis,
+                    expiresMillis = h.epochMillis + 4L * ForecastAligner.HOUR_MILLIS,
+                    peakHourIndex = minColdIdx,
+                    isOfficial = false,
+                ),
+            )
+        }
+
+        return advisories
+    }
+
+    /**
+     * Produces a concise background notification payload (`title`, `body`, `fingerprint`) when an
+     * active severe/official advisory warrants alerting the user.
+     */
+    fun detectSevereWeatherAlert(
+        cityName: String,
+        cityId: String,
+        advisories: List<WeatherAdvisory>,
+    ): Triple<String, String, String>? {
+        val top = advisories.firstOrNull { it.isOfficial || it.severity.rank >= WeatherAdvisorySeverity.SEVERE.rank }
+            ?: return null
+        val badge = if (top.isOfficial) top.source else top.severity.label
+        val title = "$cityName · ${top.title}"
+        val body = if (top.summary.isNotBlank()) "$badge · ${top.summary}" else badge
+        val fingerprint = "severe|$cityId|${top.id}|${top.severity.name}"
+        return Triple(title, body, fingerprint)
+    }
+
+    internal fun officialCoversKind(official: WeatherAdvisory, kind: WeatherAdvisoryKind): Boolean {
+        val text = "${official.title} ${official.summary}".lowercase(Locale.ROOT)
+        return when (kind) {
+            WeatherAdvisoryKind.WIND_GUSTS -> "wind" in text || "gale" in text || "storm" in text || "böen" in text || "vind" in text
+            WeatherAdvisoryKind.HEAVY_RAIN -> "rain" in text || "flood" in text || "regen" in text || "nedbør" in text
+            WeatherAdvisoryKind.THUNDERSTORM -> "thunder" in text || "gewitter" in text || "lyn" in text || "torden" in text
+            WeatherAdvisoryKind.EXTREME_HEAT -> "heat" in text || "hitze" in text
+            WeatherAdvisoryKind.EXTREME_COLD -> "cold" in text || "freeze" in text || "frost" in text || "kälte" in text
+            WeatherAdvisoryKind.FREEZING_RAIN -> "ice" in text || "freezing" in text || "glätte" in text || "is" in text
+            WeatherAdvisoryKind.OFFICIAL -> false
+        }
+    }
+
+    fun formatExpirySuffix(expiresMillis: Long?, timeZone: TimeZone, clockFormat: ClockFormat, locale: Locale = Locale.US): String? {
+        if (expiresMillis == null) return null
+        val clock = Formatters.formatClockTime(expiresMillis, timeZone, clockFormat, locale)
+        return "Until $clock"
+    }
+}

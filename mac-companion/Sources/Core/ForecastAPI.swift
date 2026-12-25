@@ -13,7 +13,7 @@ enum ForecastAPI {
         "temperature_2m", "apparent_temperature", "dew_point_2m",
         "precipitation", "precipitation_probability", "cloud_cover",
         "relative_humidity_2m", "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m",
-        "pressure_msl", "uv_index",
+        "pressure_msl", "uv_index", "weather_code",
     ]
 
     /// Truncating avoids being throttled, and gives more privacy. That's about 10 m.
@@ -87,6 +87,38 @@ enum ForecastAPI {
         ])
     }
 
+    static func officialWarningsEndpoint(for city: City) -> OfficialWarningEndpoint? {
+        guard let code = city.countryCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+              !code.isEmpty else { return nil }
+        switch code {
+        case "US", "PR", "VI", "GU", "AS", "MP":
+            return OfficialWarningEndpoint(
+                provider: .nws,
+                url: url("https://api.weather.gov/alerts/active", [
+                    ("point", "\(coordinate(city.latitude)),\(coordinate(city.longitude))"),
+                ])
+            )
+        case "NO", "SJ":
+            return OfficialWarningEndpoint(
+                provider: .metNorway,
+                url: url("https://api.met.no/weatherapi/metalerts/2.0/current.json", [
+                    ("lat", coordinate(city.latitude)),
+                    ("lon", coordinate(city.longitude)),
+                ])
+            )
+        case "DE":
+            return OfficialWarningEndpoint(
+                provider: .brightSkyDWD,
+                url: url("https://api.brightsky.dev/alerts", [
+                    ("lat", coordinate(city.latitude)),
+                    ("lon", coordinate(city.longitude)),
+                ])
+            )
+        default:
+            return nil
+        }
+    }
+
     static func url(for model: WeatherModel, latitude: Double, longitude: Double) -> URL {
         switch model.source {
         case .openMeteo: return openMeteoURL(modelID: model.id, latitude: latitude, longitude: longitude)
@@ -138,6 +170,7 @@ enum ForecastParser {
             let pressureMsl: [Double?]?
             let surfacePressure: [Double?]?
             let uvIndex: [Double?]?
+            let weatherCode: [Int?]?
 
             enum CodingKeys: String, CodingKey {
                 case time
@@ -154,6 +187,7 @@ enum ForecastParser {
                 case pressureMsl = "pressure_msl"
                 case surfacePressure = "surface_pressure"
                 case uvIndex = "uv_index"
+                case weatherCode = "weather_code"
             }
         }
 
@@ -171,6 +205,11 @@ enum ForecastParser {
         guard let hourly = response.hourly else { throw ForecastParseError.noForecast }
 
         func value(_ values: [Double?]?, _ index: Int) -> Double? {
+            guard let values, values.indices.contains(index) else { return nil }
+            return values[index]
+        }
+
+        func intValue(_ values: [Int?]?, _ index: Int) -> Int? {
             guard let values, values.indices.contains(index) else { return nil }
             return values[index]
         }
@@ -195,7 +234,8 @@ enum ForecastParser {
                 windDirection: value(hourly.windDirection, index),
                 precipitation: value(hourly.precipitation, index + 1),
                 precipitationProbability: value(hourly.precipitationProbability, index + 1),
-                cloudCover: value(hourly.cloudCover, index)
+                cloudCover: value(hourly.cloudCover, index),
+                weatherCode: intValue(hourly.weatherCode, index)
             )
         }
         return try withoutEmptyEnd(points.withPrecipitationSteps(stepHours: stepHours))
@@ -249,6 +289,13 @@ enum ForecastParser {
         }
 
         struct Period: Decodable {
+            struct Summary: Decodable {
+                let symbolCode: String?
+                enum CodingKeys: String, CodingKey {
+                    case symbolCode = "symbol_code"
+                }
+            }
+            let summary: Summary?
             let details: Details?
         }
 
@@ -286,8 +333,11 @@ enum ForecastParser {
         let points: [ForecastPoint] = (response.properties?.timeseries ?? []).compactMap { step in
             guard let time = formatter.date(from: step.time) else { return nil }
             let instant = step.data?.instant?.details
-            let nextHour = step.data?.next1Hours?.details
-            let nextHours = nextHour ?? step.data?.next6Hours?.details
+            let next1 = step.data?.next1Hours
+            let next6 = step.data?.next6Hours
+            let nextHour = next1?.details
+            let nextHours = nextHour ?? next6?.details
+            let symbolCode = next1?.summary?.symbolCode ?? next6?.summary?.symbolCode
             let temp = instant?.temperature
             let hum = instant?.humidity
             let dp: Double? = if let temp, let hum {
@@ -307,10 +357,42 @@ enum ForecastParser {
                 precipitation: nextHours?.precipitation,
                 precipitationHours: nextHour != nil ? 1 : 6,
                 precipitationProbability: nextHours?.precipitationProbability,
-                cloudCover: instant?.cloudCover
+                cloudCover: instant?.cloudCover,
+                weatherCode: mapMetNorwaySymbolToWMO(symbolCode)
             )
         }
         return try withoutEmptyEnd(points.sorted { $0.time < $1.time })
+    }
+
+    private static func mapMetNorwaySymbolToWMO(_ symbolCode: String?) -> Int? {
+        guard let raw = symbolCode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty else { return nil }
+        let code = raw.split(separator: "_").first.map(String.init) ?? raw
+        if code.contains("thunder") { return 95 }
+        if code.contains("snow") {
+            if code.contains("heavy") { return 75 }
+            if code.contains("light") { return 71 }
+            return 73
+        }
+        if code.contains("sleet") { return 68 }
+        if code.contains("rainshowers") {
+            if code.contains("heavy") { return 82 }
+            if code.contains("light") { return 80 }
+            return 81
+        }
+        if code.contains("rain") {
+            if code.contains("heavy") { return 65 }
+            if code.contains("light") { return 61 }
+            return 63
+        }
+        switch code {
+        case "fog": return 45
+        case "cloudy": return 3
+        case "partlycloudy": return 2
+        case "fair": return 1
+        case "clearsky": return 0
+        default: return nil
+        }
     }
 
     // MARK: - Open-Meteo Air Quality & Pollen

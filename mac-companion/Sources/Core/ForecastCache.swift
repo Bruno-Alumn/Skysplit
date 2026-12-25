@@ -7,11 +7,14 @@ actor ForecastCache {
     static let freshFor: TimeInterval = 15 * 60
     /// Air quality and pollen refresh hourly.
     static let airQualityFreshFor: TimeInterval = 60 * 60
+    /// Official regional meteorological warnings refresh every 30 minutes.
+    static let officialWarningsFreshFor: TimeInterval = 30 * 60
     /// Cached forecasts remain readable offline and for multi-city glance previews up to 6 hours.
     static let offlineReadableFor: TimeInterval = 6 * 3600
 
     private var memory: [String: ModelForecast] = [:]
     private var airQualityMemory: [String: AirQualityForecast] = [:]
+    private var warningsMemory: [String: OfficialWarningsCache] = [:]
     private let directory: URL?
 
     /// - Parameter directory: nil keeps everything in memory.
@@ -61,6 +64,35 @@ actor ForecastCache {
         try? data.write(to: file, options: .atomic)
     }
 
+    static func officialWarningsKey(latitude: Double, longitude: Double) -> String {
+        let place = String(
+            format: "%.4f_%.4f",
+            locale: Locale(identifier: "en_US_POSIX"),
+            ForecastAPI.truncated(latitude),
+            ForecastAPI.truncated(longitude)
+        )
+        return "warn_\(place)"
+    }
+
+    func officialWarnings(
+        for key: String,
+        maxAge: TimeInterval = ForecastCache.officialWarningsFreshFor,
+        now: Date = Date()
+    ) -> OfficialWarningsCache? {
+        if warningsMemory[key] == nil, let stored = readWarningsFromDisk(key) {
+            warningsMemory[key] = stored
+        }
+        guard let cached = warningsMemory[key] else { return nil }
+        let age = now.timeIntervalSince(cached.fetchedAt)
+        return age >= 0 && age < maxAge ? cached : nil
+    }
+
+    func storeOfficialWarnings(_ cache: OfficialWarningsCache, for key: String) {
+        warningsMemory[key] = cache
+        guard let file = file(for: key), let data = try? JSONEncoder().encode(cache) else { return }
+        try? data.write(to: file, options: .atomic)
+    }
+
     /// - Parameter maxAge: how old the forecast can be. A forecast fetched in the future is not trusted either.
     func forecast(for key: String, maxAge: TimeInterval = ForecastCache.freshFor, now: Date = Date()) -> ModelForecast? {
         if memory[key] == nil, let stored = readFromDisk(key) {
@@ -98,6 +130,7 @@ actor ForecastCache {
 
         memory = memory.filter { !isExpired($0.value.fetchedAt) }
         airQualityMemory = airQualityMemory.filter { !isExpired($0.value.fetchedAt) }
+        warningsMemory = warningsMemory.filter { !isExpired($0.value.fetchedAt) }
         guard let directory else { return }
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         for file in files where file.pathExtension == "json" {
@@ -108,6 +141,11 @@ actor ForecastCache {
             if file.lastPathComponent.hasPrefix("aq_") {
                 let aq = try? JSONDecoder().decode(AirQualityForecast.self, from: data)
                 if aq.map({ isExpired($0.fetchedAt) }) ?? true {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            } else if file.lastPathComponent.hasPrefix("warn_") {
+                let warn = try? JSONDecoder().decode(OfficialWarningsCache.self, from: data)
+                if warn.map({ isExpired($0.fetchedAt) }) ?? true {
                     try? FileManager.default.removeItem(at: file)
                 }
             } else {
@@ -132,5 +170,10 @@ actor ForecastCache {
     private func readAirQualityFromDisk(_ key: String) -> AirQualityForecast? {
         guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return nil }
         return try? JSONDecoder().decode(AirQualityForecast.self, from: data)
+    }
+
+    private func readWarningsFromDisk(_ key: String) -> OfficialWarningsCache? {
+        guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return nil }
+        return try? JSONDecoder().decode(OfficialWarningsCache.self, from: data)
     }
 }

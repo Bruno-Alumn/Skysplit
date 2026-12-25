@@ -9,7 +9,11 @@ import io.github.brunoalumn.skysplit.core.model.AirQualityPoint
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ForecastPoint
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.OfficialWarningsCache
 import io.github.brunoalumn.skysplit.core.model.RadarFrame
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisoryKind
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -189,6 +193,35 @@ class ForecastClient(
         }
     }
 
+    /**
+     * Fetches official meteorological warnings for supported regions (NOAA NWS in US, MET Norway
+     * MetAlerts in NO, Bright Sky DWD in DE). Returns `null` immediately with zero network I/O
+     * outside covered regions or on transient failures.
+     */
+    suspend fun fetchOfficialWarnings(
+        city: City,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): OfficialWarningsCache? = withContext(Dispatchers.IO) {
+        val endpoint = ForecastEndpoints.officialWarningsEndpoint(city) ?: return@withContext null
+        try {
+            val body = executeGet(endpoint.url)
+            val warnings = when (endpoint.provider) {
+                OfficialWarningProvider.NWS -> ForecastParsers.parseNwsWarnings(body, nowMillis)
+                OfficialWarningProvider.MET_NORWAY -> ForecastParsers.parseMetNorwayAlerts(body, nowMillis)
+                OfficialWarningProvider.BRIGHT_SKY_DWD -> ForecastParsers.parseBrightSkyAlerts(body, nowMillis)
+            }
+            OfficialWarningsCache(
+                cityId = city.id,
+                fetchedAtMillis = nowMillis,
+                warnings = warnings,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun executeGet(url: String): String {
         val request = Request.Builder()
             .url(url)
@@ -227,14 +260,29 @@ internal suspend fun Call.awaitString(): String = suspendCancellableCoroutine { 
     })
 }
 
+enum class OfficialWarningProvider {
+    NWS,
+    MET_NORWAY,
+    BRIGHT_SKY_DWD,
+}
+
+data class OfficialWarningEndpoint(
+    val provider: OfficialWarningProvider,
+    val url: String,
+)
+
 /**
- * Canonical URL builders for Open-Meteo, MET Norway, Open-Meteo Geocoding, and RainViewer.
+ * Canonical URL builders for Open-Meteo, MET Norway, Open-Meteo Geocoding, RainViewer,
+ * and regional official meteorological warning feeds.
  */
 object ForecastEndpoints {
     const val OPEN_METEO_FORECAST_URL: String = "https://api.open-meteo.com/v1/forecast"
     const val OPEN_METEO_AIR_QUALITY_URL: String = "https://air-quality-api.open-meteo.com/v1/air-quality"
     const val OPEN_METEO_GEOCODING_URL: String = "https://geocoding-api.open-meteo.com/v1/search"
     const val MET_NORWAY_COMPACT_URL: String = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
+    const val MET_NORWAY_ALERTS_URL: String = "https://api.met.no/weatherapi/metalerts/2.0/current.json"
+    const val NWS_ALERTS_URL: String = "https://api.weather.gov/alerts/active"
+    const val BRIGHT_SKY_ALERTS_URL: String = "https://api.brightsky.dev/alerts"
     const val RAINVIEWER_MANIFEST_URL: String = "https://api.rainviewer.com/public/weather-maps.json"
 
     private const val OPEN_METEO_HOURLY_FIELDS =
@@ -321,6 +369,40 @@ object ForecastEndpoints {
             .addQueryParameter("timezone", "GMT")
             .build()
             .toString()
+    }
+
+    /**
+     * Resolves an official regional warning endpoint for [city] based on its ISO country code,
+     * returning `null` outside covered countries so zero unneeded requests are made.
+     */
+    fun officialWarningsEndpoint(city: City): OfficialWarningEndpoint? {
+        val code = city.countryCode.trim().uppercase(Locale.ROOT)
+        return when (code) {
+            "US", "PR", "VI", "GU", "AS", "MP" -> OfficialWarningEndpoint(
+                provider = OfficialWarningProvider.NWS,
+                url = NWS_ALERTS_URL.toHttpUrl().newBuilder()
+                    .addQueryParameter("point", "${formatCoord(city.latitude)},${formatCoord(city.longitude)}")
+                    .build()
+                    .toString(),
+            )
+            "NO", "SJ" -> OfficialWarningEndpoint(
+                provider = OfficialWarningProvider.MET_NORWAY,
+                url = MET_NORWAY_ALERTS_URL.toHttpUrl().newBuilder()
+                    .addQueryParameter("lat", formatCoord(city.latitude))
+                    .addQueryParameter("lon", formatCoord(city.longitude))
+                    .build()
+                    .toString(),
+            )
+            "DE" -> OfficialWarningEndpoint(
+                provider = OfficialWarningProvider.BRIGHT_SKY_DWD,
+                url = BRIGHT_SKY_ALERTS_URL.toHttpUrl().newBuilder()
+                    .addQueryParameter("lat", formatCoord(city.latitude))
+                    .addQueryParameter("lon", formatCoord(city.longitude))
+                    .build()
+                    .toString(),
+            )
+            else -> null
+        }
     }
 }
 
@@ -859,6 +941,187 @@ object ForecastParsers {
             fetchedAtMillis = fetchedAtMillis,
             points = points,
         )
+    }
+
+    // MARK: - Official Meteorological Warnings (NWS, MET Norway MetAlerts, Bright Sky DWD)
+
+    @Serializable
+    private data class GeoJsonAlertsResponseDto(
+        val features: List<GeoJsonAlertFeatureDto>? = null,
+    )
+
+    @Serializable
+    private data class GeoJsonAlertFeatureDto(
+        val id: String? = null,
+        val properties: GeoJsonAlertPropsDto? = null,
+    )
+
+    @Serializable
+    private data class GeoJsonAlertPropsDto(
+        val id: String? = null,
+        val status: String? = null,
+        val event: String? = null,
+        val eventAwarenessName: String? = null,
+        val headline: String? = null,
+        val description: String? = null,
+        val instruction: String? = null,
+        val severity: String? = null,
+        val awarenessLevel: String? = null,
+        val senderName: String? = null,
+        val onset: String? = null,
+        val effective: String? = null,
+        val expires: String? = null,
+        val ends: String? = null,
+        @SerialName("eventEndingTime") val eventEndingTime: String? = null,
+    )
+
+    @Serializable
+    private data class BrightSkyAlertsResponseDto(
+        val alerts: List<BrightSkyAlertDto>? = null,
+    )
+
+    @Serializable
+    private data class BrightSkyAlertDto(
+        val id: Long? = null,
+        @SerialName("alert_id") val alertId: String? = null,
+        val status: String? = null,
+        val event: String? = null,
+        @SerialName("event_en") val eventEn: String? = null,
+        @SerialName("event_de") val eventDe: String? = null,
+        @SerialName("headline_en") val headlineEn: String? = null,
+        @SerialName("headline_de") val headlineDe: String? = null,
+        @SerialName("description_en") val descriptionEn: String? = null,
+        @SerialName("description_de") val descriptionDe: String? = null,
+        val severity: String? = null,
+        val onset: String? = null,
+        val expires: String? = null,
+    )
+
+    fun parseNwsWarnings(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> {
+        val dto = runCatching {
+            json.decodeFromString(GeoJsonAlertsResponseDto.serializer(), jsonText)
+        }.getOrNull() ?: return emptyList()
+
+        return dto.features.orEmpty().mapNotNull { feature ->
+            val p = feature.properties ?: return@mapNotNull null
+            if (p.status.equals("Test", ignoreCase = true) || p.status.equals("Draft", ignoreCase = true)) {
+                return@mapNotNull null
+            }
+            val severity = mapCapSeverity(p.severity) ?: return@mapNotNull null
+            val title = p.event?.trim()?.takeIf { it.isNotEmpty() }
+                ?: p.headline?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return@mapNotNull null
+            val onset = (p.onset ?: p.effective)?.let(::parseIso8601UtcMillis)
+            val expires = (p.ends ?: p.expires)?.let(::parseIso8601UtcMillis)
+            if (expires != null && expires <= nowMillis) return@mapNotNull null
+            val summary = p.headline?.trim()?.takeIf { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
+                ?: p.senderName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "Official NWS advisory"
+            val id = p.id?.takeIf { it.isNotBlank() } ?: feature.id?.takeIf { it.isNotBlank() } ?: "nws:$title:$onset"
+            WeatherAdvisory(
+                id = "nws:$id",
+                kind = WeatherAdvisoryKind.OFFICIAL,
+                severity = severity,
+                title = title,
+                summary = summary,
+                description = listOfNotNull(p.description?.trim()?.takeIf { it.isNotEmpty() }, p.instruction?.trim()?.takeIf { it.isNotEmpty() })
+                    .joinToString("\n\n")
+                    .takeIf { it.isNotEmpty() },
+                source = "NWS",
+                onsetMillis = onset,
+                expiresMillis = expires,
+                isOfficial = true,
+            )
+        }
+    }
+
+    fun parseMetNorwayAlerts(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> {
+        val dto = runCatching {
+            json.decodeFromString(GeoJsonAlertsResponseDto.serializer(), jsonText)
+        }.getOrNull() ?: return emptyList()
+
+        return dto.features.orEmpty().mapNotNull { feature ->
+            val p = feature.properties ?: return@mapNotNull null
+            if (p.status.equals("Test", ignoreCase = true)) return@mapNotNull null
+            val severity = mapCapSeverity(p.severity)
+                ?: mapAwarenessLevel(p.awarenessLevel)
+                ?: return@mapNotNull null
+            val title = p.eventAwarenessName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: p.event?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return@mapNotNull null
+            val expires = (p.eventEndingTime ?: p.expires)?.let(::parseIso8601UtcMillis)
+            if (expires != null && expires <= nowMillis) return@mapNotNull null
+            val onset = p.onset?.let(::parseIso8601UtcMillis)
+            val summary = p.headline?.trim()?.takeIf { it.isNotEmpty() }
+                ?: p.description?.trim()?.lineSequence()?.firstOrNull()?.take(140)
+                ?: "Official MET Norway warning"
+            val id = p.id?.takeIf { it.isNotBlank() } ?: feature.id?.takeIf { it.isNotBlank() } ?: "metno:$title:$onset"
+            WeatherAdvisory(
+                id = "metno:$id",
+                kind = WeatherAdvisoryKind.OFFICIAL,
+                severity = severity,
+                title = title,
+                summary = summary,
+                description = p.description?.trim()?.takeIf { it.isNotEmpty() },
+                source = "MET Norway",
+                onsetMillis = onset,
+                expiresMillis = expires,
+                isOfficial = true,
+            )
+        }
+    }
+
+    fun parseBrightSkyAlerts(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> {
+        val dto = runCatching {
+            json.decodeFromString(BrightSkyAlertsResponseDto.serializer(), jsonText)
+        }.getOrNull() ?: return emptyList()
+
+        return dto.alerts.orEmpty().mapNotNull { alert ->
+            if (alert.status.equals("test", ignoreCase = true)) return@mapNotNull null
+            val severity = mapCapSeverity(alert.severity) ?: return@mapNotNull null
+            val title = alert.eventEn?.trim()?.takeIf { it.isNotEmpty() }
+                ?: alert.eventDe?.trim()?.takeIf { it.isNotEmpty() }
+                ?: alert.event?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return@mapNotNull null
+            val onset = alert.onset?.let(::parseIso8601UtcMillis)
+            val expires = alert.expires?.let(::parseIso8601UtcMillis)
+            if (expires != null && expires <= nowMillis) return@mapNotNull null
+            val summary = alert.headlineEn?.trim()?.takeIf { it.isNotEmpty() }
+                ?: alert.headlineDe?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "Official DWD warning"
+            val desc = alert.descriptionEn?.trim()?.takeIf { it.isNotEmpty() }
+                ?: alert.descriptionDe?.trim()?.takeIf { it.isNotEmpty() }
+            val id = alert.alertId?.takeIf { it.isNotBlank() } ?: alert.id?.toString() ?: "$title:$onset"
+            WeatherAdvisory(
+                id = "dwd:$id",
+                kind = WeatherAdvisoryKind.OFFICIAL,
+                severity = severity,
+                title = title,
+                summary = summary,
+                description = desc,
+                source = "DWD",
+                onsetMillis = onset,
+                expiresMillis = expires,
+                isOfficial = true,
+            )
+        }
+    }
+
+    private fun mapCapSeverity(raw: String?): WeatherAdvisorySeverity? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+        "extreme" -> WeatherAdvisorySeverity.EXTREME
+        "severe" -> WeatherAdvisorySeverity.SEVERE
+        "moderate" -> WeatherAdvisorySeverity.MODERATE
+        else -> null
+    }
+
+    private fun mapAwarenessLevel(raw: String?): WeatherAdvisorySeverity? {
+        val text = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
+        return when {
+            "red" in text || text.startsWith("4") -> WeatherAdvisorySeverity.EXTREME
+            "orange" in text || text.startsWith("3") -> WeatherAdvisorySeverity.SEVERE
+            "yellow" in text || text.startsWith("2") -> WeatherAdvisorySeverity.MODERATE
+            else -> null
+        }
     }
 
     // MARK: - RainViewer Manifest

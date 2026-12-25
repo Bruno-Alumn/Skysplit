@@ -1,0 +1,589 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import Foundation
+
+enum OfficialWarningProvider: String, Equatable, Sendable {
+    case nws
+    case metNorway
+    case brightSkyDWD
+}
+
+struct OfficialWarningEndpoint: Equatable, Sendable {
+    let provider: OfficialWarningProvider
+    let url: URL
+}
+
+enum WeatherAdvisorySeverity: Int, Comparable, Codable, Sendable {
+    case moderate = 1
+    case severe = 2
+    case extreme = 3
+
+    static func < (lhs: WeatherAdvisorySeverity, rhs: WeatherAdvisorySeverity) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    var label: String {
+        switch self {
+        case .moderate: return "Advisory"
+        case .severe: return "Watch"
+        case .extreme: return "Warning"
+        }
+    }
+}
+
+enum WeatherAdvisoryKind: String, Codable, Equatable, Sendable {
+    case official
+    case windGusts
+    case heavyRain
+    case thunderstorm
+    case extremeHeat
+    case extremeCold
+    case freezingRain
+}
+
+/// Calm minimalist weather advisory produced either by an official meteorological service
+/// (NOAA NWS, MET Norway MetAlerts, DWD Bright Sky) or by extreme 24h consensus thresholds.
+struct WeatherAdvisory: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let kind: WeatherAdvisoryKind
+    let severity: WeatherAdvisorySeverity
+    let title: String
+    let summary: String
+    let description: String?
+    let source: String
+    let onset: Date?
+    let expires: Date?
+    let peakHourIndex: Int?
+    let isOfficial: Bool
+}
+
+struct OfficialWarningsCache: Codable, Equatable, Sendable {
+    let fetchedAt: Date
+    let warnings: [WeatherAdvisory]
+}
+
+/// Pure severe-weather advisory evaluator mirroring Android's `SevereWeatherEngine`.
+enum SevereWeatherEngine {
+    static let lookaheadHours = 24
+    static let precipRollingWindowHours = 6
+
+    static let severeGustMs = 70.0 / 3.6
+    static let extremeGustMs = 90.0 / 3.6
+    static let severeHourlyRainMm = 8.0
+    static let extremeHourlyRainMm = 15.0
+    static let severe6hRainMm = 25.0
+    static let extreme6hRainMm = 40.0
+    static let severeHeatC = 36.0
+    static let extremeHeatC = 40.0
+    static let severeColdC = -12.0
+    static let extremeColdC = -20.0
+
+    private static let epsilon = 1e-6
+
+    static func evaluate(
+        comparison: Comparison?,
+        officialWarnings: [WeatherAdvisory] = [],
+        formatter: UnitFormatter = UnitFormatter(temperature: .celsius, wind: .kmh),
+        timeZone: TimeZone = .current,
+        now: Date = Date()
+    ) -> [WeatherAdvisory] {
+        var seenOfficial = Set<String>()
+        let activeOfficial = officialWarnings.filter { warning in
+            if let expires = warning.expires, expires <= now { return false }
+            return seenOfficial.insert(warning.id).inserted
+        }
+
+        let consensusAdvisories: [WeatherAdvisory]
+        if let comparison {
+            consensusAdvisories = detectConsensusAdvisories(
+                in: comparison,
+                formatter: formatter,
+                timeZone: timeZone
+            )
+        } else {
+            consensusAdvisories = []
+        }
+
+        let filteredConsensus = consensusAdvisories.filter { consensus in
+            !activeOfficial.contains { official in officialCoversKind(official, kind: consensus.kind) }
+        }
+
+        return (activeOfficial + filteredConsensus).sorted { lhs, rhs in
+            if lhs.severity != rhs.severity { return lhs.severity > rhs.severity }
+            if lhs.isOfficial != rhs.isOfficial { return lhs.isOfficial }
+            let lOnset = lhs.onset ?? .distantFuture
+            let rOnset = rhs.onset ?? .distantFuture
+            return lOnset < rOnset
+        }
+    }
+
+    static func detectConsensusAdvisories(
+        in comparison: Comparison,
+        formatter: UnitFormatter = UnitFormatter(temperature: .celsius, wind: .kmh),
+        timeZone: TimeZone = .current
+    ) -> [WeatherAdvisory] {
+        let count = min(comparison.grid.size, lookaheadHours)
+        guard count > 0 else { return [] }
+        let labels = TimeLabels(timeZone: timeZone)
+        var advisories: [WeatherAdvisory] = []
+
+        // 1. Wind Gusts
+        var peakGustMs = -1.0
+        var peakGustIdx = -1
+        var gustSupport = 0
+        var gustTotal = 0
+        for i in 0..<count {
+            guard let medianGust = comparison.consensus[i].windGusts?.median else { continue }
+            if medianGust > peakGustMs {
+                peakGustMs = medianGust
+                peakGustIdx = i
+                var support = 0
+                var total = 0
+                for id in comparison.modelIDs {
+                    guard let g = comparison.sample(id, at: i)?.windGusts else { continue }
+                    total += 1
+                    if g >= severeGustMs - epsilon { support += 1 }
+                }
+                gustSupport = support
+                gustTotal = total
+            }
+        }
+        if peakGustIdx >= 0, peakGustMs >= severeGustMs - epsilon {
+            let isExtreme = peakGustMs >= extremeGustMs - epsilon
+            let peakDate = comparison.grid.time(at: peakGustIdx)
+            let clock = labels.time(peakDate)
+            let gustText = formatter.detailed(peakGustMs, metric: .wind)
+            let modelSuffix = gustTotal >= 2 ? " · \(gustSupport)/\(gustTotal) models" : ""
+            advisories.append(
+                WeatherAdvisory(
+                    id: "consensus:wind:\(Int(peakDate.timeIntervalSince1970 / secondsPerHour))",
+                    kind: .windGusts,
+                    severity: isExtreme ? .extreme : .severe,
+                    title: isExtreme ? "Extreme wind gusts" : "Strong wind gusts",
+                    summary: "Gusts up to \(gustText) around \(clock)\(modelSuffix)",
+                    description: "Multi-model consensus forecasts wind gusts peaking at \(gustText) near \(clock). Expect difficult outdoor and travel conditions.",
+                    source: "Consensus",
+                    onset: peakDate,
+                    expires: peakDate.addingTimeInterval(3 * secondsPerHour),
+                    peakHourIndex: peakGustIdx,
+                    isOfficial: false
+                )
+            )
+        }
+
+        // 2. Heavy / Extreme Precipitation (hourly spike OR 6h cumulative)
+        var peakHourlyRain = -1.0
+        var peakHourlyIdx = -1
+        for i in 0..<count {
+            if let mm = comparison.consensus[i][.rain]?.median, mm > peakHourlyRain {
+                peakHourlyRain = mm
+                peakHourlyIdx = i
+            }
+        }
+        var peak6hRain = -1.0
+        var peak6hStart = -1
+        if count >= precipRollingWindowHours {
+            for start in 0...(count - precipRollingWindowHours) {
+                var sum = 0.0
+                var hasAny = false
+                for h in start..<(start + precipRollingWindowHours) {
+                    if let mm = comparison.consensus[h][.rain]?.median {
+                        sum += mm
+                        hasAny = true
+                    }
+                }
+                if hasAny, sum > peak6hRain {
+                    peak6hRain = sum
+                    peak6hStart = start
+                }
+            }
+        }
+        let hourlyTrigger = peakHourlyIdx >= 0 && peakHourlyRain >= severeHourlyRainMm - epsilon
+        let rollingTrigger = peak6hStart >= 0 && peak6hRain >= severe6hRainMm - epsilon
+        if hourlyTrigger || rollingTrigger {
+            let isExtreme = peakHourlyRain >= extremeHourlyRainMm - epsilon || peak6hRain >= extreme6hRainMm - epsilon
+            let idx = hourlyTrigger ? peakHourlyIdx : peak6hStart
+            let peakDate = comparison.grid.time(at: idx)
+            let clock = labels.time(peakDate)
+            let detail = hourlyTrigger
+                ? "Up to \(UnitFormatter.fixed(peakHourlyRain, 1)) mm/h around \(clock)"
+                : "\(UnitFormatter.fixed(peak6hRain, 1)) mm over 6 h from \(clock)"
+            let rainSuffix: String
+            if let ra = comparison.consensus[idx].rainAgreement, ra.totalModels >= 2 {
+                rainSuffix = " · \(ra.rainyModels)/\(ra.totalModels) models"
+            } else {
+                rainSuffix = ""
+            }
+            advisories.append(
+                WeatherAdvisory(
+                    id: "consensus:rain:\(Int(peakDate.timeIntervalSince1970 / secondsPerHour))",
+                    kind: .heavyRain,
+                    severity: isExtreme ? .extreme : .severe,
+                    title: isExtreme ? "Extreme rainfall" : "Heavy precipitation",
+                    summary: "\(detail)\(rainSuffix)",
+                    description: "Multi-model consensus indicates intense precipitation (\(detail)). Watch for localized flooding and reduced visibility.",
+                    source: "Consensus",
+                    onset: peakDate,
+                    expires: peakDate.addingTimeInterval(6 * secondsPerHour),
+                    peakHourIndex: idx,
+                    isOfficial: false
+                )
+            )
+        }
+
+        // 3. Thunderstorms / Hail (WMO 95/96/99)
+        var thunderIdx = -1
+        var thunderHail = false
+        var thunderCount = 0
+        var thunderReporting = 0
+        for i in 0..<count {
+            var tCount = 0
+            var hailCount = 0
+            var reporting = 0
+            for id in comparison.modelIDs {
+                guard let code = comparison.sample(id, at: i)?.weatherCode else { continue }
+                reporting += 1
+                if code >= 95 {
+                    tCount += 1
+                    if code == 96 || code == 99 { hailCount += 1 }
+                }
+            }
+            if reporting > 0, tCount * 2 >= reporting {
+                if thunderIdx < 0 || (hailCount > 0 && !thunderHail) {
+                    thunderIdx = i
+                    thunderHail = hailCount > 0
+                    thunderCount = tCount
+                    thunderReporting = reporting
+                }
+            }
+        }
+        if thunderIdx >= 0 {
+            let date = comparison.grid.time(at: thunderIdx)
+            let clock = labels.time(date)
+            let modelSuffix = thunderReporting >= 2 ? " · \(thunderCount)/\(thunderReporting) models" : ""
+            advisories.append(
+                WeatherAdvisory(
+                    id: "consensus:thunder:\(Int(date.timeIntervalSince1970 / secondsPerHour))",
+                    kind: .thunderstorm,
+                    severity: thunderHail ? .extreme : .severe,
+                    title: thunderHail ? "Severe thunderstorm & hail" : "Thunderstorms expected",
+                    summary: "Convective activity near \(clock)\(modelSuffix)",
+                    description: "Weather models indicate thunderstorm risk around \(clock). Expect lightning, sudden wind gusts, and brief downpours.",
+                    source: "Consensus",
+                    onset: date,
+                    expires: date.addingTimeInterval(3 * secondsPerHour),
+                    peakHourIndex: thunderIdx,
+                    isOfficial: false
+                )
+            )
+        }
+
+        // 4. Freezing Rain / Ice (WMO 56/57/66/67)
+        var iceIdx = -1
+        var iceCount = 0
+        var iceReporting = 0
+        for i in 0..<count {
+            var fCount = 0
+            var reporting = 0
+            for id in comparison.modelIDs {
+                guard let code = comparison.sample(id, at: i)?.weatherCode else { continue }
+                reporting += 1
+                if code == 56 || code == 57 || code == 66 || code == 67 { fCount += 1 }
+            }
+            if reporting > 0, fCount * 2 >= reporting {
+                iceIdx = i
+                iceCount = fCount
+                iceReporting = reporting
+                break
+            }
+        }
+        if iceIdx >= 0 {
+            let date = comparison.grid.time(at: iceIdx)
+            let clock = labels.time(date)
+            let modelSuffix = iceReporting >= 2 ? " · \(iceCount)/\(iceReporting) models" : ""
+            advisories.append(
+                WeatherAdvisory(
+                    id: "consensus:ice:\(Int(date.timeIntervalSince1970 / secondsPerHour))",
+                    kind: .freezingRain,
+                    severity: .severe,
+                    title: "Freezing rain risk",
+                    summary: "Icy precipitation around \(clock)\(modelSuffix)",
+                    description: "Models forecast freezing rain or drizzle near \(clock). Roads and sidewalks may become slick rapidly.",
+                    source: "Consensus",
+                    onset: date,
+                    expires: date.addingTimeInterval(3 * secondsPerHour),
+                    peakHourIndex: iceIdx,
+                    isOfficial: false
+                )
+            )
+        }
+
+        // 5. Extreme Heat / Cold
+        var maxHeatC = -Double.infinity
+        var maxHeatIdx = -1
+        var minColdC = Double.infinity
+        var minColdIdx = -1
+        for i in 0..<count {
+            let c = comparison.consensus[i]
+            guard let effective = c.apparentTemperature ?? c[.temperature]?.median else { continue }
+            if effective > maxHeatC { maxHeatC = effective; maxHeatIdx = i }
+            if effective < minColdC { minColdC = effective; minColdIdx = i }
+        }
+        if maxHeatIdx >= 0, maxHeatC >= severeHeatC - epsilon {
+            let isExtreme = maxHeatC >= extremeHeatC - epsilon
+            let date = comparison.grid.time(at: maxHeatIdx)
+            let clock = labels.time(date)
+            let tempText = formatter.temperature(maxHeatC)
+            let prefix = comparison.consensus[maxHeatIdx].apparentTemperature != nil ? "Feels like \(tempText)" : "Peaks at \(tempText)"
+            advisories.append(
+                WeatherAdvisory(
+                    id: "consensus:heat:\(Int(date.timeIntervalSince1970 / secondsPerHour))",
+                    kind: .extremeHeat,
+                    severity: isExtreme ? .extreme : .severe,
+                    title: isExtreme ? "Extreme heat" : "Heat advisory",
+                    summary: "\(prefix) around \(clock)",
+                    description: "Consensus heat peaks near \(tempText) around \(clock). Stay hydrated and limit strenuous midday exposure.",
+                    source: "Consensus",
+                    onset: date,
+                    expires: date.addingTimeInterval(4 * secondsPerHour),
+                    peakHourIndex: maxHeatIdx,
+                    isOfficial: false
+                )
+            )
+        }
+        if minColdIdx >= 0, minColdC <= severeColdC + epsilon {
+            let isExtreme = minColdC <= extremeColdC + epsilon
+            let date = comparison.grid.time(at: minColdIdx)
+            let clock = labels.time(date)
+            let tempText = formatter.temperature(minColdC)
+            let prefix = comparison.consensus[minColdIdx].apparentTemperature != nil ? "Wind chill \(tempText)" : "Drops to \(tempText)"
+            advisories.append(
+                WeatherAdvisory(
+                    id: "consensus:cold:\(Int(date.timeIntervalSince1970 / secondsPerHour))",
+                    kind: .extremeCold,
+                    severity: isExtreme ? .extreme : .severe,
+                    title: isExtreme ? "Extreme cold" : "Cold advisory",
+                    summary: "\(prefix) around \(clock)",
+                    description: "Consensus cold dips to \(tempText) around \(clock). Dress in insulated layers and protect exposed skin.",
+                    source: "Consensus",
+                    onset: date,
+                    expires: date.addingTimeInterval(4 * secondsPerHour),
+                    peakHourIndex: minColdIdx,
+                    isOfficial: false
+                )
+            )
+        }
+
+        return advisories
+    }
+
+    static func officialCoversKind(_ official: WeatherAdvisory, kind: WeatherAdvisoryKind) -> Bool {
+        let text = "\(official.title) \(official.summary)".lowercased()
+        switch kind {
+        case .windGusts:
+            return text.contains("wind") || text.contains("gale") || text.contains("storm") || text.contains("böen") || text.contains("vind")
+        case .heavyRain:
+            return text.contains("rain") || text.contains("flood") || text.contains("regen") || text.contains("nedbør")
+        case .thunderstorm:
+            return text.contains("thunder") || text.contains("gewitter") || text.contains("lyn") || text.contains("torden")
+        case .extremeHeat:
+            return text.contains("heat") || text.contains("hitze")
+        case .extremeCold:
+            return text.contains("cold") || text.contains("freeze") || text.contains("frost") || text.contains("kälte")
+        case .freezingRain:
+            return text.contains("ice") || text.contains("freezing") || text.contains("glätte")
+        case .official:
+            return false
+        }
+    }
+}
+
+/// JSON parsers for NOAA NWS, MET Norway MetAlerts 2.0, and Bright Sky DWD official weather warnings.
+enum SevereWeatherParser {
+    private struct GeoJSONResponse: Decodable {
+        struct Feature: Decodable {
+            struct Properties: Decodable {
+                let id: String?
+                let status: String?
+                let event: String?
+                let eventAwarenessName: String?
+                let headline: String?
+                let description: String?
+                let instruction: String?
+                let severity: String?
+                let awarenessLevel: String?
+                let senderName: String?
+                let onset: String?
+                let effective: String?
+                let expires: String?
+                let ends: String?
+                let eventEndingTime: String?
+            }
+            let id: String?
+            let properties: Properties?
+        }
+        let features: [Feature]?
+    }
+
+    private struct BrightSkyResponse: Decodable {
+        struct Alert: Decodable {
+            let id: Int64?
+            let alertId: String?
+            let status: String?
+            let event: String?
+            let eventEn: String?
+            let eventDe: String?
+            let headlineEn: String?
+            let headlineDe: String?
+            let descriptionEn: String?
+            let descriptionDe: String?
+            let severity: String?
+            let onset: String?
+            let expires: String?
+
+            enum CodingKeys: String, CodingKey {
+                case id, status, event, severity, onset, expires
+                case alertId = "alert_id"
+                case eventEn = "event_en"
+                case eventDe = "event_de"
+                case headlineEn = "headline_en"
+                case headlineDe = "headline_de"
+                case descriptionEn = "description_en"
+                case descriptionDe = "description_de"
+            }
+        }
+        let alerts: [Alert]?
+    }
+
+    static func parse(provider: OfficialWarningProvider, data: Data, now: Date = Date()) -> [WeatherAdvisory] {
+        switch provider {
+        case .nws: return parseNWS(data, now: now)
+        case .metNorway: return parseMetNorway(data, now: now)
+        case .brightSkyDWD: return parseBrightSky(data, now: now)
+        }
+    }
+
+    static func parseNWS(_ data: Data, now: Date = Date()) -> [WeatherAdvisory] {
+        guard let decoded = try? JSONDecoder().decode(GeoJSONResponse.self, from: data) else { return [] }
+        return (decoded.features ?? []).compactMap { feature in
+            guard let p = feature.properties else { return nil }
+            if let status = p.status?.lowercased(), status == "test" || status == "draft" { return nil }
+            guard let severity = mapCAPSeverity(p.severity) else { return nil }
+            let title = nonEmpty(p.event) ?? nonEmpty(p.headline)
+            guard let title else { return nil }
+            let onset = (p.onset ?? p.effective).flatMap(parseISO8601)
+            let expires = (p.ends ?? p.expires).flatMap(parseISO8601)
+            if let expires, expires <= now { return nil }
+            let summary: String = {
+                if let h = nonEmpty(p.headline), h.caseInsensitiveCompare(title) != .orderedSame { return h }
+                return nonEmpty(p.senderName) ?? "Official NWS advisory"
+            }()
+            let descParts = [nonEmpty(p.description), nonEmpty(p.instruction)].compactMap { $0 }
+            let rawID = nonEmpty(p.id) ?? nonEmpty(feature.id) ?? "\(title):\(onset?.timeIntervalSince1970 ?? 0)"
+            return WeatherAdvisory(
+                id: "nws:\(rawID)",
+                kind: .official,
+                severity: severity,
+                title: title,
+                summary: summary,
+                description: descParts.isEmpty ? nil : descParts.joined(separator: "\n\n"),
+                source: "NWS",
+                onset: onset,
+                expires: expires,
+                peakHourIndex: nil,
+                isOfficial: true
+            )
+        }
+    }
+
+    static func parseMetNorway(_ data: Data, now: Date = Date()) -> [WeatherAdvisory] {
+        guard let decoded = try? JSONDecoder().decode(GeoJSONResponse.self, from: data) else { return [] }
+        return (decoded.features ?? []).compactMap { feature in
+            guard let p = feature.properties else { return nil }
+            if p.status?.lowercased() == "test" { return nil }
+            guard let severity = mapCAPSeverity(p.severity) ?? mapAwarenessLevel(p.awarenessLevel) else { return nil }
+            guard let title = nonEmpty(p.eventAwarenessName) ?? nonEmpty(p.event) else { return nil }
+            let expires = (p.eventEndingTime ?? p.expires).flatMap(parseISO8601)
+            if let expires, expires <= now { return nil }
+            let onset = p.onset.flatMap(parseISO8601)
+            let summary = nonEmpty(p.headline)
+                ?? nonEmpty(p.description).map { String($0.split(separator: "\n").first ?? "").prefix(140) }.map(String.init)
+                ?? "Official MET Norway warning"
+            let rawID = nonEmpty(p.id) ?? nonEmpty(feature.id) ?? "\(title):\(onset?.timeIntervalSince1970 ?? 0)"
+            return WeatherAdvisory(
+                id: "metno:\(rawID)",
+                kind: .official,
+                severity: severity,
+                title: title,
+                summary: summary,
+                description: nonEmpty(p.description),
+                source: "MET Norway",
+                onset: onset,
+                expires: expires,
+                peakHourIndex: nil,
+                isOfficial: true
+            )
+        }
+    }
+
+    static func parseBrightSky(_ data: Data, now: Date = Date()) -> [WeatherAdvisory] {
+        guard let decoded = try? JSONDecoder().decode(BrightSkyResponse.self, from: data) else { return [] }
+        return (decoded.alerts ?? []).compactMap { alert in
+            if alert.status?.lowercased() == "test" { return nil }
+            guard let severity = mapCAPSeverity(alert.severity) else { return nil }
+            guard let title = nonEmpty(alert.eventEn) ?? nonEmpty(alert.eventDe) ?? nonEmpty(alert.event) else { return nil }
+            let onset = alert.onset.flatMap(parseISO8601)
+            let expires = alert.expires.flatMap(parseISO8601)
+            if let expires, expires <= now { return nil }
+            let summary = nonEmpty(alert.headlineEn) ?? nonEmpty(alert.headlineDe) ?? "Official DWD warning"
+            let desc = nonEmpty(alert.descriptionEn) ?? nonEmpty(alert.descriptionDe)
+            let rawID = nonEmpty(alert.alertId) ?? alert.id.map(String.init) ?? "\(title):\(onset?.timeIntervalSince1970 ?? 0)"
+            return WeatherAdvisory(
+                id: "dwd:\(rawID)",
+                kind: .official,
+                severity: severity,
+                title: title,
+                summary: summary,
+                description: desc,
+                source: "DWD",
+                onset: onset,
+                expires: expires,
+                peakHourIndex: nil,
+                isOfficial: true
+            )
+        }
+    }
+
+    private static func mapCAPSeverity(_ raw: String?) -> WeatherAdvisorySeverity? {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "extreme": return .extreme
+        case "severe": return .severe
+        case "moderate": return .moderate
+        default: return nil
+        }
+    }
+
+    private static func mapAwarenessLevel(_ raw: String?) -> WeatherAdvisorySeverity? {
+        guard let text = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !text.isEmpty else {
+            return nil
+        }
+        if text.contains("red") || text.hasPrefix("4") { return .extreme }
+        if text.contains("orange") || text.hasPrefix("3") { return .severe }
+        if text.contains("yellow") || text.hasPrefix("2") { return .moderate }
+        return nil
+    }
+
+    private static func nonEmpty(_ text: String?) -> String? {
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func parseISO8601(_ value: String) -> Date? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = frac.date(from: trimmed) { return date }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: trimmed)
+    }
+}
