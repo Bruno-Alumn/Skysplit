@@ -198,4 +198,93 @@ class SyncUpdaterLocationTest {
         assertTrue(summary.contains("Skysplit · Madrid"))
         assertTrue(summary.contains("19°C"))
     }
+
+    @Test
+    fun `Tailscale Sync defaults ON, auto-learns incoming 100-64-0-0 peers, and freely exchanges AEMET key with blank passphrase`() = runBlocking {
+        // Default-ON and legacy migration rules
+        val fresh = PersistedAppState()
+        assertTrue(fresh.syncEnabled)
+        assertTrue(fresh.syncApiKeys)
+        assertTrue(fresh.effectiveSyncEnabled)
+
+        val legacyPre213 = PersistedAppState(syncEnabled = false, syncEnabledUserOverride = false)
+        assertTrue(legacyPre213.effectiveSyncEnabled)
+
+        val explicitlyDisabled = PersistedAppState(syncEnabled = false, syncEnabledUserOverride = true)
+        assertFalse(explicitlyDisabled.effectiveSyncEnabled)
+
+        // Auto-learn incoming 100.x.y.z peer (including ::ffff: mapped IPv6), ignore non-Tailscale LAN IP
+        val learned1 = SyncBundleBridge.upsertIncomingTailscalePeer(
+            peers = emptyList(),
+            remoteHost = "::ffff:100.91.42.7",
+            deviceName = "Bruno MacBook",
+            nowMillis = 10_000L,
+            wasSyncExchange = true,
+        )
+        assertEquals(1, learned1.size)
+        assertEquals("100.91.42.7", learned1[0].host)
+        assertEquals("Bruno MacBook", learned1[0].deviceName)
+        assertEquals(10_000L, learned1[0].lastSyncMillis)
+
+        // Duplicate ping updates existing peer without creating duplicate entry
+        val learned2 = SyncBundleBridge.upsertIncomingTailscalePeer(
+            peers = learned1,
+            remoteHost = "100.91.42.7",
+            deviceName = "Bruno MacBook Pro",
+            nowMillis = 20_000L,
+            wasSyncExchange = false,
+        )
+        assertEquals(1, learned2.size)
+        assertEquals("Bruno MacBook Pro", learned2[0].deviceName)
+        assertEquals(10_000L, learned2[0].lastSyncMillis)
+
+        // Non-Tailscale LAN IP is NOT auto-learned
+        val ignoredLan = SyncBundleBridge.upsertIncomingTailscalePeer(
+            peers = learned2,
+            remoteHost = "192.168.1.55",
+            deviceName = "RandomHost",
+            nowMillis = 30_000L,
+            wasSyncExchange = true,
+        )
+        assertEquals(1, ignoredLan.size)
+
+        // Loopback TCP exchange with BLANK passphrase freely shares AEMET key from Mac to Android
+        val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val macSession = SyncSession(passphrase = "", deviceName = "MacStudio")
+        val androidSession = SyncSession(passphrase = "", deviceName = "Pixel")
+        val macState = PersistedAppState()
+        val (macBundle, _) = SyncBundleBridge.buildOutgoing(
+            state = macState,
+            resolvedClock24h = true,
+            nowMillis = 5_000L,
+            aemetApiKey = "eyJhbGciOiJIUzI1NiJ9.aemet-live-key",
+            aemetKeyUpdatedAt = 5_000L,
+            includeApiKeys = true,
+        )
+        val server = SyncTcpServer(port = 0, scope = serverScope) { frame, _ ->
+            macSession.answer(frame, nowMillis = System.currentTimeMillis()) { remote, _ ->
+                SyncBundle.merge(local = macBundle, remote = remote, acceptApiKeys = true).bundle
+            }
+        }
+        try {
+            val port = server.start().getOrThrow()
+            val (androidOutgoing, _) = SyncBundleBridge.buildOutgoing(
+                state = PersistedAppState(),
+                resolvedClock24h = true,
+                nowMillis = 4_000L,
+                aemetApiKey = "",
+                aemetKeyUpdatedAt = 0L,
+                includeApiKeys = true,
+            )
+            val now = System.currentTimeMillis()
+            val (frame, req) = androidSession.createRequest(SyncEnvelope.TYPE_SYNC_EXCHANGE, androidOutgoing, now)
+            val replyFrame = SyncTcpTransport.exchange("127.0.0.1", port, frame)
+            val reply = androidSession.openReply(replyFrame, req, System.currentTimeMillis())
+            assertEquals(SyncEnvelope.TYPE_SYNC_ACK, reply.type)
+            assertEquals("eyJhbGciOiJIUzI1NiJ9.aemet-live-key", reply.bundle?.apiKeys?.keys?.get("aemet"))
+        } finally {
+            server.stop()
+            serverScope.cancel()
+        }
+    }
 }

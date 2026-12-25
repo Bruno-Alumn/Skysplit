@@ -33,12 +33,21 @@ data class PersistedAppState(
     val currentLocationCity: City? = null,
     val isUsingCurrentLocation: Boolean = true,
     val lastUpdateCheckMillis: Long? = null,
-    val syncEnabled: Boolean = false,
+    val syncEnabled: Boolean = true,
+    val syncEnabledUserOverride: Boolean = false,
+    val syncApiKeys: Boolean = true,
     val syncPeers: List<SyncPeer> = emptyList(),
     val syncSections: Map<String, SyncSectionState> = emptyMap(),
     val lastAlertFingerprint: String? = null,
     val lastAlertMillis: Long = 0L,
-)
+) {
+    /**
+     * Tailscale Sync defaults to ON for fresh installs and upgrades where the user never
+     * explicitly turned sync off.
+     */
+    val effectiveSyncEnabled: Boolean
+        get() = if (syncEnabledUserOverride) syncEnabled else true
+}
 
 /**
  * Cached multi-model forecast for one city (`filesDir/skysplit/cache/forecast_<cityId>.json`).
@@ -56,6 +65,39 @@ data class CachedCityForecast(
 @Serializable
 data class SyncSecrets(
     val passphrase: String = "",
+    val aemetApiKey: String = "",
+    val aemetKeyUpdatedAt: Long = 0L,
+    val aemetKeySourcePeer: String? = null,
+)
+
+/**
+ * Cached AEMET 5-digit municipality code for a rounded coordinate key (`%.2f,%.2f`), 30-day TTL.
+ */
+@Serializable
+data class CachedAemetMunicipality(
+    val municipioId: String,
+    val cachedAtMillis: Long,
+)
+
+@Serializable
+data class AemetMunicipalityCacheFile(
+    val byCoord: Map<String, CachedAemetMunicipality> = emptyMap(),
+)
+
+/**
+ * Minimal cached entry from AEMET's `/api/maestro/municipios` fallback index (30-day TTL).
+ */
+@Serializable
+data class AemetMaestroMunicipality(
+    val id: String,
+    val latitude: Double,
+    val longitude: Double,
+)
+
+@Serializable
+data class AemetMaestroCacheFile(
+    val fetchedAtMillis: Long = 0L,
+    val items: List<AemetMaestroMunicipality> = emptyList(),
 )
 
 /**
@@ -81,11 +123,14 @@ class AppStore(
 
     private val settingsMutex = Mutex()
     private val secretsMutex = Mutex()
+    private val aemetCacheMutex = Mutex()
 
     private val settingsFile: File get() = File(baseDir, "settings.json")
     private val secretsFile: File get() = File(baseDir, "sync-secrets.json")
     private val cacheDir: File get() = File(baseDir, "cache")
     private val accuracyDir: File get() = File(baseDir, "accuracy")
+    private val aemetMunicipalityFile: File get() = File(cacheDir, "aemet_municipalities.json")
+    private val aemetMaestroFile: File get() = File(cacheDir, "aemet_maestro_municipios.json")
 
     // MARK: - Settings
 
@@ -247,6 +292,87 @@ class AppStore(
         }
     }
 
+    suspend fun updateSyncSecrets(transform: (SyncSecrets) -> SyncSecrets): SyncSecrets =
+        withContext(ioDispatcher) {
+            secretsMutex.withLock {
+                val current = readJsonOrDefault(secretsFile, SyncSecrets.serializer()) { SyncSecrets() }
+                val updated = transform(current)
+                val encoded = JSON.encodeToString(SyncSecrets.serializer(), updated)
+                atomicWriteText(secretsFile, encoded, ownerOnly = true)
+                updated
+            }
+        }
+
+    // MARK: - AEMET Municipality Cache (30-day TTL)
+
+    suspend fun readAemetMunicipalityId(
+        coordKey: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): String? = withContext(ioDispatcher) {
+        aemetCacheMutex.withLock {
+            val file = readJsonOrDefault(aemetMunicipalityFile, AemetMunicipalityCacheFile.serializer()) {
+                AemetMunicipalityCacheFile()
+            }
+            val entry = file.byCoord[coordKey] ?: return@withLock null
+            val age = nowMillis - entry.cachedAtMillis
+            if (age in 0L..AEMET_MUNICIPALITY_TTL_MILLIS && entry.municipioId.length == 5) {
+                entry.municipioId
+            } else {
+                null
+            }
+        }
+    }
+
+    suspend fun writeAemetMunicipalityId(
+        coordKey: String,
+        municipioId: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ) = withContext(ioDispatcher) {
+        if (coordKey.isBlank() || municipioId.length != 5) return@withContext
+        aemetCacheMutex.withLock {
+            val current = readJsonOrDefault(aemetMunicipalityFile, AemetMunicipalityCacheFile.serializer()) {
+                AemetMunicipalityCacheFile()
+            }
+            val pruned = current.byCoord.filterValues { entry ->
+                val age = nowMillis - entry.cachedAtMillis
+                age in 0L..AEMET_MUNICIPALITY_TTL_MILLIS
+            }
+            val next = AemetMunicipalityCacheFile(
+                byCoord = pruned + (coordKey to CachedAemetMunicipality(municipioId, nowMillis)),
+            )
+            val encoded = JSON.encodeToString(AemetMunicipalityCacheFile.serializer(), next)
+            atomicWriteText(aemetMunicipalityFile, encoded, ownerOnly = false)
+        }
+    }
+
+    suspend fun readAemetMaestroCache(
+        nowMillis: Long = System.currentTimeMillis(),
+    ): List<AemetMaestroMunicipality>? = withContext(ioDispatcher) {
+        aemetCacheMutex.withLock {
+            val cached = readJsonOrDefault(aemetMaestroFile, AemetMaestroCacheFile.serializer()) {
+                AemetMaestroCacheFile()
+            }
+            val age = nowMillis - cached.fetchedAtMillis
+            if (cached.items.isNotEmpty() && age in 0L..AEMET_MUNICIPALITY_TTL_MILLIS) {
+                cached.items
+            } else {
+                null
+            }
+        }
+    }
+
+    suspend fun writeAemetMaestroCache(
+        items: List<AemetMaestroMunicipality>,
+        nowMillis: Long = System.currentTimeMillis(),
+    ) = withContext(ioDispatcher) {
+        if (items.isEmpty()) return@withContext
+        aemetCacheMutex.withLock {
+            val payload = AemetMaestroCacheFile(fetchedAtMillis = nowMillis, items = items)
+            val encoded = JSON.encodeToString(AemetMaestroCacheFile.serializer(), payload)
+            atomicWriteText(aemetMaestroFile, encoded, ownerOnly = false)
+        }
+    }
+
     // MARK: - Diagnostics
 
     suspend fun readDiskCacheStats(): DiskCacheStats = withContext(ioDispatcher) {
@@ -371,6 +497,7 @@ class AppStore(
         const val AIR_QUALITY_FRESH_AGE_MILLIS: Long = 60L * 60_000L
         const val OFFICIAL_WARNINGS_FRESH_AGE_MILLIS: Long = 30L * 60_000L
         const val ACCURACY_FILE_MAX_AGE_MILLIS: Long = 30L * 86_400_000L
+        const val AEMET_MUNICIPALITY_TTL_MILLIS: Long = 30L * 86_400_000L
 
         internal val JSON: Json = Json {
             ignoreUnknownKeys = true

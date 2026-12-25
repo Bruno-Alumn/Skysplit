@@ -27,6 +27,7 @@ import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
 import io.github.brunoalumn.skysplit.core.model.ActiveSheet
+import io.github.brunoalumn.skysplit.core.model.AemetCoverage
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
 import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
 import io.github.brunoalumn.skysplit.core.model.AppSettings
@@ -50,6 +51,7 @@ import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.data.location.LocationProvider
+import io.github.brunoalumn.skysplit.data.network.AemetClient
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
 import io.github.brunoalumn.skysplit.data.network.RadarPreloadPolicy
 import io.github.brunoalumn.skysplit.data.network.TileCache
@@ -89,7 +91,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
 
     private val appContext = application.applicationContext
     private val appStore = AppStore(appContext)
-    private val forecastClient = ForecastClient()
+    private val forecastClient = ForecastClient(aemetClient = AemetClient(appStore = appStore))
     private val locationProvider = LocationProvider(appContext)
     private val tileCache = TileCache(appContext)
     private val appUpdater = AppUpdater(appContext, appStore)
@@ -98,6 +100,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         scope = viewModelScope,
         appStore = appStore,
         onRemoteStateApplied = ::onRemoteSyncApplied,
+        onAemetKeyChanged = ::onAemetKeyChanged,
     )
 
     private val _uiState = MutableStateFlow(SkysplitUiState())
@@ -110,6 +113,8 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     private var activeAccuracyHistory: AccuracyHistoryFile = AccuracyHistoryFile()
     private var radarManifestFetchedAtMillis: Long = 0L
     private var officialWarningsFetchedAtMillis: Long? = null
+    @Volatile
+    private var cachedAemetApiKey: String = ""
 
     private var forecastRefreshJob: Job? = null
     private var airQualityJob: Job? = null
@@ -151,7 +156,18 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
 
     private suspend fun hydrateOnColdStart() {
         try {
-            val persisted = appStore.readSettings()
+            var persisted = appStore.readSettings()
+            if (!persisted.syncEnabled && !persisted.syncEnabledUserOverride &&
+                persisted.settings.enabledModels == WeatherModel.legacyDefaultEnabled
+            ) {
+                persisted = appStore.updateSettings { state ->
+                    state.copy(
+                        settings = state.settings.copy(enabledModels = WeatherModel.defaultEnabled),
+                    )
+                }
+            }
+            val syncSecrets = appStore.readSyncSecrets()
+            cachedAemetApiKey = syncSecrets.aemetApiKey.trim()
             val nowMillis = System.currentTimeMillis()
             val initialCity = resolveInitialCity(persisted)
 
@@ -238,9 +254,14 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             // Load cached multi-city previews asynchronously from disk (zero network requests).
             refreshCityGlancesFromCache()
 
-            // Only refresh over the network if disk cache is missing or stale (> 15 min old).
+            // Only refresh over the network if disk cache is missing or stale (> 15 min old),
+            // or if AEMET key is configured for a Spanish city without cached AEMET points yet.
             val cacheAge = cachedForecast?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
-            if (cachedForecast == null || cacheAge > AppStore.FRESH_CACHE_AGE_MILLIS) {
+            val needsAemetHydration = AemetCoverage.isInSpain(initialCity) &&
+                cachedAemetApiKey.isNotEmpty() &&
+                WeatherModel.AEMET in persisted.settings.enabledModels &&
+                WeatherModel.AEMET !in cachedMap
+            if (cachedForecast == null || cacheAge > AppStore.FRESH_CACHE_AGE_MILLIS || needsAemetHydration) {
                 refreshForecasts(city = initialCity, force = false)
             }
             if (persisted.settings.showAirQuality) {
@@ -505,6 +526,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             }
             updateBackgroundSchedule(persisted.savedCities, cleanCity, persisted.settings)
             ConsensusWidgetProvider.requestUpdate(appContext)
+            syncManager.scheduleAutoSync()
             switchCityAndLoad(cleanCity)
         }
     }
@@ -543,6 +565,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 )
             }
             updateBackgroundSchedule(persisted.savedCities, nextCity, persisted.settings)
+            syncManager.scheduleAutoSync()
             if (wasActive) {
                 ConsensusWidgetProvider.requestUpdate(appContext)
                 if (nextCity != null) {
@@ -592,6 +615,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         updateSettingsState { it.copy(enabledModels = next) }
         recomputeFromMemory()
         refreshCityGlancesFromCache()
+        syncManager.scheduleAutoSync()
 
         // If a newly enabled model isn't in memory yet, fetch only the missing model(s).
         val missing = next.filter { it !in rawForecastsByModel }.toSet()
@@ -606,6 +630,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         updateSettingsState { it.copy(enabledModels = defaults) }
         recomputeFromMemory()
         refreshCityGlancesFromCache()
+        syncManager.scheduleAutoSync()
         val missing = defaults.filter { it !in rawForecastsByModel }.toSet()
         val city = _uiState.value.activeCity
         if (missing.isNotEmpty() && city != null) {
@@ -859,19 +884,23 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     override fun setTempUnit(unit: TempUnit) {
         updateSettingsState { it.copy(tempUnit = unit) }
         refreshAccuracySummaryFormatting()
+        syncManager.scheduleAutoSync()
     }
 
     override fun setWindUnit(unit: WindUnit) {
         updateSettingsState { it.copy(windUnit = unit) }
         refreshAccuracySummaryFormatting()
+        syncManager.scheduleAutoSync()
     }
 
     override fun setPrecipUnit(unit: PrecipUnit) {
         updateSettingsState { it.copy(precipUnit = unit) }
+        syncManager.scheduleAutoSync()
     }
 
     override fun setClockFormat(format: ClockFormat) {
         updateSettingsState { it.copy(clockFormat = format) }
+        syncManager.scheduleAutoSync()
     }
 
     override fun setThemeMode(mode: ThemeMode) {
@@ -966,7 +995,15 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         diagnosticsJob = viewModelScope.launch {
             val state = _uiState.value
             val nowMillis = System.currentTimeMillis()
-            val enabledModels = WeatherModel.entries.filter { it in state.settings.enabledModels }
+            val activeCity = state.activeCity
+            val enabledModels = WeatherModel.entries.filter { model ->
+                if (model !in state.settings.enabledModels) return@filter false
+                if (model == WeatherModel.AEMET) {
+                    activeCity != null && AemetCoverage.isInSpain(activeCity) && cachedAemetApiKey.isNotEmpty()
+                } else {
+                    true
+                }
+            }
             val forecastsSnapshot = rawForecastsByModel
             val warningsFetchedAt = officialWarningsFetchedAtMillis
             val aqFetchedAt = state.airQuality?.fetchedAtMillis
@@ -1050,6 +1087,8 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     override fun setSyncEnabled(enabled: Boolean) = syncManager.setEnabled(enabled)
     override fun setSyncPassphrase(passphrase: String) = syncManager.setPassphrase(passphrase)
     override fun generateSyncPassphrase() = syncManager.generatePassphrase()
+    override fun setSyncApiKeys(enabled: Boolean) = syncManager.setSyncApiKeys(enabled)
+    override fun setAemetApiKey(apiKey: String) = syncManager.setAemetApiKey(apiKey)
     override fun addSyncPeer(host: String) = syncManager.addPeer(host)
     override fun removeSyncPeer(host: String) = syncManager.removePeer(host)
     override fun pingSyncPeer(host: String) = syncManager.pingPeer(host)
@@ -1152,7 +1191,11 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         }
 
         val age = cached?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
-        if (cached == null || age > AppStore.FRESH_CACHE_AGE_MILLIS) {
+        val needsAemetFetch = AemetCoverage.isInSpain(city) &&
+            cachedAemetApiKey.isNotEmpty() &&
+            WeatherModel.AEMET in settings.enabledModels &&
+            WeatherModel.AEMET !in cachedMap
+        if (cached == null || age > AppStore.FRESH_CACHE_AGE_MILLIS || needsAemetFetch) {
             refreshForecasts(city = city, force = false)
         }
         if (settings.showAirQuality) {
@@ -1221,7 +1264,12 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             try {
                 val nowMillis = System.currentTimeMillis()
                 val settings = _uiState.value.settings
-                val fetched = forecastClient.fetchForecasts(city, settings.enabledModels, nowMillis)
+                val fetched = forecastClient.fetchForecasts(
+                    city = city,
+                    models = settings.enabledModels,
+                    nowMillis = nowMillis,
+                    aemetApiKey = cachedAemetApiKey,
+                )
 
                 // Preserve previous valid forecasts for models that failed transiently on a manual refresh.
                 val merged = LinkedHashMap<WeatherModel, ModelForecast>(rawForecastsByModel)
@@ -1325,7 +1373,12 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { it.copy(isRefreshing = true) }
             try {
                 val nowMillis = System.currentTimeMillis()
-                val fetched = forecastClient.fetchForecasts(city, missingModels, nowMillis)
+                val fetched = forecastClient.fetchForecasts(
+                    city = city,
+                    models = missingModels,
+                    nowMillis = nowMillis,
+                    aemetApiKey = cachedAemetApiKey,
+                )
                 if (_uiState.value.activeCity?.id != city.id) {
                     _uiState.update { it.copy(isRefreshing = false) }
                     return@launch
@@ -1337,6 +1390,21 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 appStore.writeForecastCache(city.id, combined.values, nowMillis)
                 ConsensusWidgetProvider.requestUpdate(appContext)
                 val comparison = computeComparison(city, combined, _uiState.value.settings, nowMillis)
+                val existingHistory = appStore.readAccuracyHistory(city.id)
+                val captured = AccuracyEngine.capture(existingHistory, combined, nowMillis)
+                val finalHistory = if (captured != existingHistory) {
+                    appStore.writeAccuracyHistory(captured)
+                    captured
+                } else {
+                    existingHistory
+                }
+                activeAccuracyHistory = finalHistory
+                val accuracySummary = summarizeAccuracy(
+                    history = finalHistory,
+                    cityName = city.name,
+                    metric = _uiState.value.selectedAccuracyMetric,
+                    settings = _uiState.value.settings,
+                )
                 val updatedGlance = CityGlanceEngine.computeGlance(
                     city = city,
                     forecasts = combined.values,
@@ -1348,6 +1416,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                     state.copy(
                         isRefreshing = false,
                         comparisonData = comparison,
+                        accuracySummary = accuracySummary,
                         cityGlances = if (updatedGlance != null) {
                             state.cityGlances + (city.id to updatedGlance)
                         } else {
@@ -1402,6 +1471,28 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             }
             if (movedSignificantly || _uiState.value.comparisonData == null) {
                 switchCityAndLoad(resolved)
+            }
+        }
+    }
+
+    private fun onAemetKeyChanged(newKey: String) {
+        val clean = newKey.trim()
+        val previous = cachedAemetApiKey
+        cachedAemetApiKey = clean
+        viewModelScope.launch {
+            val activeCity = _uiState.value.activeCity
+            if (clean.isNotEmpty() && clean != previous) {
+                if (activeCity != null &&
+                    AemetCoverage.isInSpain(activeCity) &&
+                    WeatherModel.AEMET in _uiState.value.settings.enabledModels
+                ) {
+                    fetchMissingModels(activeCity, setOf(WeatherModel.AEMET))
+                }
+            } else if (clean.isEmpty() && previous.isNotEmpty()) {
+                if (WeatherModel.AEMET in rawForecastsByModel) {
+                    rawForecastsByModel = rawForecastsByModel - WeatherModel.AEMET
+                    recomputeFromMemory()
+                }
             }
         }
     }
@@ -1874,7 +1965,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             // Footer
             canvas.drawLine(padX, height - 140f, width - padX, height - 140f, borderPaint)
             canvas.drawText(
-                "${comparison.models.size} weather models · Open-Meteo & MET Norway",
+                "${comparison.models.size} weather models · Open-Meteo, MET Norway & AEMET",
                 padX,
                 height - 92f,
                 labelPaint,

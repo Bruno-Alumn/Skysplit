@@ -26,6 +26,7 @@ import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.SevereWeatherEngine
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.data.network.AemetClient
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.widget.ConsensusWidgetProvider
@@ -47,8 +48,9 @@ class SkysplitBackgroundWorker(
 
     override suspend fun doWork(): Result {
         val store = AppStore(applicationContext)
-        val client = ForecastClient()
+        val client = ForecastClient(aemetClient = AemetClient(appStore = store))
         val persisted = store.readSettings()
+        val aemetApiKey = store.readSyncSecrets().aemetApiKey
         val nowMillis = System.currentTimeMillis()
 
         val activeCity = resolveActiveCity(persisted.savedCities, persisted.currentLocationCity, persisted.activeCityId, persisted.isUsingCurrentLocation)
@@ -84,7 +86,12 @@ class SkysplitBackgroundWorker(
         // 2. Divergence alert check for active city.
         if (persisted.settings.divergenceAlertsEnabled && activeCity != null) {
             try {
-                val forecasts = client.fetchForecasts(activeCity, persisted.settings.enabledModels, nowMillis)
+                val forecasts = client.fetchForecasts(
+                    city = activeCity,
+                    models = persisted.settings.enabledModels,
+                    nowMillis = nowMillis,
+                    aemetApiKey = aemetApiKey,
+                )
                 val validForecasts = forecasts.values.filter { it.error == null && it.points.isNotEmpty() }
                 if (validForecasts.isNotEmpty()) {
                     store.writeForecastCache(activeCity.id, forecasts.values, nowMillis)

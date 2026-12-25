@@ -52,11 +52,19 @@ class ConsensusWidgetTest {
         },
     )
 
+    private val fiveGlobalModels: Set<WeatherModel> = setOf(
+        WeatherModel.ECMWF,
+        WeatherModel.GFS,
+        WeatherModel.ICON,
+        WeatherModel.METEO_FRANCE,
+        WeatherModel.MET_NORWAY,
+    )
+
     @Test
     fun `populated dry consensus formats temp spread high agreement dry outlook and H L`() {
         val fetchedAt = dayStartUtc
         val now = dayStartUtc + 5L * 60_000L
-        val models = WeatherModel.defaultEnabled.toList()
+        val models = fiveGlobalModels.toList()
         // Current hour (h=0) temps: 13.2, 13.6, 14.0, 14.4, 14.8 -> median 14.0, spread 1.6 (±0.8°)
         // Daily range across 24h: min 3.0 (h=6), max 14.0 (h=0)
         val offsets = listOf(-0.8, -0.4, 0.0, 0.4, 0.8)
@@ -80,7 +88,7 @@ class ConsensusWidgetTest {
         val comparison = ConsensusEngine.compute(
             city = lisbon,
             modelForecasts = forecasts,
-            enabledModels = WeatherModel.defaultEnabled,
+            enabledModels = fiveGlobalModels,
             nowMillis = dayStartUtc,
         )
 
@@ -110,7 +118,7 @@ class ConsensusWidgetTest {
 
     @Test
     fun `populated rainy consensus highlights 4 of 5 rain outlook over next 12 hours`() {
-        val models = WeatherModel.defaultEnabled.toList()
+        val models = fiveGlobalModels.toList()
         val forecasts = models.mapIndexed { idx, model ->
             model to buildForecast(
                 model = model,
@@ -130,7 +138,7 @@ class ConsensusWidgetTest {
         val comparison = ConsensusEngine.compute(
             city = lisbon,
             modelForecasts = forecasts,
-            enabledModels = WeatherModel.defaultEnabled,
+            enabledModels = fiveGlobalModels,
             nowMillis = dayStartUtc,
         )
 
@@ -149,7 +157,7 @@ class ConsensusWidgetTest {
 
     @Test
     fun `minority rain outlook reports fraction without marking rain as likely`() {
-        val models = WeatherModel.defaultEnabled.toList()
+        val models = fiveGlobalModels.toList()
         val forecasts = models.mapIndexed { idx, model ->
             model to buildForecast(
                 model = model,
@@ -162,7 +170,7 @@ class ConsensusWidgetTest {
         val comparison = ConsensusEngine.compute(
             city = lisbon,
             modelForecasts = forecasts,
-            enabledModels = WeatherModel.defaultEnabled,
+            enabledModels = fiveGlobalModels,
             nowMillis = dayStartUtc,
         )
 

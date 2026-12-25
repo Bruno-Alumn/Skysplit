@@ -8,7 +8,7 @@ import java.util.Locale
  * Weather models compared in Skysplit.
  *
  * [wireId] is the canonical cross-device identifier shared with `mac-companion`'s Tailscale sync protocol.
- * [openMeteoId] is the Open-Meteo `models=` query parameter (null for MET Norway, which uses api.met.no).
+ * [openMeteoId] is the Open-Meteo `models=` query parameter (null for MET Norway and AEMET, which use native APIs).
  */
 @Immutable
 @Serializable
@@ -89,10 +89,22 @@ enum class WeatherModel(
         lightColorArgb = 0xFF1A8F3C,
         darkColorArgb = 0xFF49C96E,
     ),
+    AEMET(
+        wireId = "aemet",
+        openMeteoId = null,
+        displayName = "AEMET",
+        shortName = "AEMET",
+        provider = "Agencia Estatal de Meteorología",
+        resolutionLabel = "Spain · 1 h",
+        stepHours = 1,
+        lightColorArgb = 0xFF7C4DFF,
+        darkColorArgb = 0xFFA47CFF,
+    ),
     ;
 
     companion object {
-        val defaultEnabled: Set<WeatherModel> = setOf(ECMWF, GFS, ICON, METEO_FRANCE, MET_NORWAY)
+        val defaultEnabled: Set<WeatherModel> = setOf(ECMWF, GFS, ICON, METEO_FRANCE, MET_NORWAY, AEMET)
+        internal val legacyDefaultEnabled: Set<WeatherModel> = setOf(ECMWF, GFS, ICON, METEO_FRANCE, MET_NORWAY)
 
         fun fromWireId(id: String): WeatherModel? {
             val normalized = id.trim().lowercase(Locale.ROOT)
@@ -101,6 +113,45 @@ enum class WeatherModel(
             }
         }
     }
+}
+
+/**
+ * Geographic coverage check for Spain's AEMET OpenData municipality forecasts:
+ * Mainland Spain + Balearic Islands, Ceuta & Melilla, and Canary Islands.
+ */
+object AemetCoverage {
+    fun isInSpain(city: City): Boolean =
+        isInSpain(city.latitude, city.longitude, city.countryCode)
+
+    fun isInSpain(latitude: Double, longitude: Double, countryCode: String? = null): Boolean {
+        val normalizedCode = countryCode?.trim().orEmpty()
+        if (normalizedCode.isNotEmpty()) {
+            return normalizedCode.equals("ES", ignoreCase = true)
+        }
+        return isInMainlandOrBalearics(latitude, longitude) ||
+            isInCeutaOrMelilla(latitude, longitude) ||
+            isInCanaryIslands(latitude, longitude)
+    }
+
+    fun isInCanaryIslands(latitude: Double, longitude: Double): Boolean =
+        latitude in 27.5..29.5 && longitude in -18.3..-13.3
+
+    private fun isInMainlandOrBalearics(latitude: Double, longitude: Double): Boolean {
+        if (latitude !in 35.8..43.9 || longitude !in -9.5..4.5) return false
+        // Exclude mainland Portugal (west of Spain's border, south of Galicia) when countryCode is blank.
+        if (latitude in 36.8..41.85 && longitude < -7.45) return false
+        return true
+    }
+
+    private fun isInCeutaOrMelilla(latitude: Double, longitude: Double): Boolean =
+        latitude in 35.1..36.0 && longitude in -5.6..-2.8
+
+    /**
+     * Resolves the IANA time zone for AEMET municipality hourly forecasts:
+     * Canary Islands use `Atlantic/Canary`; Mainland, Balearics, Ceuta & Melilla use `Europe/Madrid`.
+     */
+    fun timeZoneIdFor(latitude: Double, longitude: Double): String =
+        if (isInCanaryIslands(latitude, longitude)) "Atlantic/Canary" else "Europe/Madrid"
 }
 
 @Immutable
@@ -938,6 +989,8 @@ data class AppSettings(
     val showAirQuality: Boolean = true,
     val aqiScale: AqiScale = AqiScale.EUROPEAN,
     val autoCheckUpdates: Boolean = true,
+    val syncEnabled: Boolean = true,
+    val syncApiKeys: Boolean = true,
 )
 
 @Immutable
@@ -999,8 +1052,12 @@ data class SyncPeer(
 
 @Immutable
 data class SyncState(
-    val isEnabled: Boolean = false,
+    val isEnabled: Boolean = true,
     val passphrase: String = "",
+    val syncApiKeys: Boolean = true,
+    val hasAemetKey: Boolean = false,
+    val aemetApiKeyPreview: String = "",
+    val aemetKeySyncedFromPeer: String? = null,
     val localAddress: String? = null,
     val isListening: Boolean = false,
     val isSyncing: Boolean = false,

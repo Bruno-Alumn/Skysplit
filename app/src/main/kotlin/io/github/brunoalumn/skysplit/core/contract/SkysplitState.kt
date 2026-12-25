@@ -139,6 +139,8 @@ interface SkysplitActions {
     fun setSyncEnabled(enabled: Boolean)
     fun setSyncPassphrase(passphrase: String)
     fun generateSyncPassphrase()
+    fun setSyncApiKeys(enabled: Boolean)
+    fun setAemetApiKey(apiKey: String)
     fun addSyncPeer(host: String)
     fun removeSyncPeer(host: String)
     fun pingSyncPeer(host: String)
@@ -211,6 +213,8 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun setSyncEnabled(enabled: Boolean) = Unit
     override fun setSyncPassphrase(passphrase: String) = Unit
     override fun generateSyncPassphrase() = Unit
+    override fun setSyncApiKeys(enabled: Boolean) = Unit
+    override fun setAemetApiKey(apiKey: String) = Unit
     override fun addSyncPeer(host: String) = Unit
     override fun removeSyncPeer(host: String) = Unit
     override fun pingSyncPeer(host: String) = Unit

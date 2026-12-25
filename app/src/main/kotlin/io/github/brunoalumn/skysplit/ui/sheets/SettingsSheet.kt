@@ -87,7 +87,10 @@ fun SettingsSheet(
 
     var notificationPermissionDenied by remember { mutableStateOf(false) }
     var showPassphrase by remember { mutableStateOf(false) }
+    var showPassphraseSection by remember { mutableStateOf(false) }
     var copiedNotice by remember { mutableStateOf(false) }
+    var aemetKeyDraft by remember { mutableStateOf("") }
+    var showAemetDraft by remember { mutableStateOf(false) }
     var peerHostDraft by remember { mutableStateOf("") }
     var showDiagnostics by remember { mutableStateOf(false) }
 
@@ -146,6 +149,14 @@ fun SettingsSheet(
         if (trimmed.isNotEmpty()) {
             actions.addSyncPeer(trimmed)
             peerHostDraft = ""
+        }
+    }
+
+    fun submitAemetKey() {
+        val trimmed = aemetKeyDraft.trim()
+        if (trimmed.isNotEmpty()) {
+            actions.setAemetApiKey(trimmed)
+            aemetKeyDraft = ""
         }
     }
 
@@ -404,14 +415,26 @@ fun SettingsSheet(
                 SheetSectionLabel(text = "Tailscale sync")
 
                 SettingsToggleRow(
-                    title = "Peer-to-peer sync",
-                    subtitle = "Sync cities, models, units, and preferences over your tailnet",
+                    title = "Tailscale sync",
+                    subtitle = "Sync cities, models, units, and AEMET key across your tailnet",
                     checked = syncState.isEnabled,
                     onCheckedChange = actions::setSyncEnabled,
                 )
 
                 if (syncState.isEnabled) {
-                    // Local Tailscale IP & listening status
+                    val isTailscaleConnected = !syncState.localAddress.isNullOrBlank()
+                    val statusHeadline = if (isTailscaleConnected) {
+                        "Connected on Tailscale · ${syncState.localAddress}"
+                    } else {
+                        "Waiting for Tailscale"
+                    }
+                    val listenerLabel = when {
+                        syncState.isListening -> "Listening"
+                        isTailscaleConnected -> "Ready"
+                        else -> "Offline"
+                    }
+
+                    // Live Tailscale status card
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -422,104 +445,175 @@ fun SettingsSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                .padding(end = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = "This device",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.softInk,
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isTailscaleConnected) colors.positive else colors.softInk),
                             )
                             Text(
-                                text = syncState.localAddress ?: "No Tailscale address detected",
+                                text = statusHeadline,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                 color = colors.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (syncState.isListening) colors.positive else colors.softInk),
-                            )
+                        Text(
+                            text = listenerLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (syncState.isListening) colors.positive else colors.softInk,
+                        )
+                    }
+
+                    // Prominent one-tap Sync Tailnet Now button + concise status line
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MinimalPrimaryButton(
+                            label = if (syncState.isSyncing) "Syncing tailnet…" else "Sync Tailnet Now",
+                            enabled = !syncState.isSyncing,
+                            onClick = actions::syncNow,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        val statusText = syncState.lastError ?: syncState.lastSummary
+                        if (!statusText.isNullOrBlank()) {
                             Text(
-                                text = if (syncState.isListening) "Listening" else "Idle",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.ink,
+                                text = statusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (syncState.lastError != null) colors.danger else colors.softInk,
                             )
                         }
                     }
 
-                    // Optional shared passphrase
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Shared passphrase (optional)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.softInk,
-                        )
-                        MinimalTextField(
-                            value = syncState.passphrase,
-                            onValueChange = {
-                                copiedNotice = false
-                                actions.setSyncPassphrase(it)
-                            },
-                            placeholder = "Optional sync secret",
-                            isSecret = true,
-                            revealSecret = showPassphrase,
-                            trailing = {
+                    // AEMET API Key (Spain) — freely shared over Tailnet
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.wash)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "AEMET API key",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                )
+                                Text(
+                                    text = "Freely shared with your tailnet · unlocks Spain 1 h model",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.softInk,
+                                )
+                            }
+                            if (syncState.hasAemetKey) {
+                                val badgeText = if (!syncState.aemetKeySyncedFromPeer.isNullOrBlank()) {
+                                    "Synced over Tailscale"
+                                } else {
+                                    "Saved"
+                                }
                                 Box(
                                     modifier = Modifier
-                                        .size(48.dp)
                                         .clip(CircleShape)
-                                        .clickable(role = Role.Button) { showPassphrase = !showPassphrase }
-                                        .semantics {
-                                            contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase"
-                                        },
-                                    contentAlignment = Alignment.Center,
+                                        .border(1.dp, colors.positive.copy(alpha = 0.45f), CircleShape)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
                                 ) {
-                                    VisibilityGlyph(
-                                        visible = showPassphrase,
-                                        color = colors.softInk,
-                                        size = 18.dp,
+                                    Text(
+                                        text = badgeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.positive,
                                     )
                                 }
-                            },
-                        )
-                        FlowRow(
+                            }
+                        }
+
+                        if (syncState.hasAemetKey && syncState.aemetApiKeyPreview.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = syncState.aemetApiKeyPreview,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.softInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
+                                )
+                                MinimalOutlineButton(
+                                    label = "Clear",
+                                    onClick = { actions.setAemetApiKey("") },
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            MinimalOutlineButton(
-                                label = "Generate",
-                                onClick = {
-                                    copiedNotice = false
-                                    actions.generateSyncPassphrase()
-                                },
-                            )
-                            MinimalOutlineButton(
-                                label = if (copiedNotice) "Copied" else "Copy",
-                                enabled = syncState.passphrase.isNotEmpty(),
-                                onClick = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    if (clipboard != null) {
-                                        clipboard.setPrimaryClip(
-                                            ClipData.newPlainText("Skysplit Sync Passphrase", syncState.passphrase),
+                            MinimalTextField(
+                                value = aemetKeyDraft,
+                                onValueChange = { aemetKeyDraft = it },
+                                placeholder = if (syncState.hasAemetKey) "Replace AEMET API key" else "Paste AEMET OpenData key",
+                                isSecret = true,
+                                revealSecret = showAemetDraft,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                onKeyboardAction = { submitAemetKey() },
+                                modifier = Modifier.weight(1f),
+                                trailing = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button) { showAemetDraft = !showAemetDraft }
+                                            .semantics {
+                                                contentDescription = if (showAemetDraft) "Hide AEMET key" else "Show AEMET key"
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        VisibilityGlyph(
+                                            visible = showAemetDraft,
+                                            color = colors.softInk,
+                                            size = 18.dp,
                                         )
-                                        copiedNotice = true
                                     }
                                 },
                             )
+                            MinimalOutlineButton(
+                                label = "Save",
+                                enabled = aemetKeyDraft.trim().isNotEmpty(),
+                                onClick = ::submitAemetKey,
+                            )
                         }
                     }
+
+                    SettingsToggleRow(
+                        title = "Share API keys on Tailnet",
+                        subtitle = "Freely share AEMET key with devices on your Tailscale network",
+                        checked = syncState.syncApiKeys,
+                        onCheckedChange = actions::setSyncApiKeys,
+                    )
 
                     // Discovered nearby peers not yet saved
                     val configuredHosts = remember(syncState.peers) {
@@ -572,11 +666,11 @@ fun SettingsSheet(
                         }
                     }
 
-                    // Configured peers list
+                    // Remembered & configured peers list
                     if (syncState.peers.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Peers",
+                                text = "Tailnet devices",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.softInk,
                             )
@@ -611,27 +705,99 @@ fun SettingsSheet(
                         )
                     }
 
-                    // Sync now + status summary
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MinimalPrimaryButton(
-                            label = if (syncState.isSyncing) "Syncing…" else "Sync now",
-                            enabled = !syncState.isSyncing && syncState.peers.isNotEmpty(),
-                            onClick = actions::syncNow,
-                        )
-                        val statusText = syncState.lastError ?: syncState.lastSummary
-                        if (!statusText.isNullOrBlank()) {
-                            Text(
-                                text = statusText,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (syncState.lastError != null) colors.danger else colors.softInk,
+                    // Optional passphrase (collapsed by default — not required on Tailscale)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(role = Role.Button) { showPassphraseSection = !showPassphraseSection }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(start = 12.dp),
+                                    .padding(end = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "Optional passphrase",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                )
+                                Text(
+                                    text = if (syncState.passphrase.isEmpty()) {
+                                        "Not required on Tailscale"
+                                    } else {
+                                        "Custom passphrase active"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.softInk,
+                                )
+                            }
+                            ChevronDisclosureGlyph(
+                                expanded = showPassphraseSection,
+                                color = colors.softInk,
+                                size = 14.dp,
                             )
+                        }
+
+                        if (showPassphraseSection) {
+                            MinimalTextField(
+                                value = syncState.passphrase,
+                                onValueChange = {
+                                    copiedNotice = false
+                                    actions.setSyncPassphrase(it)
+                                },
+                                placeholder = "Leave blank on Tailscale",
+                                isSecret = true,
+                                revealSecret = showPassphrase,
+                                trailing = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button) { showPassphrase = !showPassphrase }
+                                            .semantics {
+                                                contentDescription = if (showPassphrase) "Hide passphrase" else "Show passphrase"
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        VisibilityGlyph(
+                                            visible = showPassphrase,
+                                            color = colors.softInk,
+                                            size = 18.dp,
+                                        )
+                                    }
+                                },
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                MinimalOutlineButton(
+                                    label = "Generate",
+                                    onClick = {
+                                        copiedNotice = false
+                                        actions.generateSyncPassphrase()
+                                    },
+                                )
+                                MinimalOutlineButton(
+                                    label = if (copiedNotice) "Copied" else "Copy",
+                                    enabled = syncState.passphrase.isNotEmpty(),
+                                    onClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        if (clipboard != null) {
+                                            clipboard.setPrimaryClip(
+                                                ClipData.newPlainText("Skysplit Sync Passphrase", syncState.passphrase),
+                                            )
+                                            copiedNotice = true
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -752,7 +918,7 @@ fun SettingsSheet(
                     color = colors.ink,
                 )
                 Text(
-                    text = "Open-Meteo · MET Norway · RainViewer · OpenStreetMap",
+                    text = "Open-Meteo · MET Norway · AEMET · RainViewer · OpenStreetMap",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.softInk,
                 )
