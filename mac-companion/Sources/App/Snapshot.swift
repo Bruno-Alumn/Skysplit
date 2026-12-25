@@ -342,6 +342,7 @@ enum Snapshot {
             await waitForRadar(store.radar)
             if options.hasNowcastDemo {
                 store.radar.injectNowcastDemoFramesIfNeeded()
+                store.radar.injectStormTrackDemoIfNeeded()
                 try? await Task.sleep(nanoseconds: 350_000_000)
             }
             try? await Task.sleep(nanoseconds: 500_000_000)

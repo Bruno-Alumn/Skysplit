@@ -245,4 +245,81 @@ class RadarMathTest {
         assertEquals(25.0, RadarMath.estimateRateMmHFromPixel(0xFFC10000.toInt()))
         assertEquals(50.0, RadarMath.estimateRateMmHFromPixel(0xFFFF77FF.toInt()))
     }
+
+    @Test
+    fun `computeRangeRings adapts dynamically to zoom and metric vs imperial units`() {
+        val density = 3f
+        val tilePx = RadarMath.BASE_TILE_DP * density
+        val metric = RadarMath.computeRangeRings(
+            latitude = 47.37,
+            zoom = 7.0,
+            tileDrawSizePx = tilePx,
+            density = density,
+            useImperial = false,
+        )
+        assertNotNull(metric)
+        assertTrue(metric!!.innerMeters < metric.outerMeters)
+        assertTrue(metric.innerLabel.endsWith(" km"))
+        assertTrue(metric.outerLabel.endsWith(" km"))
+        assertTrue(metric.innerRadiusPx < metric.outerRadiusPx)
+
+        val imperial = RadarMath.computeRangeRings(
+            latitude = 40.71,
+            zoom = 7.0,
+            tileDrawSizePx = tilePx,
+            density = density,
+            useImperial = true,
+        )
+        assertNotNull(imperial)
+        assertTrue(imperial!!.innerLabel.endsWith(" mi"))
+        assertTrue(imperial.outerLabel.endsWith(" mi"))
+
+        // Zooming in selects smaller ground-distance rings
+        val zoomedIn = RadarMath.computeRangeRings(
+            latitude = 47.37,
+            zoom = 10.0,
+            tileDrawSizePx = tilePx,
+            density = density,
+            useImperial = false,
+        )
+        assertNotNull(zoomedIn)
+        assertTrue(zoomedIn!!.outerMeters < metric.outerMeters)
+    }
+
+    @Test
+    fun `estimateStormTrack detects coherent cell drift and rejects dry or stationary frames`() {
+        val n = 24
+        fun blobGrid(cx: Int, cy: Int): DoubleArray {
+            val g = DoubleArray(n * n)
+            for (y in 0 until n) {
+                for (x in 0 until n) {
+                    val d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+                    if (d2 <= 9) g[y * n + x] = 2.0 / (1.0 + d2 * 0.25)
+                }
+            }
+            return g
+        }
+
+        // Cell shifts +2 east, -2 north over 1200 s with 5000 m per cell -> NE (~45°), speed ~11.785 m/s
+        val prev = blobGrid(10, 12)
+        val currNE = blobGrid(12, 10)
+        val track = RadarMath.estimateStormTrack(
+            prevGrid = prev,
+            currGrid = currNE,
+            gridSize = n,
+            metersPerCell = 5_000.0,
+            deltaSeconds = 1_200.0,
+        )
+        assertNotNull(track)
+        assertEquals(45.0, track!!.bearingToDegrees, 1.0)
+        assertEquals(kotlin.math.hypot(2.0, 2.0) * 5_000.0 / 1_200.0, track.speedMs, 0.05)
+        assertTrue(track.correlation > 0.9)
+
+        // Stationary cell -> null
+        assertNull(RadarMath.estimateStormTrack(prev, prev, n, 5_000.0, 1_200.0))
+
+        // Dry frames -> null
+        val empty = DoubleArray(n * n)
+        assertNull(RadarMath.estimateStormTrack(empty, empty, n, 5_000.0, 1_200.0))
+    }
 }

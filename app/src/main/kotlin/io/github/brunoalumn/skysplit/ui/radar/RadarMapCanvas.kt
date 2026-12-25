@@ -21,12 +21,19 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -35,16 +42,23 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.core.model.RadarFrame
 import io.github.brunoalumn.skysplit.core.model.RadarState
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.ln
+import kotlin.math.sin
 
 /**
  * Full-bleed Web Mercator slippy-map canvas displaying OSM base tiles (with true-dark color matrix
@@ -57,6 +71,7 @@ internal fun RadarMapCanvas(
     markerPoint: GeoPoint?,
     markerLabel: String,
     radarState: RadarState,
+    useImperialDistance: Boolean,
     getCachedTile: (String) -> Bitmap?,
     onRequestTiles: (visibleUrls: List<String>, prefetchUrls: List<String>) -> Unit,
     onTransform: (newCenter: GeoPoint, newZoom: Float) -> Unit,
@@ -65,8 +80,42 @@ internal fun RadarMapCanvas(
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
     val tileDrawSizePx = with(density) { RadarMath.BASE_TILE_DP.dp.toPx() }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val ringDashEffect = remember(density) {
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()), 0f) }
+    }
+    val trackDashEffect = remember(density) {
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f) }
+    }
+    val stormArrowPath = remember { Path() }
+
+    val rangeRings = remember(markerPoint, zoom, tileDrawSizePx, density.density, useImperialDistance, radarState.showRangeRings) {
+        if (!radarState.showRangeRings || markerPoint == null) {
+            null
+        } else {
+            RadarMath.computeRangeRings(
+                latitude = markerPoint.latitude,
+                zoom = zoom.toDouble(),
+                tileDrawSizePx = tileDrawSizePx,
+                density = density.density,
+                useImperial = useImperialDistance,
+            )
+        }
+    }
+    val ringLabelStyle = MaterialTheme.typography.labelSmall.copy(
+        fontSize = 9.5.sp,
+        fontWeight = FontWeight.Medium,
+        color = if (colors.isDark) Color(0xFFE6EBF2) else Color(0xFF1A2029),
+    )
+    val measuredInnerRing = remember(rangeRings?.innerLabel, ringLabelStyle) {
+        rangeRings?.innerLabel?.let { textMeasurer.measure(it, ringLabelStyle) }
+    }
+    val measuredOuterRing = remember(rangeRings?.outerLabel, ringLabelStyle) {
+        rangeRings?.outerLabel?.let { textMeasurer.measure(it, ringLabelStyle) }
+    }
 
     val latestCenter by rememberUpdatedState(center)
     val latestZoom by rememberUpdatedState(zoom)
@@ -372,7 +421,7 @@ internal fun RadarMapCanvas(
             }
         }
 
-        // 3. High-contrast city / current-location marker (#0D1014 core + crisp white ring + halo)
+        // 3. Subtle concentric city distance rings + storm-direction vector + high-contrast marker
         if (markerPoint != null && size.width > 0f && size.height > 0f) {
             val (mx, my) = RadarMath.geoToScreenOffset(
                 point = markerPoint,
@@ -382,9 +431,121 @@ internal fun RadarMapCanvas(
                 viewportHeightPx = size.height,
                 tileDrawSizePx = tileDrawSizePx,
             )
+            val pos = Offset(mx, my)
+
+            // 3a. Concentric city distance rings (hairline dashed circles with subtle north labels)
+            if (rangeRings != null) {
+                val ringStrokeColor = if (colors.isDark) {
+                    Color.White.copy(alpha = 0.24f)
+                } else {
+                    Color(0xFF0D1014).copy(alpha = 0.22f)
+                }
+                val ringHaloColor = if (colors.isDark) {
+                    Color.Black.copy(alpha = 0.45f)
+                } else {
+                    Color.White.copy(alpha = 0.65f)
+                }
+                val ringStroke = Stroke(width = 1.dp.toPx(), pathEffect = ringDashEffect)
+                val ringHaloStroke = Stroke(width = 2.4.dp.toPx())
+                val pillBg = if (colors.isDark) Color(0xCC0D1014) else Color(0xD9FFFFFF)
+                val pillPadX = 4.dp.toPx()
+                val pillPadY = 1.5.dp.toPx()
+
+                fun drawRing(radiusPx: Float, label: androidx.compose.ui.text.TextLayoutResult?) {
+                    if (radiusPx < 14.dp.toPx()) return
+                    drawCircle(color = ringHaloColor, radius = radiusPx, center = pos, style = ringHaloStroke)
+                    drawCircle(color = ringStrokeColor, radius = radiusPx, center = pos, style = ringStroke)
+                    if (label != null) {
+                        val lx = mx - label.size.width / 2f
+                        val ly = my - radiusPx - label.size.height / 2f
+                        if (lx in 4f..(size.width - label.size.width - 4f) &&
+                            ly in 4f..(size.height - label.size.height - 4f)
+                        ) {
+                            drawRoundRect(
+                                color = pillBg,
+                                topLeft = Offset(lx - pillPadX, ly - pillPadY),
+                                size = Size(label.size.width + pillPadX * 2f, label.size.height + pillPadY * 2f),
+                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                            )
+                            drawText(label, topLeft = Offset(lx, ly))
+                        }
+                    }
+                }
+
+                drawRing(rangeRings.outerRadiusPx, measuredOuterRing)
+                drawRing(rangeRings.innerRadiusPx, measuredInnerRing)
+            }
+
+            // 3b. Storm-direction motion vector (observed cell motion with 30m / 60m projected ticks)
+            val stormTrack = radarState.stormTrack
+            if (radarState.showRangeRings && stormTrack != null) {
+                val bearingRad = stormTrack.bearingToDegrees * PI / 180.0
+                val dx = sin(bearingRad).toFloat()
+                val dy = (-cos(bearingRad)).toFloat()
+                val mpp = RadarMath.metersPerPixel(markerPoint.latitude, zoom.toDouble(), tileDrawSizePx)
+                val projected60MinPx = if (mpp > 0.0) ((stormTrack.speedMs * 3600.0) / mpp).toFloat() else 0f
+                val arrowLengthPx = projected60MinPx.coerceIn(44.dp.toPx(), 132.dp.toPx())
+                val startOffset = 14.dp.toPx()
+                val startPt = Offset(mx + dx * startOffset, my + dy * startOffset)
+                val endPt = Offset(mx + dx * (startOffset + arrowLengthPx), my + dy * (startOffset + arrowLengthPx))
+                val midPt = Offset(
+                    mx + dx * (startOffset + arrowLengthPx * 0.5f),
+                    my + dy * (startOffset + arrowLengthPx * 0.5f),
+                )
+
+                val trackColor = colors.caution
+                val haloColor = if (colors.isDark) Color.Black.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.88f)
+
+                drawLine(
+                    color = haloColor,
+                    start = startPt,
+                    end = endPt,
+                    strokeWidth = 4.2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = trackColor,
+                    start = startPt,
+                    end = endPt,
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    pathEffect = trackDashEffect,
+                )
+
+                // 30-minute midpoint tick dot along the storm vector
+                drawCircle(color = haloColor, radius = 3.5.dp.toPx(), center = midPt)
+                drawCircle(color = trackColor, radius = 2.2.dp.toPx(), center = midPt)
+
+                // Crisp geometric arrowhead at the 60-minute tip
+                val headLen = 9.dp.toPx()
+                val baseAngle = kotlin.math.atan2(dy.toDouble(), dx.toDouble())
+                val wing1 = Offset(
+                    endPt.x + (cos(baseAngle + PI - 0.52) * headLen).toFloat(),
+                    endPt.y + (sin(baseAngle + PI - 0.52) * headLen).toFloat(),
+                )
+                val wing2 = Offset(
+                    endPt.x + (cos(baseAngle + PI + 0.52) * headLen).toFloat(),
+                    endPt.y + (sin(baseAngle + PI + 0.52) * headLen).toFloat(),
+                )
+                stormArrowPath.reset()
+                stormArrowPath.moveTo(wing1.x, wing1.y)
+                stormArrowPath.lineTo(endPt.x, endPt.y)
+                stormArrowPath.lineTo(wing2.x, wing2.y)
+                drawPath(
+                    path = stormArrowPath,
+                    color = haloColor,
+                    style = Stroke(width = 4.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+                drawPath(
+                    path = stormArrowPath,
+                    color = trackColor,
+                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+            }
+
+            // 3c. High-contrast city / current-location marker (#0D1014 core + crisp white ring + halo)
             val margin = 48.dp.toPx()
             if (mx in -margin..(size.width + margin) && my in -margin..(size.height + margin)) {
-                val pos = Offset(mx, my)
                 val haloRadius = 16.dp.toPx()
                 val ringRadius = 7.5.dp.toPx()
                 val coreRadius = 4.5.dp.toPx()

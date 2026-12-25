@@ -10,13 +10,16 @@ import java.util.TimeZone
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
+import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sinh
+import kotlin.math.sqrt
 import kotlin.math.tan
 
 data class GeoPoint(
@@ -63,6 +66,24 @@ data class RadarIntensityStop(
     val mmPerHourLabel: String,
     val inPerHourLabel: String,
     val colorArgb: Long,
+)
+
+data class RadarRangeRings(
+    val innerMeters: Double,
+    val outerMeters: Double,
+    val innerLabel: String,
+    val outerLabel: String,
+    val innerRadiusPx: Float,
+    val outerRadiusPx: Float,
+)
+
+data class StormTrackEstimate(
+    /** Direction storm cells are moving TOWARD in degrees (`[0, 360)`). */
+    val bearingToDegrees: Double,
+    /** Estimated cell motion speed in m/s. */
+    val speedMs: Double,
+    /** Normalized cross-correlation peak in `[0, 1]`. */
+    val correlation: Double,
 )
 
 object RadarMath {
@@ -473,4 +494,181 @@ object RadarMath {
      */
     fun downwindBearingDegrees(fromDegrees: Double): Double =
         ((fromDegrees + 180.0) % 360.0 + 360.0) % 360.0
+
+    private const val EARTH_CIRCUMFERENCE_METERS = 40_075_016.68557849
+    private const val METERS_PER_KM = 1_000.0
+    private const val METERS_PER_MILE = 1_609.344
+
+    private val METRIC_RING_PAIRS_KM = arrayOf(
+        5 to 10,
+        10 to 25,
+        25 to 50,
+        50 to 100,
+        100 to 250,
+        250 to 500,
+    )
+
+    private val IMPERIAL_RING_PAIRS_MI = arrayOf(
+        3 to 6,
+        5 to 15,
+        15 to 30,
+        30 to 60,
+        60 to 150,
+        150 to 300,
+    )
+
+    /** Ground meters represented by one screen pixel at [latitude] and [zoom]. */
+    fun metersPerPixel(
+        latitude: Double,
+        zoom: Double,
+        tileDrawSizePx: Float,
+    ): Double {
+        if (tileDrawSizePx <= 0f) return 0.0
+        val latRad = Math.toRadians(clampLatitude(latitude))
+        val worldPx = tileDrawSizePx.toDouble() * 2.0.pow(clampZoom(zoom))
+        return (EARTH_CIRCUMFERENCE_METERS * cos(latRad)).coerceAtLeast(1.0) / worldPx
+    }
+
+    /**
+     * Picks two clean concentric range rings centered on [latitude] whose outer radius stays
+     * visually calm around the city marker (`~72..185 dp`), respecting metric vs imperial units.
+     */
+    fun computeRangeRings(
+        latitude: Double,
+        zoom: Double,
+        tileDrawSizePx: Float,
+        density: Float,
+        useImperial: Boolean,
+    ): RadarRangeRings? {
+        if (tileDrawSizePx <= 0f || density <= 0f) return null
+        val mpp = metersPerPixel(latitude, zoom, tileDrawSizePx)
+        if (mpp <= 0.0) return null
+
+        val pairs = if (useImperial) IMPERIAL_RING_PAIRS_MI else METRIC_RING_PAIRS_KM
+        val unitMeters = if (useImperial) METERS_PER_MILE else METERS_PER_KM
+        val unitSuffix = if (useImperial) "mi" else "km"
+
+        var bestPair = pairs[0]
+        var bestDist = Double.POSITIVE_INFINITY
+        val targetOuterDp = 128.0
+
+        for (pair in pairs) {
+            val outerPx = (pair.second * unitMeters) / mpp
+            val outerDp = outerPx / density
+            val diff = abs(outerDp - targetOuterDp)
+            if (outerDp in 68.0..195.0 && diff < bestDist) {
+                bestDist = diff
+                bestPair = pair
+            }
+        }
+        if (!bestDist.isFinite()) {
+            // Fallback to closest ring pair within broad visible bounds
+            for (pair in pairs) {
+                val outerDp = ((pair.second * unitMeters) / mpp) / density
+                val diff = abs(outerDp - targetOuterDp)
+                if (diff < bestDist) {
+                    bestDist = diff
+                    bestPair = pair
+                }
+            }
+        }
+
+        val innerMeters = bestPair.first * unitMeters
+        val outerMeters = bestPair.second * unitMeters
+        val innerPx = (innerMeters / mpp).toFloat()
+        val outerPx = (outerMeters / mpp).toFloat()
+        val outerDp = outerPx / density
+        if (outerDp < 32f || outerDp > 320f) return null
+
+        return RadarRangeRings(
+            innerMeters = innerMeters,
+            outerMeters = outerMeters,
+            innerLabel = "${bestPair.first} $unitSuffix",
+            outerLabel = "${bestPair.second} $unitSuffix",
+            innerRadiusPx = innerPx,
+            outerRadiusPx = outerPx,
+        )
+    }
+
+    /**
+     * Estimates coherent storm-cell motion vector (`bearingToDegrees`, `speedMs`) from two
+     * consecutive downsampled `gridSize × gridSize` radar reflectivity grids using 2D normalized
+     * cross-correlation. Pure, deterministic, and zero-allocation beyond tiny loop vars.
+     */
+    fun estimateStormTrack(
+        prevGrid: DoubleArray,
+        currGrid: DoubleArray,
+        gridSize: Int,
+        metersPerCell: Double,
+        deltaSeconds: Double,
+        maxShiftCells: Int = 5,
+    ): StormTrackEstimate? {
+        val total = gridSize * gridSize
+        if (gridSize < 8 || prevGrid.size < total || currGrid.size < total) return null
+        if (metersPerCell <= 0.0 || deltaSeconds < 120.0) return null
+
+        var prevActive = 0
+        var currActive = 0
+        for (i in 0 until total) {
+            if (prevGrid[i] > 0.05) prevActive++
+            if (currGrid[i] > 0.05) currActive++
+        }
+        val prevFrac = prevActive.toDouble() / total
+        val currFrac = currActive.toDouble() / total
+        if (prevFrac < 0.015 || currFrac < 0.015 || prevFrac > 0.92 || currFrac > 0.92) return null
+
+        var bestDx = 0
+        var bestDy = 0
+        var bestCorr = -1.0
+        var zeroCorr = -1.0
+
+        val shift = maxShiftCells.coerceIn(1, gridSize / 3)
+        for (dy in -shift..shift) {
+            for (dx in -shift..shift) {
+                var dot = 0.0
+                var normA = 0.0
+                var normB = 0.0
+                val yStart = maxOf(0, -dy)
+                val yEnd = minOf(gridSize, gridSize - dy)
+                val xStart = maxOf(0, -dx)
+                val xEnd = minOf(gridSize, gridSize - dx)
+                for (y in yStart until yEnd) {
+                    val prevRow = y * gridSize
+                    val currRow = (y + dy) * gridSize
+                    for (x in xStart until xEnd) {
+                        val a = prevGrid[prevRow + x]
+                        val b = currGrid[currRow + x + dx]
+                        dot += a * b
+                        normA += a * a
+                        normB += b * b
+                    }
+                }
+                val denom = sqrt(normA * normB)
+                val corr = if (denom > 1e-9) dot / denom else 0.0
+                if (dx == 0 && dy == 0) zeroCorr = corr
+                if (corr > bestCorr) {
+                    bestCorr = corr
+                    bestDx = dx
+                    bestDy = dy
+                }
+            }
+        }
+
+        if (bestCorr < 0.52 || (bestDx == 0 && bestDy == 0)) return null
+        // Require a meaningful improvement over stationary zero-shift to avoid jitter.
+        if (bestCorr - zeroCorr < 0.025) return null
+
+        val distanceMeters = hypot(bestDx.toDouble(), bestDy.toDouble()) * metersPerCell
+        val speedMs = distanceMeters / deltaSeconds
+        // Clamp out unrealistic noise (< 1.2 m/s ~ 4 km/h or > 55 m/s ~ 200 km/h)
+        if (speedMs < 1.2 || speedMs > 55.0) return null
+
+        // Screen/tile coords: +dx is East, +dy is South -> compass bearing: 0° = N, 90° = E
+        val bearing = ((Math.toDegrees(atan2(bestDx.toDouble(), -bestDy.toDouble())) % 360.0) + 360.0) % 360.0
+        return StormTrackEstimate(
+            bearingToDegrees = bearing,
+            speedMs = speedMs,
+            correlation = bestCorr,
+        )
+    }
 }

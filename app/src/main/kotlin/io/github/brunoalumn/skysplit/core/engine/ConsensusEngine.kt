@@ -13,6 +13,7 @@ import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.OutdoorWindow
+import io.github.brunoalumn.skysplit.core.model.PrecipitationTotals24h
 import io.github.brunoalumn.skysplit.core.model.PressureTrend
 import io.github.brunoalumn.skysplit.core.model.PressureTrendDirection
 import io.github.brunoalumn.skysplit.core.model.RainIntensityTier
@@ -880,6 +881,7 @@ object ConsensusEngine {
 
         val isDry = rows.none { it.isRainy }
         val headline = buildRainTimelineHeadline(rows, hourly, hourCount, timeZone, clockFormat)
+        val totals24h = if (isDry) null else computePrecipitationTotals24h(hourly, models, hourCount)
 
         return RainTimeline(
             startMillis = hourly[0].epochMillis,
@@ -887,6 +889,83 @@ object ConsensusEngine {
             rows = rows,
             headline = headline,
             isDry = isDry,
+            totals24h = totals24h,
+        )
+    }
+
+    /**
+     * Classifies an hourly precipitation point's frozen/snow fraction in `[0.0, 1.0]` using
+     * WMO weather codes when present and a physical near-freezing temperature ramp (`0°C..2°C`)
+     * otherwise — matching `mac-companion/Sources/Core/RainTimeline.swift` byte-for-byte.
+     */
+    fun snowFraction(weatherCode: Int?, temperatureC: Double?): Double {
+        if (weatherCode != null) {
+            when (weatherCode) {
+                in 71..77, 85, 86 -> return 1.0
+                56, 57, 66, 67 -> return 0.5
+                in 51..55, in 61..65, in 80..82, in 95..99 -> {
+                    return if (temperatureC != null && temperatureC <= 0.0) 0.5 else 0.0
+                }
+            }
+        }
+        val t = temperatureC ?: return 0.0
+        return when {
+            t <= 0.0 -> 1.0
+            t >= 2.0 -> 0.0
+            else -> (2.0 - t) / 2.0
+        }
+    }
+
+    /**
+     * Computes 24-hour accumulated rainfall vs snowfall (liquid water equivalent) across models
+     * using exact hourly `precipitationMm` sums (never double-counting 3-hour spread steps).
+     */
+    fun computePrecipitationTotals24h(
+        hourly: List<HourlyConsensus>,
+        models: List<WeatherModel>,
+        hourCount: Int = minOf(hourly.size, RAIN_TIMELINE_HOURS),
+    ): PrecipitationTotals24h? {
+        val count = minOf(hourCount, hourly.size)
+        if (count <= 0 || models.isEmpty()) return null
+
+        val modelTotals = ArrayList<Double>(models.size)
+        var allPrecipSum = 0.0
+        var allSnowSum = 0.0
+
+        for (model in models) {
+            var hasData = false
+            var totalMm = 0.0
+            var snowMm = 0.0
+            for (h in 0 until count) {
+                val pt = hourly[h].modelValues[model] ?: continue
+                val precip = pt.precipitationMm ?: continue
+                hasData = true
+                if (precip > 0.0) {
+                    totalMm += precip
+                    val sf = snowFraction(pt.weatherCode, pt.temperatureC ?: hourly[h].temperatureC?.median)
+                    snowMm += precip * sf
+                }
+            }
+            if (hasData) {
+                modelTotals.add(totalMm)
+                allPrecipSum += totalMm
+                allSnowSum += snowMm
+            }
+        }
+
+        val env = envelope(modelTotals) ?: return null
+        if (env.median < 0.05 && env.max < 0.2) return null
+
+        val snowRatio = if (allPrecipSum > EPSILON) (allSnowSum / allPrecipSum).coerceIn(0.0, 1.0) else 0.0
+        val rainMm = env.median * (1.0 - snowRatio)
+        val snowWaterEqMm = env.median * snowRatio
+        return PrecipitationTotals24h(
+            medianTotalMm = env.median,
+            minTotalMm = env.min,
+            maxTotalMm = env.max,
+            rainMm = rainMm,
+            snowWaterEqMm = snowWaterEqMm,
+            modelCount = env.count,
         )
     }
 

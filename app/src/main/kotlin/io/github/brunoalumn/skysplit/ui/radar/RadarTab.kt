@@ -79,6 +79,8 @@ import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.RadarState
 import io.github.brunoalumn.skysplit.core.model.RainNowcast
 import io.github.brunoalumn.skysplit.core.model.RainNowcastSource
+import io.github.brunoalumn.skysplit.core.model.StormTrackInfo
+import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.ui.glass.GlassPill
 import io.github.brunoalumn.skysplit.ui.glass.GlassSurface
 import io.github.brunoalumn.skysplit.ui.glass.captureGlassBackdrop
@@ -88,7 +90,9 @@ import io.github.brunoalumn.skysplit.ui.models.PauseGlyph
 import io.github.brunoalumn.skysplit.ui.models.PlayGlyph
 import io.github.brunoalumn.skysplit.ui.models.PlusGlyph
 import io.github.brunoalumn.skysplit.ui.models.RainDropGlyph
+import io.github.brunoalumn.skysplit.ui.models.RangeRingsGlyph
 import io.github.brunoalumn.skysplit.ui.models.RefreshGlyph
+import io.github.brunoalumn.skysplit.ui.models.StormDirectionGlyph
 import io.github.brunoalumn.skysplit.ui.models.TargetLocationGlyph
 import io.github.brunoalumn.skysplit.ui.models.WindFlowGlyph
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
@@ -203,6 +207,7 @@ fun RadarTab(
     }
 
     val tileDrawSizePx = with(density) { RadarMath.BASE_TILE_DP.dp.toPx() }
+    val useImperialDistance = state.settings.windUnit == WindUnit.MPH || state.settings.precipUnit == PrecipUnit.INCHES
 
     fun animateZoomBy(delta: Float, focalX: Float = 0f, focalY: Float = 0f) {
         val startCenter = cameraCenter
@@ -263,6 +268,7 @@ fun RadarTab(
                         markerPoint = cityGeo,
                         markerLabel = activeCity?.name.orEmpty(),
                         radarState = state.radarState,
+                        useImperialDistance = useImperialDistance,
                         getCachedTile = actions::getCachedRadarTile,
                         onRequestTiles = actions::requestRadarTiles,
                         onTransform = { nextCenter, nextZoom ->
@@ -283,12 +289,14 @@ fun RadarTab(
                 RadarTopOverlayRow(
                     timestampLabel = timestampLabel,
                     rainNowcast = rainNowcast,
+                    stormTrack = if (state.radarState.showRangeRings) state.radarState.stormTrack else null,
                     isLoading = state.radarState.isLoading,
                     cityName = activeCity?.name,
                     windSpeedMs = null, // Displayed cleanly in bottom tabletop deck
                     windDirectionDeg = null,
                     windUnit = state.settings.windUnit,
                     showWindOverlay = state.radarState.showWindOverlay,
+                    showRangeRings = state.radarState.showRangeRings,
                     canZoomIn = cameraZoom < RadarMath.MAX_ZOOM - 0.05f,
                     canZoomOut = cameraZoom > RadarMath.MIN_ZOOM + 0.05f,
                     canRecenter = cityGeo != null,
@@ -297,6 +305,7 @@ fun RadarTab(
                     onZoomOut = { animateZoomBy(-1f) },
                     onRecenter = ::recenterOnCity,
                     onToggleWind = actions::toggleRadarWindOverlay,
+                    onToggleRangeRings = actions::toggleRadarRangeRings,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
@@ -398,6 +407,7 @@ fun RadarTab(
                     markerPoint = cityGeo,
                     markerLabel = activeCity?.name.orEmpty(),
                     radarState = state.radarState,
+                    useImperialDistance = useImperialDistance,
                     getCachedTile = actions::getCachedRadarTile,
                     onRequestTiles = actions::requestRadarTiles,
                     onTransform = { nextCenter, nextZoom ->
@@ -419,12 +429,14 @@ fun RadarTab(
             RadarTopOverlayRow(
                 timestampLabel = timestampLabel,
                 rainNowcast = rainNowcast,
+                stormTrack = if (state.radarState.showRangeRings) state.radarState.stormTrack else null,
                 isLoading = state.radarState.isLoading,
                 cityName = activeCity?.name,
                 windSpeedMs = if (state.radarState.showWindOverlay) windSpeedMs else null,
                 windDirectionDeg = if (state.radarState.showWindOverlay) windDirectionDeg else null,
                 windUnit = state.settings.windUnit,
                 showWindOverlay = state.radarState.showWindOverlay,
+                showRangeRings = state.radarState.showRangeRings,
                 canZoomIn = cameraZoom < RadarMath.MAX_ZOOM - 0.05f,
                 canZoomOut = cameraZoom > RadarMath.MIN_ZOOM + 0.05f,
                 canRecenter = cityGeo != null,
@@ -433,6 +445,7 @@ fun RadarTab(
                 onZoomOut = { animateZoomBy(-1f) },
                 onRecenter = ::recenterOnCity,
                 onToggleWind = actions::toggleRadarWindOverlay,
+                onToggleRangeRings = actions::toggleRadarRangeRings,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
@@ -497,12 +510,14 @@ fun RadarTab(
 private fun RadarTopOverlayRow(
     timestampLabel: RadarTimestampLabel?,
     rainNowcast: RainNowcast?,
+    stormTrack: StormTrackInfo?,
     isLoading: Boolean,
     cityName: String?,
     windSpeedMs: Double?,
     windDirectionDeg: Double?,
-    windUnit: io.github.brunoalumn.skysplit.core.model.WindUnit,
+    windUnit: WindUnit,
     showWindOverlay: Boolean,
+    showRangeRings: Boolean,
     canZoomIn: Boolean,
     canZoomOut: Boolean,
     canRecenter: Boolean,
@@ -511,6 +526,7 @@ private fun RadarTopOverlayRow(
     onZoomOut: () -> Unit,
     onRecenter: () -> Unit,
     onToggleWind: () -> Unit,
+    onToggleRangeRings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
@@ -611,6 +627,25 @@ private fun RadarTopOverlayRow(
                 }
             }
 
+            if (stormTrack != null) {
+                val cardinal = RadarMath.windDirectionCardinal(stormTrack.bearingToDegrees)
+                val speedText = RadarMath.formatWindSpeed(stormTrack.speedMs, windUnit)
+                GlassPill(backdrop = backdrop) {
+                    StormDirectionGlyph(
+                        bearingToDegrees = stormTrack.bearingToDegrees,
+                        color = colors.caution,
+                        size = 12.dp,
+                    )
+                    Text(
+                        text = "Cells → $cardinal · $speedText",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             if (windSpeedMs != null && windDirectionDeg != null) {
                 GlassPill(backdrop = backdrop) {
                     WindSummaryContent(
@@ -665,6 +700,18 @@ private fun RadarTopOverlayRow(
                     isToggle = true,
                     onClick = onToggleWind,
                 ) { tint -> WindFlowGlyph(color = tint, size = 20.dp) }
+                HorizontalDivider(
+                    modifier = Modifier.width(32.dp),
+                    thickness = 1.dp,
+                    color = colors.hairline,
+                )
+                RadarControlButton(
+                    contentDescription = if (showRangeRings) "Hide range rings and storm track" else "Show range rings and storm track",
+                    enabled = true,
+                    active = showRangeRings,
+                    isToggle = true,
+                    onClick = onToggleRangeRings,
+                ) { tint -> RangeRingsGlyph(color = tint, size = 20.dp) }
             }
         }
     }

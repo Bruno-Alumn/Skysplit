@@ -33,6 +33,9 @@ struct RainTimelineSection: View {
                             scrubber: store.scrubber
                         )
                     }
+                    if !timeline.isDry, let totals = timeline.totals24h {
+                        PrecipitationTotalsBar(totals: totals, scheme: scheme)
+                    }
                     if !timeline.isDry {
                         legend(hasGaps: timeline.rows.contains { $0.amounts.contains { $0 == nil } })
                     }
@@ -256,5 +259,131 @@ private struct RainScrubLayer: View {
 
     private func hover(_ hour: Int?) {
         if scrubber.hovered != hour { scrubber.hovered = hour }
+    }
+}
+
+/// Minimalist 24-hour accumulated rainfall vs snowfall split bar inside Rain Timeline.
+private struct PrecipitationTotalsBar: View {
+    let totals: PrecipitationTotals24h
+    let scheme: ColorScheme
+
+    private var snowColor: Color {
+        scheme == .dark ? Color(hex: 0x9ACCF8) : Color(hex: 0x5D92C2)
+    }
+
+    private var snowHatchColor: Color {
+        scheme == .dark ? Color.black.opacity(0.42) : Color.white.opacity(0.55)
+    }
+
+    var body: some View {
+        let totalText = Self.formatMm(totals.medianTotalMm)
+        let rangeText: String? = (totals.modelCount >= 2 && totals.maxTotalMm - totals.minTotalMm >= 0.1)
+            ? "(\(Self.formatMmBare(totals.minTotalMm))–\(Self.formatMm(totals.maxTotalMm)))"
+            : nil
+        let rainText = totals.hasRain ? "Rain \(Self.formatMm(totals.rainMm))" : nil
+        let snowText = totals.hasSnow
+            ? "Snow ~\(Self.formatCm(totals.estimatedSnowCm)) (\(Self.formatMm(totals.snowWaterEqMm)) liquid)"
+            : nil
+
+        VStack(alignment: .leading, spacing: 5) {
+            Divider().opacity(0.45)
+
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("24 h accumulation")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text(rangeText.map { "\(totalText) \($0)" } ?? totalText)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+            }
+            .lineLimit(1)
+
+            if totals.medianTotalMm >= 0.05 {
+                Canvas { context, size in
+                    let fullRect = CGRect(origin: .zero, size: size)
+                    context.fill(Path(roundedRect: fullRect, cornerRadius: size.height / 2), with: .color(Color.primary.opacity(0.08)))
+
+                    let gap: CGFloat = (totals.hasRain && totals.hasSnow) ? 2 : 0
+                    let usable = max(size.width - gap, 0)
+                    let rainW = usable * CGFloat(totals.rainShare)
+                    let snowW = usable * CGFloat(totals.snowShare)
+
+                    context.clip(to: Path(roundedRect: fullRect, cornerRadius: size.height / 2))
+
+                    if rainW > 0.5 {
+                        context.fill(
+                            Path(CGRect(x: 0, y: 0, width: rainW, height: size.height)),
+                            with: .color(Theme.rain(scheme))
+                        )
+                    }
+                    if snowW > 0.5 {
+                        let snowX = rainW > 0.5 ? rainW + gap : 0
+                        let snowRect = CGRect(x: snowX, y: 0, width: snowW, height: size.height)
+                        context.fill(Path(snowRect), with: .color(snowColor))
+                        var hatch = Path()
+                        var x = snowX - size.height
+                        while x < snowX + snowW + size.height {
+                            hatch.move(to: CGPoint(x: x, y: size.height))
+                            hatch.addLine(to: CGPoint(x: x + size.height, y: 0))
+                            x += 5.5
+                        }
+                        context.clip(to: Path(snowRect))
+                        context.stroke(hatch, with: .color(snowHatchColor), lineWidth: 1)
+                    }
+                }
+                .frame(height: 5.5)
+                .accessibilityHidden(true)
+            }
+
+            HStack(spacing: 10) {
+                if let rainText {
+                    HStack(spacing: 4) {
+                        Circle().fill(Theme.rain(scheme)).frame(width: 6, height: 6)
+                        Text(rainText)
+                    }
+                }
+                if let snowText {
+                    HStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(snowColor)
+                            .frame(width: 6, height: 6)
+                        Text(snowText)
+                    }
+                }
+                if totals.medianTotalMm < 0.05, rangeText != nil {
+                    Text("Minority precipitation signal across \(totals.modelCount) models")
+                }
+            }
+            .font(.system(size: 10))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(spokenSummary(totalText: totalText, rangeText: rangeText, rainText: rainText, snowText: snowText))
+    }
+
+    private func spokenSummary(totalText: String, rangeText: String?, rainText: String?, snowText: String?) -> String {
+        var parts = ["24-hour accumulated precipitation: median \(totalText)"]
+        if let rangeText {
+            parts.append("model range \(rangeText.trimmingCharacters(in: CharacterSet(charactersIn: "()")))")
+        }
+        if let rainText { parts.append(rainText) }
+        if let snowText { parts.append(snowText) }
+        return parts.joined(separator: ". ")
+    }
+
+    private static func formatMmBare(_ mm: Double) -> String {
+        UnitFormatter.fixed(mm, mm >= 10 ? 0 : 1)
+    }
+
+    private static func formatMm(_ mm: Double) -> String {
+        "\(formatMmBare(mm)) mm"
+    }
+
+    private static func formatCm(_ cm: Double) -> String {
+        "\(UnitFormatter.fixed(cm, cm >= 10 ? 0 : 1)) cm"
     }
 }

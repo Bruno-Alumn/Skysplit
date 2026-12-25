@@ -4,6 +4,14 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.10.0
+
+**Android & Mac app — Live Radar Storm Track, Precipitation Totals & Per-City Accuracy Export**
+- **24h accumulated rainfall & snowfall split bar inside Rain Timeline (Android + macOS):** computes 24-hour median precipitation accumulation and multi-model min–max range directly from existing hourly forecasts (zero extra network requests), separating liquid rain from snow/sleet via WMO weather codes and near-freezing temperature transitions (`0°C–2°C`), rendered with a minimalist custom Canvas split bar (with frost hatching for snow) and rain/snow breakdown respecting `mm`/`in`
+- **Subtle Radar city distance rings & live storm-direction motion vector (Android + macOS):** overlays zoom-adaptive hairline concentric distance rings (`5–500 km` or `3–300 mi`) centered on the active city marker with clean north-edge labels, estimates coherent precipitation cell motion (`Cells → NE · XX km/h`) directly from cached RainViewer frames via 2D cross-correlation, draws a dashed storm-direction vector with a 30-minute midpoint tick and 60-minute arrowhead, and adds a 1-tap toggle right in the Radar map controls
+- **One-tap CSV & JSON per-city Accuracy verification export (Android + macOS):** exports the active city's 30-day model leaderboard, 6 h/12 h/24 h lead-time scores, and daily verification buckets as spreadsheet-ready RFC-4180 CSV or structured pretty-printed JSON with zero new dependencies — via Android's Share Sheet (`FileProvider`) and macOS **Copy CSV/JSON** & **Save CSV/JSON…** right inside the Accuracy tab
+
+
 # Skysplit 2.9.0
 
 **Android & Mac app — Severe Weather & Official Warnings Strip + Golden Hour / Moon Phase**

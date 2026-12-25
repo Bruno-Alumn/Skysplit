@@ -18,6 +18,8 @@ import androidx.lifecycle.viewModelScope
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
+import io.github.brunoalumn.skysplit.core.engine.AccuracyExportFormat
+import io.github.brunoalumn.skysplit.core.engine.AccuracyExporter
 import io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile
 import io.github.brunoalumn.skysplit.core.engine.CityGlanceEngine
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
@@ -38,6 +40,7 @@ import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
+import io.github.brunoalumn.skysplit.core.model.StormTrackInfo
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
@@ -217,6 +220,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                     radarState = state.radarState.copy(
                         playbackSpeed = persisted.settings.radarPlaybackSpeed,
                         showWindOverlay = persisted.settings.radarWindOverlay,
+                        showRangeRings = persisted.settings.radarRangeRings,
                         windSpeedMs = currentWind,
                         windDirectionDeg = currentWindDir,
                     ),
@@ -617,6 +621,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                             windSpeedMs = state.comparisonData?.current?.windSpeedMs?.median,
                             windDirectionDeg = state.comparisonData?.current?.windDirectionDeg,
                             isWifiPreloadEnabled = RadarPreloadPolicy.isUnmeteredWifi(appContext),
+                            stormTrack = null,
                             radarNowcastStartMillis = null,
                             radarNowcastPeakMmH = null,
                         ),
@@ -668,6 +673,14 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             state.copy(radarState = state.radarState.copy(showWindOverlay = nextOverlay))
         }
         updateSettingsState { it.copy(radarWindOverlay = nextOverlay) }
+    }
+
+    override fun toggleRadarRangeRings() {
+        val nextRings = !_uiState.value.radarState.showRangeRings
+        _uiState.update { state ->
+            state.copy(radarState = state.radarState.copy(showRangeRings = nextRings))
+        }
+        updateSettingsState { it.copy(radarRangeRings = nextRings) }
     }
 
     override fun getCachedRadarTile(url: String): Bitmap? = tileCache.getCached(url)
@@ -737,6 +750,73 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 throw ce
             } catch (_: Exception) {
                 // Keep existing summary visible on transient network failure.
+            }
+        }
+    }
+
+    override fun exportAccuracy(format: AccuracyExportFormat) {
+        val state = _uiState.value
+        val summary = state.accuracySummary ?: return
+        val city = state.activeCity
+        val history = activeAccuracyHistory
+        val selectedMetric = state.selectedAccuracyMetric
+        val nowMillis = System.currentTimeMillis()
+
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val content = when (format) {
+                        AccuracyExportFormat.CSV -> AccuracyExporter.exportCsv(
+                            city = city,
+                            summary = summary,
+                            history = history,
+                        )
+                        AccuracyExportFormat.JSON -> AccuracyExporter.exportJson(
+                            city = city,
+                            summary = summary,
+                            history = history,
+                            selectedMetric = selectedMetric,
+                            exportedAtMillis = nowMillis,
+                        )
+                    }
+                    val shareDir = File(appContext.cacheDir, "shares").apply { mkdirs() }
+                    val filename = AccuracyExporter.suggestedFilename(
+                        cityName = city?.name?.ifBlank { summary.cityName } ?: summary.cityName,
+                        format = format,
+                        exportedAtMillis = nowMillis,
+                    )
+                    val outFile = File(shareDir, filename)
+                    outFile.writeText(content, Charsets.UTF_8)
+                    val uri = FileProvider.getUriForFile(
+                        appContext,
+                        "${appContext.packageName}.fileprovider",
+                        outFile,
+                    )
+                    Triple(uri, filename, content)
+                }.getOrNull()
+            } ?: return@launch
+
+            val (uri, filename, _) = result
+            val clip = ClipData.newRawUri(filename, uri)
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = format.mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, filename)
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(
+                sendIntent,
+                "Export accuracy (${format.label})",
+            ).apply {
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                appContext.startActivity(chooser)
+            } catch (_: Exception) {
+                // Ignore if no share target is available.
             }
         }
     }
@@ -946,6 +1026,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 radarState = state.radarState.copy(
                     windSpeedMs = comparison?.current?.windSpeedMs?.median,
                     windDirectionDeg = comparison?.current?.windDirectionDeg,
+                    stormTrack = null,
                     radarNowcastStartMillis = null,
                     radarNowcastPeakMmH = null,
                 ),
@@ -1385,16 +1466,97 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             delay(TILE_REDRAW_COALESCE_MILLIS)
             val currentState = _uiState.value
             val sampledNowcast = sampleRadarNowcastAtCity(currentState.activeCity, currentState.radarState)
+            val sampledTrack = withContext(Dispatchers.Default) {
+                sampleStormTrackAtCity(currentState.activeCity, currentState.radarState)
+            }
             _uiState.update { state ->
                 state.copy(
                     radarState = state.radarState.copy(
                         tileVersion = state.radarState.tileVersion + 1,
+                        stormTrack = sampledTrack ?: state.radarState.stormTrack,
                         radarNowcastStartMillis = sampledNowcast?.first ?: state.radarState.radarNowcastStartMillis,
                         radarNowcastPeakMmH = sampledNowcast?.second ?: state.radarState.radarNowcastPeakMmH,
                     ),
                 )
             }
         }
+    }
+
+    /**
+     * Estimates live storm-cell motion vector from two already-cached past RainViewer frames on
+     * the city's tile at `RAINVIEWER_MAX_ZOOM` using a lightweight 24×24 reflectivity grid.
+     */
+    private fun sampleStormTrackAtCity(
+        city: City?,
+        radar: io.github.brunoalumn.skysplit.core.model.RadarState,
+    ): StormTrackInfo? {
+        if (city == null || radar.host.isBlank()) return null
+        val latestIdx = radar.latestPastIndex
+        if (latestIdx < 1 || latestIdx >= radar.frames.size) return null
+        val currFrame = radar.frames[latestIdx]
+        val (coord, _, _) = RadarMath.geoToTilePixel(GeoPoint(city.latitude, city.longitude))
+        val currBmp = tileCache.getCached(RadarMath.rainViewerTileUrl(radar.host, currFrame.path, coord))
+            ?: return null
+        if (currBmp.isRecycled || currBmp.width <= 1 || currBmp.height <= 1) return null
+
+        // Prefer 20-minute separation (2 frames back) when cached for cleaner signal-to-noise; fall back to 1 frame.
+        val prevCandidates = intArrayOf(latestIdx - 2, latestIdx - 1)
+        var prevFrame: io.github.brunoalumn.skysplit.core.model.RadarFrame? = null
+        var prevBmp: Bitmap? = null
+        for (idx in prevCandidates) {
+            if (idx < 0) continue
+            val candidate = radar.frames[idx]
+            if (candidate.isForecast) continue
+            val bmp = tileCache.getCached(RadarMath.rainViewerTileUrl(radar.host, candidate.path, coord))
+            if (bmp != null && !bmp.isRecycled && bmp.width > 1 && bmp.height > 1) {
+                prevFrame = candidate
+                prevBmp = bmp
+                break
+            }
+        }
+        val validPrevFrame = prevFrame ?: return null
+        val validPrevBmp = prevBmp ?: return null
+
+        val dtSeconds = (currFrame.epochSeconds - validPrevFrame.epochSeconds).toDouble()
+        if (dtSeconds < 120.0) return null
+
+        val gridSize = 24
+        val prevGrid = downsampleIntensityGrid(validPrevBmp, gridSize)
+        val currGrid = downsampleIntensityGrid(currBmp, gridSize)
+        val tileWidthMeters = RadarMath.metersPerPixel(
+            latitude = city.latitude,
+            zoom = coord.z.toDouble(),
+            tileDrawSizePx = RadarMath.RAINVIEWER_TILE_SIZE.toFloat(),
+        ) * RadarMath.RAINVIEWER_TILE_SIZE.toDouble()
+        val metersPerCell = tileWidthMeters / gridSize.toDouble()
+
+        val estimate = RadarMath.estimateStormTrack(
+            prevGrid = prevGrid,
+            currGrid = currGrid,
+            gridSize = gridSize,
+            metersPerCell = metersPerCell,
+            deltaSeconds = dtSeconds,
+        ) ?: return null
+
+        return StormTrackInfo(
+            bearingToDegrees = estimate.bearingToDegrees,
+            speedMs = estimate.speedMs,
+        )
+    }
+
+    private fun downsampleIntensityGrid(bitmap: Bitmap, gridSize: Int): DoubleArray {
+        val grid = DoubleArray(gridSize * gridSize)
+        val w = bitmap.width
+        val h = bitmap.height
+        for (gy in 0 until gridSize) {
+            val py = ((gy + 0.5) * h / gridSize).toInt().coerceIn(0, h - 1)
+            for (gx in 0 until gridSize) {
+                val px = ((gx + 0.5) * w / gridSize).toInt().coerceIn(0, w - 1)
+                val rate = RadarMath.estimateRateMmHFromPixel(bitmap.getPixel(px, py))
+                grid[gy * gridSize + gx] = if (rate != null) kotlin.math.ln(1.0 + rate) else 0.0
+            }
+        }
+        return grid
     }
 
     /**

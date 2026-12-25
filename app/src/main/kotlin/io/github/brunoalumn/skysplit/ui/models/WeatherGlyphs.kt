@@ -831,3 +831,75 @@ fun MoonPhaseGlyph(
         )
     }
 }
+
+/**
+ * Minimalist concentric distance-rings glyph for the Radar overlay control stack.
+ */
+@Composable
+fun RangeRingsGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 20.dp,
+) {
+    val dashEffect = remember {
+        androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.5f, 3.5f), 0f)
+    }
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val center = Offset(w * 0.5f, w * 0.5f)
+        val strokePx = (w * 0.085f).coerceAtLeast(1.3f)
+        drawCircle(
+            color = color,
+            radius = w * 0.42f,
+            center = center,
+            style = Stroke(width = strokePx, pathEffect = dashEffect),
+        )
+        drawCircle(
+            color = color.copy(alpha = 0.8f),
+            radius = w * 0.24f,
+            center = center,
+            style = Stroke(width = strokePx * 0.9f),
+        )
+        drawCircle(
+            color = color,
+            radius = w * 0.075f,
+            center = center,
+        )
+    }
+}
+
+/**
+ * Directional arrow pointing TOWARD [bearingToDegrees] (0° = North, 90° = East) for storm-track readout.
+ */
+@Composable
+fun StormDirectionGlyph(
+    bearingToDegrees: Double,
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 14.dp,
+) {
+    val path = remember { Path() }
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokePx = (w * 0.12f).coerceAtLeast(1.4f)
+        rotate(degrees = bearingToDegrees.toFloat(), pivot = Offset(w * 0.5f, h * 0.5f)) {
+            drawLine(
+                color = color,
+                start = Offset(w * 0.5f, h * 0.84f),
+                end = Offset(w * 0.5f, h * 0.16f),
+                strokeWidth = strokePx,
+                cap = StrokeCap.Round,
+            )
+            path.reset()
+            path.moveTo(w * 0.26f, h * 0.40f)
+            path.lineTo(w * 0.50f, h * 0.14f)
+            path.lineTo(w * 0.74f, h * 0.40f)
+            drawPath(
+                path = path,
+                color = color,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+    }
+}

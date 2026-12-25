@@ -170,6 +170,10 @@ final class RadarStore: ObservableObject {
     /// Approaching rain start detected from RainViewer nowcast frames at the city coordinate.
     @Published private(set) var radarNowcastStart: Date?
     @Published private(set) var radarNowcastPeakMmH: Double?
+    /// Subtle concentric city distance rings + observed storm-direction motion vector toggle.
+    @Published var showRangeRings = true
+    /// Coherent precipitation cell motion vector estimated from cached radar frames.
+    @Published private(set) var stormTrack: StormTrack?
     /// Invoked whenever `radarNowcastStart` / `radarNowcastPeakMmH` updates so `WeatherStore` republishes.
     var onNowcastChange: ((Date?, Double?) -> Void)?
 
@@ -204,6 +208,7 @@ final class RadarStore: ObservableObject {
         if location != place {
             location = place
             camera = RadarCamera(center: place, zoom: RadarCamera.defaultZoom)
+            stormTrack = nil
             setRadarNowcast(start: nil, peakMmH: nil)
         }
         isActive = true
@@ -279,6 +284,7 @@ final class RadarStore: ObservableObject {
                 frameIndex = wasLatestPast
                     ? fresh.latestPastIndex
                     : fresh.frames.firstIndex { $0.time >= (shown?.time ?? .distantFuture) } ?? fresh.latestPastIndex
+                stormTrack = nil
                 setRadarNowcast(start: nil, peakMmH: nil)
             }
         } catch {
@@ -358,6 +364,12 @@ final class RadarStore: ObservableObject {
         }
         timeline = RadarTimeline(host: current.host, frames: current.frames + synthetic)
         frameIndex = current.frames.count + 1 // +20 min forecast frame
+    }
+
+    /// Seeds a deterministic storm motion vector for offline `--nowcast-demo` snapshot inspection when radar is clear.
+    func injectStormTrackDemoIfNeeded() {
+        guard stormTrack == nil else { return }
+        stormTrack = StormTrack(bearingToDegrees: 52, speedMs: 10.6, correlation: 0.84)
     }
 
     /// Whether everything the map needs for this image is there, or will never be.
@@ -583,6 +595,7 @@ final class RadarStore: ObservableObject {
                     failures[address] = Date()
                 }
                 updateRadarNowcastSignal()
+                updateStormTrackSignal()
                 revision += 1
                 startDownloads()
             }
@@ -664,5 +677,93 @@ final class RadarStore: ObservableObject {
             }
         }
         return peak
+    }
+
+    /// Computes live storm-cell motion vector from two already-cached past RainViewer tiles around the city.
+    private func updateStormTrackSignal() {
+        guard let timeline, let location else { return }
+        let latestIdx = timeline.latestPastIndex
+        guard latestIdx >= 1, timeline.frames.indices.contains(latestIdx) else { return }
+        let zoom = camera.tileZoom(
+            maxZoom: RadarTimeline.maxTileZoom,
+            maxTiles: Self.maxRadarTiles,
+            width: max(viewSize.width, 1),
+            height: max(viewSize.height, 1),
+            tileSize: tileSize
+        )
+        let tileID = location.tile(zoom: zoom)
+        let currFrame = timeline.frames[latestIdx]
+        guard case let .image(currImage)? = tiles[timeline.tileURL(frame: currFrame, tile: tileID)] else { return }
+
+        var chosenPrev: (frame: RadarFrame, image: CGImage)?
+        for idx in [latestIdx - 2, latestIdx - 1] where idx >= 0 {
+            let candidate = timeline.frames[idx]
+            guard !candidate.isForecast else { continue }
+            if case let .image(prevImage)? = tiles[timeline.tileURL(frame: candidate, tile: tileID)] {
+                chosenPrev = (candidate, prevImage)
+                break
+            }
+        }
+        guard let prev = chosenPrev else { return }
+
+        let dt = currFrame.time.timeIntervalSince(prev.frame.time)
+        guard dt >= 120 else { return }
+
+        let gridSize = 24
+        guard let prevGrid = Self.downsampleIntensityGrid(prev.image, gridSize: gridSize),
+              let currGrid = Self.downsampleIntensityGrid(currImage, gridSize: gridSize)
+        else { return }
+
+        let tileMeters = 40_075_016.68557849 * cos(location.latitude * .pi / 180.0) / Double(1 << zoom)
+        let metersPerCell = max(tileMeters, 1.0) / Double(gridSize)
+
+        if let track = StormTrack.estimate(
+            prevGrid: prevGrid,
+            currGrid: currGrid,
+            gridSize: gridSize,
+            metersPerCell: metersPerCell,
+            deltaSeconds: dt
+        ) {
+            if stormTrack != track {
+                stormTrack = track
+            }
+        }
+    }
+
+    private static func downsampleIntensityGrid(_ image: CGImage, gridSize: Int) -> [Double]? {
+        var pixels = [UInt8](repeating: 0, count: gridSize * gridSize * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: gridSize,
+                height: gridSize,
+                bitsPerComponent: 8,
+                bytesPerRow: gridSize * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.interpolationQuality = .low
+            context.draw(image, in: CGRect(x: 0, y: 0, width: gridSize, height: gridSize))
+            return true
+        }
+        guard drawn else { return nil }
+        var grid = [Double](repeating: 0, count: gridSize * gridSize)
+        // Flip vertical row order so index 0 is north (matching slippy tile top-down coordinates).
+        for y in 0..<gridSize {
+            let srcRow = (gridSize - 1 - y) * gridSize
+            let dstRow = y * gridSize
+            for x in 0..<gridSize {
+                let offset = (srcRow + x) * 4
+                if let rate = RadarIntensityScale.estimateRateMmH(
+                    red: pixels[offset],
+                    green: pixels[offset + 1],
+                    blue: pixels[offset + 2],
+                    alpha: pixels[offset + 3]
+                ) {
+                    grid[dstRow + x] = log(1.0 + rate)
+                }
+            }
+        }
+        return grid
     }
 }

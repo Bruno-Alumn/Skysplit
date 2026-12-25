@@ -279,4 +279,69 @@ class AccuracyEngineTest {
         val singleSummary = AccuracyEngine.summarize(singleModel, cityName = "Lisbon")
         assertTrue(AccuracyEngine.modelWeights(singleSummary).isEmpty())
     }
+
+    @Test
+    fun `AccuracyExporter produces RFC-4180 CSV and valid structured JSON`() {
+        val baseDay = AccuracyEngine.utcDay(baseUtc)
+        val history = AccuracyHistoryFile(
+            cityId = "zurich",
+            pending = listOf(
+                AccuracySnapshot(
+                    modelWireId = WeatherModel.ECMWF.wireId,
+                    leadHours = 6,
+                    targetEpochMillis = baseUtc + 6 * hourMs,
+                    temperatureC = 14.0,
+                ),
+            ),
+            buckets = listOf(
+                AccuracyBucket(
+                    modelWireId = WeatherModel.ECMWF.wireId,
+                    utcDay = baseDay,
+                    leadHours = 6,
+                    sampleCount = 8,
+                    temperatureCount = 8,
+                    temperatureErrorSum = 4.0,
+                    temperatureBiasSum = 4.8,
+                    windCount = 8,
+                    windErrorSum = 6.4,
+                    windBiasSum = 1.6,
+                    rainCount = 8,
+                    rainHits = 7,
+                    rainFalseAlarms = 1,
+                ),
+            ),
+        )
+        val city = io.github.brunoalumn.skysplit.core.model.City(
+            id = "zurich",
+            name = "Zürich, \"Center\"",
+            latitude = 47.3769,
+            longitude = 8.5417,
+            timeZoneId = "Europe/Zurich",
+        )
+        val summary = AccuracyEngine.summarize(history, cityName = city.name, metric = AccuracyMetric.OVERALL)
+
+        val csv = AccuracyExporter.exportCsv(city = city, summary = summary, history = history)
+        val lines = csv.trim().split("\r\n")
+        assertTrue(lines.first().startsWith("record_type,city,window_days,model_id,"))
+        assertTrue(lines.any { it.startsWith("model_summary,") && it.contains("\"Zürich, \"\"Center\"\"\"") })
+        assertTrue(lines.any { it.startsWith("lead_summary,") && it.contains(",6,") })
+        assertTrue(lines.any { it.startsWith("daily_bucket,") && it.contains("ecmwf_ifs") })
+
+        val json = AccuracyExporter.exportJson(
+            city = city,
+            summary = summary,
+            history = history,
+            selectedMetric = AccuracyMetric.TEMPERATURE,
+            exportedAtMillis = baseUtc,
+        )
+        assertTrue(json.contains("\"schemaVersion\": 1"))
+        assertTrue(json.contains("\"selectedMetric\": \"temperature\""))
+        assertTrue(json.contains("\"pendingSnapshots\": 1"))
+        assertTrue(json.contains("\"modelId\": \"ecmwf_ifs\""))
+        assertTrue(json.contains("\"dailyBuckets\""))
+
+        val fileCsv = AccuracyExporter.suggestedFilename("New York City", AccuracyExportFormat.CSV, baseUtc)
+        assertTrue(fileCsv.startsWith("skysplit-accuracy-new-york-city-"))
+        assertTrue(fileCsv.endsWith(".csv"))
+    }
 }

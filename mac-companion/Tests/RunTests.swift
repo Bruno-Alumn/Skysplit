@@ -545,6 +545,8 @@ enum RunTests {
         tailscaleTests()
         print("Sync over TCP")
         await syncTransportTests()
+        print("Release v2.10.0 features")
+        release210Tests()
 
         print("")
         if failures.isEmpty {
@@ -5343,6 +5345,159 @@ enum RunTests {
             peerLocal.weightConsensusByAccuracy = false
             let outcome = SyncReconciler.incorporate(outgoing, record: &peerRecord, local: peerLocal)
             expectEqual(outcome.settings.alertSettings?.severeWeatherAlertsEnabled, false)
+        }
+    }
+
+    // MARK: - Release v2.10.0 (Precipitation Totals, Radar Range Rings & Storm Track, Accuracy Export)
+
+    static func release210Tests() {
+        test("snowFraction and 24h precipitation totals split rain and snow consistently with Android") {
+            expectClose(RainTimeline.snowFraction(weatherCode: 73, temperatureC: 1.5), 1.0)
+            expectClose(RainTimeline.snowFraction(weatherCode: 66, temperatureC: -0.5), 0.5)
+            expectClose(RainTimeline.snowFraction(weatherCode: 61, temperatureC: 4.0), 0.0)
+            expectClose(RainTimeline.snowFraction(weatherCode: nil, temperatureC: -1.0), 1.0)
+            expectClose(RainTimeline.snowFraction(weatherCode: 3, temperatureC: 1.0), 0.5)
+            expectClose(RainTimeline.snowFraction(weatherCode: nil, temperatureC: 3.0), 0.0)
+
+            let grid = TimeGrid(start: noon, size: 24)
+            func makeSeries(rainHour6: Double) -> [HourlySample?] {
+                (0..<24).map { h in
+                    if h == 2 {
+                        return HourlySample(temperature: -1.0, precipitation: 2.0, weatherCode: 73)
+                    } else if h == 6 {
+                        return HourlySample(temperature: 5.0, precipitation: rainHour6, weatherCode: 63)
+                    } else {
+                        return HourlySample(temperature: 4.0, precipitation: 0.0, weatherCode: 3)
+                    }
+                }
+            }
+            let comp = Comparison(
+                grid: grid,
+                modelIDs: ["ecmwf_ifs025", "gfs_seamless", "icon_seamless"],
+                samples: [
+                    "ecmwf_ifs025": makeSeries(rainHour6: 4.0),
+                    "gfs_seamless": makeSeries(rainHour6: 6.0),
+                    "icon_seamless": makeSeries(rainHour6: 8.0),
+                ]
+            )
+            let timeline = RainTimeline(comparison: comp)
+            guard let totals = timeline.totals24h else {
+                expect(false, "expected non-nil totals24h")
+                return
+            }
+            expectClose(totals.medianTotalMm, 8.0, accuracy: 1e-6)
+            expectClose(totals.minTotalMm, 6.0, accuracy: 1e-6)
+            expectClose(totals.maxTotalMm, 10.0, accuracy: 1e-6)
+            expectClose(totals.snowWaterEqMm, 2.0, accuracy: 1e-6)
+            expectClose(totals.rainMm, 6.0, accuracy: 1e-6)
+            expectClose(totals.estimatedSnowCm, 2.0, accuracy: 1e-6)
+            expect(totals.hasRain && totals.hasSnow)
+        }
+
+        test("RadarCamera rangeRings and StormTrack estimate cell motion accurately") {
+            let zurich = WorldPoint(latitude: 47.3769, longitude: 8.5417)
+            let cam7 = RadarCamera(center: zurich, zoom: 7.0)
+            let cam10 = RadarCamera(center: zurich, zoom: 10.0)
+
+            let metric = cam7.rangeRings(for: zurich, tileSize: 256, useImperial: false)
+            let imperial = cam7.rangeRings(for: zurich, tileSize: 256, useImperial: true)
+            let zoomed = cam10.rangeRings(for: zurich, tileSize: 256, useImperial: false)
+            expect(metric != nil && imperial != nil && zoomed != nil)
+            if let metric, let imperial, let zoomed {
+                expect(metric.innerLabel.hasSuffix(" km") && metric.outerLabel.hasSuffix(" km"))
+                expect(imperial.innerLabel.hasSuffix(" mi") && imperial.outerLabel.hasSuffix(" mi"))
+                expect(zoomed.outerMeters < metric.outerMeters)
+            }
+
+            let n = 24
+            func blob(cx: Int, cy: Int) -> [Double] {
+                var g = [Double](repeating: 0, count: n * n)
+                for y in 0..<n {
+                    for x in 0..<n {
+                        let d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+                        if d2 <= 9 { g[y * n + x] = 2.0 / (1.0 + Double(d2) * 0.25) }
+                    }
+                }
+                return g
+            }
+            let prev = blob(cx: 10, cy: 12)
+            let curr = blob(cx: 12, cy: 10)
+            let track = StormTrack.estimate(
+                prevGrid: prev,
+                currGrid: curr,
+                gridSize: n,
+                metersPerCell: 5_000,
+                deltaSeconds: 1_200
+            )
+            expect(track != nil)
+            if let track {
+                expectClose(track.bearingToDegrees, 45.0, accuracy: 1.0)
+                expectEqual(track.compassDirection, "NE")
+                expectClose(track.speedMs, hypot(2.0, 2.0) * 5_000 / 1_200, accuracy: 0.05)
+            }
+            expectEqual(StormTrack.estimate(prevGrid: prev, currGrid: prev, gridSize: n, metersPerCell: 5_000, deltaSeconds: 1_200), nil)
+            let empty = [Double](repeating: 0, count: n * n)
+            expectEqual(StormTrack.estimate(prevGrid: empty, currGrid: empty, gridSize: n, metersPerCell: 5_000, deltaSeconds: 1_200), nil)
+        }
+
+        test("AccuracyExporter outputs valid RFC-4180 CSV, structured JSON, and slugged filenames") {
+            let day = AccuracyEngine.day(of: noon)
+            let history = AccuracyHistory(
+                pending: [
+                    ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: hour(6), temperature: 14),
+                ],
+                buckets: [
+                    AccuracyBucket(
+                        modelID: "ecmwf_ifs025",
+                        day: day,
+                        leadHours: 6,
+                        sampleCount: 8,
+                        temperatureCount: 8,
+                        temperatureErrorSum: 4.0,
+                        windCount: 8,
+                        windErrorSum: 6.4,
+                        rainCount: 8,
+                        rainHits: 7,
+                        temperatureBiasSum: 4.8,
+                        windBiasSum: 1.6,
+                        rainFalseAlarms: 1
+                    ),
+                ]
+            )
+            let report = AccuracyEngine.report(history)
+            let city = City(
+                id: 1,
+                name: "Zurich, \"Center\"",
+                region: "ZH",
+                country: "Switzerland",
+                latitude: 47.3769,
+                longitude: 8.5417,
+                timeZoneID: "Europe/Zurich"
+            )
+
+            let csv = AccuracyExporter.exportCSV(city: city, report: report, history: history)
+            expect(csv.hasPrefix("record_type,city,window_days,model_id,"))
+            expect(csv.contains("\"Zurich, \"\"Center\"\"\""))
+            expect(csv.contains("model_summary,"))
+            expect(csv.contains("lead_summary,"))
+            expect(csv.contains("daily_bucket,"))
+            expect(csv.contains(",ecmwf_ifs,"))
+
+            let json = AccuracyExporter.exportJSON(
+                city: city,
+                report: report,
+                history: history,
+                selectedMetric: .temperature,
+                exportedAt: noon
+            )
+            expect(json.contains("\"schemaVersion\" : 1"))
+            expect(json.contains("\"selectedMetric\" : \"temperature\""))
+            expect(json.contains("\"pendingSnapshots\" : 1"))
+            expect(json.contains("\"modelId\" : \"ecmwf_ifs\""))
+            expect(json.contains("\"dailyBuckets\""))
+
+            let filename = AccuracyExporter.suggestedFilename(cityName: "New York City", format: .json, exportedAt: noon)
+            expectEqual(filename, "skysplit-accuracy-new-york-city-2026-12-22.json")
         }
     }
 }

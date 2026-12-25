@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import AppKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum ModelStatus: Equatable {
     case loading
@@ -362,6 +364,95 @@ final class WeatherStore: ObservableObject {
 
     func dismissExportNotice() {
         exportNotice = nil
+    }
+
+    /// Exports the active city's accuracy verification data as RFC-4180 CSV or structured JSON
+    /// and copies it directly to the macOS pasteboard.
+    func copyAccuracyExport(format: AccuracyExportFormat, metric: AccuracyMetric) {
+        guard let city, let report = accuracy else { return }
+        let fmt = formatter
+        Task {
+            let history = await tracker.history(latitude: city.latitude, longitude: city.longitude)
+            let content = Self.renderAccuracyExport(
+                format: format,
+                city: city,
+                report: report,
+                history: history,
+                metric: metric,
+                formatter: fmt
+            )
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            if pb.setString(content, forType: .string) {
+                showExportNotice("Copied accuracy \(format.label)")
+            }
+        }
+    }
+
+    /// Opens a native `NSSavePanel` to save the active city's accuracy verification CSV or JSON.
+    func saveAccuracyExport(format: AccuracyExportFormat, metric: AccuracyMetric) {
+        guard let city, let report = accuracy else { return }
+        let fmt = formatter
+        let now = Date()
+        Task { [weak self] in
+            guard let self else { return }
+            let history = await self.tracker.history(latitude: city.latitude, longitude: city.longitude)
+            let content = Self.renderAccuracyExport(
+                format: format,
+                city: city,
+                report: report,
+                history: history,
+                metric: metric,
+                formatter: fmt,
+                now: now
+            )
+            let filename = AccuracyExporter.suggestedFilename(
+                cityName: city.name,
+                format: format,
+                exportedAt: now
+            )
+            let panel = NSSavePanel()
+            panel.title = "Export Skysplit Accuracy (\(format.label))"
+            panel.nameFieldStringValue = filename
+            panel.allowedContentTypes = [format == .csv ? .commaSeparatedText : .json]
+            panel.canCreateDirectories = true
+            AppActivation.activate()
+            panel.begin { [weak self] response in
+                guard response == .OK, let url = panel.url else { return }
+                do {
+                    try content.write(to: url, atomically: true, encoding: .utf8)
+                    Task { @MainActor [weak self] in
+                        self?.showExportNotice("Saved accuracy \(format.label)")
+                    }
+                } catch {
+                    // Leave notice unset on write failure.
+                }
+            }
+        }
+    }
+
+    private static func renderAccuracyExport(
+        format: AccuracyExportFormat,
+        city: City,
+        report: AccuracyReport,
+        history: AccuracyHistory,
+        metric: AccuracyMetric,
+        formatter: UnitFormatter,
+        now: Date = Date()
+    ) -> String {
+        switch format {
+        case .csv:
+            return AccuracyExporter.exportCSV(city: city, report: report, history: history, formatter: formatter)
+        case .json:
+            return AccuracyExporter.exportJSON(
+                city: city,
+                report: report,
+                history: history,
+                selectedMetric: metric,
+                formatter: formatter,
+                exportedAt: now
+            )
+        }
     }
 
     /// Current hour air-quality point for the menu-bar tooltip when Air Quality is enabled.

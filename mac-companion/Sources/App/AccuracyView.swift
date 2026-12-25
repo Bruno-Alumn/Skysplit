@@ -6,15 +6,70 @@ struct AccuracySection: View {
     @ObservedObject var store: WeatherStore
 
     @State private var metric = AccuracyMetric.overall
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         ScrollView(.vertical) {
             VStack(spacing: 10) {
-                SegmentedBar(items: AccuracyMetric.allCases, selection: $metric) {
-                    AccuracyLabels.title(of: $0)
+                let report = store.accuracy ?? AccuracyReport()
+                let canExport = !report.models.isEmpty || report.pendingCount > 0
+
+                HStack(spacing: 8) {
+                    SegmentedBar(items: AccuracyMetric.allCases, selection: $metric) {
+                        AccuracyLabels.title(of: $0)
+                    }
+
+                    Menu {
+                        Button {
+                            store.copyAccuracyExport(format: .csv, metric: metric)
+                        } label: {
+                            Label("Copy CSV", systemImage: "doc.on.doc")
+                        }
+                        Button {
+                            store.copyAccuracyExport(format: .json, metric: metric)
+                        } label: {
+                            Label("Copy JSON", systemImage: "curlybraces")
+                        }
+                        Divider()
+                        Button {
+                            store.saveAccuracyExport(format: .csv, metric: metric)
+                        } label: {
+                            Label("Save CSV…", systemImage: "arrow.down.doc")
+                        }
+                        Button {
+                            store.saveAccuracyExport(format: .json, metric: metric)
+                        } label: {
+                            Label("Save JSON…", systemImage: "arrow.down.doc")
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 10.5, weight: .medium))
+                            Text("Export")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(canExport ? .primary : .secondary)
+                        .padding(.horizontal, 9)
+                        .frame(height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Theme.innerWash(scheme))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Theme.border(scheme), lineWidth: 0.5)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .disabled(!canExport)
+                    .opacity(canExport ? 1 : 0.45)
+                    .fixedSize()
+                    .help("Export per-city accuracy verification as CSV or JSON")
+                    .accessibilityLabel("Export accuracy data as CSV or JSON")
                 }
 
-                let report = store.accuracy ?? AccuracyReport()
                 let ranking = report.ranking(of: metric)
                 if report.isLearning(metric) {
                     LearningCard(report: report, metric: metric, labels: store.timeLabels)

@@ -50,6 +50,7 @@ private struct RadarMap: View {
                     scheme: scheme,
                     displayScale: displayScale,
                     wind: wind?.stream,
+                    useImperialDistance: store.windUnit == .mph,
                     currentFrame: displayedFrame,
                     outgoingFrame: outgoingFrame,
                     crossfade: crossfade
@@ -163,6 +164,12 @@ private struct RadarMap: View {
                         if let nowcast = store.rainNowcast {
                             RadarNowcastBadge(nowcast: nowcast)
                         }
+                        if radar.showRangeRings, let track = radar.stormTrack {
+                            StormTrackBadge(
+                                track: track,
+                                speed: store.formatter.detailed(track.speedMs, metric: .wind)
+                            )
+                        }
                     }
                     Spacer(minLength: 8)
                     if let wind {
@@ -215,6 +222,7 @@ private struct RadarCanvas: View, Animatable {
     let scheme: ColorScheme
     let displayScale: CGFloat
     let wind: WindStream?
+    let useImperialDistance: Bool
     let currentFrame: Int
     let outgoingFrame: Int?
     var crossfade: Double
@@ -276,12 +284,99 @@ private struct RadarCanvas: View, Animatable {
             if let location = radar.location {
                 let offset = radar.camera.offset(of: location, tileSize: radar.tileSize)
                 let pin = CGPoint(x: size.width / 2 + offset.x, y: size.height / 2 + offset.y)
+                if radar.showRangeRings,
+                   let rings = radar.camera.rangeRings(for: location, tileSize: radar.tileSize, useImperial: useImperialDistance)
+                {
+                    drawRangeRings(&context, rings, center: pin, in: size)
+                }
+                if radar.showRangeRings, let track = radar.stormTrack {
+                    drawStormTrack(&context, track, from: pin, location: location)
+                }
                 if let wind {
                     drawWind(&context, wind, from: pin)
                 }
                 drawPin(&context, at: pin)
             }
         }
+    }
+
+    private func drawRangeRings(_ context: inout GraphicsContext, _ rings: RadarRangeRings, center: CGPoint, in size: CGSize) {
+        let isDark = scheme == .dark
+        let ringColor = isDark ? Color.white.opacity(0.24) : Color(hex: 0x0D1014).opacity(0.22)
+        let haloColor = isDark ? Color.black.opacity(0.45) : Color.white.opacity(0.62)
+        let pillBg = isDark ? Color(hex: 0x0D1014, opacity: 0.78) : Color.white.opacity(0.84)
+        let labelColor = isDark ? Color(hex: 0xE6EBF2) : Color(hex: 0x1A2029)
+
+        func drawOne(radius: CGFloat, label: String) {
+            guard radius >= 14 else { return }
+            let circle = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+            context.stroke(circle, with: .color(haloColor), lineWidth: 2.2)
+            context.stroke(circle, with: .color(ringColor), style: StrokeStyle(lineWidth: 0.9, dash: [4, 4]))
+
+            let resolved = context.resolve(
+                Text(label)
+                    .font(.system(size: 8.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundColor(labelColor)
+            )
+            let textSize = resolved.measure(in: size)
+            let pillRect = CGRect(
+                x: center.x - textSize.width / 2 - 4,
+                y: center.y - radius - textSize.height / 2 - 1.5,
+                width: textSize.width + 8,
+                height: textSize.height + 3
+            )
+            if pillRect.minX >= 4 && pillRect.maxX <= size.width - 4 && pillRect.minY >= 4 && pillRect.maxY <= size.height - 4 {
+                context.fill(Path(roundedRect: pillRect, cornerRadius: 4), with: .color(pillBg))
+                context.draw(resolved, at: CGPoint(x: center.x, y: center.y - radius), anchor: .center)
+            }
+        }
+
+        drawOne(radius: CGFloat(rings.outerRadiusPt), label: rings.outerLabel)
+        drawOne(radius: CGFloat(rings.innerRadiusPt), label: rings.innerLabel)
+    }
+
+    private func drawStormTrack(_ context: inout GraphicsContext, _ track: StormTrack, from pin: CGPoint, location: WorldPoint) {
+        let angle = track.bearingToDegrees * .pi / 180
+        let dx = sin(angle)
+        let dy = -cos(angle)
+        let mpp = radar.camera.metersPerPoint(latitude: location.latitude, tileSize: radar.tileSize)
+        let projected60Min = mpp > 0 ? (track.speedMs * 3600) / mpp : 0
+        let length = min(max(projected60Min, 36), 108)
+        let startOffset = 12.0
+        let start = CGPoint(x: pin.x + dx * startOffset, y: pin.y + dy * startOffset)
+        let end = CGPoint(x: pin.x + dx * (startOffset + length), y: pin.y + dy * (startOffset + length))
+        let mid = CGPoint(x: pin.x + dx * (startOffset + length * 0.5), y: pin.y + dy * (startOffset + length * 0.5))
+
+        let baseAngle = atan2(dy, dx)
+        func wing(_ side: Double) -> CGPoint {
+            let a = baseAngle + .pi + side * 0.52
+            return CGPoint(x: end.x + cos(a) * 8, y: end.y + sin(a) * 8)
+        }
+
+        var shaft = Path()
+        shaft.move(to: start)
+        shaft.addLine(to: end)
+
+        var head = Path()
+        head.move(to: wing(1))
+        head.addLine(to: end)
+        head.addLine(to: wing(-1))
+
+        let isDark = scheme == .dark
+        let halo = isDark ? Color.black.opacity(0.72) : Color.white.opacity(0.88)
+        let accent = Theme.warning(scheme)
+
+        context.stroke(shaft, with: .color(halo), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+        context.stroke(shaft, with: .color(accent), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, dash: [5, 3.5]))
+
+        let midDotHalo = Path(ellipseIn: CGRect(x: mid.x - 3.2, y: mid.y - 3.2, width: 6.4, height: 6.4))
+        let midDot = Path(ellipseIn: CGRect(x: mid.x - 2, y: mid.y - 2, width: 4, height: 4))
+        context.fill(midDotHalo, with: .color(halo))
+        context.fill(midDot, with: .color(accent))
+
+        context.stroke(head, with: .color(halo), style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+        context.stroke(head, with: .color(accent), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
     }
 
     /// Edges are put on whole pixels, otherwise a line of the background shows between two tiles.
@@ -526,6 +621,29 @@ private struct RadarNowcastBadge: View {
     }
 }
 
+private struct StormTrackBadge: View {
+    let track: StormTrack
+    let speed: String
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        MapBadge {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Theme.warning(scheme))
+                    .rotationEffect(.degrees(track.bearingToDegrees))
+                Text("Cells → \(track.compassDirection) · \(speed)")
+                    .foregroundStyle(.primary)
+            }
+        }
+        .help("Estimated precipitation cell motion from recent radar scans")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Storm cells moving toward \(track.compassDirection) at \(speed)")
+    }
+}
+
 private struct WindBadge: View {
     let speed: String
     /// Where the wind comes from, in degrees.
@@ -555,6 +673,14 @@ private struct MapButtons: View {
     var body: some View {
         let activeTint = Theme.accent(scheme)
         VStack(spacing: 6) {
+            MapButton(
+                symbol: "circle.dashed",
+                help: radar.showRangeRings ? "Hide range rings and storm track" : "Show range rings and storm track",
+                tint: radar.showRangeRings ? activeTint : nil,
+                isActive: radar.showRangeRings
+            ) {
+                radar.showRangeRings.toggle()
+            }
             MapButton(symbol: "plus", help: "Zoom in", isEnabled: radar.canZoomIn) { radar.zoomStep(1) }
             MapButton(symbol: "minus", help: "Zoom out", isEnabled: radar.canZoomOut) { radar.zoomStep(-1) }
             if store.city?.isCurrentLocation == true {
