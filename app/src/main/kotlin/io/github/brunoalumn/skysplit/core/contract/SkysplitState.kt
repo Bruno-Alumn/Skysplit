@@ -8,6 +8,7 @@ import io.github.brunoalumn.skysplit.core.model.AccuracySummary
 import io.github.brunoalumn.skysplit.core.model.ActiveSheet
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.CityGlance
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.MetricKind
@@ -29,7 +30,9 @@ import io.github.brunoalumn.skysplit.core.model.WindUnit
 @Immutable
 data class SkysplitUiState(
     val activeCity: City? = null,
+    val currentLocationCity: City? = null,
     val savedCities: List<City> = emptyList(),
+    val cityGlances: Map<String, CityGlance> = emptyMap(),
     val isUsingCurrentLocation: Boolean = true,
     val locationPermissionDenied: Boolean = false,
     val isRefreshing: Boolean = false,
@@ -73,6 +76,7 @@ interface SkysplitActions {
 
     // Cities & location
     fun selectCity(city: City)
+    fun stepCity(delta: Int)
     fun useCurrentLocation()
     fun addCity(city: City)
     fun removeCity(city: City)
@@ -139,6 +143,7 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun selectOutdoorPreset(preset: OutdoorPreset) = Unit
     override fun shareComparison() = Unit
     override fun selectCity(city: City) = Unit
+    override fun stepCity(delta: Int) = Unit
     override fun useCurrentLocation() = Unit
     override fun addCity(city: City) = Unit
     override fun removeCity(city: City) = Unit

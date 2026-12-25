@@ -46,4 +46,7 @@
     <string name="open_radar_action">Radar</string>
     <string name="radar_forecast_badge">Forecast</string>
     <string name="radar_past_nowcast_summary">Past 2 h · +%1$d min forecast</string>
+    <string name="action_previous_city">Previous city</string>
+    <string name="action_next_city">Next city</string>
+    <string name="city_position_cd">%1$d of %2$d</string>
 </resources>

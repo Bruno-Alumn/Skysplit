@@ -1,8 +1,17 @@
 package io.github.brunoalumn.skysplit.ui.shell
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -27,21 +37,38 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.engine.CityGlanceEngine
 import io.github.brunoalumn.skysplit.core.model.ActiveSheet
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
+import kotlin.math.roundToInt
 import io.github.brunoalumn.skysplit.ui.accuracy.AccuracyTab
 import io.github.brunoalumn.skysplit.ui.glass.GlassNavBar
 import io.github.brunoalumn.skysplit.ui.glass.GlassRail
@@ -106,6 +133,7 @@ fun SkysplitApp(
                     SkysplitTopBar(
                         state = state,
                         onOpenCities = { actions.openSheet(ActiveSheet.CITY) },
+                        onStepCity = actions::stepCity,
                         onRefresh = actions::refresh,
                         onOpenSettings = { actions.openSheet(ActiveSheet.SETTINGS) },
                         modifier = Modifier
@@ -198,11 +226,35 @@ fun SkysplitApp(
 private fun SkysplitTopBar(
     state: SkysplitUiState,
     onOpenCities: () -> Unit,
+    onStepCity: (Int) -> Unit,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+
+    val switchableCities = remember(state.currentLocationCity, state.savedCities, state.activeCity) {
+        CityGlanceEngine.switchableCities(
+            currentLocationCity = state.currentLocationCity,
+            savedCities = state.savedCities,
+            activeCity = state.activeCity,
+        )
+    }
+    val activeIndex = remember(switchableCities, state.activeCity) {
+        CityGlanceEngine.activeCityIndex(switchableCities, state.activeCity)
+    }
+    val canSwitchCities = switchableCities.size >= 2 && activeIndex >= 0
+    val canStepPrev = canSwitchCities && activeIndex > 0
+    val canStepNext = canSwitchCities && activeIndex < switchableCities.lastIndex
+
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var lastStepDirection by remember { mutableIntStateOf(1) }
+    val swipeThresholdPx = with(density) { 40.dp.toPx() }
+    val maxNudgePx = with(density) { 14.dp.toPx() }
+
     val cityTitle = state.activeCity?.name
         ?: if (state.isUsingCurrentLocation) {
             stringResource(R.string.current_location)
@@ -211,6 +263,18 @@ private fun SkysplitTopBar(
         }
     val hasUpdate = state.updateState.availableVersion != null
     val citiesCd = stringResource(R.string.action_cities)
+    val prevCityLabel = stringResource(R.string.action_previous_city)
+    val nextCityLabel = stringResource(R.string.action_next_city)
+    val positionCd = if (canSwitchCities) {
+        stringResource(R.string.city_position_cd, activeIndex + 1, switchableCities.size)
+    } else {
+        null
+    }
+    val citySelectorCd = if (positionCd != null) {
+        "$citiesCd: $cityTitle, $positionCd"
+    } else {
+        "$citiesCd: $cityTitle"
+    }
     val refreshCd = stringResource(R.string.action_refresh)
     val settingsCd = if (hasUpdate) {
         "${stringResource(R.string.action_settings)}, ${stringResource(R.string.update_available_cd)}"
@@ -231,38 +295,133 @@ private fun SkysplitTopBar(
                 .padding(horizontal = 12.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left: tappable City selector (>= 48dp height), fills remaining width so right actions sit flush
+            // Left: tappable & horizontally swipeable City selector (>= 48dp height) with subtle dot indicator
             Box(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .pointerInput(canSwitchCities, activeIndex, switchableCities, isRtl) {
+                        if (!canSwitchCities) return@pointerInput
+                        var totalDrag = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                totalDrag = 0f
+                                dragOffsetPx = 0f
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                totalDrag += dragAmount
+                                dragOffsetPx = (totalDrag * 0.28f).coerceIn(-maxNudgePx, maxNudgePx)
+                            },
+                            onDragCancel = {
+                                totalDrag = 0f
+                                dragOffsetPx = 0f
+                            },
+                            onDragEnd = {
+                                // Natural pager direction: swipe left -> next city (+1); mirrored in RTL.
+                                val rawDelta = when {
+                                    totalDrag <= -swipeThresholdPx -> 1
+                                    totalDrag >= swipeThresholdPx -> -1
+                                    else -> 0
+                                }
+                                val delta = if (isRtl) -rawDelta else rawDelta
+                                dragOffsetPx = 0f
+                                totalDrag = 0f
+                                if (delta != 0) {
+                                    val target = CityGlanceEngine.stepCity(switchableCities, state.activeCity, delta)
+                                    if (target != null) {
+                                        lastStepDirection = delta
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onStepCity(delta)
+                                    }
+                                }
+                            },
+                        )
+                    },
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onOpenCities)
-                        .semantics { contentDescription = "$citiesCd: $cityTitle" }
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .semantics {
+                            contentDescription = citySelectorCd
+                            if (canSwitchCities) {
+                                val a11yActions = ArrayList<CustomAccessibilityAction>(2)
+                                if (canStepPrev) {
+                                    a11yActions.add(
+                                        CustomAccessibilityAction(prevCityLabel) {
+                                            lastStepDirection = -1
+                                            onStepCity(-1)
+                                            true
+                                        },
+                                    )
+                                }
+                                if (canStepNext) {
+                                    a11yActions.add(
+                                        CustomAccessibilityAction(nextCityLabel) {
+                                            lastStepDirection = 1
+                                            onStepCity(1)
+                                            true
+                                        },
+                                    )
+                                }
+                                customActions = a11yActions
+                            }
+                        }
+                        .offset { IntOffset(dragOffsetPx.roundToInt(), 0) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.Start,
                 ) {
-                    LocationPinGlyph(
-                        color = if (state.isUsingCurrentLocation) colors.ink else colors.softInk,
-                        filled = state.isUsingCurrentLocation,
-                        size = 15.dp,
-                    )
-                    Text(
-                        text = cityTitle,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    ChevronDownGlyph(
-                        color = colors.softInk,
-                        size = 13.dp,
-                    )
+                    AnimatedContent(
+                        targetState = Pair(state.activeCity?.id ?: cityTitle, cityTitle),
+                        transitionSpec = {
+                            val dir = if (isRtl) -lastStepDirection else lastStepDirection
+                            (
+                                slideInHorizontally(animationSpec = tween(170)) { width ->
+                                    (width * 0.18f * dir).roundToInt()
+                                } + fadeIn(animationSpec = tween(150))
+                                ) togetherWith (
+                                slideOutHorizontally(animationSpec = tween(130)) { width ->
+                                    (-width * 0.14f * dir).roundToInt()
+                                } + fadeOut(animationSpec = tween(110))
+                                )
+                        },
+                        label = "HeaderCityTitle",
+                    ) { (_, animatedTitle) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            LocationPinGlyph(
+                                color = if (state.isUsingCurrentLocation) colors.ink else colors.softInk,
+                                filled = state.isUsingCurrentLocation,
+                                size = 15.dp,
+                            )
+                            Text(
+                                text = animatedTitle,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            ChevronDownGlyph(
+                                color = colors.softInk,
+                                size = 13.dp,
+                            )
+                        }
+                    }
+
+                    if (canSwitchCities) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        CityPagerDots(
+                            count = switchableCities.size,
+                            activeIndex = activeIndex,
+                            modifier = Modifier.padding(start = 21.dp),
+                        )
+                    }
                 }
             }
 
@@ -324,5 +483,53 @@ private fun SkysplitTopBar(
             thickness = 1.dp,
             color = colors.hairline,
         )
+    }
+}
+
+/**
+ * Ultra-subtle editorial pager indicator underneath the city title when 2+ cities are configured.
+ * Collapses to a concise numeric counter (`2 / 9`) when more than 7 cities are saved.
+ */
+@Composable
+private fun CityPagerDots(
+    count: Int,
+    activeIndex: Int,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    if (count > 7) {
+        Text(
+            text = "${activeIndex + 1} / $count",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            color = colors.softInk,
+            maxLines = 1,
+            modifier = modifier,
+        )
+        return
+    }
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (i in 0 until count) {
+            val isActive = i == activeIndex
+            val dotWidth by animateDpAsState(
+                targetValue = if (isActive) 10.dp else 3.5.dp,
+                animationSpec = tween(160),
+                label = "CityDotWidth",
+            )
+            Box(
+                modifier = Modifier
+                    .width(dotWidth)
+                    .height(3.5.dp)
+                    .clip(CircleShape)
+                    .background(if (isActive) colors.ink else colors.strongLine),
+            )
+        }
     }
 }

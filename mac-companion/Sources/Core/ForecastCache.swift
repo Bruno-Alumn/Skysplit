@@ -5,6 +5,8 @@ import Foundation
 actor ForecastCache {
     /// Models are updated every hour at best: asking more often only gets the same answer.
     static let freshFor: TimeInterval = 15 * 60
+    /// Cached forecasts remain readable offline and for multi-city glance previews up to 6 hours.
+    static let offlineReadableFor: TimeInterval = 6 * 3600
 
     private var memory: [String: ModelForecast] = [:]
     private let directory: URL?
@@ -41,6 +43,19 @@ actor ForecastCache {
         memory[key] = forecast
         guard let file = file(for: key), let data = try? JSONEncoder().encode(forecast) else { return }
         try? data.write(to: file, options: .atomic)
+    }
+
+    /// Reads already-cached forecasts for `city` across `models` without performing any network requests.
+    func cachedForecasts(
+        for city: City,
+        models: [WeatherModel],
+        maxAge: TimeInterval = ForecastCache.offlineReadableFor,
+        now: Date = Date()
+    ) -> [ModelForecast] {
+        models.compactMap { model in
+            let key = Self.key(modelID: model.id, latitude: city.latitude, longitude: city.longitude)
+            return forecast(for: key, maxAge: maxAge, now: now)
+        }
     }
 
     /// Forgets forecasts that are too old to be of any use, such as those of cities that were removed.

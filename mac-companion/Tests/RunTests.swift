@@ -516,6 +516,7 @@ enum RunTests {
         timeTests()
         print("Atmosphere and solar")
         atmosphereAndSolarTests()
+        await multiCityTests()
         print("Storage")
         await storageTests()
         print("Radar map")
@@ -3226,7 +3227,7 @@ enum RunTests {
         test("⌘R refreshes, and other modifiers are left alone") {
             expectEqual(PopoverShortcuts.command(for: .character("r"), tab: .models, isCommandDown: true), .refresh)
             expectEqual(PopoverShortcuts.command(for: .character("r"), tab: .accuracy, isCommandDown: true), .refresh)
-            expectEqual(PopoverShortcuts.command(for: .character("1"), tab: .models, isCommandDown: true), nil)
+            expectEqual(PopoverShortcuts.command(for: .character("1"), tab: .models, isCommandDown: true), .selectCity(index: 0))
             expectEqual(PopoverShortcuts.command(for: .character("q"), tab: .models, isCommandDown: true), nil)
             expectEqual(
                 PopoverShortcuts.command(for: .character("r"), tab: .models, isCommandDown: true, hasOtherModifiers: true), nil
@@ -4581,6 +4582,132 @@ enum RunTests {
             expectEqual(UnitFormatter.duration(minutes: 496), "8h 16m")
             expectEqual(UnitFormatter.uvCategory(1.5), "Low")
             expectEqual(UnitFormatter.uvCategory(6.5), "High")
+        }
+    }
+
+    // MARK: Multi-City Glance & Hotkeys
+
+    static func multiCityTests() async {
+        test("CityGlance computes cached consensus temperature, rain outlook, and staleness") {
+            let lisbon = City(
+                id: 2267057, name: "Lisbon", region: "Lisbon", country: "Portugal",
+                countryCode: "PT", latitude: 38.72, longitude: -9.14, timeZoneID: "Europe/Lisbon"
+            )
+            func makeForecast(_ id: String, temp: Double, rainHour: Int?, fetchedAt: Date) -> ModelForecast {
+                ModelForecast(
+                    modelID: id,
+                    fetchedAt: fetchedAt,
+                    points: (0..<16).map { h in
+                        ForecastPoint(
+                            time: hour(Double(h)),
+                            temperature: temp,
+                            windSpeed: 3,
+                            precipitation: rainHour == h ? 1.8 : 0.0,
+                            cloudCover: rainHour == h ? 90 : 15
+                        )
+                    }
+                )
+            }
+            let dryGlance = CityGlance.compute(
+                for: lisbon,
+                forecasts: [
+                    makeForecast("ecmwf_ifs025", temp: 18, rainHour: nil, fetchedAt: noon),
+                    makeForecast("gfs_seamless", temp: 20, rainHour: nil, fetchedAt: noon),
+                    makeForecast("icon_seamless", temp: 19, rainHour: nil, fetchedAt: noon),
+                ],
+                now: noon
+            )
+            expect(dryGlance != nil, "expected glance from cached forecasts")
+            expectClose(dryGlance?.temperature?.median, 19.0)
+            expectEqual(dryGlance?.confidence, .high)
+            expectEqual(dryGlance?.isRainExpected, false)
+            expectEqual(dryGlance?.isStale(now: noon), false)
+            expectEqual(dryGlance?.isStale(now: noon.addingTimeInterval(100 * 60)), true)
+
+            let wetGlance = CityGlance.compute(
+                for: lisbon,
+                forecasts: [
+                    makeForecast("ecmwf_ifs025", temp: 14, rainHour: 3, fetchedAt: noon),
+                    makeForecast("gfs_seamless", temp: 15, rainHour: 3, fetchedAt: noon),
+                    makeForecast("icon_seamless", temp: 14.5, rainHour: nil, fetchedAt: noon),
+                ],
+                now: noon
+            )
+            expectEqual(wetGlance?.isRainExpected, true)
+            expectEqual(wetGlance?.rainStart, hour(3))
+            expectEqual(wetGlance?.isRainNow(now: noon), false)
+        }
+
+        await asyncTest("ForecastCache cachedForecasts reads cached multi-city forecasts offline") {
+            let cache = ForecastCache(directory: nil)
+            let city = City(
+                id: 2643743, name: "London", region: "England", country: "United Kingdom",
+                countryCode: "GB", latitude: 51.51, longitude: -0.13, timeZoneID: "Europe/London"
+            )
+            let model = WeatherModel.catalog[0]
+            let key = ForecastCache.key(modelID: model.id, latitude: city.latitude, longitude: city.longitude)
+            let forecast = ModelForecast(
+                modelID: model.id,
+                fetchedAt: noon.addingTimeInterval(-3 * 3600),
+                points: [ForecastPoint(time: noon, temperature: 12.0, precipitation: 0.0)]
+            )
+            await cache.store(forecast, for: key)
+
+            let loaded = await cache.cachedForecasts(for: city, models: [model], now: noon)
+            expectEqual(loaded.count, 1)
+            expectEqual(loaded.first?.modelID, model.id)
+
+            // Expired beyond offlineReadableFor (6 h)
+            let expired = await cache.cachedForecasts(for: city, models: [model], now: noon.addingTimeInterval(5 * 3600))
+            expectEqual(expired.count, 0)
+        }
+
+        test("CityShortcuts orders switchable cities, steps with clamping, and maps ⌘1-⌘9") {
+            let located = City.located(latitude: 38.72, longitude: -9.14, name: "Lisbon", timeZoneID: "Europe/Lisbon")
+            let london = City(id: 2643743, name: "London", latitude: 51.51, longitude: -0.13)
+            let tokyo = City(id: 1850147, name: "Tokyo", latitude: 35.69, longitude: 139.69)
+
+            let ordered = CityShortcuts.switchableCities(
+                locatedCity: located,
+                savedCities: [london, tokyo, london],
+                activeCity: tokyo
+            )
+            expectEqual(ordered.map(\.id), [located.id, london.id, tokyo.id])
+            expectEqual(CityShortcuts.activeIndex(in: ordered, activeCity: tokyo), 2)
+            expectEqual(CityShortcuts.step(in: ordered, from: located, by: -1), nil)
+            expectEqual(CityShortcuts.step(in: ordered, from: located, by: 1), london)
+            expectEqual(CityShortcuts.step(in: ordered, from: tokyo, by: 1), nil)
+            expectEqual(CityShortcuts.step(in: ordered, from: tokyo, by: -1), london)
+
+            expectEqual(CityShortcuts.savedCity(forHotkey: 1, in: [london, tokyo]), london)
+            expectEqual(CityShortcuts.savedCity(forHotkey: 2, in: [london, tokyo]), tokyo)
+            expectEqual(CityShortcuts.savedCity(forHotkey: 3, in: [london, tokyo]), nil)
+            expectEqual(CityShortcuts.savedCity(forHotkey: 0, in: [london, tokyo]), nil)
+        }
+
+        test("PopoverShortcuts supports ⌘1-⌘9 city hotkeys, ⌘0, ⌘[/], ⌘K, and search navigation") {
+            expectEqual(PopoverShortcuts.command(for: .character("1"), tab: .models, isCommandDown: true), .selectCity(index: 0))
+            expectEqual(PopoverShortcuts.command(for: .character("9"), tab: .radar, isCommandDown: true), .selectCity(index: 8))
+            expectEqual(PopoverShortcuts.command(for: .character("0"), tab: .models, isCommandDown: true), .selectCurrentLocation)
+            expectEqual(PopoverShortcuts.command(for: .character("["), tab: .models, isCommandDown: true), .stepCity(-1))
+            expectEqual(PopoverShortcuts.command(for: .character("]"), tab: .accuracy, isCommandDown: true), .stepCity(1))
+            expectEqual(PopoverShortcuts.command(for: .character("k"), tab: .models, isCommandDown: true), .openCitySearch)
+            expectEqual(PopoverShortcuts.command(for: .character("f"), tab: .models, isCommandDown: true), .openCitySearch)
+            expectEqual(PopoverShortcuts.command(for: .character("1"), tab: .models, isCommandDown: false), .select(.models))
+
+            expectEqual(PopoverShortcuts.searchCommand(for: .downArrow), .move(1))
+            expectEqual(PopoverShortcuts.searchCommand(for: .upArrow), .move(-1))
+            expectEqual(PopoverShortcuts.searchCommand(for: .returnKey), .confirm)
+            expectEqual(PopoverShortcuts.searchCommand(for: .escape), .dismiss)
+            expectEqual(PopoverShortcuts.searchCommand(for: .character("2"), isCommandDown: true), .selectCity(index: 1))
+            expectEqual(PopoverShortcuts.searchCommand(for: .character("0"), isCommandDown: true), .selectCurrentLocation)
+            expectEqual(PopoverShortcuts.searchCommand(for: .character("a"), isCommandDown: false), nil)
+
+            expectEqual(PopoverShortcuts.moveSelection(from: nil, by: 1, count: 3), 0)
+            expectEqual(PopoverShortcuts.moveSelection(from: nil, by: -1, count: 3), 2)
+            expectEqual(PopoverShortcuts.moveSelection(from: 0, by: -1, count: 3), 0)
+            expectEqual(PopoverShortcuts.moveSelection(from: 1, by: 1, count: 3), 2)
+            expectEqual(PopoverShortcuts.moveSelection(from: 2, by: 1, count: 3), 2)
         }
     }
 }

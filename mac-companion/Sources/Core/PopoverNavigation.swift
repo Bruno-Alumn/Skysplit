@@ -26,6 +26,10 @@ enum ShortcutKey: Equatable, Sendable {
     case character(String)
     case leftArrow
     case rightArrow
+    case upArrow
+    case downArrow
+    case returnKey
+    case escape
     case space
 }
 
@@ -36,6 +40,23 @@ enum PopoverCommand: Equatable, Sendable {
     case step(Int)
     /// Plays or pauses the radar.
     case togglePlayback
+    /// Quick city hotkey (`⌘1`–`⌘9`), 0-based index into saved cities.
+    case selectCity(index: Int)
+    /// Quick hotkey (`⌘0`) for Current Location.
+    case selectCurrentLocation
+    /// Steps to previous (`-1`) or next (`+1`) city (`⌘[` / `⌘]`).
+    case stepCity(Int)
+    /// Opens the city search & glance sheet (`⌘K` / `⌘F`).
+    case openCitySearch
+}
+
+/// Keyboard commands handled while `CitySearchView` is active.
+enum CitySearchCommand: Equatable, Sendable {
+    case move(Int)
+    case confirm
+    case dismiss
+    case selectCity(index: Int)
+    case selectCurrentLocation
 }
 
 enum PopoverShortcuts {
@@ -51,7 +72,18 @@ enum PopoverShortcuts {
     ) -> PopoverCommand? {
         if hasOtherModifiers { return nil }
         if isCommandDown {
-            return key == .character("r") ? .refresh : nil
+            guard case let .character(character) = key else { return nil }
+            switch character {
+            case "r": return .refresh
+            case "k", "f": return .openCitySearch
+            case "[": return .stepCity(-1)
+            case "]": return .stepCity(1)
+            case "0": return .selectCurrentLocation
+            case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+                if let digit = Int(character) { return .selectCity(index: digit - 1) }
+                return nil
+            default: return nil
+            }
         }
         switch key {
         case let .character(character):
@@ -62,6 +94,34 @@ enum PopoverShortcuts {
             return tab == .accuracy ? nil : .step(1)
         case .space:
             return tab == .radar ? .togglePlayback : nil
+        case .upArrow, .downArrow, .returnKey, .escape:
+            return nil
+        }
+    }
+
+    /// Keyboard navigation inside `CitySearchView` (`↑`/`↓`, `Return`, `Escape`, and `⌘0`–`⌘9`).
+    static func searchCommand(
+        for key: ShortcutKey,
+        isCommandDown: Bool = false,
+        hasOtherModifiers: Bool = false
+    ) -> CitySearchCommand? {
+        if hasOtherModifiers { return nil }
+        if isCommandDown {
+            guard case let .character(character) = key else { return nil }
+            switch character {
+            case "0": return .selectCurrentLocation
+            case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+                if let digit = Int(character) { return .selectCity(index: digit - 1) }
+                return nil
+            default: return nil
+            }
+        }
+        switch key {
+        case .upArrow: return .move(-1)
+        case .downArrow: return .move(1)
+        case .returnKey: return .confirm
+        case .escape: return .dismiss
+        default: return nil
         }
     }
 
@@ -74,6 +134,13 @@ enum PopoverShortcuts {
     static func step(from current: Int?, by delta: Int, count: Int) -> Int? {
         guard count > 0 else { return nil }
         guard let current else { return 0 }
+        return min(max(current + delta, 0), count - 1)
+    }
+
+    /// Moves a list highlight index by `delta` (`-1` or `+1`), clamping to `0..<count`.
+    static func moveSelection(from current: Int?, by delta: Int, count: Int) -> Int? {
+        guard count > 0 else { return nil }
+        guard let current else { return delta >= 0 ? 0 : count - 1 }
         return min(max(current + delta, 0), count - 1)
     }
 }

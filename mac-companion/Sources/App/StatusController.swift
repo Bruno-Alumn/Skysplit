@@ -165,7 +165,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
 
     // MARK: - Keyboard
 
-    /// ⌘R, 1, 2, 3, the arrows and the space bar work wherever the focus is in the popover, except while typing.
+    /// ⌘R, ⌘K, ⌘0–⌘9, ⌘[/], 1–3, arrows, Return, Escape, and space work wherever the focus is in the popover.
     private func startKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -182,16 +182,17 @@ final class StatusController: NSObject, NSPopoverDelegate {
     private func handleKey(_ event: NSEvent) -> Bool {
         guard
             popover.isShown,
-            let window = popover.contentViewController?.view.window, event.window === window,
-            store.city != nil, !store.isSearching,
-            // What is typed goes to the field that has the focus.
-            !(window.firstResponder is NSText)
+            let window = popover.contentViewController?.view.window, event.window === window
         else { return false }
 
         let key: ShortcutKey
         switch event.keyCode {
         case 123: key = .leftArrow
         case 124: key = .rightArrow
+        case 125: key = .downArrow
+        case 126: key = .upArrow
+        case 36, 76: key = .returnKey
+        case 53: key = .escape
         case 49: key = .space
         default:
             guard let characters = event.charactersIgnoringModifiers?.lowercased(), !characters.isEmpty else {
@@ -199,12 +200,29 @@ final class StatusController: NSObject, NSPopoverDelegate {
             }
             key = .character(characters)
         }
+
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let isCommandDown = modifiers == .command
+        let hasOtherModifiers = !modifiers.subtracting(.command).isEmpty
+
+        if store.isSearching || store.city == nil {
+            guard let command = PopoverShortcuts.searchCommand(
+                for: key,
+                isCommandDown: isCommandDown,
+                hasOtherModifiers: hasOtherModifiers
+            ) else { return false }
+            if command == .dismiss, store.city == nil { return false }
+            store.performSearch(command)
+            return true
+        }
+
+        // What is typed goes to the field that has the focus.
+        guard !(window.firstResponder is NSText) else { return false }
         guard let command = PopoverShortcuts.command(
             for: key,
             tab: store.tab,
-            isCommandDown: modifiers == .command,
-            hasOtherModifiers: !modifiers.subtracting(.command).isEmpty
+            isCommandDown: isCommandDown,
+            hasOtherModifiers: hasOtherModifiers
         ) else { return false }
         store.perform(command)
         return true
