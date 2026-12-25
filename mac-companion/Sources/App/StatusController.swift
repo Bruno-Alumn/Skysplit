@@ -147,8 +147,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
     }
 
     private func handleAppearanceChange() {
-        updateButton(force: true)
-        statusItem.button?.needsDisplay = true
+        updateButton(force: false)
         guard popover.isShown, let view = popover.contentViewController?.view else { return }
         view.needsLayout = true
         view.needsDisplay = true

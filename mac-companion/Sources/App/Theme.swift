@@ -69,7 +69,6 @@ final class AppearanceMonitor: ObservableObject {
     var onChange: (() -> Void)?
 
     private var appAppearanceObservation: NSKeyValueObservation?
-    private var buttonAppearanceObservation: NSKeyValueObservation?
     private var workspaceObserver: NSObjectProtocol?
     private var themeObserver: NSObjectProtocol?
     private var pendingNotify: DispatchWorkItem?
@@ -78,7 +77,6 @@ final class AppearanceMonitor: ObservableObject {
     deinit {
         pendingNotify?.cancel()
         appAppearanceObservation?.invalidate()
-        buttonAppearanceObservation?.invalidate()
         if let workspaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
         }
@@ -87,12 +85,11 @@ final class AppearanceMonitor: ObservableObject {
         }
     }
 
-    /// Starts observing system appearance, display accessibility options, and optionally the status bar button.
-    func start(observing button: NSStatusBarButton? = nil) {
+    /// Starts observing system appearance and display accessibility options.
+    /// Deliberately avoids KVO on NSStatusBarButton.effectiveAppearance, which AppKit toggles
+    /// while rendering menu-bar replicant snapshots and would otherwise create a redraw feedback loop.
+    func start(observing _: NSStatusBarButton? = nil) {
         accessibility = .current
-        if let button {
-            observeStatusButton(button)
-        }
         guard !isStarted else { return }
         isStarted = true
 
@@ -127,15 +124,6 @@ final class AppearanceMonitor: ObservableObject {
         let current = DisplayAccessibility.current
         if accessibility != current {
             accessibility = current
-        }
-    }
-
-    private func observeStatusButton(_ button: NSStatusBarButton) {
-        buttonAppearanceObservation?.invalidate()
-        buttonAppearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor [weak self] in
-                self?.scheduleNotify()
-            }
         }
     }
 

@@ -4,6 +4,15 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.13.0
+
+**Android & Mac app — Native AEMET Weather Model & Effortless Tailnet Sync**
+- **Native AEMET weather model on both Android and macOS:** adds Spain's official AEMET OpenData hourly forecast (`WeatherModel.AEMET` / wire ID `aemet`) alongside ECMWF, GFS, ICON, Météo-France, MET Norway, and GEM for Mainland Spain, Balearic Islands, Canary Islands, Ceuta, and Melilla (30-day cached municipality lookup with `/api/maestro/municipios` fallback, ISO-8859-1/UTF-8 safe parsing, `Europe/Madrid` & `Atlantic/Canary` timezones, quietly omitted outside Spain)
+- **Tailscale Sync ON by default & effortless peer discovery:** turns Tailscale Sync (`syncEnabled` & `syncApiKeys`) ON by default across both Android and macOS, automatically listens on port `47835` when connected to Tailscale, auto-remembers incoming `100.64.0.0/10` tailnet peers so bidirectional syncing works with zero manual IP entry, and adds prominent one-tap **Sync Tailnet Now** / **Sync All Tailnet Devices** actions
+- **Free AEMET API key sharing across your tailnet:** automatically shares and accepts the `aemet` API key with every peer on your Tailscale tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`, `.ts.net`) with no passphrase required; saving or receiving a key immediately triggers a Spanish forecast refresh
+- **macOS battery & CPU fix:** fixed an AppKit `NSStatusBarButton.effectiveAppearance` KVO redraw loop during menu-bar replicant snapshotting that could keep `SkysplitBar` at ~90% CPU on multi-display Macs
+
+
 # Skysplit 2.12.0
 
 **Android & Mac app — 7-Day Multi-Model Envelope Sparklines & Barometric Pressure History Chart**
