@@ -8,6 +8,8 @@ import io.github.brunoalumn.skysplit.core.model.MetricEnvelope
 import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
+import io.github.brunoalumn.skysplit.core.model.RainIntensityTier
+import io.github.brunoalumn.skysplit.core.model.RainNowcastSource
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -321,6 +323,65 @@ class ConsensusEngineTest {
 
         // 4.5 mm does not cross strict 6.0 mm threshold
         assertNull(ConsensusEngine.detectDivergenceAlert(comparison, strict = true))
+    }
+
+    @Test
+    fun `rainApproachingNowcast detects rain starting within 2 hours from models and radar`() {
+        val now = summerMorningUtc + 15 * 60_000L // 15 min past hour 0
+        val approachingHourly = listOf(
+            makeDayHour(offset = 0, rainMm = 0.0, rainyCount = 0),
+            makeDayHour(offset = 1, rainMm = 1.8, rainyCount = 2),
+            makeDayHour(offset = 2, rainMm = 0.4, rainyCount = 2),
+        )
+        val modelNowcast = ConsensusEngine.rainApproachingNowcast(approachingHourly, nowMillis = now)
+        assertEquals(RainNowcastSource.MODELS, modelNowcast?.source)
+        assertEquals(45, modelNowcast?.minutesUntilStart)
+        assertEquals(RainIntensityTier.MODERATE, modelNowcast?.intensityTier)
+        assertEquals(2, modelNowcast?.rainyModelCount)
+        assertEquals(3, modelNowcast?.totalModelCount)
+
+        // Already raining right now -> null (handled by "rain now" badge, not "approaching")
+        val rainingNowHourly = listOf(
+            makeDayHour(offset = 0, rainMm = 1.2, rainyCount = 2),
+            makeDayHour(offset = 1, rainMm = 1.5, rainyCount = 3),
+        )
+        assertNull(ConsensusEngine.rainApproachingNowcast(rainingNowHourly, nowMillis = now))
+
+        // Rain more than 2 hours away -> null
+        val lateRainHourly = listOf(
+            makeDayHour(offset = 0, rainMm = 0.0, rainyCount = 0),
+            makeDayHour(offset = 1, rainMm = 0.0, rainyCount = 0),
+            makeDayHour(offset = 2, rainMm = 0.0, rainyCount = 0),
+            makeDayHour(offset = 3, rainMm = 2.0, rainyCount = 3),
+        )
+        assertNull(ConsensusEngine.rainApproachingNowcast(lateRainHourly, nowMillis = now))
+
+        // Radar nowcast detects rain in 20 min even when models stay dry
+        val radarOnly = ConsensusEngine.rainApproachingNowcast(
+            hourly = lateRainHourly,
+            nowMillis = now,
+            radarStartMillis = now + 20 * 60_000L,
+            radarPeakRateMmH = 6.0,
+        )
+        assertEquals(RainNowcastSource.RADAR, radarOnly?.source)
+        assertEquals(20, radarOnly?.minutesUntilStart)
+        assertEquals(RainIntensityTier.HEAVY, radarOnly?.intensityTier)
+
+        // Both radar (+20 min) and models (+45 min) -> combines and uses earlier radar start
+        val combined = ConsensusEngine.rainApproachingNowcast(
+            hourly = approachingHourly,
+            nowMillis = now,
+            radarStartMillis = now + 20 * 60_000L,
+            radarPeakRateMmH = 2.5,
+        )
+        assertEquals(RainNowcastSource.RADAR_AND_MODELS, combined?.source)
+        assertEquals(20, combined?.minutesUntilStart)
+        assertEquals(2, combined?.rainyModelCount)
+
+        assertEquals("in ~45 min", ConsensusEngine.formatNowcastCountdown(45, approximate = true))
+        assertEquals("in 20 min", ConsensusEngine.formatNowcastCountdown(20, approximate = false))
+        assertEquals("in ~1h", ConsensusEngine.formatNowcastCountdown(60, approximate = true))
+        assertEquals("in ~1h 30m", ConsensusEngine.formatNowcastCountdown(90, approximate = true))
     }
 
     private fun makeDayHour(

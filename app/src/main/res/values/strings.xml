@@ -42,4 +42,8 @@
     <string name="widget_placeholder_temp" translatable="false">--°</string>
     <string name="widget_tap_to_load">Tap to load</string>
     <string name="widget_no_cache">No cached forecast</string>
+    <string name="rain_approaching">Rain approaching</string>
+    <string name="open_radar_action">Radar</string>
+    <string name="radar_forecast_badge">Forecast</string>
+    <string name="radar_past_nowcast_summary">Past 2 h · +%1$d min forecast</string>
 </resources>

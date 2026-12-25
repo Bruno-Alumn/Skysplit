@@ -38,7 +38,11 @@ import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.data.location.LocationProvider
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
+import io.github.brunoalumn.skysplit.data.network.RadarPreloadPolicy
 import io.github.brunoalumn.skysplit.data.network.TileCache
+import io.github.brunoalumn.skysplit.data.network.TileDiskStore
+import io.github.brunoalumn.skysplit.ui.radar.GeoPoint
+import io.github.brunoalumn.skysplit.ui.radar.RadarMath
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
 import io.github.brunoalumn.skysplit.data.sync.TailscaleSyncManager
@@ -203,10 +207,18 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
 
     override fun selectTab(tab: SkysplitTab) {
         val leavingRadar = _uiState.value.activeTab == SkysplitTab.RADAR && tab != SkysplitTab.RADAR
+        val wifiPreload = if (tab == SkysplitTab.RADAR) {
+            RadarPreloadPolicy.isUnmeteredWifi(appContext)
+        } else {
+            _uiState.value.radarState.isWifiPreloadEnabled
+        }
         _uiState.update { state ->
             state.copy(
                 activeTab = tab,
-                radarState = if (leavingRadar) state.radarState.copy(isPlaying = false) else state.radarState,
+                radarState = state.radarState.copy(
+                    isPlaying = if (leavingRadar) false else state.radarState.isPlaying,
+                    isWifiPreloadEnabled = wifiPreload,
+                ),
             )
         }
         if (tab == SkysplitTab.RADAR) {
@@ -481,8 +493,15 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     override fun refreshRadar() {
         radarRefreshJob?.cancel()
         radarRefreshJob = viewModelScope.launch {
+            val wifiPreload = RadarPreloadPolicy.isUnmeteredWifi(appContext)
             _uiState.update {
-                it.copy(radarState = it.radarState.copy(isLoading = true, errorMessage = null))
+                it.copy(
+                    radarState = it.radarState.copy(
+                        isLoading = true,
+                        errorMessage = null,
+                        isWifiPreloadEnabled = wifiPreload,
+                    ),
+                )
             }
             try {
                 val manifest = forecastClient.fetchRadarManifest()
@@ -498,6 +517,9 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                             errorMessage = null,
                             windSpeedMs = state.comparisonData?.current?.windSpeedMs?.median,
                             windDirectionDeg = state.comparisonData?.current?.windDirectionDeg,
+                            isWifiPreloadEnabled = RadarPreloadPolicy.isUnmeteredWifi(appContext),
+                            radarNowcastStartMillis = null,
+                            radarNowcastPeakMmH = null,
                         ),
                     )
                 }
@@ -552,10 +574,22 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     override fun getCachedRadarTile(url: String): Bitmap? = tileCache.getCached(url)
 
     override fun requestRadarTiles(urls: List<String>, optionalUrls: List<String>) {
+        val allowWifiPreload = RadarPreloadPolicy.isUnmeteredWifi(appContext)
+        if (_uiState.value.radarState.isWifiPreloadEnabled != allowWifiPreload) {
+            _uiState.update { state ->
+                state.copy(radarState = state.radarState.copy(isWifiPreloadEnabled = allowWifiPreload))
+            }
+        }
+        val gatedOptional = if (allowWifiPreload) {
+            optionalUrls
+        } else {
+            // Never preload adjacent radar animation frames on cellular/metered connections.
+            optionalUrls.filter { TileDiskStore.isOsmTile(it) }
+        }
         tileCache.requestTiles(
             scope = viewModelScope,
             visibleUrls = urls,
-            optionalUrls = optionalUrls,
+            optionalUrls = gatedOptional,
             onTileLoaded = ::scheduleTileVersionBump,
         )
     }
@@ -701,6 +735,8 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 radarState = state.radarState.copy(
                     windSpeedMs = comparison?.current?.windSpeedMs?.median,
                     windDirectionDeg = comparison?.current?.windDirectionDeg,
+                    radarNowcastStartMillis = null,
+                    radarNowcastPeakMmH = null,
                 ),
             )
         }
@@ -970,10 +1006,65 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         if (tileVersionBumpJob?.isActive == true) return
         tileVersionBumpJob = viewModelScope.launch {
             delay(TILE_REDRAW_COALESCE_MILLIS)
+            val currentState = _uiState.value
+            val sampledNowcast = sampleRadarNowcastAtCity(currentState.activeCity, currentState.radarState)
             _uiState.update { state ->
-                state.copy(radarState = state.radarState.copy(tileVersion = state.radarState.tileVersion + 1))
+                state.copy(
+                    radarState = state.radarState.copy(
+                        tileVersion = state.radarState.tileVersion + 1,
+                        radarNowcastStartMillis = sampledNowcast?.first ?: state.radarState.radarNowcastStartMillis,
+                        radarNowcastPeakMmH = sampledNowcast?.second ?: state.radarState.radarNowcastPeakMmH,
+                    ),
+                )
             }
         }
+    }
+
+    /**
+     * Inspects already-cached RainViewer tiles at the active city's pixel to detect approaching
+     * precipitation in forecast/nowcast frames with zero extra network requests.
+     */
+    private fun sampleRadarNowcastAtCity(
+        city: City?,
+        radar: io.github.brunoalumn.skysplit.core.model.RadarState,
+    ): Pair<Long, Double>? {
+        if (city == null || radar.host.isBlank() || !radar.hasForecast) return null
+        val latestPast = radar.frames.getOrNull(radar.latestPastIndex) ?: return null
+        val (coord, px, py) = RadarMath.geoToTilePixel(GeoPoint(city.latitude, city.longitude))
+
+        // If the live/latest past frame already shows rain overhead, it's not "approaching".
+        val nowUrl = RadarMath.rainViewerTileUrl(radar.host, latestPast.path, coord)
+        val nowBmp = tileCache.getCached(nowUrl)
+        if (nowBmp != null && sampleMaxRainRate(nowBmp, px, py) != null) return null
+
+        for (frame in radar.frames) {
+            if (!frame.isForecast) continue
+            val url = RadarMath.rainViewerTileUrl(radar.host, frame.path, coord)
+            val bmp = tileCache.getCached(url) ?: continue
+            val rate = sampleMaxRainRate(bmp, px, py)
+            if (rate != null) {
+                return (frame.epochSeconds * 1000L) to rate
+            }
+        }
+        return null
+    }
+
+    private fun sampleMaxRainRate(bitmap: Bitmap, cx: Int, cy: Int): Double? {
+        if (bitmap.isRecycled || (bitmap.width <= 1 && bitmap.height <= 1)) return null
+        val x0 = (cx - 2).coerceIn(0, bitmap.width - 1)
+        val x1 = (cx + 2).coerceIn(0, bitmap.width - 1)
+        val y0 = (cy - 2).coerceIn(0, bitmap.height - 1)
+        val y1 = (cy + 2).coerceIn(0, bitmap.height - 1)
+        var peak: Double? = null
+        for (y in y0..y1) {
+            for (x in x0..x1) {
+                val rate = RadarMath.estimateRateMmHFromPixel(bitmap.getPixel(x, y))
+                if (rate != null && (peak == null || rate > peak)) {
+                    peak = rate
+                }
+            }
+        }
+        return peak
     }
 
     private fun updateBackgroundSchedule(

@@ -17,6 +17,8 @@ struct SnapshotOptions {
     var tab: PopoverTab?
     /// Fills the Accuracy tab with made-up checks, as it takes days to get real ones.
     var hasAccuracyDemo = false
+    /// Injects approaching-rain nowcast state (and synthetic forecast radar frames when needed) for visual QA.
+    var hasNowcastDemo = false
     /// Draws the window of Tailscale Sync with made-up devices, instead of the popover.
     var syncDemo: TailscaleSyncService.Demo?
     /// Shows the city search with this text typed in, instead of the forecast.
@@ -41,6 +43,7 @@ struct SnapshotOptions {
         selectedDay = value(of: "--day").flatMap { Int($0) }
         tab = value(of: "--tab").flatMap(PopoverTab.init(rawValue:))
         hasAccuracyDemo = arguments.contains("--accuracy-demo")
+        hasNowcastDemo = arguments.contains("--nowcast-demo")
         if arguments.contains("--sync-demo") {
             syncDemo = value(of: "--sync-demo").flatMap(TailscaleSyncService.Demo.init(rawValue:)) ?? .blank
         }
@@ -238,11 +241,26 @@ enum Snapshot {
         // Lets SwiftUI settle. The day or hour is selected once the matrix is there, so that it scrolls like after a click.
         try? await Task.sleep(nanoseconds: 500_000_000)
         if let day = options.selectedDay { store.toggleDaySelection(at: day) }
+        if options.hasNowcastDemo {
+            store.demoRainNowcast = RainNowcast(
+                start: Date().addingTimeInterval(35 * 60),
+                minutesUntilStart: 35,
+                peakRateMmH: 2.4,
+                intensityTier: .moderate,
+                rainyModels: 4,
+                totalModels: 5,
+                source: .radarAndModels
+            )
+        }
         store.scrubber.pinned = options.pinnedHour
         store.scrubber.pinnedModelID = options.focusedModelID
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         if store.tab == .radar, options.searchQuery == nil {
             await waitForRadar(store.radar)
+            if options.hasNowcastDemo {
+                store.radar.injectNowcastDemoFramesIfNeeded()
+                try? await Task.sleep(nanoseconds: 350_000_000)
+            }
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
 

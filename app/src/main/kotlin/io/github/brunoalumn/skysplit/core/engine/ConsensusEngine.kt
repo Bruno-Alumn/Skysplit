@@ -15,6 +15,9 @@ import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.OutdoorWindow
 import io.github.brunoalumn.skysplit.core.model.PressureTrend
 import io.github.brunoalumn.skysplit.core.model.PressureTrendDirection
+import io.github.brunoalumn.skysplit.core.model.RainIntensityTier
+import io.github.brunoalumn.skysplit.core.model.RainNowcast
+import io.github.brunoalumn.skysplit.core.model.RainNowcastSource
 import io.github.brunoalumn.skysplit.core.model.RainTimeline
 import io.github.brunoalumn.skysplit.core.model.RainTimelineRow
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
@@ -53,6 +56,9 @@ object ConsensusEngine {
 
     /** Summary headline checks rain outlook over the next 12 hours. */
     const val SUMMARY_RAIN_OUTLOOK_HOURS = 12
+
+    /** Inline "Rain approaching" nowcast chip checks rain starting within 2 hours. */
+    const val RAIN_NOWCAST_LOOKAHEAD_HOURS = 2
 
     /** Maximum fraction of models forecasting rain in an outdoor window (1 in 5). */
     const val MAX_OUTDOOR_RAINY_MODEL_RATIO = 0.2
@@ -378,6 +384,101 @@ object ConsensusEngine {
         val modelValue = hour.modelValues[model]?.valueFor(metric) ?: return null
         val consensusMedian = hour.envelopeFor(metric)?.median ?: return null
         return modelValue - consensusMedian
+    }
+
+    /**
+     * Detects rain approaching within the next 2 hours from multi-model hourly forecasts and/or
+     * RainViewer nowcast frames. Returns `null` if it is already raining right now or if no rain
+     * is expected to begin within the next 2 hours.
+     */
+    fun rainApproachingNowcast(
+        hourly: List<HourlyConsensus>,
+        nowMillis: Long,
+        radarStartMillis: Long? = null,
+        radarPeakRateMmH: Double? = null,
+    ): RainNowcast? {
+        val lookaheadMillis = RAIN_NOWCAST_LOOKAHEAD_HOURS * ForecastAligner.HOUR_MILLIS
+
+        // Already raining now -> hero badge already says "rain now"; don't show "Rain approaching".
+        val current = hourly.firstOrNull()
+        val rainingNow = current != null &&
+            current.rainReportingModelCount > 0 &&
+            current.rainyModelCount * 2 >= current.rainReportingModelCount
+        if (rainingNow) return null
+
+        var modelStartMillis: Long? = null
+        var modelRainyCount = 0
+        var modelTotalCount = 0
+        var modelPeakMmH: Double? = null
+
+        for (i in 1 until hourly.size) {
+            val h = hourly[i]
+            val deltaMillis = h.epochMillis - nowMillis
+            if (deltaMillis <= 0L) continue
+            if (deltaMillis > lookaheadMillis) break
+            if (h.rainReportingModelCount > 0 && h.rainyModelCount * 2 >= h.rainReportingModelCount) {
+                modelStartMillis = h.epochMillis
+                modelRainyCount = h.rainyModelCount
+                modelTotalCount = h.rainReportingModelCount
+                val nextPeak = listOfNotNull(
+                    h.precipitationMm?.median ?: h.precipitationMm?.max,
+                    hourly.getOrNull(i + 1)?.precipitationMm?.median,
+                ).maxOrNull()
+                modelPeakMmH = nextPeak
+                break
+            }
+        }
+
+        val validRadarStart = radarStartMillis?.takeIf { start ->
+            val delta = start - nowMillis
+            delta in 60_000L..lookaheadMillis
+        }
+
+        val source = when {
+            validRadarStart != null && modelStartMillis != null -> RainNowcastSource.RADAR_AND_MODELS
+            validRadarStart != null -> RainNowcastSource.RADAR
+            modelStartMillis != null -> RainNowcastSource.MODELS
+            else -> return null
+        }
+
+        val chosenStart = when (source) {
+            RainNowcastSource.RADAR_AND_MODELS -> minOf(validRadarStart!!, modelStartMillis!!)
+            RainNowcastSource.RADAR -> validRadarStart!!
+            RainNowcastSource.MODELS -> modelStartMillis!!
+        }
+
+        val minutesUntilStart = ((chosenStart - nowMillis + 30_000L) / 60_000L)
+            .toInt()
+            .coerceIn(1, RAIN_NOWCAST_LOOKAHEAD_HOURS * 60)
+
+        val peakMmH = listOfNotNull(radarPeakRateMmH, modelPeakMmH).maxOrNull()
+        val intensity = rainIntensityTier(peakMmH)
+
+        return RainNowcast(
+            startMillis = chosenStart,
+            minutesUntilStart = minutesUntilStart,
+            peakRateMmH = peakMmH,
+            intensityTier = intensity,
+            rainyModelCount = modelRainyCount,
+            totalModelCount = modelTotalCount,
+            source = source,
+        )
+    }
+
+    fun rainIntensityTier(rateMmH: Double?): RainIntensityTier = when {
+        rateMmH == null || rateMmH < 1.0 -> RainIntensityTier.LIGHT
+        rateMmH < 4.0 -> RainIntensityTier.MODERATE
+        else -> RainIntensityTier.HEAVY
+    }
+
+    fun formatNowcastCountdown(minutesUntilStart: Int, approximate: Boolean = true): String {
+        val clamped = minutesUntilStart.coerceAtLeast(1)
+        val prefix = if (approximate) "~" else ""
+        return when {
+            clamped < 60 -> "in $prefix$clamped min"
+            clamped % 60 == 0 -> "in $prefix${clamped / 60}h"
+            else -> "in $prefix${clamped / 60}h ${clamped % 60}m"
+        }
     }
 
     // MARK: - Biggest split (next 48h)

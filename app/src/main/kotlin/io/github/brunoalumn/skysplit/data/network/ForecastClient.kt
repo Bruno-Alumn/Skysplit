@@ -774,12 +774,15 @@ object ForecastParsers {
         val past = dto.radar?.past.orEmpty()
             .filter { it.path.startsWith("/") }
             .sortedBy { it.time }
+            .distinctBy { it.time }
             .map { RadarFrame(epochSeconds = it.time, path = it.path, isForecast = false) }
+        val latestPastTime = past.lastOrNull()?.epochSeconds
         val nowcast = dto.radar?.nowcast.orEmpty()
-            .filter { it.path.startsWith("/") }
+            .filter { it.path.startsWith("/") && (latestPastTime == null || it.time > latestPastTime) }
             .sortedBy { it.time }
+            .distinctBy { it.time }
             .map { RadarFrame(epochSeconds = it.time, path = it.path, isForecast = true) }
-        val frames = (past + nowcast).sortedBy { it.epochSeconds }
+        val frames = past + nowcast
         if (frames.isEmpty()) {
             throw IOException("No radar frames available")
         }

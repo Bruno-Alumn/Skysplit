@@ -1,5 +1,6 @@
 package io.github.brunoalumn.skysplit.ui.radar
 
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.RadarFrame
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import java.text.SimpleDateFormat
@@ -53,6 +54,15 @@ data class RadarTimestampLabel(
     val clockText: String,
     val isForecast: Boolean,
     val isNow: Boolean,
+    val offsetMinutes: Int = 0,
+)
+
+data class RadarIntensityStop(
+    val label: String,
+    val dbzLabel: String,
+    val mmPerHourLabel: String,
+    val inPerHourLabel: String,
+    val colorArgb: Long,
 )
 
 object RadarMath {
@@ -71,6 +81,117 @@ object RadarMath {
 
     private const val OSM_TILE_HOST = "https://tile.openstreetmap.org"
     private val CARDINAL_DIRECTIONS = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+
+    /** RainViewer Color Scheme 2 ("Universal Blue") stepped bands from 15 dBZ to 60 dBZ. */
+    val UNIVERSAL_BLUE_BANDS: LongArray = longArrayOf(
+        0xFF88DDEE,
+        0xFF00A3E0,
+        0xFF0077AA,
+        0xFF005588,
+        0xFFFFEE00,
+        0xFFFFAA00,
+        0xFFFF4400,
+        0xFFC10000,
+        0xFFFFAAFF,
+        0xFFFF77FF,
+    )
+
+    /** Calibrated intensity stops matching RainViewer Universal Blue (Marshall-Palmer Z = 200 R^1.6). */
+    val CALIBRATED_INTENSITY_STOPS: List<RadarIntensityStop> = listOf(
+        RadarIntensityStop("Light", "20 dBZ", "0.5", "0.02", 0xFF00A3E0),
+        RadarIntensityStop("Mod", "30 dBZ", "2.5", "0.10", 0xFF005588),
+        RadarIntensityStop("Heavy", "40 dBZ", "12", "0.5", 0xFFFFAA00),
+        RadarIntensityStop("Storm", "50+ dBZ", "50+", "2+", 0xFFC10000),
+    )
+
+    fun precipRateUnitLabel(unit: PrecipUnit): String = when (unit) {
+        PrecipUnit.MM -> "mm/h"
+        PrecipUnit.INCHES -> "in/h"
+    }
+
+    /**
+     * Adjacent animation frame indices to preload around [activeIndex].
+     * Returns an empty list on cellular/metered connections so radio battery and data are preserved.
+     */
+    fun adjacentFrameIndices(
+        frameCount: Int,
+        activeIndex: Int,
+        allowWifiPreload: Boolean,
+    ): List<Int> {
+        if (!allowWifiPreload || frameCount < 2 || activeIndex !in 0 until frameCount) {
+            return emptyList()
+        }
+        val candidates = intArrayOf(
+            (activeIndex + 1) % frameCount,
+            (activeIndex - 1 + frameCount) % frameCount,
+            (activeIndex + 2) % frameCount,
+        )
+        val result = ArrayList<Int>(3)
+        for (idx in candidates) {
+            if (idx != activeIndex && idx !in result) {
+                result.add(idx)
+            }
+        }
+        return result
+    }
+
+    /**
+     * Projects [point] to its containing slippy tile and exact pixel offset `(px, py)` inside a
+     * `[tileSizePx] x [tileSizePx]` radar tile at [tileZoom].
+     */
+    fun geoToTilePixel(
+        point: GeoPoint,
+        tileZoom: Int = RAINVIEWER_MAX_ZOOM,
+        tileSizePx: Int = RAINVIEWER_TILE_SIZE,
+    ): Triple<TileCoord, Int, Int> {
+        val z = tileZoom.coerceIn(MIN_ZOOM.toInt(), MAX_ZOOM.toInt())
+        val tileCount = 1 shl z
+        val world = latLonToWorldTile(point.latitude, point.longitude, z.toDouble())
+        val tx = floor(world.x).toInt().let { ((it % tileCount) + tileCount) % tileCount }
+        val ty = floor(world.y).toInt().coerceIn(0, tileCount - 1)
+        val px = ((world.x - floor(world.x)) * tileSizePx).toInt().coerceIn(0, tileSizePx - 1)
+        val py = ((world.y - floor(world.y)) * tileSizePx).toInt().coerceIn(0, tileSizePx - 1)
+        return Triple(TileCoord(z = z, x = tx, y = ty), px, py)
+    }
+
+    /**
+     * Estimates rainfall intensity in mm/h from a RainViewer Universal Blue ARGB pixel.
+     * Returns `null` when transparent (no precipitation echo).
+     */
+    fun estimateRateMmHFromPixel(argb: Int): Double? {
+        val alpha = (argb ushr 24) and 0xFF
+        if (alpha < 48) return null
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        return when {
+            r >= 180 && b >= 180 -> 50.0 // Magenta/violet extreme hail/storm (>50 dBZ)
+            r >= 170 && g < 110 -> 25.0 // Red/deep orange storm (45-50 dBZ)
+            r >= 200 && g >= 110 && b < 90 -> 8.0 // Yellow/amber heavy rain (35-45 dBZ)
+            b >= 120 && r < 90 && g < 140 -> 2.5 // Deep blue moderate rain (25-35 dBZ)
+            else -> 0.5 // Light cyan/blue drizzle/light rain (15-25 dBZ)
+        }
+    }
+
+    /** Compact relative offset label for radar scrubber endpoints (`-2h`, `-40m`, `Now`, `+30m`). */
+    fun formatCompactRelativeOffset(offsetMinutes: Int): String = when {
+        offsetMinutes == 0 -> "Now"
+        offsetMinutes < 0 -> {
+            val mins = abs(offsetMinutes)
+            when {
+                mins < 60 -> "-${mins}m"
+                mins % 60 == 0 -> "-${mins / 60}h"
+                else -> "-${mins / 60}h${mins % 60}m"
+            }
+        }
+        else -> {
+            when {
+                offsetMinutes < 60 -> "+${offsetMinutes}m"
+                offsetMinutes % 60 == 0 -> "+${offsetMinutes / 60}h"
+                else -> "+${offsetMinutes / 60}h${offsetMinutes % 60}m"
+            }
+        }
+    }
 
     fun clampZoom(zoom: Double): Double = zoom.coerceIn(MIN_ZOOM.toDouble(), MAX_ZOOM.toDouble())
 
@@ -312,6 +433,7 @@ object RadarMath {
             clockText = clockText,
             isForecast = frame.isForecast,
             isNow = isLiveNow,
+            offsetMinutes = offsetMinutes,
         )
     }
 

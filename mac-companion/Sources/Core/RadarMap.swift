@@ -38,6 +38,18 @@ struct WorldPoint: Equatable, Sendable {
             y: min(max(Int((y * Double(count)).rounded(.down)), 0), count - 1)
         )
     }
+
+    /// Tile and exact pixel offset inside a `tileSize x tileSize` radar tile at `zoom`.
+    func tilePixel(zoom: Int, tileSize: Int = RadarTimeline.tileSize) -> (tile: TileID, x: Int, y: Int) {
+        let count = 1 << zoom
+        let fx = x * Double(count)
+        let fy = y * Double(count)
+        let tx = min(max(Int(fx.rounded(.down)), 0), count - 1)
+        let ty = min(max(Int(fy.rounded(.down)), 0), count - 1)
+        let px = min(max(Int(((fx - Double(tx)) * Double(tileSize)).rounded(.down)), 0), tileSize - 1)
+        let py = min(max(Int(((fy - Double(ty)) * Double(tileSize)).rounded(.down)), 0), tileSize - 1)
+        return (TileID(zoom: zoom, x: tx, y: ty), px, py)
+    }
 }
 
 /// Tile to display, with its position in the view in points.
@@ -164,9 +176,17 @@ struct RadarCamera: Equatable, Sendable {
 struct RadarFrame: Equatable, Sendable {
     let time: Date
     let path: String
+    /// True for RainViewer nowcast/forecast frames beyond the latest observed radar scan.
+    let isForecast: Bool
+
+    init(time: Date, path: String, isForecast: Bool = false) {
+        self.time = time
+        self.path = path
+        self.isForecast = isForecast
+    }
 }
 
-/// Images of the last two hours, as listed by RainViewer.
+/// Images of the last two hours plus optional RainViewer nowcast/forecast frames.
 struct RadarTimeline: Equatable, Sendable {
     /// Beyond that, the server returns an image saying that it's not supported.
     static let maxTileZoom = 7
@@ -181,11 +201,76 @@ struct RadarTimeline: Equatable, Sendable {
     /// From the oldest to the newest. Never empty.
     let frames: [RadarFrame]
 
+    /// Last frame in the timeline (equals `latestPastIndex` when no forecast frames exist).
     var latestIndex: Int { frames.count - 1 }
 
-    /// Compared to the newest frame: 0 for it, negative for the others.
+    /// Index of the most recent observed ("Now") radar scan, or 0 if only forecast frames exist.
+    var latestPastIndex: Int {
+        frames.lastIndex(where: { !$0.isForecast }) ?? 0
+    }
+
+    var hasForecast: Bool {
+        frames.contains(where: \.isForecast)
+    }
+
+    var forecastHorizonMinutes: Int {
+        guard hasForecast else { return 0 }
+        return max(offsetInMinutes(latestIndex), 0)
+    }
+
+    /// Minutes relative to the latest observed scan: negative for past, 0 for Now, positive for forecast.
     func offsetInMinutes(_ index: Int) -> Int {
-        Int((frames[index].time.timeIntervalSince(frames[latestIndex].time) / 60).rounded())
+        let clamped = min(max(index, 0), latestIndex)
+        return Int((frames[clamped].time.timeIntervalSince(frames[latestPastIndex].time) / 60).rounded())
+    }
+
+    /// Human-readable relative timestamp label ("Now", "40 min ago", "1h 30m ago", "+20 min").
+    func relativeLabel(at index: Int, now: Date = Date()) -> String {
+        let clamped = min(max(index, 0), latestIndex)
+        let frame = frames[clamped]
+        if !frame.isForecast && clamped == latestPastIndex {
+            return isLive(now: now) ? "Now" : "Latest"
+        }
+        let offset = offsetInMinutes(clamped)
+        if offset == 0 { return "Latest" }
+        if offset < 0 {
+            let mins = -offset
+            if mins < 60 { return "\(mins) min ago" }
+            if mins % 60 == 0 { return "\(mins / 60)h ago" }
+            return "\(mins / 60)h \(mins % 60)m ago"
+        }
+        if offset < 60 { return "+\(offset) min" }
+        if offset % 60 == 0 { return "+\(offset / 60)h" }
+        return "+\(offset / 60)h \(offset % 60)m"
+    }
+
+    /// Compact relative label for scrubber endpoints ("-2h", "-40m", "Now", "+30m").
+    func compactOffsetLabel(at index: Int) -> String {
+        let offset = offsetInMinutes(index)
+        if offset == 0 { return "Now" }
+        if offset < 0 {
+            let mins = -offset
+            if mins < 60 { return "-\(mins)m" }
+            if mins % 60 == 0 { return "-\(mins / 60)h" }
+            return "-\(mins / 60)h\(mins % 60)m"
+        }
+        if offset < 60 { return "+\(offset)m" }
+        if offset % 60 == 0 { return "+\(offset / 60)h" }
+        return "+\(offset / 60)h\(offset % 60)m"
+    }
+
+    /// Immediate neighboring animation frames to preload on unmetered Wi-Fi / wired networks.
+    func adjacentFrames(around current: Int, allowPreload: Bool) -> [Int] {
+        guard allowPreload, frames.count > 1, frames.indices.contains(current) else { return [] }
+        let size = frames.count
+        var result: [Int] = []
+        for raw in [current + 1, current - 1 + size, current + 2] {
+            let wrapped = ((raw % size) + size) % size
+            if wrapped != current && !result.contains(wrapped) {
+                result.append(wrapped)
+            }
+        }
+        return result
     }
 
     /// All frames, the ones that will be needed first at the beginning: the one being displayed, those just after and
@@ -202,11 +287,50 @@ struct RadarTimeline: Equatable, Sendable {
 
     /// If the server or the Mac stopped updating it, don't say that it's now.
     func isLive(now: Date) -> Bool {
-        now.timeIntervalSince(frames[latestIndex].time) < Self.maxLiveAge
+        abs(now.timeIntervalSince(frames[latestPastIndex].time)) < Self.maxLiveAge
     }
 
     func tileURL(frame: RadarFrame, tile: TileID) -> String {
         "\(host)\(frame.path)/\(Self.tileSize)/\(tile.zoom)/\(tile.x)/\(tile.y)/\(Self.colorScheme)/\(Self.options).png"
+    }
+}
+
+/// Preloading policy for adjacent animation frames (Wi-Fi / wired Ethernet only, never cellular/metered).
+enum RadarPreloadPolicy {
+    static func allowsAdjacentPreload(isWifiOrWired: Bool, isExpensive: Bool, isConstrained: Bool) -> Bool {
+        isWifiOrWired && !isExpensive && !isConstrained
+    }
+}
+
+/// RainViewer Universal Blue (scheme 2) precipitation scale calibrated to dBZ and mm/h (Z = 200 R^1.6).
+enum RadarIntensityScale {
+    struct Stop: Equatable, Sendable {
+        let label: String
+        let dbzLabel: String
+        let mmPerHourLabel: String
+        let hex: UInt32
+    }
+
+    /// 10 stepped color bands from 15 dBZ (light drizzle) to 60 dBZ (extreme storm/hail).
+    static let bands: [UInt32] = [
+        0x88DDEE, 0x00A3E0, 0x0077AA, 0x005588, 0xFFEE00, 0xFFAA00, 0xFF4400, 0xC10000, 0xFFAAFF, 0xFF77FF,
+    ]
+
+    static let stops: [Stop] = [
+        Stop(label: "Light", dbzLabel: "20 dBZ", mmPerHourLabel: "0.5", hex: 0x00A3E0),
+        Stop(label: "Mod", dbzLabel: "30 dBZ", mmPerHourLabel: "2.5", hex: 0x005588),
+        Stop(label: "Heavy", dbzLabel: "40 dBZ", mmPerHourLabel: "12", hex: 0xFFAA00),
+        Stop(label: "Storm", dbzLabel: "50+ dBZ", mmPerHourLabel: "50+", hex: 0xC10000),
+    ]
+
+    /// Estimates rainfall intensity in mm/h from a decoded Universal Blue RGBA pixel.
+    static func estimateRateMmH(red: UInt8, green: UInt8, blue: UInt8, alpha: UInt8) -> Double? {
+        guard alpha >= 48 else { return nil }
+        if red >= 180 && blue >= 180 { return 50.0 }
+        if red >= 170 && green < 110 { return 25.0 }
+        if red >= 200 && green >= 110 && blue < 90 { return 8.0 }
+        if blue >= 120 && red < 90 && green < 140 { return 2.5 }
+        return 0.5
     }
 }
 
@@ -235,6 +359,7 @@ enum RainViewerParser {
     private struct Response: Decodable {
         struct Radar: Decodable {
             let past: [Frame]?
+            let nowcast: [Frame]?
         }
 
         struct Frame: Decodable {
@@ -247,18 +372,34 @@ enum RainViewerParser {
         let radar: Radar?
     }
 
-    /// Only what was measured is kept: RainViewer no longer has a forecast.
+    /// Parses observed past scans and optional nowcast/forecast frames, keeping past frames strictly before forecast.
     static func timeline(from data: Data) throws -> RadarTimeline {
         let response = try JSONDecoder().decode(Response.self, from: data)
         guard let host = response.host, host.hasPrefix("https://"), URL(string: host)?.host != nil else {
             throw RadarParseError.invalidHost
         }
-        let frames = (response.radar?.past ?? [])
+        let cleanHost = host.hasSuffix("/") ? String(host.dropLast()) : host
+        var seenTimes = Set<Double>()
+        let past: [RadarFrame] = (response.radar?.past ?? [])
             .filter { $0.path.hasPrefix("/") }
             .sorted { $0.time < $1.time }
-            .map { RadarFrame(time: Date(timeIntervalSince1970: $0.time), path: $0.path) }
+            .compactMap { frame in
+                guard seenTimes.insert(frame.time).inserted else { return nil }
+                return RadarFrame(time: Date(timeIntervalSince1970: frame.time), path: frame.path, isForecast: false)
+            }
+        let latestPastTime = past.last?.time.timeIntervalSince1970
+        let nowcast: [RadarFrame] = (response.radar?.nowcast ?? [])
+            .filter { frame in
+                frame.path.hasPrefix("/") && (latestPastTime == nil || frame.time > latestPastTime!)
+            }
+            .sorted { $0.time < $1.time }
+            .compactMap { frame in
+                guard seenTimes.insert(frame.time).inserted else { return nil }
+                return RadarFrame(time: Date(timeIntervalSince1970: frame.time), path: frame.path, isForecast: true)
+            }
+        let frames = past + nowcast
         if frames.isEmpty { throw RadarParseError.noFrames }
-        return RadarTimeline(host: host, frames: frames)
+        return RadarTimeline(host: cleanHost, frames: frames)
     }
 }
 

@@ -330,6 +330,31 @@ data class RainTimeline(
 )
 
 @Immutable
+enum class RainNowcastSource {
+    MODELS,
+    RADAR,
+    RADAR_AND_MODELS,
+}
+
+@Immutable
+enum class RainIntensityTier(val label: String) {
+    LIGHT("Light"),
+    MODERATE("Moderate"),
+    HEAVY("Heavy"),
+}
+
+@Immutable
+data class RainNowcast(
+    val startMillis: Long,
+    val minutesUntilStart: Int,
+    val peakRateMmH: Double? = null,
+    val intensityTier: RainIntensityTier = RainIntensityTier.LIGHT,
+    val rainyModelCount: Int = 0,
+    val totalModelCount: Int = 0,
+    val source: RainNowcastSource = RainNowcastSource.MODELS,
+)
+
+@Immutable
 data class ComparisonData(
     val city: City,
     val models: List<WeatherModel>,
@@ -492,9 +517,20 @@ data class RadarState(
     val tileVersion: Int = 0,
     val windSpeedMs: Double? = null,
     val windDirectionDeg: Double? = null,
+    val isWifiPreloadEnabled: Boolean = false,
+    val radarNowcastStartMillis: Long? = null,
+    val radarNowcastPeakMmH: Double? = null,
 ) {
     val activeFrame: RadarFrame?
         get() = frames.getOrNull(activeFrameIndex)
+
+    val latestPastIndex: Int
+        get() = frames.indexOfLast { !it.isForecast }.let { idx ->
+            if (idx >= 0) idx else 0
+        }
+
+    val hasForecast: Boolean
+        get() = frames.any { it.isForecast }
 }
 
 @Immutable

@@ -107,6 +107,10 @@ final class WeatherStore: ObservableObject {
     private(set) var daylight: [Bool] = []
     /// Whether the sun is up, for each hour of `extendedComparison`.
     private(set) var extendedDaylight: [Bool] = []
+    /// Optional demo override used only by `--nowcast-demo` snapshots.
+    @Published var demoRainNowcast: RainNowcast?
+    @Published private var radarNowcastStart: Date?
+    @Published private var radarNowcastPeakMmH: Double?
 
     let scrubber = Scrubber()
     let radar: RadarStore
@@ -154,6 +158,10 @@ final class WeatherStore: ObservableObject {
         stepHours = preferences.stepHours
         disabledModelIDs = preferences.disabledModelIDs
         location?.onEvent = { [weak self] event in self?.handle(event) }
+        radar.onNowcastChange = { [weak self] start, peak in
+            self?.radarNowcastStart = start
+            self?.radarNowcastPeakMmH = peak
+        }
     }
 
     /// The city that was last picked.
@@ -229,6 +237,18 @@ final class WeatherStore: ObservableObject {
 
     var biggestSplit: PeakDivergence? {
         comparison.flatMap { ConsensusEngine.biggestSplit(in: $0, metric: metric) }
+    }
+
+    /// Rain approaching within 2 hours detected by models and/or RainViewer nowcast frames.
+    var rainNowcast: RainNowcast? {
+        if let demoRainNowcast { return demoRainNowcast }
+        guard let comparison else { return nil }
+        return ConsensusEngine.rainApproachingNowcast(
+            in: comparison,
+            now: Date(),
+            radarStart: radarNowcastStart,
+            radarPeakMmH: radarNowcastPeakMmH
+        )
     }
 
     func isEnabled(_ model: WeatherModel) -> Bool {

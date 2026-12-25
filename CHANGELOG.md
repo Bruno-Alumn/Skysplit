@@ -4,6 +4,15 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.3.0
+
+**Android & Mac app — Next-Gen Radar & Rain Nowcast**
+- **RainViewer nowcast / forecast frames & relative scrubber (Android + macOS):** supports RainViewer `nowcast` forecast frames alongside past 2-hour scans when available, with a clear green **Now** boundary divider, dashed warm-amber forecast segment, outlined forecast frame ticks, `FORECAST` badge in the live timestamp pill, and relative timestamp labels (`-2h`, `40 min ago`, `Now`, `+20 min`)
+- **Calibrated precipitation intensity legend (dBZ / mm/h):** upgraded the radar legend on both Android and macOS to the 10-band RainViewer Universal Blue scale calibrated to Marshall–Palmer reflectivity & rainfall rates (`Light 20 dBZ / 0.5 mm/h` → `Mod 30 dBZ / 2.5 mm/h` → `Heavy 40 dBZ / 12 mm/h` → `Storm 50+ dBZ / 50+ mm/h`, respecting `in/h` on Android), with one-tap toggle between `mm/h` and `dBZ`
+- **Smoother tile crossfade & Wi-Fi-only frame preloading:** added GPU-friendly frame-to-frame radar tile crossfading with flicker-free fallback while tiles decode (respecting macOS Reduce Motion), and gated adjacent animation frame preloading strictly to unmetered Wi-Fi / wired connections (`ConnectivityManager` on Android, `NWPathMonitor` on macOS) to preserve cellular data and radio battery
+- **"Rain approaching" inline nowcast chip:** surfaces a calm inline countdown chip inside the Models view (and a compact overlay badge on Radar) whenever multi-model consensus and/or RainViewer nowcast frames detect rain starting within the next 2 hours, with 1-tap jump straight to live Radar
+
+
 # Skysplit 2.2.0
 
 **Android & Mac app — Atmosphere, Solar & Single-Model Delta Compare**

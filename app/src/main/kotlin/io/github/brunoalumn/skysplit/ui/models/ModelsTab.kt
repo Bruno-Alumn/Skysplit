@@ -55,12 +55,17 @@ import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.model.ActiveSheet
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.RainNowcast
+import io.github.brunoalumn.skysplit.core.model.RainNowcastSource
+import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.shell.FoldPostureState
 import io.github.brunoalumn.skysplit.ui.shell.LayoutPosture
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import kotlinx.coroutines.launch
 
 private const val STALE_CACHE_MILLIS = 90L * 60L * 1000L
@@ -97,6 +102,21 @@ fun ModelsTab(
     }
     val window = remember(comparison, state.selectedDayIndex) {
         comparison?.let { hourlyWindowForSelection(it, state.selectedDayIndex) }
+    }
+
+    val rainNowcast = remember(
+        comparison?.hourly,
+        state.radarState.radarNowcastStartMillis,
+        state.radarState.radarNowcastPeakMmH,
+    ) {
+        comparison?.let {
+            ConsensusEngine.rainApproachingNowcast(
+                hourly = it.hourly,
+                nowMillis = System.currentTimeMillis(),
+                radarStartMillis = state.radarState.radarNowcastStartMillis,
+                radarPeakRateMmH = state.radarState.radarNowcastPeakMmH,
+            )
+        }
     }
 
     val activeLocalIndex by remember(window, state.selectedHourIndex) {
@@ -193,6 +213,7 @@ fun ModelsTab(
                     LayoutPosture.WIDE_SPLIT -> WideSplitModelsContent(
                         state = state,
                         comparison = comparison,
+                        rainNowcast = rainNowcast,
                         window = activeWindow,
                         activeLocalIndex = activeLocalIndex,
                         scrubbedHour = scrubbedHour,
@@ -210,6 +231,7 @@ fun ModelsTab(
                     LayoutPosture.TABLETOP -> TabletopModelsContent(
                         state = state,
                         comparison = comparison,
+                        rainNowcast = rainNowcast,
                         window = activeWindow,
                         activeLocalIndex = activeLocalIndex,
                         scrubbedHour = scrubbedHour,
@@ -228,6 +250,7 @@ fun ModelsTab(
                     LayoutPosture.COMPACT_LANDSCAPE -> CompactModelsContent(
                         state = state,
                         comparison = comparison,
+                        rainNowcast = rainNowcast,
                         window = activeWindow,
                         activeLocalIndex = activeLocalIndex,
                         scrubbedHour = scrubbedHour,
@@ -251,6 +274,7 @@ fun ModelsTab(
 private fun CompactModelsContent(
     state: SkysplitUiState,
     comparison: ComparisonData,
+    rainNowcast: RainNowcast?,
     window: HourlyWindow,
     activeLocalIndex: Int?,
     scrubbedHour: io.github.brunoalumn.skysplit.core.model.HourlyConsensus?,
@@ -301,6 +325,15 @@ private fun CompactModelsContent(
                     focusedModel = focusedModel,
                     onToggleFocusedModel = onToggleFocusedModel,
                 )
+                if (rainNowcast != null && scrubbedHour == null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    RainApproachingChip(
+                        nowcast = rainNowcast,
+                        timeZoneId = comparison.city.timeZoneId,
+                        use24Hour = use24Hour,
+                        onOpenRadar = { actions.selectTab(SkysplitTab.RADAR) },
+                    )
+                }
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
@@ -424,6 +457,7 @@ private fun CompactModelsContent(
 private fun WideSplitModelsContent(
     state: SkysplitUiState,
     comparison: ComparisonData,
+    rainNowcast: RainNowcast?,
     window: HourlyWindow,
     activeLocalIndex: Int?,
     scrubbedHour: io.github.brunoalumn.skysplit.core.model.HourlyConsensus?,
@@ -471,6 +505,16 @@ private fun WideSplitModelsContent(
                 focusedModel = focusedModel,
                 onToggleFocusedModel = onToggleFocusedModel,
             )
+
+            if (rainNowcast != null && scrubbedHour == null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                RainApproachingChip(
+                    nowcast = rainNowcast,
+                    timeZoneId = comparison.city.timeZoneId,
+                    use24Hour = use24Hour,
+                    onOpenRadar = { actions.selectTab(SkysplitTab.RADAR) },
+                )
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -613,6 +657,7 @@ private fun WideSplitModelsContent(
 private fun TabletopModelsContent(
     state: SkysplitUiState,
     comparison: ComparisonData,
+    rainNowcast: RainNowcast?,
     window: HourlyWindow,
     activeLocalIndex: Int?,
     scrubbedHour: io.github.brunoalumn.skysplit.core.model.HourlyConsensus?,
@@ -709,6 +754,15 @@ private fun TabletopModelsContent(
             ),
         ) {
             item(key = "tabletop_controls") {
+                if (rainNowcast != null && scrubbedHour == null) {
+                    RainApproachingChip(
+                        nowcast = rainNowcast,
+                        timeZoneId = comparison.city.timeZoneId,
+                        use24Hour = use24Hour,
+                        onOpenRadar = { actions.selectTab(SkysplitTab.RADAR) },
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
                 ChartThumbControls(
                     selectedMetric = state.selectedMetric,
                     enabledModelCount = state.settings.enabledModels.size,
@@ -786,6 +840,95 @@ private fun TabletopModelsContent(
                 )
                 Spacer(modifier = Modifier.navigationBarsPadding())
             }
+        }
+    }
+}
+
+@Composable
+private fun RainApproachingChip(
+    nowcast: RainNowcast,
+    timeZoneId: String,
+    use24Hour: Boolean,
+    onOpenRadar: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val countdown = ConsensusEngine.formatNowcastCountdown(
+        minutesUntilStart = nowcast.minutesUntilStart,
+        approximate = nowcast.source == RainNowcastSource.MODELS,
+    )
+    val startClock = formatClockTime(nowcast.startMillis, timeZoneId, use24Hour)
+    val detail = buildString {
+        append(startClock)
+        when (nowcast.source) {
+            RainNowcastSource.RADAR -> append(" · Radar")
+            RainNowcastSource.RADAR_AND_MODELS -> {
+                if (nowcast.totalModelCount > 0) {
+                    append(" · Radar & ${nowcast.rainyModelCount}/${nowcast.totalModelCount} models")
+                } else {
+                    append(" · Radar & models")
+                }
+            }
+            RainNowcastSource.MODELS -> {
+                if (nowcast.totalModelCount > 0) {
+                    append(" · ${nowcast.rainyModelCount}/${nowcast.totalModelCount} models")
+                }
+            }
+        }
+        if (nowcast.intensityTier != io.github.brunoalumn.skysplit.core.model.RainIntensityTier.LIGHT) {
+            append(" · ${nowcast.intensityTier.label}")
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.rainColor.copy(alpha = if (colors.isDark) 0.16f else 0.09f))
+            .border(1.dp, colors.rainColor.copy(alpha = if (colors.isDark) 0.36f else 0.24f), RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClick = onOpenRadar)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            RainDropGlyph(color = colors.rainColor, filled = true, size = 14.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = "${stringResource(R.string.rain_approaching)} $countdown",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.open_radar_action),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.rainColor,
+                maxLines = 1,
+            )
+            ChevronRightGlyph(color = colors.rainColor, size = 12.dp)
         }
     }
 }

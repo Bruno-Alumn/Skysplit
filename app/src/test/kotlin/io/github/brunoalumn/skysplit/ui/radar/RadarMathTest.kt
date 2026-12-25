@@ -1,12 +1,15 @@
 package io.github.brunoalumn.skysplit.ui.radar
 
 import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.RadarFrame
 import io.github.brunoalumn.skysplit.core.model.WindUnit
+import io.github.brunoalumn.skysplit.data.network.RadarPreloadPolicy
 import io.github.brunoalumn.skysplit.ui.sheets.deduplicateSearchResults
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -197,5 +200,49 @@ class RadarMathTest {
         assertEquals(2, result.size)
         assertEquals("1", result[0].id)
         assertEquals("3", result[1].id)
+    }
+
+    @Test
+    fun `adjacentFrameIndices preloads neighbors only on Wi-Fi`() {
+        assertEquals(emptyList<Int>(), RadarMath.adjacentFrameIndices(frameCount = 12, activeIndex = 5, allowWifiPreload = false))
+        assertEquals(listOf(6, 4, 7), RadarMath.adjacentFrameIndices(frameCount = 12, activeIndex = 5, allowWifiPreload = true))
+        assertEquals(listOf(0, 10, 1), RadarMath.adjacentFrameIndices(frameCount = 12, activeIndex = 11, allowWifiPreload = true))
+        assertEquals(listOf(1), RadarMath.adjacentFrameIndices(frameCount = 2, activeIndex = 0, allowWifiPreload = true))
+        assertEquals(emptyList<Int>(), RadarMath.adjacentFrameIndices(frameCount = 1, activeIndex = 0, allowWifiPreload = true))
+
+        assertTrue(RadarPreloadPolicy.allowsAdjacentPreload(hasInternet = true, isWifiOrEthernet = true, isNotMetered = true))
+        assertFalse(RadarPreloadPolicy.allowsAdjacentPreload(hasInternet = true, isWifiOrEthernet = false, isNotMetered = true))
+        assertFalse(RadarPreloadPolicy.allowsAdjacentPreload(hasInternet = true, isWifiOrEthernet = true, isNotMetered = false))
+        assertFalse(RadarPreloadPolicy.allowsAdjacentPreload(hasInternet = false, isWifiOrEthernet = true, isNotMetered = true))
+    }
+
+    @Test
+    fun `compact relative offsets and calibrated intensity scale format cleanly`() {
+        assertEquals("-2h", RadarMath.formatCompactRelativeOffset(-120))
+        assertEquals("-1h30m", RadarMath.formatCompactRelativeOffset(-90))
+        assertEquals("-40m", RadarMath.formatCompactRelativeOffset(-40))
+        assertEquals("Now", RadarMath.formatCompactRelativeOffset(0))
+        assertEquals("+20m", RadarMath.formatCompactRelativeOffset(20))
+        assertEquals("+1h", RadarMath.formatCompactRelativeOffset(60))
+
+        assertEquals(10, RadarMath.UNIVERSAL_BLUE_BANDS.size)
+        assertEquals(4, RadarMath.CALIBRATED_INTENSITY_STOPS.size)
+        assertEquals("mm/h", RadarMath.precipRateUnitLabel(PrecipUnit.MM))
+        assertEquals("in/h", RadarMath.precipRateUnitLabel(PrecipUnit.INCHES))
+    }
+
+    @Test
+    fun `geoToTilePixel and Universal Blue pixel estimator classify echoes accurately`() {
+        val (coord, px, py) = RadarMath.geoToTilePixel(GeoPoint(0.0, 0.0), tileZoom = 7, tileSizePx = 512)
+        assertEquals(TileCoord(z = 7, x = 64, y = 64), coord)
+        assertEquals(0, px)
+        assertEquals(0, py)
+
+        assertNull(RadarMath.estimateRateMmHFromPixel(0x00000000))
+        assertEquals(0.5, RadarMath.estimateRateMmHFromPixel(0xFF00A3E0.toInt()))
+        assertEquals(2.5, RadarMath.estimateRateMmHFromPixel(0xFF005588.toInt()))
+        assertEquals(8.0, RadarMath.estimateRateMmHFromPixel(0xFFFFAA00.toInt()))
+        assertEquals(25.0, RadarMath.estimateRateMmHFromPixel(0xFFC10000.toInt()))
+        assertEquals(50.0, RadarMath.estimateRateMmHFromPixel(0xFFFF77FF.toInt()))
     }
 }

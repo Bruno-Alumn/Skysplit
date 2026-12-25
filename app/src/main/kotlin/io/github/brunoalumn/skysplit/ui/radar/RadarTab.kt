@@ -4,6 +4,7 @@ import android.text.format.DateFormat
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,39 +56,49 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.kyant.backdrop.Backdrop
+import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.RadarState
+import io.github.brunoalumn.skysplit.core.model.RainNowcast
+import io.github.brunoalumn.skysplit.core.model.RainNowcastSource
 import io.github.brunoalumn.skysplit.ui.glass.GlassPill
 import io.github.brunoalumn.skysplit.ui.glass.GlassSurface
 import io.github.brunoalumn.skysplit.ui.glass.captureGlassBackdrop
 import io.github.brunoalumn.skysplit.ui.glass.rememberOptionalGlassBackdrop
+import io.github.brunoalumn.skysplit.ui.models.RainDropGlyph
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val DefaultFallbackGeo = GeoPoint(latitude = 48.8566, longitude = 2.3522)
-
-private val RainScaleSwatches = listOf(
-    "Light" to Color(0xFF7CC4FF),
-    "Mod" to Color(0xFF2E86DE),
-    "Heavy" to Color(0xFF1F4FA3),
-    "Storm" to Color(0xFFE05A47),
-)
 
 @Composable
 fun RadarTab(
@@ -177,6 +188,20 @@ fun RadarTab(
     val windSpeedMs = state.radarState.windSpeedMs ?: state.comparisonData?.current?.windSpeedMs?.median
     val windDirectionDeg = state.radarState.windDirectionDeg ?: state.comparisonData?.current?.windDirectionDeg
 
+    val rainNowcast = remember(
+        state.comparisonData?.hourly,
+        state.radarState.radarNowcastStartMillis,
+        state.radarState.radarNowcastPeakMmH,
+    ) {
+        val hourly = state.comparisonData?.hourly.orEmpty()
+        ConsensusEngine.rainApproachingNowcast(
+            hourly = hourly,
+            nowMillis = System.currentTimeMillis(),
+            radarStartMillis = state.radarState.radarNowcastStartMillis,
+            radarPeakRateMmH = state.radarState.radarNowcastPeakMmH,
+        )
+    }
+
     val tileDrawSizePx = with(density) { RadarMath.BASE_TILE_DP.dp.toPx() }
 
     fun animateZoomBy(delta: Float, focalX: Float = 0f, focalY: Float = 0f) {
@@ -257,6 +282,7 @@ fun RadarTab(
 
                 RadarTopOverlayRow(
                     timestampLabel = timestampLabel,
+                    rainNowcast = rainNowcast,
                     isLoading = state.radarState.isLoading,
                     cityName = activeCity?.name,
                     windSpeedMs = null, // Displayed cleanly in bottom tabletop deck
@@ -352,7 +378,10 @@ fun RadarTab(
                     )
                 }
 
-                RadarLegendAndAttributionRow()
+                RadarLegendAndAttributionRow(
+                    radarState = state.radarState,
+                    precipUnit = state.settings.precipUnit,
+                )
             }
         }
     } else {
@@ -389,6 +418,7 @@ fun RadarTab(
             // Shared top Row ensures timestamp badge and zoom/wind controls NEVER overlap
             RadarTopOverlayRow(
                 timestampLabel = timestampLabel,
+                rainNowcast = rainNowcast,
                 isLoading = state.radarState.isLoading,
                 cityName = activeCity?.name,
                 windSpeedMs = if (state.radarState.showWindOverlay) windSpeedMs else null,
@@ -452,6 +482,8 @@ fun RadarTab(
                             onCycleSpeed = actions::cycleRadarSpeed,
                         )
                         RadarLegendAndAttributionRow(
+                            radarState = state.radarState,
+                            precipUnit = state.settings.precipUnit,
                             modifier = Modifier.padding(horizontal = 6.dp),
                         )
                     }
@@ -464,6 +496,7 @@ fun RadarTab(
 @Composable
 private fun RadarTopOverlayRow(
     timestampLabel: RadarTimestampLabel?,
+    rainNowcast: RainNowcast?,
     isLoading: Boolean,
     cityName: String?,
     windSpeedMs: Double?,
@@ -521,6 +554,25 @@ private fun RadarTopOverlayRow(
                                 .clip(CircleShape)
                                 .background(dotColor),
                         )
+                        if (timestampLabel.isForecast) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.caution.copy(alpha = if (colors.isDark) 0.22f else 0.14f))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.radar_forecast_badge).uppercase(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.5.sp,
+                                    ),
+                                    color = colors.caution,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                         Text(
                             text = timestampLabel.primaryText,
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
@@ -539,6 +591,23 @@ private fun RadarTopOverlayRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                }
+            }
+
+            if (rainNowcast != null) {
+                GlassPill(backdrop = backdrop) {
+                    RainDropGlyph(color = colors.rainColor, filled = true, size = 11.dp)
+                    val countdown = ConsensusEngine.formatNowcastCountdown(
+                        minutesUntilStart = rainNowcast.minutesUntilStart,
+                        approximate = rainNowcast.source == RainNowcastSource.MODELS,
+                    )
+                    Text(
+                        text = "${stringResource(R.string.rain_approaching)} $countdown",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 
@@ -646,6 +715,23 @@ private fun RadarScrubberControls(
     val frameCount = radarState.frames.size
     val canScrub = frameCount > 1
     val safeIndex = radarState.activeFrameIndex.coerceIn(0, (frameCount - 1).coerceAtLeast(0))
+    val latestPastIndex = radarState.latestPastIndex.coerceIn(0, (frameCount - 1).coerceAtLeast(0))
+    val hasForecast = radarState.hasForecast
+    val isInForecast = radarState.activeFrame?.isForecast == true
+
+    val latestPastEpoch = radarState.frames.getOrNull(latestPastIndex)?.epochSeconds
+    val startOffsetLabel = remember(radarState.frames, latestPastEpoch) {
+        val first = radarState.frames.firstOrNull() ?: return@remember "–"
+        if (latestPastEpoch == null) return@remember "–"
+        val offsetMins = ((first.epochSeconds - latestPastEpoch) / 60L).toInt()
+        RadarMath.formatCompactRelativeOffset(offsetMins)
+    }
+    val endOffsetLabel = remember(radarState.frames, latestPastEpoch) {
+        val last = radarState.frames.lastOrNull() ?: return@remember "–"
+        if (latestPastEpoch == null) return@remember "–"
+        val offsetMins = ((last.epochSeconds - latestPastEpoch) / 60L).toInt()
+        RadarMath.formatCompactRelativeOffset(offsetMins)
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -669,65 +755,176 @@ private fun RadarScrubberControls(
             )
         }
 
-        // Frame scrubber slider
-        val maxSliderValue = (frameCount - 1).coerceAtLeast(1).toFloat()
-        val sliderState = remember(frameCount) {
-            SliderState(
-                value = safeIndex.toFloat(),
-                trackRange = 0f..maxSliderValue,
-            )
-        }
-        LaunchedEffect(safeIndex, frameCount) {
-            val target = safeIndex.toFloat()
-            if (abs(sliderState.value - target) >= 0.5f) {
-                sliderState.value = target
-            }
-        }
-        Slider(
-            state = sliderState,
-            onValueChange = { value ->
-                sliderState.value = value
-                if (canScrub) {
-                    val idx = value.roundToInt().coerceIn(0, frameCount - 1)
-                    if (idx != radarState.activeFrameIndex) {
-                        onSeekFrame(idx)
-                    }
-                }
-            },
-            enabled = canScrub,
-            thumb = {
-                Box(
-                    modifier = Modifier
-                        .size(14.dp)
-                        .clip(CircleShape)
-                        .background(if (canScrub) colors.ink else colors.softInk.copy(alpha = 0.4f))
-                        .border(1.5.dp, colors.paper.copy(alpha = 0.9f), CircleShape),
+        // Frame scrubber slider + relative labels distinguishing past vs forecast nowcast frames
+        Column(modifier = Modifier.weight(1f)) {
+            val maxSliderValue = (frameCount - 1).coerceAtLeast(1).toFloat()
+            val sliderState = remember(frameCount) {
+                SliderState(
+                    value = safeIndex.toFloat(),
+                    trackRange = 0f..maxSliderValue,
                 )
-            },
-            track = { slider ->
-                val activeFraction = slider.coercedValueAsFraction.coerceIn(0f, 1f)
-                val activeColor = if (canScrub) colors.ink else colors.hairline
-                val inactiveColor = if (canScrub) colors.strongLine.copy(alpha = 0.45f) else colors.hairline
-                Box(
+            }
+            LaunchedEffect(safeIndex, frameCount) {
+                val target = safeIndex.toFloat()
+                if (abs(sliderState.value - target) >= 0.5f) {
+                    sliderState.value = target
+                }
+            }
+            val thumbFill = when {
+                !canScrub -> colors.softInk.copy(alpha = 0.4f)
+                isInForecast -> colors.caution
+                else -> colors.ink
+            }
+            Slider(
+                state = sliderState,
+                onValueChange = { value ->
+                    sliderState.value = value
+                    if (canScrub) {
+                        val idx = value.roundToInt().coerceIn(0, frameCount - 1)
+                        if (idx != radarState.activeFrameIndex) {
+                            onSeekFrame(idx)
+                        }
+                    }
+                },
+                enabled = canScrub,
+                thumb = {
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(thumbFill)
+                            .border(1.5.dp, colors.paper.copy(alpha = 0.92f), CircleShape),
+                    )
+                },
+                track = { slider ->
+                    val activeFraction = slider.coercedValueAsFraction.coerceIn(0f, 1f)
+                    val pastEndFraction = if (frameCount > 1) {
+                        (latestPastIndex.toFloat() / (frameCount - 1).toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        1f
+                    }
+                    val pastActiveColor = if (canScrub) colors.ink else colors.hairline
+                    val pastInactiveColor = if (canScrub) colors.strongLine.copy(alpha = 0.45f) else colors.hairline
+                    val forecastActiveColor = colors.caution
+                    val forecastInactiveColor = colors.caution.copy(alpha = if (colors.isDark) 0.34f else 0.28f)
+
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(14.dp),
+                    ) {
+                        val trackH = 4.dp.toPx()
+                        val cy = size.height / 2f
+                        val radius = CornerRadius(trackH / 2f, trackH / 2f)
+                        val pastEndX = size.width * pastEndFraction
+                        val activeX = size.width * activeFraction
+
+                        // Past segment background
+                        drawRoundRect(
+                            color = pastInactiveColor,
+                            topLeft = Offset(0f, cy - trackH / 2f),
+                            size = Size(pastEndX.coerceAtLeast(trackH), trackH),
+                            cornerRadius = radius,
+                        )
+                        // Past segment filled progress
+                        val pastFillW = activeX.coerceAtMost(pastEndX)
+                        if (pastFillW > 0f) {
+                            drawRoundRect(
+                                color = pastActiveColor,
+                                topLeft = Offset(0f, cy - trackH / 2f),
+                                size = Size(pastFillW, trackH),
+                                cornerRadius = radius,
+                            )
+                        }
+
+                        // Forecast segment (visually distinguished with warm caution dashed track)
+                        if (hasForecast && pastEndX < size.width - 1f) {
+                            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 3.dp.toPx()), 0f)
+                            drawLine(
+                                color = forecastInactiveColor,
+                                start = Offset(pastEndX + 2.dp.toPx(), cy),
+                                end = Offset(size.width, cy),
+                                strokeWidth = trackH,
+                                cap = StrokeCap.Round,
+                                pathEffect = dashEffect,
+                            )
+                            if (activeX > pastEndX) {
+                                drawLine(
+                                    color = forecastActiveColor,
+                                    start = Offset(pastEndX + 2.dp.toPx(), cy),
+                                    end = Offset(activeX, cy),
+                                    strokeWidth = trackH,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                            // Crisp vertical "Now" boundary divider separating past from forecast
+                            drawLine(
+                                color = colors.positive,
+                                start = Offset(pastEndX, cy - 5.dp.toPx()),
+                                end = Offset(pastEndX, cy + 5.dp.toPx()),
+                                strokeWidth = 1.75.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                        }
+
+                        // Subtle frame dots (solid for past, hollow rings for forecast)
+                        if (canScrub && frameCount <= 24) {
+                            val dotR = 1.5.dp.toPx()
+                            for (i in 0 until frameCount) {
+                                if (hasForecast && i == latestPastIndex) continue
+                                val fx = size.width * (i.toFloat() / (frameCount - 1).toFloat())
+                                val isForecastFrame = radarState.frames[i].isForecast
+                                if (isForecastFrame) {
+                                    drawCircle(
+                                        color = if (i <= safeIndex) colors.paper else forecastActiveColor,
+                                        radius = dotR,
+                                        center = Offset(fx, cy),
+                                        style = Stroke(width = 1.dp.toPx()),
+                                    )
+                                } else {
+                                    drawCircle(
+                                        color = if (i <= safeIndex) colors.paper.copy(alpha = 0.72f) else colors.softInk.copy(alpha = 0.45f),
+                                        radius = dotR,
+                                        center = Offset(fx, cy),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            if (canScrub) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(inactiveColor),
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (activeFraction > 0f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(activeFraction)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(activeColor),
+                    Text(
+                        text = startOffsetLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.softInk,
+                    )
+                    if (hasForecast) {
+                        Text(
+                            text = "Now",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = colors.positive,
                         )
                     }
+                    Text(
+                        text = endOffsetLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (hasForecast) FontWeight.Medium else FontWeight.Normal,
+                        ),
+                        color = if (hasForecast) colors.caution else colors.softInk,
+                    )
                 }
-            },
-            modifier = Modifier.weight(1f),
-        )
+            }
+        }
 
         // Playback speed pill (1× / 2×, >= 48dp touch target)
         Box(
@@ -756,43 +953,116 @@ private fun RadarScrubberControls(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RadarLegendAndAttributionRow(
+    radarState: RadarState,
+    precipUnit: PrecipUnit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    FlowRow(
+    var showDbz by remember { mutableStateOf(false) }
+    val unitLabel = if (showDbz) "dBZ" else RadarMath.precipRateUnitLabel(precipUnit)
+
+    Column(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        // Calibrated RainViewer Universal Blue bar + dBZ / mm/h stops (tap to switch dBZ <-> mm/h)
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button) { showDbz = !showDbz }
+                .semantics {
+                    contentDescription = "Precipitation intensity scale calibrated in $unitLabel. Tap to toggle between rainfall rate and dBZ."
+                }
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            RainScaleSwatches.forEach { (label, swatch) ->
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CircleShape),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(swatch),
-                    )
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.softInk,
-                    )
+                    val bands = RadarMath.UNIVERSAL_BLUE_BANDS
+                    val bandW = size.width / bands.size.toFloat()
+                    for (i in bands.indices) {
+                        drawRect(
+                            color = Color(bands[i]),
+                            topLeft = Offset(i * bandW, 0f),
+                            size = Size(bandW + 0.5f, size.height),
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    RadarMath.CALIBRATED_INTENSITY_STOPS.forEach { stop ->
+                        val tick = when {
+                            showDbz -> stop.dbzLabel
+                            precipUnit == PrecipUnit.INCHES -> stop.inPerHourLabel
+                            else -> stop.mmPerHourLabel
+                        }
+                        Text(
+                            text = "${stop.label} $tick",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = colors.softInk,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .border(0.75.dp, colors.hairline, CircleShape)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = unitLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = colors.ink,
+                    maxLines = 1,
+                )
+            }
         }
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            text = "RainViewer · OSM",
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.softInk,
-        )
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            val forecastMinutes = remember(radarState.frames) {
+                if (!radarState.hasForecast) return@remember 0
+                val latestPast = radarState.frames.getOrNull(radarState.latestPastIndex)?.epochSeconds ?: return@remember 0
+                val last = radarState.frames.lastOrNull()?.epochSeconds ?: return@remember 0
+                ((last - latestPast) / 60L).toInt().coerceAtLeast(0)
+            }
+            val rangeCaption = if (forecastMinutes > 0) {
+                stringResource(R.string.radar_past_nowcast_summary, forecastMinutes)
+            } else {
+                "Past 2 h radar"
+            }
+            Text(
+                text = rangeCaption,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (forecastMinutes > 0) colors.caution else colors.softInk,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "RainViewer · OSM",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.softInk,
+            )
+        }
     }
 }
 

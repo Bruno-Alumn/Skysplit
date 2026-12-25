@@ -3,6 +3,8 @@ package io.github.brunoalumn.skysplit.data.network
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.LruCache
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
@@ -32,6 +34,40 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Wi-Fi-only preload policy for adjacent radar animation frames.
+ * Keeps cellular radio and data usage minimal while letting Wi-Fi / Ethernet sessions preload
+ * neighboring animation frames for silky playback.
+ */
+object RadarPreloadPolicy {
+    fun isUnmeteredWifi(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val activeNetwork = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
+            val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val isWifiOrEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            val isNotMetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+                !cm.isActiveNetworkMetered
+            allowsAdjacentPreload(
+                hasInternet = hasInternet,
+                isWifiOrEthernet = isWifiOrEthernet,
+                isNotMetered = isNotMetered,
+            )
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun allowsAdjacentPreload(
+        hasInternet: Boolean,
+        isWifiOrEthernet: Boolean,
+        isNotMetered: Boolean,
+    ): Boolean = hasInternet && isWifiOrEthernet && isNotMetered
+}
 
 /**
  * Pure bounded disk LRU cache for map and radar tiles with per-entry expiry timestamps
