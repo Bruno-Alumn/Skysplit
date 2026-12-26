@@ -1,0 +1,126 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up Skysplit Weather",
+        "description": "Choose how Home Assistant fetches multi-model weather consensus.",
+        "data": {
+          "mode": "Connection mode"
+        }
+      },
+      "mesh": {
+        "title": "Connect to Skysplit Tailscale / Local Mesh",
+        "description": "Enter one or more Skysplit peer hosts (comma-separated, e.g. macbook.tailnet.ts.net:47836, 100.64.0.12). Peers are queried in order with automatic failover.",
+        "data": {
+          "peers": "Skysplit peer host(s)",
+          "poll_interval": "Update interval (minutes)"
+        }
+      },
+      "mesh_city": {
+        "title": "Select City from Skysplit Mesh",
+        "description": "Choose which saved city from your Skysplit peer ({active_peer}) to monitor.",
+        "data": {
+          "city_id": "City"
+        }
+      },
+      "standalone": {
+        "title": "Configure Standalone Multi-Model Weather",
+        "description": "Fetch multi-model consensus directly from Open-Meteo (ECMWF, GFS, ICON, Météo-France, GEM), MET Norway, and Open-Meteo Air Quality with no API keys.",
+        "data": {
+          "city_name": "City name",
+          "latitude": "Latitude",
+          "longitude": "Longitude",
+          "poll_interval": "Update interval (minutes)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to connect to any Skysplit peer. Check hostnames, port 47836, and Tailscale connectivity.",
+      "invalid_peers": "Enter at least one valid peer host or URL (http/https only).",
+      "no_cities": "Connected to Skysplit peer, but no saved cities were returned.",
+      "invalid_coordinates": "Latitude must be between -90 and 90, and longitude between -180 and 180.",
+      "invalid_city_name": "Enter a non-empty city name.",
+      "unknown": "Unexpected error occurred."
+    },
+    "abort": {
+      "already_configured": "This Skysplit location is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Skysplit Options",
+        "description": "Update polling frequency or Tailscale mesh peers.",
+        "data": {
+          "peers": "Skysplit peer host(s)",
+          "poll_interval": "Update interval (minutes)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to reach any of the configured Skysplit peers.",
+      "invalid_peers": "Enter at least one valid peer host or URL (http/https only)."
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "mesh": "Tailscale / Skysplit Mesh (recommended)",
+        "standalone": "Standalone Direct (Open-Meteo + MET Norway)"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "temperature_spread": {
+        "name": "Temperature model spread"
+      },
+      "model_agreement": {
+        "name": "Model agreement",
+        "state": {
+          "high": "High",
+          "medium": "Medium",
+          "low": "Low"
+        }
+      },
+      "active_models_count": {
+        "name": "Active models"
+      },
+      "most_accurate_model": {
+        "name": "Most accurate model"
+      },
+      "accuracy_leader_score": {
+        "name": "Accuracy leader score"
+      },
+      "rain_approaching": {
+        "name": "Rain approaching"
+      },
+      "air_quality_eaqi": {
+        "name": "Air quality (EAQI)"
+      },
+      "uv_index": {
+        "name": "UV index"
+      },
+      "pressure_trend_3h": {
+        "name": "Pressure 3h trend"
+      },
+      "best_outdoor_window": {
+        "name": "Best outdoor window"
+      },
+      "connected_peers": {
+        "name": "Connected Tailscale peers"
+      }
+    },
+    "binary_sensor": {
+      "severe_weather_alert": {
+        "name": "Severe weather alert"
+      },
+      "rain_approaching": {
+        "name": "Rain approaching"
+      },
+      "high_forecast_uncertainty": {
+        "name": "High forecast uncertainty"
+      }
+    }
+  }
+}

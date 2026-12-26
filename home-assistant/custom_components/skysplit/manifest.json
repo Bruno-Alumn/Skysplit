@@ -1,0 +1,14 @@
+{
+  "domain": "skysplit",
+  "name": "Skysplit",
+  "codeowners": [
+    "@Bruno-Alumn"
+  ],
+  "config_flow": true,
+  "documentation": "https://github.com/Bruno-Alumn/Skysplit/tree/main/home-assistant",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/Bruno-Alumn/Skysplit/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}
