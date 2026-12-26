@@ -388,6 +388,22 @@ class AppStore(
         }
     }
 
+    /**
+     * Reads accuracy histories for all unique [cities], returning a map keyed by [City.id].
+     */
+    suspend fun readAccuracyHistories(cities: List<City>): Map<String, AccuracyHistoryFile> =
+        withContext(ioDispatcher) {
+            if (cities.isEmpty()) return@withContext emptyMap()
+            accuracyMutex.withLock {
+                val result = LinkedHashMap<String, AccuracyHistoryFile>(cities.size)
+                for (city in cities) {
+                    if (city.id.isBlank() || city.id in result) continue
+                    result[city.id] = readAccuracyHistoryLocked(city.id)
+                }
+                result
+            }
+        }
+
     private fun readAccuracyHistoryLocked(cityId: String): AccuracyHistoryFile {
         val file = accuracyFile(cityId)
         val text = readBoundedTextOrDelete(file, MAX_ACCURACY_FILE_BYTES)
@@ -915,6 +931,7 @@ class AppStore(
             autoCheckUpdates = obj.booleanOrNull("autoCheckUpdates") ?: d.autoCheckUpdates,
             syncEnabled = obj.booleanOrNull("syncEnabled") ?: d.syncEnabled,
             syncApiKeys = obj.booleanOrNull("syncApiKeys") ?: d.syncApiKeys,
+            homeAssistantApiEnabled = obj.booleanOrNull("homeAssistantApiEnabled") ?: d.homeAssistantApiEnabled,
         )
     }
 

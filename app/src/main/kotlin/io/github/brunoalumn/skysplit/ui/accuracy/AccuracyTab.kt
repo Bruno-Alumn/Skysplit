@@ -217,6 +217,31 @@ fun AccuracyTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.softInk,
                     )
+                    if (state.syncState.isAccuracyMeshActive) {
+                        val peerCount = state.syncState.peers.size
+                        val meshText = if (peerCount > 0) {
+                            "Tailscale accuracy mesh · pooled with ${Formatters.formatCount(peerCount, "peer", "peers")}"
+                        } else {
+                            "Tailscale accuracy mesh active"
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.semantics(mergeDescendants = true) {},
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.positive),
+                            )
+                            Text(
+                                text = meshText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.softInk,
+                            )
+                        }
+                    }
                 }
 
                 val canExport = summary != null && (summary.scores.isNotEmpty() || summary.pendingCount > 0)

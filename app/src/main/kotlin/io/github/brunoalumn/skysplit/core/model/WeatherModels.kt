@@ -1167,6 +1167,7 @@ data class AppSettings(
     val autoCheckUpdates: Boolean = true,
     val syncEnabled: Boolean = true,
     val syncApiKeys: Boolean = true,
+    val homeAssistantApiEnabled: Boolean = false,
 )
 
 @Immutable
@@ -1241,11 +1242,19 @@ data class SyncState(
     val nearbyPeers: List<SyncPeer> = emptyList(),
     val lastSummary: String? = null,
     val lastError: String? = null,
+    val accuracyMeshPooledCities: Int = 0,
+    val lastAccuracyMeshSyncMillis: Long? = null,
+    val isHomeAssistantApiRunning: Boolean = false,
+    val homeAssistantApiPort: Int = 47836,
 ) {
+    val isAccuracyMeshActive: Boolean
+        get() = isEnabled && (isListening || peers.isNotEmpty())
+
     override fun toString(): String =
         "SyncState(isEnabled=$isEnabled, hasPassphrase=${passphrase.isNotBlank()}, syncApiKeys=$syncApiKeys, " +
             "hasAemetKey=$hasAemetKey, localAddress=$localAddress, isListening=$isListening, " +
             "isSyncing=$isSyncing, peers=${peers.size}, nearbyPeers=${nearbyPeers.size}, " +
+            "accuracyMeshPooledCities=$accuracyMeshPooledCities, isHomeAssistantApiRunning=$isHomeAssistantApiRunning, " +
             "lastSummary=$lastSummary, lastError=$lastError)"
 }
 

@@ -151,6 +151,7 @@ interface SkysplitActions {
     fun syncNow()
     fun startPeerDiscovery()
     fun stopPeerDiscovery()
+    fun setHomeAssistantApiEnabled(enabled: Boolean)
 
     // GitHub OTA updates
     fun checkForUpdates()
@@ -227,6 +228,7 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun syncNow() = Unit
     override fun startPeerDiscovery() = Unit
     override fun stopPeerDiscovery() = Unit
+    override fun setHomeAssistantApiEnabled(enabled: Boolean) = Unit
     override fun checkForUpdates() = Unit
     override fun downloadUpdate() = Unit
     override fun installReadyUpdate() = Unit

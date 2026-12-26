@@ -94,6 +94,7 @@ data class AccuracyBucket(
     @SerialName("rs") val rainRelativeSum: Double = 0.0,
     @SerialName("wv") val windRelativeCount: Int = 0,
     @SerialName("ws") val windRelativeSum: Double = 0.0,
+    @SerialName("hm") val verifiedHoursMask: Int = 0,
 ) {
     operator fun plus(other: AccuracyBucket): AccuracyBucket = copy(
         sampleCount = sampleCount + other.sampleCount,
@@ -114,6 +115,7 @@ data class AccuracyBucket(
         rainRelativeSum = rainRelativeSum + other.rainRelativeSum,
         windRelativeCount = windRelativeCount + other.windRelativeCount,
         windRelativeSum = windRelativeSum + other.windRelativeSum,
+        verifiedHoursMask = (verifiedHoursMask or other.verifiedHoursMask) and AccuracyEngine.VALID_HOURS_MASK,
     )
 }
 
@@ -176,6 +178,8 @@ object AccuracyEngine {
     const val MAX_PENDING_SNAPSHOTS = 1_536
     const val MAX_BUCKETS = 1_024
     const val MAX_SNAPSHOT_RAIN_HOURS = 24
+    /** 24-bit bitmask covering UTC hours 0..23 inside [AccuracyBucket.verifiedHoursMask]. */
+    const val VALID_HOURS_MASK: Int = 0x00FF_FFFF
 
     const val WEIGHT_TEMPERATURE = 0.5
     const val WEIGHT_RAIN = 0.3
@@ -250,6 +254,12 @@ object AccuracyEngine {
 
     /** UTC day number since Unix epoch. */
     fun utcDay(epochMillis: Long): Int = epochMillis.floorDiv(ForecastAligner.DAY_MILLIS).toInt()
+
+    /** Single-bit 24-hour UTC hour bitmask (`1 shl utcHour`, `0..23`) for [epochMillis]. */
+    fun utcHourBit(epochMillis: Long): Int {
+        val hour = ((epochMillis.floorDiv(ForecastAligner.HOUR_MILLIS) % 24L) + 24L).toInt() % 24
+        return 1 shl hour
+    }
 
     // MARK: - Snapshot capture
 
@@ -433,6 +443,7 @@ object AccuracyEngine {
                     rainRelativeSum = relRain ?: 0.0,
                     windRelativeCount = if (relWind != null) 1 else 0,
                     windRelativeSum = relWind ?: 0.0,
+                    verifiedHoursMask = utcHourBit(snapshot.targetEpochMillis),
                 )
 
                 val key = BucketKey(increment.modelWireId, increment.utcDay, increment.leadHours)
@@ -499,6 +510,132 @@ object AccuracyEngine {
             },
         )
         return history.copy(pending = prunedPending, buckets = prunedBuckets)
+    }
+
+    /**
+     * Strictly idempotent, commutative CRDT merge of two accuracy histories for the same city.
+     *
+     * Rules (wire-locked across Android, macOS, and iOS):
+     * - Verified buckets keyed by `(modelWireId, utcDay, leadHours)` within the 30-day rolling window:
+     *   - If both buckets have non-zero [AccuracyBucket.verifiedHoursMask] (`hm`) AND
+     *     `(local.hm and remote.hm) == 0` (disjoint UTC hours), sums them exactly with
+     *     `hm = local.hm or remote.hm`.
+     *   - Otherwise (overlapping hours or legacy `hm == 0`), selects deterministically by
+     *     max-richness (`sampleCount` desc, `bitCount(hm)` desc, `temperatureCount + windCount + rainCount` desc,
+     *     `relativeCount` desc, `temperatureErrorSum` asc, `windErrorSum` asc, `rainHits` desc, `hm` desc).
+     * - Pending snapshots: union keyed by `(modelWireId, leadHours, targetEpochMillis)` within 72 h,
+     *   preferring the richer snapshot on collision, and dropping any pending snapshot whose target UTC hour
+     *   bit is already verified in the merged buckets' `hm`.
+     */
+    fun mergeHistories(
+        local: AccuracyHistoryFile,
+        remote: AccuracyHistoryFile,
+        nowMillis: Long,
+    ): AccuracyHistoryFile {
+        val prunedLocal = prune(local, nowMillis)
+        val prunedRemote = prune(remote, nowMillis)
+
+        val mergedBuckets = LinkedHashMap<BucketKey, AccuracyBucket>(
+            prunedLocal.buckets.size + prunedRemote.buckets.size,
+        )
+        for (bucket in prunedLocal.buckets) {
+            val key = BucketKey(bucket.modelWireId, bucket.utcDay, bucket.leadHours)
+            val existing = mergedBuckets[key]
+            mergedBuckets[key] = if (existing == null) bucket else mergeBucket(existing, bucket)
+        }
+        for (bucket in prunedRemote.buckets) {
+            val key = BucketKey(bucket.modelWireId, bucket.utcDay, bucket.leadHours)
+            val existing = mergedBuckets[key]
+            mergedBuckets[key] = if (existing == null) bucket else mergeBucket(existing, bucket)
+        }
+
+        val pendingByKey = LinkedHashMap<Triple<String, Int, Long>, AccuracySnapshot>(
+            prunedLocal.pending.size + prunedRemote.pending.size,
+        )
+        for (snap in prunedLocal.pending) {
+            val key = Triple(snap.modelWireId, snap.leadHours, snap.targetEpochMillis)
+            val existing = pendingByKey[key]
+            pendingByKey[key] = if (existing == null) snap else pickRicherSnapshot(existing, snap)
+        }
+        for (snap in prunedRemote.pending) {
+            val key = Triple(snap.modelWireId, snap.leadHours, snap.targetEpochMillis)
+            val existing = pendingByKey[key]
+            pendingByKey[key] = if (existing == null) snap else pickRicherSnapshot(existing, snap)
+        }
+
+        // Drop pending snapshots whose target UTC hour is already recorded as verified in merged buckets.
+        val filteredPending = pendingByKey.values.filter { snap ->
+            val bucketKey = BucketKey(snap.modelWireId, utcDay(snap.targetEpochMillis), snap.leadHours)
+            val bucket = mergedBuckets[bucketKey] ?: return@filter true
+            val hourBit = utcHourBit(snap.targetEpochMillis)
+            (bucket.verifiedHoursMask and hourBit) == 0
+        }
+
+        val resolvedCityId = local.cityId.ifBlank { remote.cityId }
+        return prune(
+            AccuracyHistoryFile(
+                version = AccuracyHistoryFile.CURRENT_VERSION,
+                cityId = resolvedCityId,
+                pending = filteredPending,
+                buckets = mergedBuckets.values.toList(),
+            ),
+            nowMillis = nowMillis,
+        )
+    }
+
+    /**
+     * Merges two sanitized buckets sharing the same `(modelWireId, utcDay, leadHours)` key.
+     * Commutative, associative on disjoint masks, strictly idempotent (`mergeBucket(a, a) == a`).
+     */
+    fun mergeBucket(a: AccuracyBucket, b: AccuracyBucket): AccuracyBucket {
+        val hmA = a.verifiedHoursMask and VALID_HOURS_MASK
+        val hmB = b.verifiedHoursMask and VALID_HOURS_MASK
+        if (hmA != 0 && hmB != 0 && (hmA and hmB) == 0) {
+            return (a + b).copy(verifiedHoursMask = (hmA or hmB) and VALID_HOURS_MASK)
+        }
+        val cleanA = if (hmA == a.verifiedHoursMask) a else a.copy(verifiedHoursMask = hmA)
+        val cleanB = if (hmB == b.verifiedHoursMask) b else b.copy(verifiedHoursMask = hmB)
+        return if (compareBucketRichness(cleanA, cleanB) >= 0) cleanA else cleanB
+    }
+
+    private fun compareBucketRichness(a: AccuracyBucket, b: AccuracyBucket): Int {
+        val sampleCmp = a.sampleCount.compareTo(b.sampleCount)
+        if (sampleCmp != 0) return sampleCmp
+        val bitsCmp = Integer.bitCount(a.verifiedHoursMask and VALID_HOURS_MASK)
+            .compareTo(Integer.bitCount(b.verifiedHoursMask and VALID_HOURS_MASK))
+        if (bitsCmp != 0) return bitsCmp
+        val metricsA = a.temperatureCount + a.windCount + a.rainCount
+        val metricsB = b.temperatureCount + b.windCount + b.rainCount
+        val metricsCmp = metricsA.compareTo(metricsB)
+        if (metricsCmp != 0) return metricsCmp
+        val relCmp = a.relativeCount.compareTo(b.relativeCount)
+        if (relCmp != 0) return relCmp
+        // Lower error sums win (deterministic quantized comparison).
+        val tempErrCmp = quantizedScoreKey(b.temperatureErrorSum).compareTo(quantizedScoreKey(a.temperatureErrorSum))
+        if (tempErrCmp != 0) return tempErrCmp
+        val windErrCmp = quantizedScoreKey(b.windErrorSum).compareTo(quantizedScoreKey(a.windErrorSum))
+        if (windErrCmp != 0) return windErrCmp
+        val rainHitsCmp = a.rainHits.compareTo(b.rainHits)
+        if (rainHitsCmp != 0) return rainHitsCmp
+        return (a.verifiedHoursMask and VALID_HOURS_MASK).compareTo(b.verifiedHoursMask and VALID_HOURS_MASK)
+    }
+
+    private fun pickRicherSnapshot(a: AccuracySnapshot, b: AccuracySnapshot): AccuracySnapshot {
+        val scoreA = (if (a.temperatureC != null) 1 else 0) +
+            (if (a.windSpeedMs != null) 1 else 0) +
+            (if (a.precipitationMm != null) 1 else 0)
+        val scoreB = (if (b.temperatureC != null) 1 else 0) +
+            (if (b.windSpeedMs != null) 1 else 0) +
+            (if (b.precipitationMm != null) 1 else 0)
+        if (scoreA != scoreB) return if (scoreA > scoreB) a else b
+        val rainStepCmp = a.rainHours.compareTo(b.rainHours)
+        if (rainStepCmp != 0) return if (rainStepCmp > 0) a else b
+        val tempCmp = quantizedScoreKey(a.temperatureC).compareTo(quantizedScoreKey(b.temperatureC))
+        if (tempCmp != 0) return if (tempCmp > 0) a else b
+        val windCmp = quantizedScoreKey(a.windSpeedMs).compareTo(quantizedScoreKey(b.windSpeedMs))
+        if (windCmp != 0) return if (windCmp > 0) a else b
+        val precipCmp = quantizedScoreKey(a.precipitationMm).compareTo(quantizedScoreKey(b.precipitationMm))
+        return if (precipCmp >= 0) a else b
     }
 
     // MARK: - Reporting & leaderboard
@@ -1153,6 +1290,10 @@ object AccuracyEngine {
         return history.copy(pending = cleanPending, buckets = cleanBuckets)
     }
 
+    internal fun sanitizeSnapshotForSync(snapshot: AccuracySnapshot): AccuracySnapshot? = sanitizeSnapshot(snapshot)
+
+    internal fun sanitizeBucketForSync(bucket: AccuracyBucket): AccuracyBucket? = sanitizeBucket(bucket)
+
     private fun sanitizeSnapshot(snapshot: AccuracySnapshot): AccuracySnapshot? {
         val model = WeatherModel.fromWireId(snapshot.modelWireId) ?: return null
         if (snapshot.leadHours !in LEAD_HOURS) return null
@@ -1272,6 +1413,7 @@ object AccuracyEngine {
             rainRelativeSum = rainRelSum,
             windRelativeCount = windRelCount,
             windRelativeSum = windRelSum,
+            verifiedHoursMask = bucket.verifiedHoursMask and VALID_HOURS_MASK,
         )
     }
 
@@ -1363,6 +1505,7 @@ object AccuracyEngine {
             rainRelativeSum = (obj["rs"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
             windRelativeCount = (obj["wv"] as? JsonPrimitive)?.intOrNull ?: 0,
             windRelativeSum = (obj["ws"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+            verifiedHoursMask = (obj["hm"] as? JsonPrimitive)?.intOrNull ?: 0,
         )
     }
 

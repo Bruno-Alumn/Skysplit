@@ -21,6 +21,7 @@ import androidx.core.graphics.get
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import io.github.brunoalumn.skysplit.BuildConfig
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
@@ -70,6 +71,9 @@ import io.github.brunoalumn.skysplit.ui.radar.GeoPoint
 import io.github.brunoalumn.skysplit.ui.radar.RadarMath
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
+import io.github.brunoalumn.skysplit.data.sync.HomeAssistantApiServer
+import io.github.brunoalumn.skysplit.data.sync.HomeAssistantCityData
+import io.github.brunoalumn.skysplit.data.sync.HomeAssistantDataSnapshot
 import io.github.brunoalumn.skysplit.data.sync.TailscaleSyncManager
 import io.github.brunoalumn.skysplit.data.updater.AppUpdater
 import io.github.brunoalumn.skysplit.data.work.SkysplitWorkScheduler
@@ -83,6 +87,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -769,7 +774,15 @@ class SkysplitViewModel(
         appStore = appStore,
         onRemoteStateApplied = ::onRemoteSyncApplied,
         onAemetKeyChanged = ::onAemetKeyChanged,
+        onAccuracySynced = ::onAccuracyMeshSynced,
+        activeCityProvider = { _uiState.value.activeCity },
     )
+    private val homeAssistantServer = HomeAssistantApiServer(
+        port = HomeAssistantApiServer.DEFAULT_HA_PORT,
+        scope = viewModelScope,
+        snapshotProvider = ::buildHomeAssistantSnapshot,
+    )
+    private val haApiRunningFlow = MutableStateFlow(false)
 
     private val _uiState = MutableStateFlow(UiStateRestoration.restore(savedStateHandle))
     val uiState: StateFlow<SkysplitUiState> = _uiState.asStateFlow()
@@ -818,9 +831,18 @@ class SkysplitViewModel(
     init {
         appContext.registerComponentCallbacks(memoryTrimCallbacks)
         registerConnectivityRecoveryCallback()
-        // Bridge SyncState and UpdateState flows into the unified SkysplitUiState (skipping redundant copies).
+        // Bridge SyncState + Home Assistant API running status and UpdateState flows into SkysplitUiState.
         viewModelScope.launch {
-            syncManager.syncState.collect { syncState ->
+            combine(syncManager.syncState, haApiRunningFlow) { syncState, haRunning ->
+                syncState.copy(
+                    isHomeAssistantApiRunning = haRunning,
+                    homeAssistantApiPort = if (haRunning && homeAssistantServer.boundPort > 0) {
+                        homeAssistantServer.boundPort
+                    } else {
+                        HomeAssistantApiServer.DEFAULT_HA_PORT
+                    },
+                )
+            }.collect { syncState ->
                 _uiState.update { if (it.syncState == syncState) it else it.copy(syncState = syncState) }
             }
         }
@@ -1016,6 +1038,11 @@ class SkysplitViewModel(
 
             // Start Tailscale Sync ONLY if previously enabled by the user.
             syncManager.initialize()
+
+            // Start Home Assistant Local HTTP API ONLY if enabled in settings.
+            if (persisted.settings.homeAssistantApiEnabled) {
+                startHomeAssistantServer()
+            }
 
             // Respect 24h auto-check interval for GitHub OTA updates.
             if (persisted.settings.autoCheckUpdates) {
@@ -1859,6 +1886,7 @@ class SkysplitViewModel(
                 if (_uiState.value.settings.weightConsensusByAccuracy) {
                     recomputeFromMemory()
                 }
+                syncManager.scheduleAccuracySync()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
@@ -2172,6 +2200,15 @@ class SkysplitViewModel(
     override fun startPeerDiscovery() = syncManager.startPeerDiscovery()
     override fun stopPeerDiscovery() = syncManager.stopPeerDiscovery()
 
+    override fun setHomeAssistantApiEnabled(enabled: Boolean) {
+        updateSettingsState { it.copy(homeAssistantApiEnabled = enabled) }
+        if (enabled) {
+            startHomeAssistantServer()
+        } else {
+            stopHomeAssistantServer()
+        }
+    }
+
     // MARK: - GitHub OTA Updates
 
     override fun checkForUpdates() {
@@ -2191,6 +2228,7 @@ class SkysplitViewModel(
         cachePruneJob?.cancel()
         unregisterConnectivityRecoveryCallback()
         appContext.unregisterComponentCallbacks(memoryTrimCallbacks)
+        stopHomeAssistantServer()
         syncManager.close()
         tileCache.cancelPendingLoads()
         tileCache.clearMemory()
@@ -2568,8 +2606,12 @@ class SkysplitViewModel(
                 if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
                 ConsensusWidgetProvider.requestUpdate(appContext)
 
+                val previousHistory = cityMemory.accuracyFor(city.id)
                 val finalHistory = appStore.updateAccuracyHistory(city.id) { existing ->
                     AccuracyEngine.capture(existing, merged, nowMillis)
+                }
+                if (finalHistory != previousHistory) {
+                    syncManager.scheduleAccuracySync()
                 }
                 if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
 
@@ -2877,6 +2919,115 @@ class SkysplitViewModel(
                 }
             }
         }
+    }
+
+    private fun onAccuracyMeshSynced(updatedCityIds: Set<String>, @Suppress("UNUSED_PARAMETER") peerLabel: String) {
+        if (updatedCityIds.isEmpty()) return
+        viewModelScope.launch {
+            val activeCity = _uiState.value.activeCity ?: return@launch
+            if (activeCity.id !in updatedCityIds) return@launch
+            val gen = citySwitchGuard.currentGeneration()
+            val reloaded = appStore.readAccuracyHistory(activeCity.id)
+            if (!isCurrentCityGeneration(gen, activeCity.id)) return@launch
+            cityMemory.updateAccuracyHistory(activeCity.id, reloaded)
+            val currentState = _uiState.value
+            val summary = withContext(Dispatchers.Default) {
+                summarizeAccuracy(
+                    history = reloaded,
+                    cityName = activeCity.name,
+                    metric = currentState.selectedAccuracyMetric,
+                    settings = currentState.settings,
+                )
+            }
+            if (!isCurrentCityGeneration(gen, activeCity.id)) return@launch
+            _uiState.update { it.copy(accuracySummary = summary) }
+            if (_uiState.value.settings.weightConsensusByAccuracy) {
+                recomputeFromMemory()
+            }
+        }
+    }
+
+    private fun startHomeAssistantServer() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = homeAssistantServer.start()
+            haApiRunningFlow.value = result.isSuccess && homeAssistantServer.isRunning
+        }
+    }
+
+    private fun stopHomeAssistantServer() {
+        homeAssistantServer.stop()
+        haApiRunningFlow.value = false
+    }
+
+    private suspend fun buildHomeAssistantSnapshot(): HomeAssistantDataSnapshot {
+        val state = _uiState.value
+        val nowMillis = System.currentTimeMillis()
+        val allCities = buildList {
+            state.activeCity?.let { add(it) }
+            state.currentLocationCity?.let { add(it) }
+            addAll(state.savedCities)
+        }.distinctBy { it.id }
+
+        val activeCityId = state.activeCity?.id
+        val cityDataList = withContext(Dispatchers.IO) {
+            allCities.map { city ->
+                if (city.id == activeCityId) {
+                    val history = cityMemory.accuracyFor(city.id)
+                    HomeAssistantCityData(
+                        city = city,
+                        comparison = state.comparisonData,
+                        airQuality = state.airQuality,
+                        officialWarnings = state.officialWarnings,
+                        accuracyHistory = history,
+                        accuracySummary = state.accuracySummary,
+                    )
+                } else {
+                    val cachedForecast = appStore.readForecastCache(
+                        cityId = city.id,
+                        maxAgeMillis = AppStore.EXTENDED_OFFLINE_CACHE_AGE_MILLIS,
+                        nowMillis = nowMillis,
+                    )
+                    val history = appStore.readAccuracyHistory(city.id)
+                    val aq = if (state.settings.showAirQuality) {
+                        appStore.readAirQualityCache(city.id, nowMillis = nowMillis)
+                    } else {
+                        null
+                    }
+                    val warnings = appStore.readOfficialWarningsCache(city.id, nowMillis = nowMillis)?.warnings.orEmpty()
+                    val forecastMap = cachedForecast?.forecasts?.associateBy { it.model }.orEmpty()
+                    val comparison = if (forecastMap.isNotEmpty()) {
+                        computeComparison(
+                            city = city,
+                            forecasts = forecastMap,
+                            settings = state.settings,
+                            nowMillis = nowMillis,
+                            accuracyHistory = history,
+                        )
+                    } else {
+                        null
+                    }
+                    HomeAssistantCityData(
+                        city = city,
+                        comparison = comparison,
+                        airQuality = aq,
+                        officialWarnings = warnings,
+                        accuracyHistory = history,
+                        accuracySummary = null,
+                    )
+                }
+            }
+        }
+
+        return HomeAssistantDataSnapshot(
+            appVersion = BuildConfig.VERSION_NAME,
+            deviceName = syncManager.deviceNameLabel,
+            peerCount = state.syncState.peers.size,
+            accuracyMeshActive = state.syncState.isAccuracyMeshActive,
+            settings = state.settings,
+            activeCityId = activeCityId,
+            cities = cityDataList,
+            nowMillis = nowMillis,
+        )
     }
 
     private fun onRemoteSyncApplied(persisted: PersistedAppState) {

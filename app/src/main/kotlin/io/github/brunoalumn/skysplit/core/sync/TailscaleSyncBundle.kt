@@ -1,5 +1,10 @@
 package io.github.brunoalumn.skysplit.core.sync
 
+import io.github.brunoalumn.skysplit.core.engine.AccuracyBucket
+import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
+import io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile
+import io.github.brunoalumn.skysplit.core.engine.AccuracySnapshot
+import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.AqiScale
@@ -41,6 +46,7 @@ enum class SyncSection(val id: String) {
     UNITS("units"),
     PREFERENCES("preferences"),
     API_KEYS("apiKeys"),
+    ACCURACY("accuracy"),
     ;
 
     companion object {
@@ -59,6 +65,7 @@ data class SyncBundle(
     val units: SyncUnits? = null,
     val preferences: SyncPreferences? = null,
     val apiKeys: SyncApiKeys? = null,
+    val accuracy: SyncAccuracy? = null,
 ) {
     /** Returns a copy stripped of private API keys. */
     fun withoutApiKeys(): SyncBundle = copy(apiKeys = null)
@@ -140,6 +147,7 @@ data class SyncBundle(
             val units = obj["units"]?.let(::decodeUnitsTolerant)
             val preferences = obj["preferences"]?.let(::decodePreferencesTolerant)
             val apiKeys = obj["apiKeys"]?.let(::decodeApiKeysTolerant)
+            val accuracy = obj["accuracy"]?.let(::decodeAccuracyTolerant)
 
             return SyncBundle(
                 schemaVersion = version,
@@ -148,6 +156,7 @@ data class SyncBundle(
                 units = units,
                 preferences = preferences,
                 apiKeys = apiKeys,
+                accuracy = accuracy,
             )
         }
 
@@ -250,6 +259,93 @@ data class SyncBundle(
             return SyncApiKeys(updatedAt = updatedAt, keys = keys)
         }
 
+        private fun decodeAccuracyTolerant(element: JsonElement): SyncAccuracy? {
+            if (element is JsonNull) return null
+            val obj = element as? JsonObject ?: return null
+            val updatedAt = (obj["updatedAt"] as? JsonPrimitive)?.longOrNull ?: 0L
+            val rawCities = obj["cities"] as? JsonArray ?: return SyncAccuracy(updatedAt = updatedAt.coerceAtLeast(0L))
+            val cities = rawCities.mapNotNull(::decodeAccuracyCityTolerant)
+            return SyncAccuracy(
+                updatedAt = updatedAt.coerceAtLeast(0L),
+                cities = cities,
+            )
+        }
+
+        private fun decodeAccuracyCityTolerant(element: JsonElement): SyncAccuracyCity? {
+            val obj = element as? JsonObject ?: return null
+            val rawCoordKey = obj.stringOrNull("coordKey") ?: return null
+            val coordKey = SyncAccuracyCity.normalizeCoordKey(rawCoordKey) ?: return null
+            val cityName = obj.stringOrNull("cityName")?.trim()?.take(120).orEmpty()
+            val buckets = (obj["buckets"] as? JsonArray)?.mapNotNull(::decodeAccuracyBucketTolerant).orEmpty()
+            val pending = (obj["pending"] as? JsonArray)?.mapNotNull(::decodeAccuracySnapshotTolerant).orEmpty()
+            return SyncAccuracyCity(
+                coordKey = coordKey,
+                cityName = cityName,
+                buckets = buckets,
+                pending = pending,
+            )
+        }
+
+        private fun decodeAccuracyBucketTolerant(element: JsonElement): AccuracyBucket? {
+            val obj = element as? JsonObject ?: return null
+            val rawModel = obj.stringOrNull("m") ?: return null
+            val model = WeatherModel.fromWireId(rawModel) ?: return null
+            val day = obj.intOrNull("d") ?: return null
+            val lead = obj.intOrNull("l") ?: return null
+            val sampleCount = obj.intOrNull("n") ?: return null
+            val bucket = AccuracyBucket(
+                modelWireId = model.wireId,
+                utcDay = day,
+                leadHours = lead,
+                sampleCount = sampleCount,
+                temperatureCount = obj.intOrNull("cn") ?: 0,
+                temperatureErrorSum = obj.finiteDoubleOrNull("ce") ?: 0.0,
+                windCount = obj.intOrNull("wn") ?: 0,
+                windErrorSum = obj.finiteDoubleOrNull("we") ?: 0.0,
+                rainCount = obj.intOrNull("rn") ?: 0,
+                rainHits = obj.intOrNull("rh") ?: 0,
+                relativeCount = obj.intOrNull("vn") ?: 0,
+                relativeScoreSum = obj.finiteDoubleOrNull("vs") ?: 0.0,
+                temperatureBiasSum = obj.finiteDoubleOrNull("cb") ?: 0.0,
+                windBiasSum = obj.finiteDoubleOrNull("wb") ?: 0.0,
+                rainFalseAlarms = obj.intOrNull("rf") ?: 0,
+                temperatureRelativeCount = obj.intOrNull("cv") ?: 0,
+                temperatureRelativeSum = obj.finiteDoubleOrNull("cs") ?: 0.0,
+                rainRelativeCount = obj.intOrNull("rv") ?: 0,
+                rainRelativeSum = obj.finiteDoubleOrNull("rs") ?: 0.0,
+                windRelativeCount = obj.intOrNull("wv") ?: 0,
+                windRelativeSum = obj.finiteDoubleOrNull("ws") ?: 0.0,
+                verifiedHoursMask = (obj.intOrNull("hm") ?: 0) and AccuracyEngine.VALID_HOURS_MASK,
+            )
+            return AccuracyEngine.sanitizeBucketForSync(bucket)
+        }
+
+        private fun decodeAccuracySnapshotTolerant(element: JsonElement): AccuracySnapshot? {
+            val obj = element as? JsonObject ?: return null
+            val rawModel = obj.stringOrNull("m") ?: return null
+            val model = WeatherModel.fromWireId(rawModel) ?: return null
+            val lead = obj.intOrNull("l") ?: return null
+            val rawTarget = (obj["t"] as? JsonPrimitive)?.longOrNull
+                ?: (obj["t"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() }?.toLong()
+                ?: return null
+            val targetMs = SyncAccuracyCity.normalizeWireEpochMillis(rawTarget)
+            val rawRainStart = (obj["s"] as? JsonPrimitive)?.longOrNull
+                ?: (obj["s"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() }?.toLong()
+            val rainStartMs = rawRainStart?.let(SyncAccuracyCity::normalizeWireEpochMillis)
+                ?.takeIf { it != targetMs }
+            val snap = AccuracySnapshot(
+                modelWireId = model.wireId,
+                leadHours = lead,
+                targetEpochMillis = targetMs,
+                temperatureC = obj.finiteDoubleOrNull("c"),
+                windSpeedMs = obj.finiteDoubleOrNull("w"),
+                precipitationMm = obj.finiteDoubleOrNull("p"),
+                rainStartEpochMillis = rainStartMs,
+                rainHours = obj.intOrNull("h") ?: 1,
+            )
+            return AccuracyEngine.sanitizeSnapshotForSync(snap)
+        }
+
         private fun JsonObject.stringOrNull(key: String): String? =
             (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
@@ -347,6 +443,13 @@ data class SyncBundle(
                 keys
             }
 
+            val (mergedAccuracy, adoptedAccuracy) = SyncAccuracy.merge(
+                local = local.accuracy,
+                remote = remote.accuracy,
+                nowMillis = nowMillis,
+            )
+            if (adoptedAccuracy) adopted.add(SyncSection.ACCURACY)
+
             val merged = SyncBundle(
                 schemaVersion = CURRENT_SCHEMA_VERSION,
                 cities = mergedCities,
@@ -354,6 +457,7 @@ data class SyncBundle(
                 units = mergedUnits,
                 preferences = mergedPrefs,
                 apiKeys = mergedKeys,
+                accuracy = mergedAccuracy,
             )
             return SyncMergeResult(bundle = merged, adopted = adopted)
         }
@@ -771,6 +875,453 @@ data class SyncApiKeys(
                 }
             }
             return cleaned.takeIf { it.length <= MAX_KEY_LENGTH }
+        }
+    }
+}
+
+/**
+ * Cross-platform accuracy verification payload for one city inside [SyncAccuracy], keyed by
+ * canonical rounded coordinates ([coordKey]) so Android, macOS, and iOS pool observations
+ * seamlessly even when local city UUIDs differ.
+ */
+@Serializable
+data class SyncAccuracyCity(
+    val coordKey: String,
+    val cityName: String = "",
+    val buckets: List<AccuracyBucket> = emptyList(),
+    val pending: List<AccuracySnapshot> = emptyList(),
+) {
+    fun toHistoryFile(cityId: String = coordKey): AccuracyHistoryFile = AccuracyHistoryFile(
+        version = AccuracyHistoryFile.CURRENT_VERSION,
+        cityId = cityId,
+        pending = pending,
+        buckets = buckets,
+    )
+
+    companion object {
+        private const val MAX_CITY_NAME_LENGTH = 120
+        const val COORD_MATCH_TOLERANCE_DEG: Double = 0.05
+        private const val EPOCH_SECONDS_UPPER_BOUND: Long = 99_999_999_999L
+
+        /**
+         * Canonical `%.2f,%.2f` coordinate key matching Android [City.coordKey], macOS, and iOS:
+         * US locale, `|lat| < 0.005 -> 0.00`, `|lat| >= 89.995 -> lon 0.00`,
+         * `|lon| < 0.005 -> 0.00`, `|lon| >= 179.995 -> 180.00`.
+         */
+        fun canonicalCoordKey(latitude: Double, longitude: Double): String {
+            if (!latitude.isFinite() || !longitude.isFinite() ||
+                latitude !in -90.0..90.0 || longitude !in -180.0..180.0
+            ) {
+                return "0.00,0.00"
+            }
+            val safeLat = if (abs(latitude) < 0.005) 0.0 else latitude
+            val safeLon = when {
+                abs(safeLat) >= 89.995 -> 0.0
+                abs(longitude) < 0.005 -> 0.0
+                abs(longitude) >= 179.995 -> 180.0
+                else -> longitude
+            }
+            return String.format(Locale.US, "%.2f,%.2f", safeLat, safeLon)
+        }
+
+        /**
+         * Parses a wire `coordKey` (`"lat,lon"`, tolerating `"lat_lon"` fallback) into validated
+         * `(latitude, longitude)` degrees, or null if malformed/out-of-range.
+         */
+        fun parseCoordKey(raw: String): Pair<Double, Double>? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.length > 64) return null
+            val sep = when {
+                ',' in trimmed -> ','
+                '_' in trimmed -> '_'
+                else -> return null
+            }
+            val parts = trimmed.split(sep)
+            if (parts.size != 2) return null
+            val lat = parts[0].trim().toDoubleOrNull() ?: return null
+            val lon = parts[1].trim().toDoubleOrNull() ?: return null
+            if (!lat.isFinite() || !lon.isFinite()) return null
+            if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
+            return lat to lon
+        }
+
+        fun normalizeCoordKey(raw: String): String? {
+            val (lat, lon) = parseCoordKey(raw) ?: return null
+            return canonicalCoordKey(lat, lon)
+        }
+
+        fun matchesCity(
+            coordKey: String,
+            city: City,
+            toleranceDeg: Double = COORD_MATCH_TOLERANCE_DEG,
+        ): Boolean {
+            val normKey = normalizeCoordKey(coordKey) ?: return false
+            if (normKey == city.coordKey) return true
+            val (lat, lon) = parseCoordKey(normKey) ?: return false
+            return coordinatesWithinTolerance(lat, lon, city.latitude, city.longitude, toleranceDeg)
+        }
+
+        fun matchesCoordKey(
+            a: String,
+            b: String,
+            toleranceDeg: Double = COORD_MATCH_TOLERANCE_DEG,
+        ): Boolean {
+            val normA = normalizeCoordKey(a) ?: return false
+            val normB = normalizeCoordKey(b) ?: return false
+            if (normA == normB) return true
+            val (latA, lonA) = parseCoordKey(normA) ?: return false
+            val (latB, lonB) = parseCoordKey(normB) ?: return false
+            return coordinatesWithinTolerance(latA, lonA, latB, lonB, toleranceDeg)
+        }
+
+        private fun coordinatesWithinTolerance(
+            latA: Double,
+            lonA: Double,
+            latB: Double,
+            lonB: Double,
+            toleranceDeg: Double,
+        ): Boolean {
+            if (!latA.isFinite() || !lonA.isFinite() || !latB.isFinite() || !lonB.isFinite()) return false
+            val dLat = abs(latA - latB)
+            if (dLat > toleranceDeg) return false
+            if (abs(latA) >= 89.95 && abs(latB) >= 89.95 && (latA >= 0.0) == (latB >= 0.0)) return true
+            val rawDLon = abs(lonA - lonB)
+            val dLon = minOf(rawDLon, 360.0 - rawDLon)
+            return dLon <= toleranceDeg
+        }
+
+        /**
+         * Normalizes wire pending snapshot timestamps to epoch milliseconds, defensively
+         * converting legacy/peer epoch-second values (`1..99_999_999_999`) by `* 1000`.
+         */
+        fun normalizeWireEpochMillis(raw: Long): Long =
+            if (raw in 1L..EPOCH_SECONDS_UPPER_BOUND) raw * 1_000L else raw
+
+        fun fromHistory(city: City, history: AccuracyHistoryFile): SyncAccuracyCity = SyncAccuracyCity(
+            coordKey = canonicalCoordKey(city.latitude, city.longitude),
+            cityName = city.name.trim().take(MAX_CITY_NAME_LENGTH),
+            buckets = history.buckets,
+            pending = history.pending,
+        )
+    }
+}
+
+/**
+ * Pooled multi-city accuracy history section inside [SyncBundle] (`schemaVersion = 1`).
+ *
+ * Unlike LWW settings sections, [SyncAccuracy] merges via strictly idempotent CRDT union across
+ * all peers on the tailnet and enforces hard wire caps (`<= 16` cities, 30-day rolling window,
+ * `<= 600` buckets total, `<= 180` pending total, `<= 320 KB` plaintext JSON) so the encrypted
+ * `SKS1:` frame stays safely below `512 KB`.
+ */
+@Serializable
+data class SyncAccuracy(
+    val updatedAt: Long = 0L,
+    val cities: List<SyncAccuracyCity> = emptyList(),
+) {
+    fun isEmpty(): Boolean = cities.none { it.buckets.isNotEmpty() || it.pending.isNotEmpty() }
+
+    /**
+     * Sanitizes, CRDT-deduplicates cities/buckets/pending, enforces 30-day / 72-hour retention
+     * when [nowMillis] is supplied, applies strict global caps (`16` cities, `600` buckets,
+     * `180` pending), and trims oldest UTC days/pending if needed to fit within [MAX_ACCURACY_JSON_BYTES].
+     */
+    fun sanitized(nowMillis: Long? = null): SyncAccuracy {
+        val safeTs = clampTimestamp(updatedAt, nowMillis)
+        if (cities.isEmpty()) return SyncAccuracy(updatedAt = safeTs, cities = emptyList())
+
+        val effectiveNow = nowMillis ?: inferReferenceNowMillis(cities)
+        val mergedByCity = ArrayList<SyncAccuracyCity>()
+
+        for (rawCity in cities) {
+            val normKey = SyncAccuracyCity.normalizeCoordKey(rawCity.coordKey) ?: continue
+            val cleanName = rawCity.cityName.trim().take(120)
+            val normalizedPending = rawCity.pending.mapNotNull { snap ->
+                val targetMs = SyncAccuracyCity.normalizeWireEpochMillis(snap.targetEpochMillis)
+                val rainStartMs = snap.rainStartEpochMillis
+                    ?.let(SyncAccuracyCity::normalizeWireEpochMillis)
+                    ?.takeIf { it != targetMs }
+                AccuracyEngine.sanitizeSnapshotForSync(
+                    snap.copy(
+                        targetEpochMillis = targetMs,
+                        rainStartEpochMillis = rainStartMs,
+                    ),
+                )
+            }
+            val normalizedBuckets = rawCity.buckets.mapNotNull(AccuracyEngine::sanitizeBucketForSync)
+            val history = AccuracyEngine.mergeHistories(
+                local = AccuracyHistoryFile(cityId = normKey),
+                remote = AccuracyHistoryFile(
+                    cityId = normKey,
+                    pending = normalizedPending,
+                    buckets = normalizedBuckets,
+                ),
+                nowMillis = effectiveNow,
+            )
+            if (history.buckets.isEmpty() && history.pending.isEmpty()) continue
+
+            val existingIdx = mergedByCity.indexOfFirst {
+                SyncAccuracyCity.matchesCoordKey(it.coordKey, normKey)
+            }
+            if (existingIdx >= 0) {
+                val existing = mergedByCity[existingIdx]
+                val combined = AccuracyEngine.mergeHistories(
+                    local = existing.toHistoryFile(existing.coordKey),
+                    remote = history,
+                    nowMillis = effectiveNow,
+                )
+                mergedByCity[existingIdx] = existing.copy(
+                    cityName = existing.cityName.ifBlank { cleanName },
+                    buckets = combined.buckets,
+                    pending = combined.pending,
+                )
+            } else {
+                mergedByCity.add(
+                    SyncAccuracyCity(
+                        coordKey = normKey,
+                        cityName = cleanName,
+                        buckets = history.buckets,
+                        pending = history.pending,
+                    ),
+                )
+            }
+        }
+
+        if (mergedByCity.isEmpty()) {
+            return SyncAccuracy(updatedAt = safeTs, cities = emptyList())
+        }
+
+        // 1. Canonical sort + cap at MAX_ACCURACY_CITIES (16), prioritizing most recently active cities.
+        var cappedCities = mergedByCity
+            .sortedWith(
+                compareByDescending<SyncAccuracyCity> { cityActivityTimestamp(it) }
+                    .thenByDescending { it.buckets.size + it.pending.size }
+                    .thenBy { it.coordKey },
+            )
+            .take(MAX_ACCURACY_CITIES)
+            .sortedBy { it.coordKey }
+
+        // 2. Enforce global bucket cap (<= 600) and global pending cap (<= 180).
+        cappedCities = enforceGlobalBucketCap(cappedCities, MAX_ACCURACY_BUCKETS)
+        cappedCities = enforceGlobalPendingCap(cappedCities, MAX_ACCURACY_PENDING)
+        cappedCities = canonicalizeCities(cappedCities)
+
+        // 3. Enforce plaintext JSON byte cap (<= 320 KB) so sealed SKS1: frame stays < 512 KB.
+        var candidate = SyncAccuracy(updatedAt = safeTs, cities = cappedCities)
+        while (candidate.cities.isNotEmpty() && encodedUtf8Bytes(candidate) > MAX_ACCURACY_JSON_BYTES) {
+            val trimmed = trimOldestDataStep(candidate.cities)
+            if (trimmed == candidate.cities) break
+            candidate = candidate.copy(cities = canonicalizeCities(trimmed))
+        }
+        return candidate
+    }
+
+    companion object {
+        const val MAX_ACCURACY_CITIES: Int = 16
+        const val MAX_ACCURACY_BUCKETS: Int = 600
+        const val MAX_ACCURACY_PENDING: Int = 180
+        /** 320 KB plaintext JSON cap -> Base64 + AES-GCM frame stays safely under 512 KB. */
+        const val MAX_ACCURACY_JSON_BYTES: Int = 320 * 1024
+
+        /**
+         * CRDT union merge of [local] and [remote] accuracy sections.
+         * Returns `(merged, adopted)` where `adopted` is true iff the merged accuracy content
+         * differs from sanitized [local] (guaranteeing idempotency on repeated syncs).
+         */
+        fun merge(
+            local: SyncAccuracy?,
+            remote: SyncAccuracy?,
+            nowMillis: Long? = null,
+        ): Pair<SyncAccuracy?, Boolean> {
+            val cleanLocal = local?.sanitized(nowMillis)?.takeUnless { it.isEmpty() }
+            val cleanRemote = remote?.sanitized(nowMillis)?.takeUnless { it.isEmpty() }
+
+            if (cleanLocal == null && cleanRemote == null) return null to false
+            if (cleanLocal == null && cleanRemote != null) {
+                return cleanRemote to true
+            }
+            if (cleanLocal != null && cleanRemote == null) {
+                return cleanLocal to false
+            }
+
+            val loc = cleanLocal!!
+            val rem = cleanRemote!!
+            val effectiveNow = nowMillis ?: maxOf(
+                inferReferenceNowMillis(loc.cities),
+                inferReferenceNowMillis(rem.cities),
+            )
+            val combinedCities = ArrayList<SyncAccuracyCity>(loc.cities.size + rem.cities.size)
+            combinedCities.addAll(loc.cities)
+
+            for (remoteCity in rem.cities) {
+                val matchIdx = combinedCities.indexOfFirst {
+                    SyncAccuracyCity.matchesCoordKey(it.coordKey, remoteCity.coordKey)
+                }
+                if (matchIdx >= 0) {
+                    val existing = combinedCities[matchIdx]
+                    val mergedHistory = AccuracyEngine.mergeHistories(
+                        local = existing.toHistoryFile(existing.coordKey),
+                        remote = remoteCity.toHistoryFile(remoteCity.coordKey),
+                        nowMillis = effectiveNow,
+                    )
+                    combinedCities[matchIdx] = existing.copy(
+                        cityName = existing.cityName.ifBlank { remoteCity.cityName },
+                        buckets = mergedHistory.buckets,
+                        pending = mergedHistory.pending,
+                    )
+                } else {
+                    combinedCities.add(remoteCity)
+                }
+            }
+
+            val mergedTs = clampTimestamp(maxOf(loc.updatedAt, rem.updatedAt), nowMillis)
+            val merged = SyncAccuracy(
+                updatedAt = mergedTs,
+                cities = combinedCities,
+            ).sanitized(nowMillis)
+
+            val contentChanged = !hasSameAccuracyContent(loc, merged)
+            val finalMerged = if (contentChanged) {
+                merged
+            } else {
+                // Keep local untouched when remote added zero new observations/pending snapshots.
+                loc
+            }
+            return finalMerged to contentChanged
+        }
+
+        private fun hasSameAccuracyContent(a: SyncAccuracy, b: SyncAccuracy): Boolean {
+            if (a.cities.size != b.cities.size) return false
+            for (i in a.cities.indices) {
+                val ca = a.cities[i]
+                val cb = b.cities[i]
+                if (ca.coordKey != cb.coordKey) return false
+                if (ca.buckets != cb.buckets) return false
+                if (ca.pending != cb.pending) return false
+            }
+            return true
+        }
+
+        private fun clampTimestamp(raw: Long, nowMillis: Long?): Long {
+            if (raw <= 0L) return 0L
+            if (nowMillis == null) return raw
+            val maxAllowed = if (nowMillis > Long.MAX_VALUE - SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS) {
+                Long.MAX_VALUE
+            } else {
+                nowMillis + SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS
+            }
+            return if (raw > maxAllowed) nowMillis.coerceAtLeast(0L) else raw
+        }
+
+        private fun inferReferenceNowMillis(cities: List<SyncAccuracyCity>): Long {
+            var maxDayMillis = 0L
+            var maxPendingMillis = 0L
+            for (city in cities) {
+                for (b in city.buckets) {
+                    val dayEnd = b.utcDay.toLong() * ForecastAligner.DAY_MILLIS + (ForecastAligner.DAY_MILLIS - 1L)
+                    if (dayEnd > maxDayMillis) maxDayMillis = dayEnd
+                }
+                for (p in city.pending) {
+                    val targetMs = SyncAccuracyCity.normalizeWireEpochMillis(p.targetEpochMillis)
+                    if (targetMs > maxPendingMillis) maxPendingMillis = targetMs
+                }
+            }
+            val inferred = maxOf(maxDayMillis, maxPendingMillis)
+            return if (inferred > 0L) inferred else System.currentTimeMillis()
+        }
+
+        private fun cityActivityTimestamp(city: SyncAccuracyCity): Long {
+            val maxBucketMs = city.buckets.maxOfOrNull { it.utcDay.toLong() * ForecastAligner.DAY_MILLIS } ?: 0L
+            val maxPendingMs = city.pending.maxOfOrNull { it.targetEpochMillis } ?: 0L
+            return maxOf(maxBucketMs, maxPendingMs)
+        }
+
+        private fun enforceGlobalBucketCap(
+            cities: List<SyncAccuracyCity>,
+            maxBuckets: Int,
+        ): List<SyncAccuracyCity> {
+            val total = cities.sumOf { it.buckets.size }
+            if (total <= maxBuckets) return cities
+            data class IndexedBucket(val cityIdx: Int, val coordKey: String, val bucket: AccuracyBucket)
+            val all = ArrayList<IndexedBucket>(total)
+            cities.forEachIndexed { idx, city ->
+                for (b in city.buckets) {
+                    all.add(IndexedBucket(idx, city.coordKey, b))
+                }
+            }
+            val kept = all.sortedWith(
+                compareByDescending<IndexedBucket> { it.bucket.utcDay }
+                    .thenByDescending { it.bucket.sampleCount }
+                    .thenBy { it.coordKey }
+                    .thenBy { it.bucket.modelWireId }
+                    .thenBy { it.bucket.leadHours },
+            ).take(maxBuckets)
+            val byCity = Array<MutableList<AccuracyBucket>>(cities.size) { ArrayList() }
+            for (item in kept) {
+                byCity[item.cityIdx].add(item.bucket)
+            }
+            return cities.mapIndexed { idx, city -> city.copy(buckets = byCity[idx]) }
+        }
+
+        private fun enforceGlobalPendingCap(
+            cities: List<SyncAccuracyCity>,
+            maxPending: Int,
+        ): List<SyncAccuracyCity> {
+            val total = cities.sumOf { it.pending.size }
+            if (total <= maxPending) return cities
+            data class IndexedSnap(val cityIdx: Int, val coordKey: String, val snap: AccuracySnapshot)
+            val all = ArrayList<IndexedSnap>(total)
+            cities.forEachIndexed { idx, city ->
+                for (p in city.pending) {
+                    all.add(IndexedSnap(idx, city.coordKey, p))
+                }
+            }
+            val kept = all.sortedWith(
+                compareByDescending<IndexedSnap> { it.snap.targetEpochMillis }
+                    .thenBy { it.snap.leadHours }
+                    .thenBy { it.coordKey }
+                    .thenBy { it.snap.modelWireId },
+            ).take(maxPending)
+            val byCity = Array<MutableList<AccuracySnapshot>>(cities.size) { ArrayList() }
+            for (item in kept) {
+                byCity[item.cityIdx].add(item.snap)
+            }
+            return cities.mapIndexed { idx, city -> city.copy(pending = byCity[idx]) }
+        }
+
+        private fun canonicalizeCities(cities: List<SyncAccuracyCity>): List<SyncAccuracyCity> =
+            cities.mapNotNull { city ->
+                if (city.buckets.isEmpty() && city.pending.isEmpty()) return@mapNotNull null
+                city.copy(
+                    buckets = city.buckets.sortedWith(
+                        compareBy<AccuracyBucket> { it.utcDay }
+                            .thenBy { it.modelWireId }
+                            .thenBy { it.leadHours },
+                    ),
+                    pending = city.pending.sortedWith(
+                        compareBy<AccuracySnapshot> { it.targetEpochMillis }
+                            .thenBy { it.leadHours }
+                            .thenBy { it.modelWireId },
+                    ),
+                )
+            }.sortedBy { it.coordKey }
+
+        private fun encodedUtf8Bytes(accuracy: SyncAccuracy): Int =
+            SyncBundle.JSON.encodeToString(serializer(), accuracy).toByteArray(Charsets.UTF_8).size
+
+        private fun trimOldestDataStep(cities: List<SyncAccuracyCity>): List<SyncAccuracyCity> {
+            val minDay = cities.flatMap { it.buckets }.minOfOrNull { it.utcDay }
+            if (minDay != null) {
+                return cities.map { city ->
+                    city.copy(buckets = city.buckets.filterNot { it.utcDay == minDay })
+                }
+            }
+            val totalPending = cities.sumOf { it.pending.size }
+            if (totalPending <= 1) {
+                return emptyList()
+            }
+            val targetPending = (totalPending * 3) / 4
+            return enforceGlobalPendingCap(cities, targetPending.coerceAtLeast(0))
         }
     }
 }

@@ -134,6 +134,7 @@ fun SettingsSheet(
     var showPassphraseSection by rememberSaveable { mutableStateOf(false) }
     var copiedNotice by remember { mutableStateOf(false) }
     var copiedAddressNotice by remember { mutableStateOf(false) }
+    var copiedHaUrlNotice by remember { mutableStateOf(false) }
     var aemetKeyDraft by rememberSaveable { mutableStateOf("") }
     var showAemetDraft by remember { mutableStateOf(false) }
     var aemetFeedback by remember { mutableStateOf<String?>(null) }
@@ -151,6 +152,13 @@ fun SettingsSheet(
         if (copiedAddressNotice) {
             delay(2500L)
             copiedAddressNotice = false
+        }
+    }
+
+    LaunchedEffect(copiedHaUrlNotice) {
+        if (copiedHaUrlNotice) {
+            delay(2500L)
+            copiedHaUrlNotice = false
         }
     }
 
@@ -228,6 +236,7 @@ fun SettingsSheet(
     val onSetSyncEnabled = remember(actions) { actions::setSyncEnabled }
     val onSyncNow = remember(actions) { actions::syncNow }
     val onSetSyncApiKeys = remember(actions) { actions::setSyncApiKeys }
+    val onSetHomeAssistantApiEnabled = remember(actions) { actions::setHomeAssistantApiEnabled }
     val onSetAutoCheckUpdates = remember(actions) { actions::setAutoCheckUpdates }
     val onCheckForUpdates = remember(actions) { actions::checkForUpdates }
     val onDownloadUpdate = remember(actions) { actions::downloadUpdate }
@@ -508,7 +517,7 @@ fun SettingsSheet(
 
                 SettingsToggleRow(
                     title = "Tailscale sync",
-                    subtitle = "Sync cities, models, units, and AEMET key across your tailnet",
+                    subtitle = "Sync cities, models, units, accuracy mesh, and AEMET key across your tailnet",
                     checked = syncState.isEnabled,
                     onCheckedChange = onSetSyncEnabled,
                 )
@@ -611,6 +620,19 @@ fun SettingsSheet(
                                     },
                                 )
                             }
+                        }
+                        if (syncState.isAccuracyMeshActive) {
+                            val peerCount = syncState.peers.size
+                            val meshCaption = if (peerCount > 0) {
+                                "Accuracy mesh active · pooling with ${Formatters.formatCount(peerCount, "peer", "peers")}"
+                            } else {
+                                "Tailscale accuracy mesh active"
+                            }
+                            Text(
+                                text = meshCaption,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.positive,
+                            )
                         }
                     }
 
@@ -891,6 +913,95 @@ fun SettingsSheet(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+            // 4b. HOME ASSISTANT LOCAL / TAILSCALE API
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SheetSectionLabel(text = "Home Assistant")
+
+                SettingsToggleRow(
+                    title = "Local & Tailscale JSON API",
+                    subtitle = "Read-only weather & accuracy API on port ${syncState.homeAssistantApiPort} (Tailscale & LAN only)",
+                    checked = settings.homeAssistantApiEnabled,
+                    onCheckedChange = onSetHomeAssistantApiEnabled,
+                )
+
+                if (settings.homeAssistantApiEnabled) {
+                    val tailscaleHost = syncState.localAddress?.takeIf { it.isNotBlank() }
+                    val haHost = tailscaleHost ?: "127.0.0.1"
+                    val formattedHost = if (':' in haHost && !haHost.startsWith('[')) "[$haHost]" else haHost
+                    val haUrl = "http://$formattedHost:${syncState.homeAssistantApiPort}"
+                    val haStatusLabel = if (syncState.isHomeAssistantApiRunning) "Running" else "Starting…"
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.wash)
+                            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (syncState.isHomeAssistantApiRunning) colors.positive else colors.softInk),
+                                )
+                                Text(
+                                    text = haUrl,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                )
+                            }
+                            Text(
+                                text = haStatusLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = if (syncState.isHomeAssistantApiRunning) colors.positive else colors.softInk,
+                            )
+                        }
+
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = if (tailscaleHost != null) {
+                                    "Add this URL in Home Assistant's Skysplit integration"
+                                } else {
+                                    "Connect Tailscale for tailnet access (loopback active)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.softInk,
+                                modifier = Modifier.align(Alignment.CenterVertically),
+                            )
+                            MinimalOutlineButton(
+                                label = if (copiedHaUrlNotice) "Copied URL" else "Copy URL",
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    if (clipboard != null) {
+                                        clipboard.setPrimaryClip(
+                                            ClipData.newPlainText("Skysplit Home Assistant URL", haUrl),
+                                        )
+                                        copiedHaUrlNotice = true
+                                    }
+                                },
+                            )
                         }
                     }
                 }

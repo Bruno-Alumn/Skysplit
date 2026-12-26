@@ -9,6 +9,8 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.text.format.DateFormat
+import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
+import io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
@@ -16,6 +18,8 @@ import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.SyncPeer
 import io.github.brunoalumn.skysplit.core.model.SyncState
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.core.sync.SyncAccuracy
+import io.github.brunoalumn.skysplit.core.sync.SyncAccuracyCity
 import io.github.brunoalumn.skysplit.core.sync.SyncApiKeys
 import io.github.brunoalumn.skysplit.core.sync.SyncBundle
 import io.github.brunoalumn.skysplit.core.sync.SyncCities
@@ -331,6 +335,7 @@ object SyncBundleBridge {
         aemetApiKey: String = "",
         aemetKeyUpdatedAt: Long = 0L,
         includeApiKeys: Boolean = false,
+        accuracy: SyncAccuracy? = null,
     ): Pair<SyncBundle, Map<String, SyncSectionState>> {
         val nextSections = LinkedHashMap<String, SyncSectionState>(state.syncSections)
 
@@ -429,8 +434,44 @@ object SyncBundleBridge {
             units = units.copy(updatedAt = unitsSection.updatedAt),
             preferences = prefs.copy(updatedAt = prefsSection.updatedAt),
             apiKeys = apiKeysSection,
+            accuracy = accuracy?.sanitized(nowMillis)?.takeUnless { it.isEmpty() },
         )
         return bundle to nextSections
+    }
+
+    /**
+     * Builds a sanitized, capped [SyncAccuracy] payload from local cities and their disk histories.
+     * Merges histories for local cities that share the same canonical `coordKey` (e.g., current
+     * location overlapping a saved city) via [AccuracyEngine.mergeHistories].
+     */
+    fun buildOutgoingAccuracy(
+        cities: List<City>,
+        historiesByCityId: Map<String, AccuracyHistoryFile>,
+        nowMillis: Long,
+    ): SyncAccuracy? {
+        if (cities.isEmpty() || historiesByCityId.isEmpty()) return null
+        val syncCities = ArrayList<SyncAccuracyCity>(cities.size)
+        for (city in cities) {
+            val history = historiesByCityId[city.id] ?: continue
+            if (history.buckets.isEmpty() && history.pending.isEmpty()) continue
+            syncCities.add(SyncAccuracyCity.fromHistory(city, history))
+        }
+        if (syncCities.isEmpty()) return null
+        return SyncAccuracy(
+            updatedAt = nowMillis.coerceAtLeast(0L),
+            cities = syncCities,
+        ).sanitized(nowMillis).takeUnless { it.isEmpty() }
+    }
+
+    /** Matches a remote [SyncAccuracyCity] against all local cities sharing its canonical coordinates. */
+    fun matchLocalCitiesForAccuracy(
+        syncCity: SyncAccuracyCity,
+        localCities: List<City>,
+    ): List<City> {
+        if (localCities.isEmpty()) return emptyList()
+        return localCities.filter { city ->
+            SyncAccuracyCity.matchesCity(syncCity.coordKey, city)
+        }
     }
 
     fun applyMerged(
@@ -701,11 +742,14 @@ class TailscaleSyncManager(
     private val appStore: AppStore,
     private val onRemoteStateApplied: (PersistedAppState) -> Unit,
     private val onAemetKeyChanged: (String) -> Unit = {},
+    private val onAccuracySynced: (updatedCityIds: Set<String>, peerLabel: String) -> Unit = { _, _ -> },
+    private val activeCityProvider: () -> City? = { null },
 ) {
     private val _syncState = MutableStateFlow(SyncState())
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
 
     private val deviceName: String = buildDeviceName()
+    val deviceNameLabel: String get() = deviceName
     private val sessionMutex = Mutex()
     private val mergeMutex = Mutex()
     private val syncOperationMutex = Mutex()
@@ -715,6 +759,7 @@ class TailscaleSyncManager(
     private val isClosed = AtomicBoolean(false)
     private var session: SyncSession? = null
     private var autoSyncJob: Job? = null
+    private var accuracyAutoSyncJob: Job? = null
     private var launchDiscoveryJob: Job? = null
     private var networkChangeJob: Job? = null
 
@@ -819,6 +864,7 @@ class TailscaleSyncManager(
                 } else {
                     unregisterNetworkCallback()
                     autoSyncJob?.cancel()
+                    accuracyAutoSyncJob?.cancel()
                     launchDiscoveryJob?.cancel()
                     networkChangeJob?.cancel()
                     stopPeerDiscovery()
@@ -931,6 +977,28 @@ class TailscaleSyncManager(
             if (!SyncBundleBridge.hasPendingLocalChanges(persisted, resolveClock24h(persisted.settings.clockFormat))) {
                 return@launch
             }
+            val localIp = withContext(Dispatchers.IO) { TailscaleNetwork.localTailscaleAddress() }
+            if (localIp != null) {
+                if (!tcpServer.isListening && _syncState.value.isEnabled) {
+                    ensureSession(_syncState.value.passphrase)
+                    startListener()
+                }
+                syncNow()
+            }
+        }
+    }
+
+    /**
+     * Debounced tailnet sync triggered after local accuracy capture/verification so peers pool
+     * verified observations and hand off pending snapshots before sleep.
+     */
+    fun scheduleAccuracySync() {
+        val current = _syncState.value
+        if (!current.isEnabled || current.peers.isEmpty() || isClosed.get()) return
+        accuracyAutoSyncJob?.cancel()
+        accuracyAutoSyncJob = scope.launch {
+            delay(ACCURACY_SYNC_DEBOUNCE_MILLIS)
+            if (isClosed.get() || !_syncState.value.isEnabled) return@launch
             val localIp = withContext(Dispatchers.IO) { TailscaleNetwork.localTailscaleAddress() }
             if (localIp != null) {
                 if (!tcpServer.isListening && _syncState.value.isEnabled) {
@@ -1224,6 +1292,7 @@ class TailscaleSyncManager(
         isClosed.set(true)
         unregisterNetworkCallback()
         autoSyncJob?.cancel()
+        accuracyAutoSyncJob?.cancel()
         launchDiscoveryJob?.cancel()
         networkChangeJob?.cancel()
         stopPeerDiscovery()
@@ -1313,6 +1382,7 @@ class TailscaleSyncManager(
                             hasPassphrase = secrets.passphrase.isNotBlank(),
                             isLocalTailscaleUp = localTailscaleIp != null,
                         )
+                        val outgoingAccuracy = loadOutgoingAccuracyLocked(persisted, now)
                         val (bundle, updatedSections) = SyncBundleBridge.buildOutgoing(
                             state = persisted,
                             resolvedClock24h = resolved24h,
@@ -1320,6 +1390,7 @@ class TailscaleSyncManager(
                             aemetApiKey = secrets.aemetApiKey,
                             aemetKeyUpdatedAt = secrets.aemetKeyUpdatedAt,
                             includeApiKeys = permitted,
+                            accuracy = outgoingAccuracy,
                         )
                         if (updatedSections != persisted.syncSections) {
                             appStore.updateSettings { it.copy(syncSections = updatedSections) }
@@ -1455,10 +1526,15 @@ class TailscaleSyncManager(
         var adoptedCount = 0
         var appliedState: PersistedAppState? = null
         var keyChangedTo: String? = null
+        var updatedAccuracyCityIds: Set<String> = emptySet()
 
         mergeMutex.withLock {
             var adoptedApiKeys: SyncApiKeys? = null
+            var mergedAccuracy: SyncAccuracy? = null
+            var mergedStateSnapshot: PersistedAppState? = null
             val secrets = stabilizeAemetKeyTimestampLocked(appStore.readSyncSecrets(), nowMillis)
+            val preSettings = appStore.readSettings()
+            val localAccuracy = loadOutgoingAccuracyLocked(preSettings, nowMillis)
 
             appStore.updateSettings { current ->
                 val resolved24h = resolveClock24h(current.settings.clockFormat)
@@ -1469,6 +1545,7 @@ class TailscaleSyncManager(
                     aemetApiKey = secrets.aemetApiKey,
                     aemetKeyUpdatedAt = secrets.aemetKeyUpdatedAt,
                     includeApiKeys = allowApiKeys,
+                    accuracy = localAccuracy,
                 )
                 val mergeResult = SyncBundle.merge(
                     local = localBundle,
@@ -1480,17 +1557,29 @@ class TailscaleSyncManager(
                 if (allowApiKeys && SyncSection.API_KEYS in mergeResult.adopted) {
                     adoptedApiKeys = mergeResult.bundle.apiKeys
                 }
+                if (SyncSection.ACCURACY in mergeResult.adopted) {
+                    mergedAccuracy = mergeResult.bundle.accuracy
+                }
                 val next = SyncBundleBridge.applyMerged(current, mergeResult.bundle, mergeResult.adopted, baseSections)
                 appliedState = next
+                mergedStateSnapshot = next
                 next
             }
 
             adoptedApiKeys?.let { section ->
                 keyChangedTo = applyAdoptedApiKeysLocked(section, peerLabel, nowMillis)
             }
+            val accuracyToPersist = mergedAccuracy
+            val stateForMatch = mergedStateSnapshot ?: preSettings
+            if (accuracyToPersist != null && !accuracyToPersist.isEmpty()) {
+                updatedAccuracyCityIds = applyMergedAccuracyLocked(accuracyToPersist, stateForMatch, nowMillis)
+            }
         }
 
         keyChangedTo?.let(onAemetKeyChanged)
+        if (updatedAccuracyCityIds.isNotEmpty()) {
+            onAccuracySynced(updatedAccuracyCityIds, peerLabel)
+        }
         if (adoptedCount > 0) {
             appliedState?.let(onRemoteStateApplied)
         }
@@ -1507,10 +1596,15 @@ class TailscaleSyncManager(
         var adoptedCount = 0
         var appliedState: PersistedAppState? = null
         var keyChangedTo: String? = null
+        var updatedAccuracyCityIds: Set<String> = emptySet()
 
         mergeMutex.withLock {
             var adoptedApiKeys: SyncApiKeys? = null
+            var mergedAccuracy: SyncAccuracy? = null
+            var mergedStateSnapshot: PersistedAppState? = null
             val secrets = stabilizeAemetKeyTimestampLocked(appStore.readSyncSecrets(), nowMillis)
+            val preSettings = appStore.readSettings()
+            val localAccuracy = loadOutgoingAccuracyLocked(preSettings, nowMillis)
 
             appStore.updateSettings { current ->
                 val resolved24h = resolveClock24h(current.settings.clockFormat)
@@ -1521,6 +1615,7 @@ class TailscaleSyncManager(
                     aemetApiKey = secrets.aemetApiKey,
                     aemetKeyUpdatedAt = secrets.aemetKeyUpdatedAt,
                     includeApiKeys = allowApiKeys,
+                    accuracy = localAccuracy,
                 )
                 val mergeResult = SyncBundle.merge(
                     local = localBundle,
@@ -1533,21 +1628,91 @@ class TailscaleSyncManager(
                 if (allowApiKeys && SyncSection.API_KEYS in mergeResult.adopted) {
                     adoptedApiKeys = mergeResult.bundle.apiKeys
                 }
+                if (SyncSection.ACCURACY in mergeResult.adopted) {
+                    mergedAccuracy = mergeResult.bundle.accuracy
+                }
                 val next = SyncBundleBridge.applyMerged(current, mergeResult.bundle, mergeResult.adopted, baseSections)
                 appliedState = next
+                mergedStateSnapshot = next
                 next
             }
 
             adoptedApiKeys?.let { section ->
                 keyChangedTo = applyAdoptedApiKeysLocked(section, peerLabel, nowMillis)
             }
+            val accuracyToPersist = mergedAccuracy
+            val stateForMatch = mergedStateSnapshot ?: preSettings
+            if (accuracyToPersist != null && !accuracyToPersist.isEmpty()) {
+                updatedAccuracyCityIds = applyMergedAccuracyLocked(accuracyToPersist, stateForMatch, nowMillis)
+            }
         }
 
         keyChangedTo?.let(onAemetKeyChanged)
+        if (updatedAccuracyCityIds.isNotEmpty()) {
+            onAccuracySynced(updatedAccuracyCityIds, peerLabel)
+        }
         if (adoptedCount > 0) {
             appliedState?.let(onRemoteStateApplied)
         }
         return resultBundle
+    }
+
+    private suspend fun loadOutgoingAccuracyLocked(
+        state: PersistedAppState,
+        nowMillis: Long,
+    ): SyncAccuracy? {
+        val localCities = buildList {
+            activeCityProvider()?.let { add(it) }
+            addAll(state.savedCities)
+            state.currentLocationCity?.let { add(it) }
+        }
+        if (localCities.isEmpty()) return null
+        val histories = appStore.readAccuracyHistories(localCities)
+        return SyncBundleBridge.buildOutgoingAccuracy(
+            cities = localCities,
+            historiesByCityId = histories,
+            nowMillis = nowMillis,
+        )
+    }
+
+    private suspend fun applyMergedAccuracyLocked(
+        mergedAccuracy: SyncAccuracy,
+        state: PersistedAppState,
+        nowMillis: Long,
+    ): Set<String> {
+        val localCities = buildList {
+            activeCityProvider()?.let { add(it) }
+            addAll(state.savedCities)
+            state.currentLocationCity?.let { add(it) }
+        }.distinctBy { it.id }
+        val updatedCityIds = LinkedHashSet<String>()
+        for (syncCity in mergedAccuracy.cities) {
+            val matches = SyncBundleBridge.matchLocalCitiesForAccuracy(syncCity, localCities)
+            for (localCity in matches) {
+                var didChange = false
+                appStore.updateAccuracyHistory(localCity.id) { existing ->
+                    val merged = AccuracyEngine.mergeHistories(
+                        local = existing,
+                        remote = syncCity.toHistoryFile(localCity.id),
+                        nowMillis = nowMillis,
+                    )
+                    if (merged != existing) {
+                        didChange = true
+                    }
+                    merged
+                }
+                if (didChange) {
+                    updatedCityIds.add(localCity.id)
+                }
+            }
+        }
+        _syncState.update {
+            it.copy(
+                accuracyMeshPooledCities = maxOf(it.accuracyMeshPooledCities, mergedAccuracy.cities.size),
+                lastAccuracyMeshSyncMillis = nowMillis,
+            )
+        }
+        return updatedCityIds
     }
 
     private suspend fun stabilizeAemetKeyTimestampLocked(secrets: SyncSecrets, nowMillis: Long): SyncSecrets {
@@ -1849,6 +2014,7 @@ class TailscaleSyncManager(
 
     companion object {
         private const val AUTO_SYNC_DEBOUNCE_MILLIS: Long = 1_500L
+        private const val ACCURACY_SYNC_DEBOUNCE_MILLIS: Long = 3_000L
         private const val LAUNCH_DISCOVERY_BURST_MILLIS: Long = 8_000L
         private const val NETWORK_CHANGE_DEBOUNCE_MILLIS: Long = 750L
         private const val MAX_NSD_CALLBACKS: Int = 32
