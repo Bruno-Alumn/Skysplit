@@ -139,6 +139,9 @@ final class WeatherStore: ObservableObject {
             preferences.tab = tab
             if tab == .radar {
                 refreshCityGlances()
+            } else {
+                // Immediately stop radar playback & in-flight tile downloads when leaving Radar tab.
+                radar.deactivate()
             }
         }
     }
@@ -221,7 +224,15 @@ final class WeatherStore: ObservableObject {
     /// Cached multi-city temperature/rain previews keyed by `City.id` (zero extra network calls).
     @Published private(set) var cityGlances: [Int: CityGlance] = [:]
     /// The radar only works while the popover is open.
-    @Published var isPopoverOpen = false
+    @Published var isPopoverOpen = false {
+        didSet {
+            if !isPopoverOpen {
+                radar.deactivate()
+                glancesTask?.cancel()
+                diagnosticsTask?.cancel()
+            }
+        }
+    }
     @Published private(set) var disabledModelIDs: Set<String>
     /// How right models were lately for the selected city. Nil until it was read from the disk.
     @Published private(set) var accuracy: AccuracyReport?
@@ -249,6 +260,8 @@ final class WeatherStore: ObservableObject {
     private(set) var outdoorWindow: OutdoorWindow?
     private(set) var days: [DailyOutlook] = []
     private(set) var rainTimeline: RainTimeline?
+    /// Cached 48h barometric pressure curve + storm-front markers (rebuilt once per forecast update, not on hover).
+    private(set) var pressureHistory48h: PressureHistory48h?
     /// Whether the sun is up, for each hour of the 48 h comparison.
     private(set) var daylight: [Bool] = []
     /// Whether the sun is up, for each hour of `extendedComparison`.
@@ -274,13 +287,19 @@ final class WeatherStore: ObservableObject {
     private let accuracyStore: AccuracyStore
     private let tracker: AccuracyTracker
     private var forecasts: [String: ModelForecast] = [:]
+    private var cityGeneration: UInt64 = 0
+    private var refreshGeneration: UInt64 = 0
+    private var startTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var aemetTask: Task<Void, Never>?
     private var airQualityTask: Task<Void, Never>?
     private var warningsTask: Task<Void, Never>?
+    private var accuracyTask: Task<Void, Never>?
+    private var alertPermissionTask: Task<Void, Never>?
     private var glancesTask: Task<Void, Never>?
     private var diagnosticsTask: Task<Void, Never>?
     private var lastAttempt: Date?
+    private var lastCachePruneAt: Date?
     private var failedAttempts = 0
 
     /// - Parameters:
@@ -485,8 +504,9 @@ final class WeatherStore: ObservableObject {
     func copyAccuracyExport(format: AccuracyExportFormat, metric: AccuracyMetric) {
         guard let city, let report = accuracy else { return }
         let fmt = formatter
-        Task {
-            let history = await tracker.history(latitude: city.latitude, longitude: city.longitude)
+        Task { [weak self] in
+            guard let self else { return }
+            let history = await self.tracker.history(latitude: city.latitude, longitude: city.longitude)
             let content = Self.renderAccuracyExport(
                 format: format,
                 city: city,
@@ -498,7 +518,7 @@ final class WeatherStore: ObservableObject {
             let pb = NSPasteboard.general
             pb.clearContents()
             if pb.setString(content, forType: .string) {
-                showExportNotice("Copied accuracy \(format.label)")
+                self.showExportNotice("Copied accuracy \(format.label)")
             }
         }
     }
@@ -621,12 +641,16 @@ final class WeatherStore: ObservableObject {
     // MARK: - Cities
 
     func start() {
-        Task {
-            await cache.removeAll(olderThan: 24 * 3600)
-            if city == nil { await suggestCity() }
-            refreshCityGlances()
-            loadAccuracy()
-            refresh()
+        startTask?.cancel()
+        startTask = Task { [weak self] in
+            guard let self else { return }
+            await self.cache.removeAll(olderThan: 24 * 3600)
+            self.lastCachePruneAt = Date()
+            if self.city == nil { await self.suggestCity() }
+            if Task.isCancelled { return }
+            self.refreshCityGlances()
+            self.loadAccuracy()
+            self.refresh()
         }
     }
 
@@ -643,6 +667,8 @@ final class WeatherStore: ObservableObject {
             preferences.cities = cities
         }
         guard self.city?.id != city.id else { return }
+        cityGeneration &+= 1
+        refreshGeneration &+= 1
         self.city = city
         if !city.isCurrentLocation { preferences.selectedCityID = city.id }
 
@@ -650,15 +676,22 @@ final class WeatherStore: ObservableObject {
         aemetTask?.cancel()
         airQualityTask?.cancel()
         warningsTask?.cancel()
+        accuracyTask?.cancel()
+        glancesTask?.cancel()
+        diagnosticsTask?.cancel()
+        isRefreshing = false
         forecasts = [:]
         statuses = [:]
         airQuality = nil
         officialWarnings = []
         warningsFetchedAt = nil
+        radarNowcastStart = nil
+        radarNowcastPeakMmH = nil
         lastUpdated = nil
         failedAttempts = 0
         accuracy = nil
         selectedDayIndex = nil
+        expandedDayIndex = nil
         scrubber.reset()
         rebuild()
         loadAccuracy()
@@ -872,20 +905,23 @@ final class WeatherStore: ObservableObject {
     // MARK: - Alerts
 
     func setDivergenceAlertsEnabled(_ enabled: Bool) {
+        alertPermissionTask?.cancel()
         if !enabled {
             notificationPermissionDenied = false
             alertSettings.divergenceAlertsEnabled = false
             return
         }
-        Task {
-            let granted = await (notifications?.requestAuthorization() ?? true)
+        alertPermissionTask = Task { [weak self] in
+            guard let self else { return }
+            let granted = await (self.notifications?.requestAuthorization() ?? true)
+            guard !Task.isCancelled else { return }
             if granted {
-                notificationPermissionDenied = false
-                alertSettings.divergenceAlertsEnabled = true
-                evaluateAlerts()
+                self.notificationPermissionDenied = false
+                self.alertSettings.divergenceAlertsEnabled = true
+                self.evaluateAlerts()
             } else {
-                notificationPermissionDenied = true
-                alertSettings.divergenceAlertsEnabled = false
+                self.notificationPermissionDenied = true
+                self.alertSettings.divergenceAlertsEnabled = false
             }
         }
     }
@@ -989,6 +1025,9 @@ final class WeatherStore: ObservableObject {
         guard let city else { return }
         refreshTask?.cancel()
         aemetTask?.cancel()
+        refreshGeneration &+= 1
+        let cGen = cityGeneration
+        let rGen = refreshGeneration
         isRefreshing = true
         lastAttempt = Date()
         let key = aemetAPIKey
@@ -1004,14 +1043,21 @@ final class WeatherStore: ObservableObject {
             statuses[WeatherModel.aemet.id] = nil
         }
 
-        refreshTask = Task {
-            await service.fetchAll(for: city, aemetAPIKey: key.isEmpty ? nil : key, force: force) { [weak self] model, outcome in
-                // The answer may come after another city was picked.
-                guard let self, !Task.isCancelled, self.city?.id == city.id else { return }
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            await self.service.fetchAll(for: city, aemetAPIKey: key.isEmpty ? nil : key, force: force) { [weak self] model, outcome in
+                // Strict generation + city-ID guard prevents slow responses from a previous city/refresh overwriting newer state.
+                guard let self, !Task.isCancelled,
+                      self.cityGeneration == cGen,
+                      self.refreshGeneration == rGen,
+                      self.city?.id == city.id else { return }
                 self.apply(outcome, to: model)
             }
-            guard !Task.isCancelled, self.city?.id == city.id else { return }
-            finishRefresh()
+            guard !Task.isCancelled,
+                  self.cityGeneration == cGen,
+                  self.refreshGeneration == rGen,
+                  self.city?.id == city.id else { return }
+            self.finishRefresh()
         }
         if showAirQuality {
             refreshAirQuality(for: city, force: force)
@@ -1021,10 +1067,12 @@ final class WeatherStore: ObservableObject {
 
     private func refreshAEMETOnly(for city: City, apiKey: String, force: Bool) {
         aemetTask?.cancel()
+        let cGen = cityGeneration
         statuses[WeatherModel.aemet.id] = .loading
-        aemetTask = Task {
-            let outcome = await service.fetchAEMET(for: city, apiKey: apiKey, force: force)
-            guard !Task.isCancelled, self.city?.id == city.id else { return }
+        aemetTask = Task { [weak self] in
+            guard let self else { return }
+            guard let outcome = await self.service.fetchAEMET(for: city, apiKey: apiKey, force: force) else { return }
+            guard !Task.isCancelled, self.cityGeneration == cGen, self.city?.id == city.id else { return }
             self.apply(outcome, to: .aemet)
             self.updateAccuracy()
             self.refreshCityGlances()
@@ -1039,9 +1087,11 @@ final class WeatherStore: ObservableObject {
             warningsFetchedAt = nil
             return
         }
-        warningsTask = Task {
-            let fetched = await service.fetchOfficialWarnings(for: city, force: force)
-            guard !Task.isCancelled, self.city?.id == city.id else { return }
+        let cGen = cityGeneration
+        warningsTask = Task { [weak self] in
+            guard let self else { return }
+            let fetched = await self.service.fetchOfficialWarnings(for: city, force: force)
+            guard !Task.isCancelled, self.cityGeneration == cGen, self.city?.id == city.id else { return }
             self.officialWarnings = fetched
             self.warningsFetchedAt = Date()
             self.evaluateAlerts()
@@ -1050,9 +1100,11 @@ final class WeatherStore: ObservableObject {
 
     private func refreshAirQuality(for city: City, force: Bool) {
         airQualityTask?.cancel()
-        airQualityTask = Task {
-            let fetched = await service.fetchAirQuality(for: city, force: force)
-            guard !Task.isCancelled, self.city?.id == city.id, self.showAirQuality else { return }
+        let cGen = cityGeneration
+        airQualityTask = Task { [weak self] in
+            guard let self else { return }
+            let fetched = await self.service.fetchAirQuality(for: city, force: force)
+            guard !Task.isCancelled, self.cityGeneration == cGen, self.city?.id == city.id, self.showAirQuality else { return }
             if let fetched {
                 self.airQuality = fetched
             }
@@ -1064,6 +1116,16 @@ final class WeatherStore: ObservableObject {
         if followsLocation, let location, !location.isUndecided,
            LocationRules.isDue(lastRequest: location.lastRequest, now: now, isOpening: false) {
             location.request()
+        }
+        // Periodic cache hygiene for long-running menu-bar sessions (every 6 hours).
+        if lastCachePruneAt.map({ now.timeIntervalSince($0) >= 6 * 3600 || now < $0 }) ?? true {
+            lastCachePruneAt = now
+            let forecastCache = cache
+            let accStore = accuracyStore
+            Task.detached(priority: .background) {
+                await forecastCache.removeAll(olderThan: 24 * 3600, now: now)
+                accStore.prune(now: now)
+            }
         }
         guard city != nil else { return }
         if let comparison, comparison.grid != TimeGrid.starting(at: now, hours: Self.horizonHours) {
@@ -1087,8 +1149,16 @@ final class WeatherStore: ObservableObject {
             forecasts[model.id] = forecast
             statuses[model.id] = .loaded(fetchedAt: forecast.fetchedAt, isStale: isStale)
         case let .failed(failure):
-            forecasts[model.id] = nil
-            statuses[model.id] = .failed(failure)
+            // Preserve valid in-memory offline fallback when network transiently fails.
+            if failure != .notAvailable && failure != .invalidKey,
+               let existing = forecasts[model.id],
+               let age = Optional(Date().timeIntervalSince(existing.fetchedAt)),
+               age >= 0 && age < ForecastService.staleFor {
+                statuses[model.id] = .loaded(fetchedAt: existing.fetchedAt, isStale: true)
+            } else {
+                forecasts[model.id] = nil
+                statuses[model.id] = .failed(failure)
+            }
         }
         rebuild()
     }
@@ -1111,12 +1181,16 @@ final class WeatherStore: ObservableObject {
     /// What is already known about the city, before anything is fetched.
     private func loadAccuracy() {
         guard let city else { return }
-        Task {
-            let report = await tracker.report(latitude: city.latitude, longitude: city.longitude)
-            if self.city?.id == city.id, accuracy == nil {
-                accuracy = report
-                if weightConsensusByAccuracy { rebuild() }
+        accuracyTask?.cancel()
+        let cGen = cityGeneration
+        accuracyTask = Task { [weak self] in
+            guard let self else { return }
+            let report = await self.tracker.report(latitude: city.latitude, longitude: city.longitude)
+            guard !Task.isCancelled, self.cityGeneration == cGen, self.city?.id == city.id, self.accuracy == nil else {
+                return
             }
+            self.accuracy = report
+            if self.weightConsensusByAccuracy { self.rebuild() }
         }
     }
 
@@ -1124,13 +1198,15 @@ final class WeatherStore: ObservableObject {
     /// too: showing one again doesn't start its history over.
     private func updateAccuracy() {
         guard let city else { return }
+        accuracyTask?.cancel()
+        let cGen = cityGeneration
         let current = WeatherModel.catalog.compactMap { forecasts[$0.id] }
-        Task {
-            let report = await tracker.update(latitude: city.latitude, longitude: city.longitude, forecasts: current)
-            if self.city?.id == city.id {
-                accuracy = report
-                if weightConsensusByAccuracy { rebuild() }
-            }
+        accuracyTask = Task { [weak self] in
+            guard let self else { return }
+            let report = await self.tracker.update(latitude: city.latitude, longitude: city.longitude, forecasts: current)
+            guard !Task.isCancelled, self.cityGeneration == cGen, self.city?.id == city.id else { return }
+            self.accuracy = report
+            if self.weightConsensusByAccuracy { self.rebuild() }
         }
     }
 
@@ -1190,6 +1266,7 @@ final class WeatherStore: ObservableObject {
             outdoorWindow = nil
             days = []
             rainTimeline = nil
+            pressureHistory48h = nil
             daylight = []
             extendedDaylight = []
             extendedComparison = nil
@@ -1223,7 +1300,7 @@ final class WeatherStore: ObservableObject {
             timeZone: city.timeZone
         )
         let fullComparison = Comparison(forecasts: enabled, grid: daysGrid, modelWeights: weights)
-        days = DailyOutlook.days(in: fullComparison, timeZone: city.timeZone)
+        days = DailyOutlook.days(in: fullComparison, timeZone: city.timeZone, now: now)
         if let index = selectedDayIndex, !days.indices.contains(index) {
             selectedDayIndex = nil
         }
@@ -1231,6 +1308,7 @@ final class WeatherStore: ObservableObject {
             expandedDayIndex = nil
         }
         rainTimeline = RainTimeline(comparison: comparison)
+        pressureHistory48h = ConsensusEngine.pressureHistory48h(in: comparison)
         daylight = grid.indices.map { isDaylight(grid.time(at: $0)) }
         extendedDaylight = daysGrid.indices.map { isDaylight(daysGrid.time(at: $0)) }
         extendedComparison = fullComparison
@@ -1273,7 +1351,7 @@ final class WeatherStore: ObservableObject {
             guard let self else { return }
             let forecastStats = await self.cache.diskStats()
             let tileStats = await self.radar.diskStats()
-            let accStats = accStore.diskStats()
+            let accStats = await Task.detached(priority: .utility) { accStore.diskStats() }.value
             if Task.isCancelled { return }
 
             let entries: [ModelFreshnessEntry] = enabledModels.map { model in

@@ -18,13 +18,12 @@ struct PopoverView: View {
     @Environment(\.displayAccessibility) private var displayAccessibility
 
     private var effectiveContrast: ColorSchemeContrast {
-        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        (appearance.accessibility ?? displayAccessibility)?.resolvedContrast(contrast) ?? contrast
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let _ = appearance.revision
-        let effectiveContrast = appearance.accessibility?.resolvedContrast(contrast) ?? contrast
         VStack(spacing: 0) {
             if store.isSearching || store.city == nil {
                 CitySearchView(store: store, isPresented: $store.isSearching)
@@ -323,7 +322,7 @@ private struct HeaderBar: View {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .opacity(store.activeComparison == nil ? 0.35 : 0.72)
+                    .opacity(store.activeComparison == nil ? 0.35 : (effectiveContrast == .increased ? 1.0 : 0.78))
                     .frame(width: 22, height: 22)
                     .contentShape(Rectangle())
             }

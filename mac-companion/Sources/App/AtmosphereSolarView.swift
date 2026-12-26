@@ -46,7 +46,7 @@ struct AtmosphereSolarSection: View {
                 longitude: city.longitude
             )
             let trend = ConsensusEngine.pressureTrend(in: comparison, at: index)
-            let pressureHistory = store.demoPressureHistory ?? (store.comparison.flatMap { ConsensusEngine.pressureHistory48h(in: $0) } ?? ConsensusEngine.pressureHistory48h(in: comparison))
+            let pressureHistory = store.demoPressureHistory ?? store.pressureHistory48h ?? ConsensusEngine.pressureHistory48h(in: comparison)
             let actualTemp = consensus[.temperature]?.median
             let feelsLike = consensus.apparentTemperature ?? actualTemp
             let dewPoint = consensus.dewPoint

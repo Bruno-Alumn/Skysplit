@@ -11,6 +11,11 @@ actor ForecastCache {
     static let officialWarningsFreshFor: TimeInterval = 30 * 60
     /// Cached forecasts remain readable offline and for multi-city glance previews up to 6 hours.
     static let offlineReadableFor: TimeInterval = 6 * 3600
+    /// In-memory and disk bounds preventing unbounded growth on multi-week menu-bar sessions.
+    static let maxMemoryForecasts = 64
+    static let maxMemorySideCaches = 24
+    static let maxDiskFiles = 200
+    static let maxDiskBytes: Int64 = 25 * 1024 * 1024
 
     private var memory: [String: ModelForecast] = [:]
     private var airQualityMemory: [String: AirQualityForecast] = [:]
@@ -60,6 +65,7 @@ actor ForecastCache {
 
     func storeAirQuality(_ forecast: AirQualityForecast, for key: String) {
         airQualityMemory[key] = forecast
+        trimMemory(&airQualityMemory, limit: Self.maxMemorySideCaches) { $0.fetchedAt }
         guard let file = file(for: key), let data = try? JSONEncoder().encode(forecast) else { return }
         try? data.write(to: file, options: .atomic)
     }
@@ -89,6 +95,7 @@ actor ForecastCache {
 
     func storeOfficialWarnings(_ cache: OfficialWarningsCache, for key: String) {
         warningsMemory[key] = cache
+        trimMemory(&warningsMemory, limit: Self.maxMemorySideCaches) { $0.fetchedAt }
         guard let file = file(for: key), let data = try? JSONEncoder().encode(cache) else { return }
         try? data.write(to: file, options: .atomic)
     }
@@ -97,6 +104,7 @@ actor ForecastCache {
     func forecast(for key: String, maxAge: TimeInterval = ForecastCache.freshFor, now: Date = Date()) -> ModelForecast? {
         if memory[key] == nil, let stored = readFromDisk(key) {
             memory[key] = stored
+            trimMemory(&memory, limit: Self.maxMemoryForecasts) { $0.fetchedAt }
         }
         guard let forecast = memory[key] else { return nil }
         let age = now.timeIntervalSince(forecast.fetchedAt)
@@ -105,8 +113,15 @@ actor ForecastCache {
 
     func store(_ forecast: ModelForecast, for key: String) {
         memory[key] = forecast
+        trimMemory(&memory, limit: Self.maxMemoryForecasts) { $0.fetchedAt }
         guard let file = file(for: key), let data = try? JSONEncoder().encode(forecast) else { return }
         try? data.write(to: file, options: .atomic)
+    }
+
+    private func trimMemory<V>(_ cache: inout [String: V], limit: Int, date: (V) -> Date) {
+        while cache.count > limit, let oldestKey = cache.min(by: { date($0.value) < date($1.value) })?.key {
+            cache.removeValue(forKey: oldestKey)
+        }
     }
 
     /// Reads already-cached forecasts for `city` across `models` without performing any network requests.
@@ -122,38 +137,60 @@ actor ForecastCache {
         }
     }
 
-    /// Forgets forecasts that are too old to be of any use, such as those of cities that were removed.
+    /// Forgets forecasts that are too old to be of any use, removes orphan temporary or corrupt files,
+    /// and trims disk cache to `maxDiskFiles` and `maxDiskBytes`.
     func removeAll(olderThan maxAge: TimeInterval, now: Date = Date()) {
         func isExpired(_ fetchedAt: Date) -> Bool {
-            now.timeIntervalSince(fetchedAt) >= maxAge
+            let age = now.timeIntervalSince(fetchedAt)
+            return age < 0 || age >= maxAge
         }
 
         memory = memory.filter { !isExpired($0.value.fetchedAt) }
         airQualityMemory = airQualityMemory.filter { !isExpired($0.value.fetchedAt) }
         warningsMemory = warningsMemory.filter { !isExpired($0.value.fetchedAt) }
         guard let directory else { return }
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        for file in files where file.pathExtension == "json" {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+        var kept: [(url: URL, fetchedAt: Date, size: Int64)] = []
+        var totalBytes: Int64 = 0
+
+        for file in files {
+            let vals = try? file.resourceValues(forKeys: Set(keys))
+            if vals?.isRegularFile != true { continue }
+            guard file.pathExtension == "json" else {
+                // Clean up interrupted atomic write temporaries or stray files in the dedicated cache dir.
+                try? FileManager.default.removeItem(at: file)
+                continue
+            }
             guard let data = try? Data(contentsOf: file) else {
                 try? FileManager.default.removeItem(at: file)
                 continue
             }
+            let fetchedAt: Date?
             if file.lastPathComponent.hasPrefix("aq_") {
-                let aq = try? JSONDecoder().decode(AirQualityForecast.self, from: data)
-                if aq.map({ isExpired($0.fetchedAt) }) ?? true {
-                    try? FileManager.default.removeItem(at: file)
-                }
+                fetchedAt = (try? JSONDecoder().decode(AirQualityForecast.self, from: data))?.fetchedAt
             } else if file.lastPathComponent.hasPrefix("warn_") {
-                let warn = try? JSONDecoder().decode(OfficialWarningsCache.self, from: data)
-                if warn.map({ isExpired($0.fetchedAt) }) ?? true {
-                    try? FileManager.default.removeItem(at: file)
-                }
+                fetchedAt = (try? JSONDecoder().decode(OfficialWarningsCache.self, from: data))?.fetchedAt
             } else {
-                let forecast = try? JSONDecoder().decode(ModelForecast.self, from: data)
-                // A file that can't be read is of no use either.
-                if forecast.map({ isExpired($0.fetchedAt) }) ?? true {
-                    try? FileManager.default.removeItem(at: file)
-                }
+                fetchedAt = (try? JSONDecoder().decode(ModelForecast.self, from: data))?.fetchedAt
+            }
+            guard let fetchedAt, !isExpired(fetchedAt) else {
+                try? FileManager.default.removeItem(at: file)
+                continue
+            }
+            let size = Int64(vals?.fileSize ?? data.count)
+            totalBytes += size
+            kept.append((file, fetchedAt, size))
+        }
+
+        if kept.count > Self.maxDiskFiles || totalBytes > Self.maxDiskBytes {
+            kept.sort { $0.fetchedAt < $1.fetchedAt }
+            var remainingCount = kept.count
+            for entry in kept {
+                if remainingCount <= Self.maxDiskFiles && totalBytes <= Self.maxDiskBytes { break }
+                try? FileManager.default.removeItem(at: entry.url)
+                remainingCount -= 1
+                totalBytes -= entry.size
             }
         }
     }
@@ -164,17 +201,29 @@ actor ForecastCache {
 
     private func readFromDisk(_ key: String) -> ModelForecast? {
         guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return nil }
-        return try? JSONDecoder().decode(ModelForecast.self, from: data)
+        guard let decoded = try? JSONDecoder().decode(ModelForecast.self, from: data) else {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        return decoded
     }
 
     private func readAirQualityFromDisk(_ key: String) -> AirQualityForecast? {
         guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return nil }
-        return try? JSONDecoder().decode(AirQualityForecast.self, from: data)
+        guard let decoded = try? JSONDecoder().decode(AirQualityForecast.self, from: data) else {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        return decoded
     }
 
     private func readWarningsFromDisk(_ key: String) -> OfficialWarningsCache? {
         guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return nil }
-        return try? JSONDecoder().decode(OfficialWarningsCache.self, from: data)
+        guard let decoded = try? JSONDecoder().decode(OfficialWarningsCache.self, from: data) else {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        return decoded
     }
 
     /// Lightweight on-disk cache footprint summary (zero network traffic).

@@ -32,6 +32,10 @@ enum AccuracyEngine {
 
     /// Older forecasts can no longer be verified.
     static let maxPendingAge: TimeInterval = 72 * secondsPerHour
+    /// Hard storage bounds preventing unbounded growth on long-running sessions or corrupted files.
+    static let maxPendingSnapshots = 1_536
+    static let maxBuckets = 1_024
+    static let maxSnapshotRainHours = 24
     /// If we still don't know whether it rained after that time, only verify the rest.
     private static let rainPatience: TimeInterval = 36 * secondsPerHour
     /// An older forecast would be at a disadvantage.
@@ -81,11 +85,11 @@ enum AccuracyEngine {
                     modelID: forecast.modelID,
                     leadHours: lead,
                     targetTime: target,
-                    temperature: sample.temperature.map(rounded),
-                    windSpeed: sample.windSpeed.map(rounded),
-                    precipitation: sample.rainAmount.map(rounded),
+                    temperature: sample.temperature.flatMap(rounded),
+                    windSpeed: sample.windSpeed.flatMap(rounded),
+                    precipitation: sample.rainAmount.flatMap(rounded),
                     rainStart: sample.precipitationStep?.start,
-                    rainHours: sample.precipitationStep?.hours ?? 1
+                    rainHours: min(max(sample.precipitationStep?.hours ?? 1, 1), maxSnapshotRainHours)
                 )
                 if snapshot.temperature == nil, snapshot.windSpeed == nil, snapshot.precipitation == nil { continue }
                 // Fetching again within the same hour is not a new forecast.
@@ -95,15 +99,18 @@ enum AccuracyEngine {
                 added.append(snapshot)
             }
         }
-        if added.isEmpty { return history }
         var updated = history
-        updated.pending += added
-        return updated
+        if !added.isEmpty {
+            updated.pending += added
+        }
+        return prune(updated, now: now)
     }
 
     /// Models don't know the weather to a thousandth of a degree, and the file is smaller that way.
-    private static func rounded(_ value: Double) -> Double {
-        (value * 100).rounded() / 100
+    private static func rounded(_ value: Double) -> Double? {
+        guard value.isFinite else { return nil }
+        let out = (value * 100).rounded() / 100
+        return out.isFinite ? out : nil
     }
 
     /// Forecasts for which the hour is over.
@@ -166,17 +173,96 @@ enum AccuracyEngine {
         return prune(updated, now: now)
     }
 
-    /// Forgets what is too old to be verified or to count.
+    /// Forgets what is too old to be verified or to count, sanitizes corrupted entries, merges duplicate buckets,
+    /// and enforces hard storage caps (`maxPendingSnapshots`, `maxBuckets`) keeping the newest entries.
     static func prune(_ history: AccuracyHistory, now: Date) -> AccuracyHistory {
         let today = day(of: now)
         let firstDay = today - windowInDays + 1
         // The clock of the Mac may have been changed, so there may also be things in the future.
         let oldest = now.addingTimeInterval(-maxPendingAge)
         let newest = now.addingTimeInterval(Double((leadHours.max() ?? 0) + 1) * secondsPerHour)
-        var pruned = history
-        pruned.pending = history.pending.filter { $0.targetTime >= oldest && $0.targetTime <= newest }
-        pruned.buckets = history.buckets.filter { $0.day >= firstDay && $0.day <= today }
-        return pruned
+
+        var seenPending = Set<PendingKey>()
+        var validPending: [ForecastSnapshot] = []
+        validPending.reserveCapacity(min(history.pending.count, maxPendingSnapshots))
+        for raw in history.pending {
+            guard !raw.modelID.isEmpty, raw.leadHours > 0, raw.targetTime >= oldest, raw.targetTime <= newest else {
+                continue
+            }
+            let temp = raw.temperature.flatMap { $0.isFinite ? $0 : nil }
+            let wind = raw.windSpeed.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+            let precip = raw.precipitation.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+            if temp == nil && wind == nil && precip == nil { continue }
+            let key = PendingKey(modelID: raw.modelID, leadHours: raw.leadHours, targetTime: raw.targetTime)
+            guard seenPending.insert(key).inserted else { continue }
+            let rainHours = min(max(raw.rainHours, 1), maxSnapshotRainHours)
+            validPending.append(ForecastSnapshot(
+                modelID: raw.modelID,
+                leadHours: raw.leadHours,
+                targetTime: raw.targetTime,
+                temperature: temp,
+                windSpeed: wind,
+                precipitation: precip,
+                rainStart: raw.rainStart,
+                rainHours: rainHours
+            ))
+        }
+        if validPending.count > maxPendingSnapshots {
+            validPending = Array(
+                validPending
+                    .sorted { ($0.targetTime, $0.leadHours, $0.modelID) < ($1.targetTime, $1.leadHours, $1.modelID) }
+                    .suffix(maxPendingSnapshots)
+            )
+        }
+
+        var mergedBuckets: [AccuracyBucket] = []
+        var bucketIndices: [BucketKey: Int] = [:]
+        for bucket in history.buckets {
+            guard !bucket.modelID.isEmpty,
+                  bucket.day >= firstDay, bucket.day <= today,
+                  bucket.leadHours > 0,
+                  isValidBucket(bucket)
+            else { continue }
+            let key = BucketKey(bucket)
+            if let existingIdx = bucketIndices[key] {
+                mergedBuckets[existingIdx] = mergedBuckets[existingIdx] + bucket
+            } else {
+                bucketIndices[key] = mergedBuckets.count
+                mergedBuckets.append(bucket)
+            }
+        }
+        if mergedBuckets.count > maxBuckets {
+            mergedBuckets = Array(
+                mergedBuckets
+                    .sorted { ($0.day, $0.leadHours, $0.modelID) < ($1.day, $1.leadHours, $1.modelID) }
+                    .suffix(maxBuckets)
+            )
+        }
+
+        return AccuracyHistory(pending: validPending, buckets: mergedBuckets)
+    }
+
+    private static func isValidBucket(_ b: AccuracyBucket) -> Bool {
+        guard b.sampleCount > 0,
+              b.temperatureCount >= 0, b.windCount >= 0, b.rainCount >= 0,
+              b.rainHits >= 0, b.rainHits <= b.rainCount,
+              b.rainFalseAlarms >= 0, b.rainFalseAlarms <= (b.rainCount - b.rainHits),
+              b.relativeCount >= 0, b.temperatureRelativeCount >= 0,
+              b.rainRelativeCount >= 0, b.windRelativeCount >= 0
+        else { return false }
+        let doubles = [
+            b.temperatureErrorSum, b.windErrorSum, b.relativeScoreSum,
+            b.temperatureBiasSum, b.windBiasSum,
+            b.temperatureRelativeSum, b.rainRelativeSum, b.windRelativeSum,
+        ]
+        guard doubles.allSatisfy(\.isFinite), b.temperatureErrorSum >= 0, b.windErrorSum >= 0 else { return false }
+        return true
+    }
+
+    private struct PendingKey: Hashable {
+        let modelID: String
+        let leadHours: Int
+        let targetTime: Date
     }
 
     private struct GroupKey: Hashable {
@@ -224,13 +310,14 @@ enum AccuracyEngine {
         in observations: [Date: HourlyObservation]
     ) -> Double? {
         let firstHour = floorHour(snapshot.rainStart)
+        let hours = min(max(snapshot.rainHours, 1), maxSnapshotRainHours)
         var total = 0.0
-        for hour in 0..<max(snapshot.rainHours, 1) {
+        for hour in 0..<hours {
             let time = firstHour.addingTimeInterval(Double(hour) * secondsPerHour)
-            guard let amount = observations[time]?.precipitation else { return nil }
+            guard let amount = observations[time]?.precipitation, amount.isFinite, amount >= 0 else { return nil }
             total += amount
         }
-        return total
+        return total.isFinite ? total : nil
     }
 
     private struct SnapshotError {
@@ -307,24 +394,31 @@ enum AccuracyEngine {
     }
 
     private static func weightedAverage(_ scores: [(weight: Double, score: Double)]) -> Double? {
-        if scores.isEmpty { return nil }
-        return scores.reduce(0) { $0 + $1.weight * $1.score } / scores.reduce(0) { $0 + $1.weight }
+        let valid = scores.filter { $0.weight.isFinite && $0.weight > 0 && $0.score.isFinite }
+        guard !valid.isEmpty else { return nil }
+        let totalWeight = valid.reduce(0) { $0 + $1.weight }
+        guard totalWeight > 0, totalWeight.isFinite else { return nil }
+        let sum = valid.reduce(0) { $0 + $1.weight * $1.score }
+        let result = sum / totalWeight
+        return result.isFinite ? result : nil
     }
 
     private static func bias(_ predicted: Double?, _ actual: Double?) -> Double? {
-        guard let predicted, let actual else { return nil }
-        return predicted - actual
+        guard let predicted, let actual, predicted.isFinite, actual.isFinite else { return nil }
+        let diff = predicted - actual
+        return diff.isFinite ? diff : nil
     }
 
     // MARK: - Report
 
     static func report(_ history: AccuracyHistory) -> AccuracyReport {
-        let all = sum(history.buckets)
-        let allByLead = Dictionary(grouping: history.buckets, by: \.leadHours).compactMapValues(sum)
+        let validBuckets = history.buckets.filter(isValidBucket)
+        let all = sum(validBuckets)
+        let allByLead = Dictionary(grouping: validBuckets, by: \.leadHours).compactMapValues(sum)
 
         var modelIDs: [String] = []
         var bucketsByModel: [String: [AccuracyBucket]] = [:]
-        for bucket in history.buckets {
+        for bucket in validBuckets {
             if bucketsByModel[bucket.modelID] == nil { modelIDs.append(bucket.modelID) }
             bucketsByModel[bucket.modelID, default: []].append(bucket)
         }
@@ -366,8 +460,9 @@ enum AccuracyEngine {
 
     /// Computes chronological daily accuracy trajectories per model for `metric`.
     static func computeTrend(_ history: AccuracyHistory, metric: AccuracyMetric = .overall) -> AccuracyTrend {
-        guard !history.buckets.isEmpty else { return AccuracyTrend() }
-        let byDay = Dictionary(grouping: history.buckets, by: \.day)
+        let validBuckets = history.buckets.filter(isValidBucket)
+        guard !validBuckets.isEmpty else { return AccuracyTrend() }
+        let byDay = Dictionary(grouping: validBuckets, by: \.day)
         let sortedDays = byDay.keys.sorted()
 
         var pointsByModel: [String: [AccuracyTrendPoint]] = [:]
@@ -419,13 +514,17 @@ enum AccuracyEngine {
     /// Matches Skysplit for Android's `AccuracyEngine.modelWeights` formula exactly.
     static func modelWeights(from report: AccuracyReport?, metric: AccuracyMetric = .overall) -> [String: Double] {
         guard let report else { return [:] }
-        let ranked = report.ranking(of: metric).filter { $0.rank != nil && $0.score != nil }
+        let ranked = report.ranking(of: metric).filter { item in
+            item.rank != nil && (item.score?.isFinite == true)
+        }
         guard ranked.count >= 2 else { return [:] }
         let meanScore = ranked.compactMap(\.score).reduce(0, +) / Double(ranked.count)
+        guard meanScore.isFinite else { return [:] }
         var weights: [String: Double] = [:]
         for item in ranked {
-            guard let score = item.score else { continue }
+            guard let score = item.score, score.isFinite else { continue }
             let raw = exp((score - meanScore) / weightScale)
+            guard raw.isFinite else { continue }
             weights[item.modelID] = min(max(raw, minModelWeight), maxModelWeight)
         }
         return weights

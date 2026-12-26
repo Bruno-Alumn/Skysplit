@@ -277,19 +277,21 @@ enum Theme {
     ///
     /// - Parameter value: in the unit of the forecasts, so that colors don't change with the displayed unit.
     static func cellColor(metric: Metric, value: Double, scheme: ColorScheme = .light) -> Color {
+        guard value.isFinite else { return .clear }
         let maxOpacity = scheme == .dark ? 0.44 : 0.36
         func scaled(_ hex: UInt32, _ intensity: Double) -> Color {
-            Color(hex: hex, opacity: min(max(intensity, 0), 1) * maxOpacity)
+            let safe = intensity.isFinite ? intensity : 0
+            return Color(hex: hex, opacity: min(max(safe, 0), 1) * maxOpacity)
         }
         switch metric {
         case .temperature:
             return temperatureColor(value, scheme: scheme)
         case .wind:
-            return scaled(scheme == .dark ? 0x28C48B : 0x1BAF7A, value / 20)
+            return scaled(scheme == .dark ? 0x28C48B : 0x1BAF7A, max(value, 0) / 20)
         case .rain:
-            return value < 0.05 ? .clear : scaled(scheme == .dark ? 0x4DA3FF : 0x2A78D6, 0.18 + (value / 6).squareRoot())
+            return value < 0.05 ? .clear : scaled(scheme == .dark ? 0x4DA3FF : 0x2A78D6, 0.18 + (max(value, 0) / 6).squareRoot())
         case .clouds:
-            return scaled(0x8A8F9A, value / 100)
+            return scaled(0x8A8F9A, max(value, 0) / 100)
         }
     }
 }

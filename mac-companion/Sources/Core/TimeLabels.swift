@@ -73,9 +73,17 @@ struct TimeLabels: Equatable, Sendable {
         "\(weekday(date)) \(time(date))"
     }
 
-    /// "Wed 10:00–16:00". The day of the end is only given when the period is longer than a day.
+    /// "Wed 10:00–16:00" or "Tue 20:00–00:00" when ending on the same local day (including midnight ending that day).
+    /// Includes the ending weekday when crossing past midnight into another day (e.g. "Wed 22:00 – Thu 02:00").
     func range(from start: Date, to end: Date) -> String {
-        if end.timeIntervalSince(start) < 24 * secondsPerHour {
+        let sameCalendarDay = isSameDay(start, end)
+        let endsAtNextMidnight: Bool = {
+            guard end > start, end.timeIntervalSince(start) <= 24 * secondsPerHour else { return false }
+            let parts = calendar.dateComponents([.hour, .minute, .second], from: end)
+            guard (parts.hour ?? -1) == 0, (parts.minute ?? -1) == 0, (parts.second ?? -1) == 0 else { return false }
+            return isSameDay(start, end.addingTimeInterval(-1))
+        }()
+        if sameCalendarDay || endsAtNextMidnight {
             return "\(dayTime(start))–\(time(end))"
         }
         return "\(dayTime(start)) – \(dayTime(end))"

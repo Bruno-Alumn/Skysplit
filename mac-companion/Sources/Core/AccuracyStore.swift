@@ -3,6 +3,9 @@ import Foundation
 
 /// One file per place. Unlike forecasts, it can't be downloaded again, so it is not kept with the caches.
 struct AccuracyStore: Sendable {
+    /// Maximum number of per-place accuracy files retained on disk (least recently modified evicted first).
+    static let maxStoredPlaces = 64
+
     /// Nil keeps nothing: for tests and snapshots.
     let directory: URL?
 
@@ -14,16 +17,22 @@ struct AccuracyStore: Sendable {
 
     /// About 10 km. Accuracy of models is the same in the whole city.
     static func key(latitude: Double, longitude: Double) -> String {
-        // Avoids having both 0.0 and -0.0.
+        // Avoids having both 0.0 and -0.0 and guards non-finite coordinates.
         func format(_ value: Double) -> String {
-            String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), (value * 10).rounded() / 10 + 0)
+            let safe = value.isFinite ? value : 0
+            return String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), (safe * 10).rounded() / 10 + 0)
         }
         return "\(format(latitude))_\(format(longitude))"
     }
 
     func read(_ key: String) -> AccuracyHistory {
         guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return AccuracyHistory() }
-        return (try? JSONDecoder().decode(AccuracyHistory.self, from: data)) ?? AccuracyHistory()
+        guard let decoded = try? JSONDecoder().decode(AccuracyHistory.self, from: data) else {
+            // Corrupt file: remove so it doesn't linger on disk.
+            try? FileManager.default.removeItem(at: file)
+            return AccuracyHistory()
+        }
+        return decoded
     }
 
     /// When there is no space left, the history is still in memory.
@@ -34,17 +43,38 @@ struct AccuracyStore: Sendable {
         try? data.write(to: file, options: .atomic)
     }
 
-    /// Removes places for which nothing happened for so long that everything in the file is outdated.
+    /// Removes places for which nothing happened for so long that everything in the file is outdated,
+    /// deletes orphan temporary / unreadable files, and caps total retained places.
     func prune(now: Date = Date()) {
         guard let directory else { return }
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey, .fileSizeKey]
         let files = (try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
+            at: directory, includingPropertiesForKeys: keys
         )) ?? []
         let maxAge = Double(AccuracyEngine.windowInDays) * 24 * secondsPerHour
-        for file in files where file.lastPathComponent.hasPrefix(Self.prefix) && file.pathExtension == "json" {
-            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            if let modified, now.timeIntervalSince(modified) > maxAge {
+        var kept: [(url: URL, modified: Date)] = []
+
+        for file in files where file.lastPathComponent.hasPrefix(Self.prefix) {
+            let vals = try? file.resourceValues(forKeys: Set(keys))
+            if vals?.isRegularFile != true { continue }
+            if file.pathExtension == "tmp" {
                 try? FileManager.default.removeItem(at: file)
+                continue
+            }
+            guard file.pathExtension == "json" else { continue }
+            let modified = vals?.contentModificationDate ?? .distantPast
+            let fileSize = vals?.fileSize ?? 0
+            if fileSize == 0 || now.timeIntervalSince(modified) > maxAge {
+                try? FileManager.default.removeItem(at: file)
+                continue
+            }
+            kept.append((file, modified))
+        }
+
+        if kept.count > Self.maxStoredPlaces {
+            let sorted = kept.sorted { $0.modified < $1.modified }
+            for victim in sorted.prefix(kept.count - Self.maxStoredPlaces) {
+                try? FileManager.default.removeItem(at: victim.url)
             }
         }
     }

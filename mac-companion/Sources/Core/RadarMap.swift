@@ -22,8 +22,10 @@ struct WorldPoint: Equatable, Sendable {
     }
 
     init(latitude: Double, longitude: Double) {
-        let radians = min(max(latitude, -Self.maxLatitude), Self.maxLatitude) * .pi / 180
-        x = positiveRemainder((longitude + 180) / 360, 1)
+        let safeLat = latitude.isFinite ? latitude : 0
+        let safeLon = longitude.isFinite ? longitude : 0
+        let radians = min(max(safeLat, -Self.maxLatitude), Self.maxLatitude) * .pi / 180
+        x = positiveRemainder((safeLon + 180) / 360, 1)
         y = min(max((1 - asinh(tan(radians)) / .pi) / 2, 0), 1)
     }
 
@@ -129,9 +131,11 @@ struct RadarCamera: Equatable, Sendable {
 
     /// Tiles needed to fill a map of `width` × `height` points, the closest to the center first.
     func visibleTiles(tileZoom: Int, width: Double, height: Double, tileSize: Double) -> [VisibleTile] {
-        guard width > 0, height > 0, tileZoom >= 0 else { return [] }
+        guard width.isFinite, height.isFinite, tileSize.isFinite,
+              width > 0, height > 0, tileSize > 0, tileZoom >= 0, tileZoom <= 22 else { return [] }
         let count = 1 << tileZoom
         let size = worldSize(tileSize) / Double(count)
+        guard size.isFinite, size > 0 else { return [] }
         let originX = width / 2 - center.x * Double(count) * size
         let originY = height / 2 - center.y * Double(count) * size
         let firstColumn = Int((-originX / size).rounded(.down))
@@ -160,9 +164,12 @@ struct RadarCamera: Equatable, Sendable {
 
     /// Highest level of tiles for which the map never needs more than `maxTiles` of them.
     func tileZoom(maxZoom: Int, maxTiles: Int, width: Double, height: Double, tileSize: Double) -> Int {
+        guard width.isFinite, height.isFinite, tileSize.isFinite,
+              width > 0, height > 0, tileSize > 0, maxTiles > 0 else { return 0 }
         var tileZoom = min(maxZoom, Int(Self.maxZoom))
         while tileZoom >= 1 {
             let size = worldSize(tileSize) / Double(1 << tileZoom)
+            guard size.isFinite, size > 0 else { return 0 }
             let columns = Int((width / size).rounded(.down)) + 2
             let rows = Int((height / size).rounded(.down)) + 2
             if columns * rows <= maxTiles { return tileZoom }
@@ -533,13 +540,13 @@ struct StormTrack: Equatable, Sendable {
     ) -> StormTrack? {
         let total = gridSize * gridSize
         guard gridSize >= 8, prevGrid.count >= total, currGrid.count >= total else { return nil }
-        guard metersPerCell > 0, deltaSeconds >= 120 else { return nil }
+        guard metersPerCell.isFinite, deltaSeconds.isFinite, metersPerCell > 0, deltaSeconds >= 120 else { return nil }
 
         var prevActive = 0
         var currActive = 0
         for i in 0..<total {
-            if prevGrid[i] > 0.05 { prevActive += 1 }
-            if currGrid[i] > 0.05 { currActive += 1 }
+            if prevGrid[i].isFinite, prevGrid[i] > 0.05 { prevActive += 1 }
+            if currGrid[i].isFinite, currGrid[i] > 0.05 { currActive += 1 }
         }
         let prevFrac = Double(prevActive) / Double(total)
         let currFrac = Double(currActive) / Double(total)
@@ -603,8 +610,8 @@ struct RateLimiter: Sendable {
     private var times: [Date] = []
 
     init(maxRequests: Int, window: TimeInterval) {
-        self.maxRequests = maxRequests
-        self.window = window
+        self.maxRequests = max(maxRequests, 1)
+        self.window = max(window, 0)
     }
 
     /// Books the next request.

@@ -10,16 +10,20 @@ actor AccuracyTracker {
 
     /// There is something new every hour at most.
     static let fetchInterval: TimeInterval = 20 * 60
+    /// Caps in-memory place histories for long-running menu-bar sessions.
+    private static let maxMemoryPlaces = 24
 
     private struct Place {
         var history: AccuracyHistory
         var lastFetch: Date?
+        var lastAccess: UInt64 = 0
     }
 
     private let store: AccuracyStore
     private let fetch: Fetcher
-    /// There are only a few places, and their history is small.
+    /// Bounded in-memory cache of visited places.
     private var places: [String: Place] = [:]
+    private var accessCounter: UInt64 = 0
     private var isPruned = false
 
     init(store: AccuracyStore, fetch: @escaping Fetcher) {
@@ -56,10 +60,26 @@ actor AccuracyTracker {
         let isRecent = places[key]?.lastFetch.map { (0..<Self.fetchInterval).contains(now.timeIntervalSince($0)) }
         guard let oldest, isRecent != true else { return AccuracyEngine.report(pruned) }
 
+        let previousFetch = places[key]?.lastFetch
         places[key]?.lastFetch = now
-        let pastHours = Int(now.timeIntervalSince(oldest) / secondsPerHour) + 1
-        // When it fails, we will try again later: there are 3 days to do so.
-        let observations = (try? await fetch(latitude, longitude, pastHours)) ?? []
+        let pastHours = min(max(Int(now.timeIntervalSince(oldest) / secondsPerHour) + 1, 1), ForecastAPI.maxPastHours)
+        let observations: [HourlyObservation]
+        do {
+            observations = try await fetch(latitude, longitude, pastHours)
+        } catch is CancellationError {
+            places[key]?.lastFetch = previousFetch
+            return AccuracyEngine.report(place(key).history)
+        } catch let error as URLError where error.code == .cancelled {
+            places[key]?.lastFetch = previousFetch
+            return AccuracyEngine.report(place(key).history)
+        } catch {
+            // When it fails, we will try again later: there are 3 days to do so.
+            observations = []
+        }
+        if Task.isCancelled {
+            places[key]?.lastFetch = previousFetch
+            return AccuracyEngine.report(place(key).history)
+        }
         // Other forecasts may have been captured in the meantime.
         let verified = AccuracyEngine.verify(place(key).history, observations: observations, now: now)
         save(verified, for: key)
@@ -67,12 +87,21 @@ actor AccuracyTracker {
     }
 
     private func place(_ key: String) -> Place {
-        if let place = places[key] { return place }
+        accessCounter &+= 1
+        if var existing = places[key] {
+            existing.lastAccess = accessCounter
+            places[key] = existing
+            return existing
+        }
         if !isPruned {
             isPruned = true
             store.prune()
         }
-        let place = Place(history: store.read(key))
+        if places.count >= Self.maxMemoryPlaces,
+           let oldestKey = places.min(by: { $0.value.lastAccess < $1.value.lastAccess })?.key {
+            places.removeValue(forKey: oldestKey)
+        }
+        let place = Place(history: store.read(key), lastFetch: nil, lastAccess: accessCounter)
         places[key] = place
         return place
     }

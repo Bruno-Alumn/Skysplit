@@ -20,6 +20,7 @@ struct RadarSection: View {
             RadarLegend(timeline: radar.timeline, hasMissingTiles: radar.hasMissingTiles)
         }
         .padding(Theme.margin)
+        .onDisappear { radar.deactivate() }
         .task(id: Session(cityID: store.city?.id, isOpen: store.isPopoverOpen)) {
             guard store.isPopoverOpen, let city = store.city else { return }
             await radar.run(latitude: city.latitude, longitude: city.longitude)
@@ -35,6 +36,7 @@ private struct RadarMap: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayAccessibility) private var displayAccessibility
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -200,7 +202,9 @@ private struct RadarMap: View {
     }
 
     private var status: some View {
-        VStack(spacing: 8) {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
+        return VStack(spacing: 8) {
             if radar.hasFailed {
                 Image(systemName: "icloud.slash")
                     .font(.system(size: 22, weight: .light))
@@ -217,10 +221,16 @@ private struct RadarMap: View {
             }
         }
         .padding(14)
-        .background(MapGlass.fill(scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            MapGlass.fill(scheme, reduceTransparency: effectiveReduceTransparency),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(MapGlass.edge(scheme), lineWidth: 0.5)
+                .strokeBorder(
+                    MapGlass.edge(scheme, contrast: effectiveContrast),
+                    lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                )
         )
     }
 }
@@ -504,6 +514,10 @@ private struct ScrollWheelReader: NSViewRepresentable {
         func stop() {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }

@@ -8,8 +8,9 @@ enum ForecastAligner {
 
     /// - Returns: one entry per hour of the grid. Hours for which the model has no data are nil.
     static func align(_ forecast: ModelForecast, to grid: TimeGrid) -> [HourlySample?] {
-        let points = forecast.points
-        guard !points.isEmpty else { return Array(repeating: nil, count: grid.size) }
+        let rawPoints = forecast.points
+        guard !rawPoints.isEmpty, grid.size > 0 else { return Array(repeating: nil, count: grid.size) }
+        let points = isSorted(rawPoints) ? rawPoints : rawPoints.sorted { $0.time < $1.time }
 
         // Index of the last point starting at or before the current hour.
         var cursor = -1
@@ -20,6 +21,7 @@ enum ForecastAligner {
             let previous = cursor >= 0 ? points[cursor] : nil
             let next = cursor + 1 < points.count ? points[cursor + 1] : nil
             let overlapping = overlappingPoints(points, cursor: cursor, time: time)
+            let precip = accumulate(overlapping, time: time)
             let sample = HourlySample(
                 temperature: interpolate(time, previous, next, \.temperature),
                 apparentTemperature: interpolate(time, previous, next, \.apparentTemperature),
@@ -30,14 +32,27 @@ enum ForecastAligner {
                 windSpeed: interpolate(time, previous, next, \.windSpeed),
                 windGusts: interpolate(time, previous, next, \.windGusts),
                 windDirection: interpolateDirection(time, previous, next),
-                precipitation: accumulate(overlapping, time: time),
-                precipitationProbability: overlapping.compactMap(\.precipitationProbability).max(),
+                precipitation: precip,
+                precipitationProbability: overlapping.compactMap { entry in
+                    guard let prob = entry.point.precipitationProbability, prob.isFinite else { return nil }
+                    return prob
+                }.max(),
                 cloudCover: interpolate(time, previous, next, \.cloudCover),
-                weatherCode: previous?.weatherCode ?? next?.weatherCode,
-                precipitationStep: overlapping.compactMap(longStep).max { $0.total < $1.total }
+                weatherCode: resolveWeatherCode(time, previous, next),
+                precipitationStep: precip != nil
+                    ? overlapping.compactMap { longStep($0.point) }.max { $0.total < $1.total }
+                    : nil
             )
             return sample.isEmpty ? nil : sample
         }
+    }
+
+    private static func isSorted(_ points: [ForecastPoint]) -> Bool {
+        guard points.count > 1 else { return true }
+        for i in 1..<points.count where points[i].time < points[i - 1].time {
+            return false
+        }
+        return true
     }
 
     private static func interpolate(
@@ -46,60 +61,105 @@ enum ForecastAligner {
         _ next: ForecastPoint?,
         _ value: KeyPath<ForecastPoint, Double?>
     ) -> Double? {
-        guard let previous, let from = previous[keyPath: value] else { return nil }
+        guard let previous, let from = previous[keyPath: value], from.isFinite else { return nil }
         if previous.time == time { return from }
-        guard let next, let to = next[keyPath: value] else { return nil }
+        guard let next, let to = next[keyPath: value], to.isFinite else { return nil }
         let gap = next.time.timeIntervalSince(previous.time)
-        if gap > maxInterpolationGap { return nil }
-        return from + (to - from) * time.timeIntervalSince(previous.time) / gap
+        guard gap > 0, gap <= maxInterpolationGap else { return nil }
+        let result = from + (to - from) * time.timeIntervalSince(previous.time) / gap
+        return result.isFinite ? result : nil
     }
 
     /// Takes the shortest way: halfway between 350° and 10° is 0°, not 180°.
     private static func interpolateDirection(_ time: Date, _ previous: ForecastPoint?, _ next: ForecastPoint?) -> Double? {
-        guard let previous, let from = previous.windDirection else { return nil }
-        if previous.time == time { return from }
-        guard let next, let to = next.windDirection else { return nil }
+        guard let previous, let from = previous.windDirection, from.isFinite else { return nil }
+        if previous.time == time { return positiveRemainder(from, 360) }
+        guard let next, let to = next.windDirection, to.isFinite else { return nil }
         let gap = next.time.timeIntervalSince(previous.time)
-        if gap > maxInterpolationGap { return nil }
+        guard gap > 0, gap <= maxInterpolationGap else { return nil }
         let difference = positiveRemainder(positiveRemainder(to - from, 360) + 540, 360) - 180
-        return positiveRemainder(from + difference * time.timeIntervalSince(previous.time) / gap, 360)
+        let result = positiveRemainder(from + difference * time.timeIntervalSince(previous.time) / gap, 360)
+        return result.isFinite ? result : nil
+    }
+
+    /// Resolves weather code only within valid model coverage (matching Android `ForecastAligner.resolveWeatherCode`).
+    private static func resolveWeatherCode(_ time: Date, _ previous: ForecastPoint?, _ next: ForecastPoint?) -> Int? {
+        if let previous, previous.time == time { return previous.weatherCode }
+        if let previous, previous.weatherCode != nil, let next {
+            let gap = next.time.timeIntervalSince(previous.time)
+            if gap > 0 && gap <= maxInterpolationGap {
+                let distPrev = time.timeIntervalSince(previous.time)
+                let distNext = next.time.timeIntervalSince(time)
+                if distNext < distPrev, let nextCode = next.weatherCode {
+                    return nextCode
+                }
+                return previous.weatherCode
+            }
+        }
+        if let previous, let prevCode = previous.weatherCode {
+            let stepEnd = previous.time.addingTimeInterval(Double(max(1, previous.precipitationHours)) * secondsPerHour)
+            if time < stepEnd { return prevCode }
+        }
+        return nil
+    }
+
+    private struct OverlappingEntry {
+        let point: ForecastPoint
+        let end: Date
     }
 
     /// Precipitation is a total over a period, so it is spread evenly over the hours of that period instead of being
     /// interpolated.
-    private static func accumulate(_ overlapping: [ForecastPoint], time: Date) -> Double? {
+    private static func accumulate(_ overlapping: [OverlappingEntry], time: Date) -> Double? {
         var total = 0.0
         var covered: TimeInterval = 0
         let hourEnd = time.addingTimeInterval(secondsPerHour)
-        for point in overlapping {
-            guard let amount = point.precipitation else { continue }
-            let end = precipitationEnd(point)
-            let overlap = min(end, hourEnd).timeIntervalSince(max(point.time, time))
-            total += amount * overlap / end.timeIntervalSince(point.time)
+        for entry in overlapping {
+            guard let amount = entry.point.precipitation, amount.isFinite, amount >= 0 else { continue }
+            let periodDuration = entry.end.timeIntervalSince(entry.point.time)
+            guard periodDuration > 0 else { continue }
+            let overlap = min(entry.end, hourEnd).timeIntervalSince(max(entry.point.time, time))
+            guard overlap > 0 else { continue }
+            total += amount * overlap / periodDuration
             covered += overlap
         }
-        return covered * 2 >= secondsPerHour ? total : nil
+        return (covered * 2 >= secondsPerHour && total.isFinite) ? total : nil
     }
 
     private static func longStep(_ point: ForecastPoint) -> PrecipitationStep? {
         if let step = point.precipitationStep { return step }
-        guard let amount = point.precipitation, point.precipitationHours > 1 else { return nil }
+        guard let amount = point.precipitation, amount.isFinite, amount >= 0, point.precipitationHours > 1 else {
+            return nil
+        }
         return PrecipitationStep(start: point.time, hours: point.precipitationHours, total: amount)
     }
 
-    private static func precipitationEnd(_ point: ForecastPoint) -> Date {
-        point.time.addingTimeInterval(Double(max(1, point.precipitationHours)) * secondsPerHour)
+    private static func effectivePrecipitationEnd(_ point: ForecastPoint, nextPoint: ForecastPoint?) -> Date {
+        let naturalEnd = point.time.addingTimeInterval(Double(max(1, point.precipitationHours)) * secondsPerHour)
+        // Clamp pre-spread hourly points carrying step metadata so overlapping hourly points are never double-counted.
+        if let nextPoint,
+           nextPoint.time > point.time,
+           nextPoint.time < naturalEnd,
+           point.precipitationStep != nil {
+            return nextPoint.time
+        }
+        return naturalEnd
     }
 
     /// Points whose precipitation period includes a part of the hour starting at `time`.
     /// Periods don't overlap each other, so there are at most two of them.
-    private static func overlappingPoints(_ points: [ForecastPoint], cursor: Int, time: Date) -> [ForecastPoint] {
-        var result: [ForecastPoint] = []
-        if cursor >= 0, precipitationEnd(points[cursor]) > time {
-            result.append(points[cursor])
-        }
-        if cursor + 1 < points.count, points[cursor + 1].time < time.addingTimeInterval(secondsPerHour) {
-            result.append(points[cursor + 1])
+    private static func overlappingPoints(_ points: [ForecastPoint], cursor: Int, time: Date) -> [OverlappingEntry] {
+        var result: [OverlappingEntry] = []
+        let hourEnd = time.addingTimeInterval(secondsPerHour)
+        for offset in 0...1 {
+            let idx = cursor + offset
+            guard idx >= 0, idx < points.count else { continue }
+            let pt = points[idx]
+            let nextPt = idx + 1 < points.count ? points[idx + 1] : nil
+            let end = effectivePrecipitationEnd(pt, nextPoint: nextPt)
+            if pt.time < hourEnd && end > time {
+                result.append(OverlappingEntry(point: pt, end: end))
+            }
         }
         return result
     }
@@ -107,6 +167,8 @@ enum ForecastAligner {
 
 /// Like Kotlin's `mod` for a positive divisor: the result is never negative.
 func positiveRemainder(_ value: Double, _ divisor: Double) -> Double {
+    guard value.isFinite, divisor.isFinite, divisor > 0 else { return 0 }
     let remainder = value.truncatingRemainder(dividingBy: divisor)
+    if remainder == 0 { return 0 }
     return remainder < 0 ? remainder + divisor : remainder
 }

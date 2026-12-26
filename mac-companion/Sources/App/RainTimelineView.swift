@@ -187,7 +187,7 @@ private struct RainStrip: View, Equatable {
             return
         }
         let color = ConsensusEngine.isRain(amount)
-            ? Theme.rain(scheme).opacity(min(0.35 + 0.65 * (amount / 6).squareRoot(), 1))
+            ? Theme.rain(scheme).opacity(min(0.35 + 0.65 * (max(amount, 0) / 6).squareRoot(), 1))
             : Color.primary.opacity(0.09)
         context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(color))
     }

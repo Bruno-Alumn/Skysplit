@@ -35,17 +35,31 @@ enum ShareCardRenderer {
         return pasteboard.writeObjects([item])
     }
 
-    /// Writes a temporary PNG file suitable for `NSSharingServicePicker`.
+    /// Writes a temporary PNG file suitable for `NSSharingServicePicker`, pruning old temp exports (>24h).
     static func writeTemporaryPNG(_ snapshot: ShareCardSnapshot, isDark: Bool) -> URL? {
         guard let pngData = renderPNGData(snapshot, isDark: isDark) else { return nil }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("SkysplitShares", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            pruneTemporaryShares(in: dir)
             let url = dir.appendingPathComponent(snapshot.suggestedFileName)
             try pngData.write(to: url, options: .atomic)
             return url
         } catch {
             return nil
+        }
+    }
+
+    private static func pruneTemporaryShares(in dir: URL, now: Date = Date()) {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys)) ?? []
+        let maxAge: TimeInterval = 24 * 3600
+        for file in files {
+            guard let vals = try? file.resourceValues(forKeys: Set(keys)), vals.isRegularFile == true else { continue }
+            let modified = vals.contentModificationDate ?? .distantPast
+            if now.timeIntervalSince(modified) > maxAge {
+                try? FileManager.default.removeItem(at: file)
+            }
         }
     }
 
@@ -268,27 +282,31 @@ enum ShareCardRenderer {
         )
 
         let colWidth = (width - pad * 2) / 2.0
+        let compactGrid = snapshot.modelRows.count > 6
+        let startY: CGFloat = compactGrid ? 972 : 982
+        let rowStep: CGFloat = compactGrid ? 56 : 68
+        let labelFontSize: CGFloat = compactGrid ? 25 : 28
         for (idx, row) in snapshot.modelRows.enumerated() {
             let col = idx % 2
             let r = idx / 2
             let x = pad + CGFloat(col) * colWidth
-            let y: CGFloat = 982 + CGFloat(r) * 68
+            let y: CGFloat = startY + CGFloat(r) * rowStep
 
             cg.setFillColor(palette.modelColor(row.model, isDark: isDark).cgColor)
-            cg.fillEllipse(in: CGRect(x: x + 2, y: y + 10, width: 18, height: 18))
+            cg.fillEllipse(in: CGRect(x: x + 2, y: y + (compactGrid ? 8 : 10), width: 18, height: 18))
 
             let labelName = row.model == .meteoFrance ? "Météo-France" : row.model.name
             drawText(
                 labelName,
                 at: CGPoint(x: x + 34, y: y),
-                font: .systemFont(ofSize: 28, weight: .regular),
+                font: .systemFont(ofSize: labelFontSize, weight: .regular),
                 color: palette.ink,
                 maxWidth: colWidth - 190
             )
             drawText(
                 row.valueText,
                 at: CGPoint(x: x + colWidth - (col == 0 ? 36 : 0), y: y),
-                font: .monospacedDigitSystemFont(ofSize: 28, weight: .semibold),
+                font: .monospacedDigitSystemFont(ofSize: labelFontSize, weight: .semibold),
                 color: palette.ink,
                 alignment: .right
             )
@@ -459,7 +477,7 @@ enum ShareCardRenderer {
         var drawing = false
         cg.beginPath()
         for (i, val) in values.enumerated() {
-            guard let val else {
+            guard let val, val.isFinite else {
                 if drawing {
                     cg.strokePath()
                     cg.beginPath()

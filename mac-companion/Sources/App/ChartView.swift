@@ -4,19 +4,25 @@ import SwiftUI
 /// Metric switcher, chart and its legend.
 struct ChartSection: View {
     @ObservedObject var store: WeatherStore
-    @ObservedObject var scrubber: Scrubber
     let comparison: Comparison
 
+    @State private var focusedModelID: String?
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     init(store: WeatherStore, comparison: Comparison) {
         self.store = store
-        self.scrubber = store.scrubber
         self.comparison = comparison
+        _focusedModelID = State(initialValue: store.scrubber.focusedModelID)
     }
 
     var body: some View {
-        let focusedID = scrubber.focusedModelID.flatMap { id in
+        let focusedID = focusedModelID.flatMap { id in
             store.comparedModels.contains(where: { $0.id == id }) ? id : nil
         }
         VStack(spacing: 8) {
@@ -27,7 +33,13 @@ struct ChartSection: View {
                     dayBanner(selectedDay)
                 }
                 if let focusedID, let model = store.comparedModels.first(where: { $0.id == focusedID }) {
-                    focusedModelBanner(model)
+                    FocusedModelBanner(
+                        model: model,
+                        comparison: comparison,
+                        metric: store.metric,
+                        formatter: store.formatter,
+                        scrubber: store.scrubber
+                    )
                 }
                 let data = ChartData(
                     comparison: comparison,
@@ -37,6 +49,7 @@ struct ChartSection: View {
                     daylight: store.activeDaylight,
                     labels: store.timeLabels,
                     scheme: scheme,
+                    contrast: effectiveContrast,
                     focusedModelID: focusedID
                 )
                 ZStack {
@@ -46,12 +59,11 @@ struct ChartSection: View {
                 .frame(height: 176)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(chartAccessibilityLabel(for: data))
-                .accessibilityValue(chartAccessibilityValue(for: data))
                 .accessibilityAdjustableAction { direction in
                     let maxHour = max(data.hours - 1, 0)
-                    let current = scrubber.hour ?? (direction == .increment ? -1 : maxHour + 1)
+                    let current = store.scrubber.hour ?? (direction == .increment ? -1 : maxHour + 1)
                     let next = min(max(current + (direction == .increment ? 1 : -1), 0), maxHour)
-                    scrubber.pinned = next
+                    store.scrubber.pinned = next
                 }
                 legend(hasGusts: data.hasGusts)
             }
@@ -60,57 +72,14 @@ struct ChartSection: View {
             .padding(.horizontal, 6)
             .card()
         }
-    }
-
-    private func focusedModelBanner(_ model: WeatherModel) -> some View {
-        let hour = min(scrubber.hour ?? 0, max(comparison.grid.size - 1, 0))
-        let modelVal = comparison.sample(model.id, at: hour)?[store.metric]
-        let consensusVal = comparison.consensus.indices.contains(hour) ? comparison.consensus[hour][store.metric]?.median : nil
-        let delta = ConsensusEngine.modelDelta(in: comparison, modelID: model.id, metric: store.metric, at: hour)
-        let color = model.color(scheme)
-        let isPinned = scrubber.pinnedModelID == model.id
-
-        let summaryText: String = {
-            if let modelVal, let consensusVal, let delta {
-                let m = store.formatter.detailed(modelVal, metric: store.metric)
-                let c = store.formatter.detailed(consensusVal, metric: store.metric)
-                let d = store.formatter.signedDelta(delta, metric: store.metric)
-                return "\(model.shortName) \(m) · \(d) vs consensus (\(c))"
-            }
-            return "\(model.shortName) · No data at this hour"
-        }()
-
-        return HStack(spacing: 6) {
-            Circle()
-                .fill(color)
-                .frame(width: 6.5, height: 6.5)
-            Text(summaryText)
-                .font(.system(size: 10.5, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            if isPinned {
-                Button {
-                    scrubber.pinnedModelID = nil
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 16, height: 16)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Clear model comparison")
-                .accessibilityLabel("Clear model comparison")
-            }
+        .onReceive(
+            store.scrubber.$hoveredModelID
+                .combineLatest(store.scrubber.$pinnedModelID)
+                .map { $0 ?? $1 }
+                .removeDuplicates()
+        ) { next in
+            if focusedModelID != next { focusedModelID = next }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3.5)
-        .background(Capsule().fill(color.opacity(scheme == .dark ? 0.18 : 0.11)))
-        .overlay(Capsule().strokeBorder(color.opacity(scheme == .dark ? 0.42 : 0.28), lineWidth: 0.5))
-        .padding(.horizontal, 4)
-        .padding(.top, 1)
     }
 
     private func dayBanner(_ day: DailyOutlook) -> some View {
@@ -167,24 +136,6 @@ struct ChartSection: View {
         return "\(store.metric.name) forecast chart for \(horizonLabel), consensus ranging from \(loStr) to \(hiStr)\(gustNote) across \(data.models.count) models"
     }
 
-    private func chartAccessibilityValue(for data: ChartData) -> String {
-        guard let hour = scrubber.hour, hour < data.hours else { return "Use arrow keys to inspect hours" }
-        let timeStr = data.labels.dayTime(data.comparison.grid.time(at: hour))
-        guard let env = data.comparison.consensus[hour][data.metric] else { return "\(timeStr), no data" }
-        let val = data.formatter.detailed(env.median, metric: data.metric)
-        let gustNote: String
-        if data.metric == .wind, let gust = data.comparison.consensus[hour].windGusts?.median {
-            gustNote = ", gusts \(data.formatter.detailed(gust, metric: .wind))"
-        } else {
-            gustNote = ""
-        }
-        if env.count >= 2 {
-            let spread = data.formatter.delta(env.spread, metric: data.metric)
-            return "\(timeStr): \(val)\(gustNote), spread \(spread)"
-        }
-        return "\(timeStr): \(val)\(gustNote)"
-    }
-
     private func legend(hasGusts: Bool) -> some View {
         HStack(spacing: 10) {
             HStack(spacing: 5) {
@@ -238,6 +189,69 @@ struct ChartSection: View {
     }
 }
 
+/// Isolated subview so pointer scrubbing updates only the banner when a model is focused,
+/// without rebuilding `ChartData` on every mouse move.
+private struct FocusedModelBanner: View {
+    let model: WeatherModel
+    let comparison: Comparison
+    let metric: Metric
+    let formatter: UnitFormatter
+    @ObservedObject var scrubber: Scrubber
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let hour = min(scrubber.hour ?? 0, max(comparison.grid.size - 1, 0))
+        let modelVal = comparison.sample(model.id, at: hour)?[metric]
+        let consensusVal = comparison.consensus.indices.contains(hour) ? comparison.consensus[hour][metric]?.median : nil
+        let delta = ConsensusEngine.modelDelta(in: comparison, modelID: model.id, metric: metric, at: hour)
+        let color = model.color(scheme)
+        let isPinned = scrubber.pinnedModelID == model.id
+
+        let summaryText: String = {
+            if let modelVal, let consensusVal, let delta {
+                let m = formatter.detailed(modelVal, metric: metric)
+                let c = formatter.detailed(consensusVal, metric: metric)
+                let d = formatter.signedDelta(delta, metric: metric)
+                return "\(model.shortName) \(m) · \(d) vs consensus (\(c))"
+            }
+            return "\(model.shortName) · No data at this hour"
+        }()
+
+        HStack(spacing: 6) {
+            Circle()
+                .fill(color)
+                .frame(width: 6.5, height: 6.5)
+            Text(summaryText)
+                .font(.system(size: 10.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if isPinned {
+                Button {
+                    scrubber.pinnedModelID = nil
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Clear model comparison")
+                .accessibilityLabel("Clear model comparison")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(Capsule().fill(color.opacity(scheme == .dark ? 0.18 : 0.11)))
+        .overlay(Capsule().strokeBorder(color.opacity(scheme == .dark ? 0.42 : 0.28), lineWidth: 0.5))
+        .padding(.horizontal, 4)
+        .padding(.top, 1)
+    }
+}
+
 /// Everything the chart draws, in the displayed unit.
 struct ChartData: Equatable {
     let comparison: Comparison
@@ -247,6 +261,7 @@ struct ChartData: Equatable {
     let daylight: [Bool]
     let labels: TimeLabels
     let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
     let focusedModelID: String?
     /// Precomputed once per data update so pointer hovering never rescans all models × hours.
     let scale: ChartScale
@@ -264,6 +279,7 @@ struct ChartData: Equatable {
         daylight: [Bool],
         labels: TimeLabels,
         scheme: ColorScheme,
+        contrast: ColorSchemeContrast = .standard,
         focusedModelID: String?
     ) {
         self.comparison = comparison
@@ -273,6 +289,7 @@ struct ChartData: Equatable {
         self.daylight = daylight
         self.labels = labels
         self.scheme = scheme
+        self.contrast = contrast
         self.focusedModelID = focusedModelID
 
         var values: [Double] = []
@@ -351,7 +368,10 @@ struct ChartGeometry {
     }
 
     func y(_ value: Double) -> CGFloat {
-        plot.maxY - plot.height * (value - scale.lower) / (scale.upper - scale.lower)
+        let span = max(scale.upper - scale.lower, 1e-6)
+        let safeValue = value.isFinite ? value : scale.lower
+        let raw = plot.maxY - plot.height * (safeValue - scale.lower) / span
+        return raw.isFinite ? raw : plot.maxY
     }
 
     func hour(at x: CGFloat) -> Int {
@@ -511,12 +531,14 @@ struct ChartCanvas: View, Equatable {
     private func drawAxes(_ context: inout GraphicsContext, _ geometry: ChartGeometry) {
         let plot = geometry.plot
         let scale = geometry.scale
+        let gridOpacity = data.contrast == .increased ? 0.18 : 0.09
+        let midnightOpacity = data.contrast == .increased ? 0.38 : 0.22
         for tick in scale.ticks {
             let y = geometry.y(tick)
             var line = Path()
             line.move(to: CGPoint(x: plot.minX, y: y))
             line.addLine(to: CGPoint(x: plot.maxX, y: y))
-            context.stroke(line, with: .color(.primary.opacity(0.09)), lineWidth: 0.5)
+            context.stroke(line, with: .color(.primary.opacity(gridOpacity)), lineWidth: data.contrast == .increased ? 0.75 : 0.5)
             context.draw(
                 axisText(UnitFormatter.fixed(tick, scale.decimals)),
                 at: CGPoint(x: plot.minX - 6, y: y),
@@ -545,7 +567,7 @@ struct ChartCanvas: View, Equatable {
             var line = Path()
             line.move(to: CGPoint(x: hour.x, y: plot.minY))
             line.addLine(to: CGPoint(x: hour.x, y: plot.maxY + 3))
-            context.stroke(line, with: .color(.primary.opacity(0.22)), lineWidth: 0.5)
+            context.stroke(line, with: .color(.primary.opacity(midnightOpacity)), lineWidth: data.contrast == .increased ? 0.85 : 0.5)
             let day = Text(data.labels.weekday(hour.time))
                 .font(.system(size: 9.5, weight: .semibold))
                 .styled(.primary)
@@ -671,9 +693,10 @@ struct ChartScrubLayer: View {
     private func tooltipX(_ geometry: ChartGeometry, hour: Int, width: CGFloat) -> CGFloat {
         let x = geometry.x(Double(hour))
         let gap: CGFloat = 10
+        let maxX = max(width - Self.tooltipWidth, 0)
         return x < geometry.plot.midX
-            ? min(x + gap, width - Self.tooltipWidth)
-            : max(x - gap - Self.tooltipWidth, 0)
+            ? min(max(x + gap, 0), maxX)
+            : max(min(x - gap - Self.tooltipWidth, maxX), 0)
     }
 
     private func drawMarkers(_ context: inout GraphicsContext, _ geometry: ChartGeometry, hour: Int) {

@@ -7,8 +7,14 @@ struct HeroCard: View {
     let summary: ConsensusSummary
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isEditingCustomOutdoor = false
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -34,10 +40,16 @@ struct HeroCard: View {
                                 .monospacedDigit()
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                                .fixedSize()
+                                .minimumScaleFactor(0.8)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
                                 .background(Capsule().fill(Theme.innerWash(scheme)))
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        Theme.border(scheme, contrast: effectiveContrast),
+                                        lineWidth: effectiveContrast == .increased ? 0.8 : 0
+                                    )
+                                )
                                 .help("Accuracy-weighted consensus compared to standard equal-weight median")
                         }
                     }
@@ -153,6 +165,14 @@ struct HeroCard: View {
                         : Theme.innerWash(scheme)
                 )
             )
+            .overlay(
+                Capsule().strokeBorder(
+                    expected
+                        ? Theme.rain(scheme).opacity(effectiveContrast == .increased ? 0.65 : 0.22)
+                        : Theme.border(scheme, contrast: effectiveContrast),
+                    lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                )
+            )
             .help("Models seeing at least 0.1 mm in the next \(ConsensusSummary.rainOutlookHours) hours")
             .accessibilityElement(children: .combine)
         }
@@ -227,6 +247,12 @@ private struct AgreementPill: View {
     let formatter: UnitFormatter
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
         let dotColor = summary.confidence.map { Theme.color(for: $0, scheme: scheme) }
@@ -250,8 +276,8 @@ private struct AgreementPill: View {
         )
         .overlay(
             Capsule().strokeBorder(
-                (dotColor ?? Color.secondary).opacity(scheme == .dark ? 0.35 : 0.22),
-                lineWidth: 0.5
+                (dotColor ?? Color.secondary).opacity(effectiveContrast == .increased ? 0.68 : (scheme == .dark ? 0.35 : 0.22)),
+                lineWidth: effectiveContrast == .increased ? 1 : 0.5
             )
         )
         .help("± is half the gap between the coldest and the warmest model")

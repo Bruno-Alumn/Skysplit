@@ -129,9 +129,12 @@ enum Solar {
 
     /// Angle of the sun above the horizon, in degrees.
     static func elevation(at date: Date, latitude: Double, longitude: Double) -> Double {
+        let timestamp = date.timeIntervalSince1970
+        guard timestamp.isFinite, latitude.isFinite, longitude.isFinite else { return 0 }
+        let clampedLat = min(max(latitude, -90), 90)
         let radians = Double.pi / 180
         // Days since 1 January 2000 at noon UTC.
-        let days = date.timeIntervalSince1970 / 86_400 - 10_957.5
+        let days = timestamp / 86_400 - 10_957.5
 
         let meanLongitude = positiveRemainder(280.460 + 0.9856474 * days, 360)
         let meanAnomaly = positiveRemainder(357.528 + 0.9856003 * days, 360) * radians
@@ -139,12 +142,13 @@ enum Solar {
         let obliquity = (23.439 - 0.0000004 * days) * radians
 
         let rightAscension = atan2(cos(obliquity) * sin(eclipticLongitude), cos(eclipticLongitude))
-        let declination = asin(sin(obliquity) * sin(eclipticLongitude))
+        let sinDecl = min(max(sin(obliquity) * sin(eclipticLongitude), -1), 1)
+        let declination = asin(sinDecl)
 
         let siderealHours = positiveRemainder(18.697374558 + 24.06570982441908 * days, 24)
         let hourAngle = siderealHours * 15 * radians + longitude * radians - rightAscension
 
-        let phi = latitude * radians
+        let phi = clampedLat * radians
         let sinElev = min(max(sin(phi) * sin(declination) + cos(phi) * cos(declination) * cos(hourAngle), -1), 1)
         return asin(sinElev) / radians
     }
@@ -239,8 +243,9 @@ enum Solar {
         let maxElevation = elevation(at: solarNoon, latitude: latitude, longitude: longitude)
         let currentElevation = elevation(at: reference, latitude: latitude, longitude: longitude)
 
-        let isPolarDay = allAbove
-        let isPolarNight = allBelow
+        // Cross-check coarse sweep against refined peak so brief high-latitude horizon peeks aren't misclassified.
+        let isPolarDay = allAbove && sunrise == nil && sunset == nil
+        let isPolarNight = allBelow && maxElevation <= daylightHorizonDegrees && sunrise == nil && sunset == nil
 
         let daylightSeconds: TimeInterval
         if isPolarDay {
@@ -295,10 +300,10 @@ enum Solar {
             maxElevation: maxElevation,
             isPolarDay: isPolarDay,
             isPolarNight: isPolarNight,
-            morningBlueStart: (isPolarDay || isPolarNight) ? nil : morningBlueStart,
-            morningGoldenEnd: (isPolarDay || isPolarNight) ? nil : morningGoldenEnd,
-            eveningGoldenStart: (isPolarDay || isPolarNight) ? nil : eveningGoldenStart,
-            eveningBlueEnd: (isPolarDay || isPolarNight) ? nil : eveningBlueEnd
+            morningBlueStart: morningBlueStart,
+            morningGoldenEnd: morningGoldenEnd,
+            eveningGoldenStart: eveningGoldenStart,
+            eveningBlueEnd: eveningBlueEnd
         )
     }
 
@@ -377,10 +382,12 @@ enum Solar {
         let rh = min(max(humidity, 1), 100)
         let a = 17.625
         let b = 243.04
+        guard abs(b + temperature) > 1e-6 else { return nil }
         let gamma = log(rh / 100) + (a * temperature) / (b + temperature)
         let denom = a - gamma
-        guard denom != 0 else { return nil }
-        return (b * gamma) / denom
+        guard denom.isFinite, abs(denom) > 1e-9 else { return nil }
+        let result = (b * gamma) / denom
+        return result.isFinite ? result : nil
     }
 
     /// Fallback clear-sky + Kasten-Czeplak cloud-attenuated UV index used only when no enabled model supplies UV.
@@ -388,7 +395,8 @@ enum Solar {
         guard elevation.isFinite, elevation > 0 else { return 0 }
         let sinElev = min(max(sin(elevation * .pi / 180), 0), 1)
         let clearSky = 12.5 * pow(sinElev, 1.3)
-        let cloudFraction = min(max(cloudCover ?? 0, 0), 100) / 100
+        let safeCloud = cloudCover.flatMap { $0.isFinite ? $0 : nil } ?? 0
+        let cloudFraction = min(max(safeCloud, 0), 100) / 100
         let cloudFactor = 1 - 0.75 * pow(cloudFraction, 3.4)
         return min(max(clearSky * cloudFactor, 0), 14)
     }

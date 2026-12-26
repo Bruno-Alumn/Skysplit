@@ -259,17 +259,24 @@ private struct Leaderboard: View {
     let metric: AccuracyMetric
     let formatter: UnitFormatter
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let hairline = Theme.border(scheme, contrast: effectiveContrast)
+        let hairlineHeight: CGFloat = effectiveContrast == .increased ? 1 : 0.5
         // Models that were never verified are listed too, so that all applicable ones are always there.
         let known = Set(ranking.map(\.modelID))
         let waiting = visibleModels.filter { !known.contains($0.id) }
         VStack(spacing: 0) {
             ForEach(Array(ranking.enumerated()), id: \.element.modelID) { index, model in
-                if index > 0 { Divider().opacity(0.5) }
+                if index > 0 { Rectangle().fill(hairline).frame(height: hairlineHeight) }
                 LeaderboardRow(model: model, metric: metric, formatter: formatter)
             }
             ForEach(waiting) { model in
-                if !ranking.isEmpty || model != waiting.first { Divider().opacity(0.5) }
+                if !ranking.isEmpty || model != waiting.first { Rectangle().fill(hairline).frame(height: hairlineHeight) }
                 WaitingRow(model: model, checks: 0)
             }
         }
@@ -471,10 +478,12 @@ private struct AccuracyTrendCard: View {
     private var spanDays: Int { max(lastDay - firstDay, 1) }
 
     private var domain: (min: Double, max: Double) {
-        let scores = trend.series.flatMap { $0.points.map(\.score) }
-        let low = max(0, floor(((scores.min() ?? 50) - 5) / 5) * 5)
+        let scores = trend.series.flatMap { $0.points.map(\.score) }.filter(\.isFinite)
+        let rawMin = min(max(scores.min() ?? 50, 0), 100)
+        let rawMax = min(max(scores.max() ?? 100, 0), 100)
+        let low = max(0, floor((rawMin - 5) / 5) * 5)
         let clampedLow = min(low, 90)
-        let high = min(100, ceil(((scores.max() ?? 100) + 3) / 5) * 5)
+        let high = min(100, ceil((rawMax + 3) / 5) * 5)
         return (clampedLow, max(clampedLow + 10, high))
     }
 

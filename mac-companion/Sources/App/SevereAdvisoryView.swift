@@ -137,6 +137,7 @@ struct SevereAdvisoryStrip: View {
                     .font(.system(size: 10))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let desc = advisory.description, !desc.isEmpty {
                 Text(desc)

@@ -157,7 +157,7 @@ enum AirQualityMetrics {
     }
 
     static func pollenLevel(grainsPerM3: Double) -> PollenLevel {
-        if grainsPerM3 < 1.0 { return .none }
+        guard grainsPerM3.isFinite, grainsPerM3 >= 1.0 else { return .none }
         if grainsPerM3 < 20.0 { return .low }
         if grainsPerM3 < 60.0 { return .moderate }
         if grainsPerM3 < 150.0 { return .high }
@@ -177,7 +177,7 @@ enum AirQualityMetrics {
         var bestName: String?
         var bestValue = -1.0
         for (name, value) in candidates {
-            guard let value else { continue }
+            guard let value, value.isFinite, value >= 0 else { continue }
             anyPresent = true
             if value > bestValue {
                 bestValue = value

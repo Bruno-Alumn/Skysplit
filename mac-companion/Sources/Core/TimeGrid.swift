@@ -35,8 +35,7 @@ struct TimeGrid: Equatable, Sendable {
     /// Groups hours by `stepHours` based on local time, so that 3-hour blocks always start at 0:00, 3:00, 6:00…
     /// The first block is shorter when it has already started.
     func blocks(stepHours: Int, timeZone: TimeZone) -> [Range<Int>] {
-        precondition(stepHours > 0, "stepHours must be positive")
-        guard size > 0 else { return [] }
+        guard stepHours > 0, size > 0 else { return [] }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
 

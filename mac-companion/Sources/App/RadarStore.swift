@@ -13,10 +13,16 @@ enum RadarTile {
 
 /// Downloads the list of radar images and the tiles, and keeps tiles on the disk.
 actor RadarTileLoader {
+    private static let maxTimelineBytes = 512 * 1024
+    private static let maxTileBytes = 2 * 1024 * 1024
+    private static let maxTilePixelDimension = 1024
+
     private let session: URLSession
     private let disk: TileDiskCache?
     /// The limit of RainViewer is 100 requests a minute for an IP address, which may be shared.
     private var limiter = RateLimiter(maxRequests: 90, window: 60)
+    /// Shared RainViewer HTTP 429 cooldown so rate-limited bursts back off cleanly.
+    private var rainViewerCooldownUntil: Date?
 
     /// - Parameter disk: nil to keep nothing between two launches.
     init(disk: TileDiskCache?) {
@@ -31,10 +37,13 @@ actor RadarTileLoader {
     }
 
     func timeline() async throws -> RadarTimeline {
+        if let until = rainViewerCooldownUntil, Date() < until {
+            throw URLError(.resourceUnavailable)
+        }
         var request = URLRequest(url: RainViewerParser.timelineURL)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await session.data(for: request)
-        try Self.check(response)
+        try check(response, isRainViewer: true, byteCount: data.count, maxBytes: Self.maxTimelineBytes)
         return try RainViewerParser.timeline(from: data)
     }
 
@@ -48,11 +57,14 @@ actor RadarTileLoader {
         guard let url = URL(string: address) else { throw URLError(.badURL) }
 
         if !isMap {
+            if let until = rainViewerCooldownUntil, Date() < until {
+                throw URLError(.resourceUnavailable)
+            }
             let wait = limiter.reserve(now: Date())
             if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
         }
         let (data, response) = try await session.data(from: url)
-        try Self.check(response)
+        try check(response, isRainViewer: !isMap, byteCount: data.count, maxBytes: Self.maxTileBytes)
         guard let tile = Self.decode(data, isMap: isMap) else { throw URLError(.cannotDecodeContentData) }
         disk?.store(
             data,
@@ -71,18 +83,43 @@ actor RadarTileLoader {
         disk?.clearAll()
     }
 
-    private static func check(_ response: URLResponse) throws {
-        if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
-            throw URLError(.badServerResponse)
+    private func check(_ response: URLResponse, isRainViewer: Bool, byteCount: Int, maxBytes: Int) throws {
+        if let http = response as? HTTPURLResponse {
+            if http.expectedContentLength > Int64(maxBytes) || byteCount > maxBytes {
+                throw URLError(.dataLengthExceedsMaximum)
+            }
+            if http.statusCode == 429 {
+                if isRainViewer {
+                    let retryAfter = AEMET.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
+                    let wait = min(max(retryAfter ?? 30, 15), 120)
+                    rainViewerCooldownUntil = Date().addingTimeInterval(wait)
+                }
+                throw URLError(.resourceUnavailable)
+            }
+            if !(200..<300).contains(http.statusCode) {
+                throw URLError(.badServerResponse)
+            }
+            if isRainViewer {
+                rainViewerCooldownUntil = nil
+            }
+        } else if byteCount > maxBytes {
+            throw URLError(.dataLengthExceedsMaximum)
         }
     }
 
-    /// - Returns: nil if it's not an image.
+    /// - Returns: nil if it's not an image or exceeds safe pixel bounds.
     private static func decode(_ data: Data, isMap: Bool) -> RadarTile? {
+        guard !data.isEmpty, data.count <= maxTileBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = props[kCGImagePropertyPixelWidth] as? Int,
+           let height = props[kCGImagePropertyPixelHeight] as? Int,
+           (width <= 0 || height <= 0 || width > maxTilePixelDimension || height > maxTilePixelDimension) {
+            return nil
+        }
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-        guard
-            let source = CGImageSourceCreateWithData(data as CFData, nil),
-            let image = CGImageSourceCreateImageAtIndex(source, 0, options)
+        guard let image = CGImageSourceCreateImageAtIndex(source, 0, options),
+              image.width <= maxTilePixelDimension, image.height <= maxTilePixelDimension
         else { return nil }
         return !isMap && isTransparent(image) ? .empty : .image(image)
     }
@@ -160,6 +197,8 @@ final class RadarStore: ObservableObject {
     private static let maxFrameLoadingTime: TimeInterval = 4
     private static let maxRadarTiles = 9
     private static let maxConcurrentRequests = 6
+    /// Hard memory bound on decoded tiles held in RAM while panning/animating.
+    private static let maxMemoryTiles = 180
     /// A tile that failed is not asked again right away.
     private static let retryDelay: TimeInterval = 30
     static let speeds = [1, 2]
@@ -206,6 +245,10 @@ final class RadarStore: ObservableObject {
     private var settleTask: Task<Void, Never>?
     private var playTask: Task<Void, Never>?
     private var cameraTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
+    private var stormTrackTask: Task<Void, Never>?
+    private var lastStormTrackKey: String?
+    private var lastNowcastKey: String?
 
     init(loader: RadarTileLoader) {
         self.loader = loader
@@ -220,6 +263,9 @@ final class RadarStore: ObservableObject {
             location = place
             camera = RadarCamera(center: place, zoom: RadarCamera.defaultZoom)
             stormTrack = nil
+            lastStormTrackKey = nil
+            lastNowcastKey = nil
+            failures = [:]
             setRadarNowcast(start: nil, peakMmH: nil)
         }
         isActive = true
@@ -255,6 +301,12 @@ final class RadarStore: ObservableObject {
         monitor.start(queue: pathQueue)
     }
 
+    /// Immediately halts playback, cancels all in-flight downloads, and frees in-memory tile bitmaps
+    /// when closing the popover or switching away from the Radar tab.
+    func deactivate() {
+        stop()
+    }
+
     /// Nothing moves and nothing stays in memory once the popover is closed.
     private func stop() {
         isActive = false
@@ -262,17 +314,30 @@ final class RadarStore: ObservableObject {
         pathMonitor?.cancel()
         pathMonitor = nil
         playTask?.cancel()
+        playTask = nil
         settleTask?.cancel()
+        settleTask = nil
         cameraTask?.cancel()
+        cameraTask = nil
+        retryTask?.cancel()
+        retryTask = nil
+        stormTrackTask?.cancel()
+        stormTrackTask = nil
         downloads.values.forEach { $0.cancel() }
         downloads = [:]
         queue = []
         tiles = [:]
         failures = [:]
+        lastStormTrackKey = nil
+        lastNowcastKey = nil
     }
 
     func retry() {
-        Task { await refreshTimeline(force: true) }
+        guard isActive else { return }
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            await self?.refreshTimeline(force: true)
+        }
     }
 
     func diskStats() async -> (tileCount: Int, totalBytes: Int) {
@@ -283,6 +348,8 @@ final class RadarStore: ObservableObject {
         tiles = [:]
         failures = [:]
         stormTrack = nil
+        lastStormTrackKey = nil
+        lastNowcastKey = nil
         await loader.clearDiskCache()
         revision += 1
         if isActive {
@@ -310,7 +377,10 @@ final class RadarStore: ObservableObject {
                 frameIndex = wasLatestPast
                     ? fresh.latestPastIndex
                     : fresh.frames.firstIndex { $0.time >= (shown?.time ?? .distantFuture) } ?? fresh.latestPastIndex
+                if fresh.frames.count < 2 { pause() }
                 stormTrack = nil
+                lastStormTrackKey = nil
+                lastNowcastKey = nil
                 setRadarNowcast(start: nil, peakMmH: nil)
             }
         } catch {
@@ -460,15 +530,16 @@ final class RadarStore: ObservableObject {
             scheduleLoading()
             return
         }
-        cameraTask = Task {
+        cameraTask = Task { [weak self] in
             let duration = 0.22
             let began = Date()
             while !Task.isCancelled {
+                guard let self, self.isActive else { return }
                 let progress = min(Date().timeIntervalSince(began) / duration, 1)
                 let eased = 1 - pow(1 - progress, 3)
                 // Along a straight line in the world, which is one on the screen too.
                 let dx = positiveRemainder(target.center.x - start.center.x + 0.5, 1) - 0.5
-                camera = RadarCamera(
+                self.camera = RadarCamera(
                     center: WorldPoint(
                         x: positiveRemainder(start.center.x + dx * eased, 1),
                         y: start.center.y + (target.center.y - start.center.y) * eased
@@ -478,7 +549,7 @@ final class RadarStore: ObservableObject {
                 if progress >= 1 { break }
                 try? await Task.sleep(nanoseconds: 16_000_000)
             }
-            if !Task.isCancelled { scheduleLoading() }
+            if !Task.isCancelled { self?.scheduleLoading() }
         }
     }
 
@@ -516,26 +587,28 @@ final class RadarStore: ObservableObject {
         guard let timeline, timeline.frames.count > 1, isActive else { return }
         isPlaying = true
         playTask?.cancel()
-        playTask = Task {
+        playTask = Task { [weak self] in
+            guard let self else { return }
             // Playing from the latest image starts again from the oldest one.
-            if frameIndex == timeline.latestIndex { frameIndex = 0 }
+            if self.frameIndex == timeline.latestIndex { self.frameIndex = 0 }
             while !Task.isCancelled {
-                guard let timeline = self.timeline else { break }
-                let isLatest = frameIndex >= timeline.latestIndex
-                let duration = (isLatest ? Self.lastFrameDuration : Self.frameDuration) / Double(speed)
+                guard self.isActive, let timeline = self.timeline, timeline.frames.count > 1 else { break }
+                let isLatest = self.frameIndex >= timeline.latestIndex
+                let duration = (isLatest ? Self.lastFrameDuration : Self.frameDuration) / Double(self.speed)
                 try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
-                if Task.isCancelled { break }
+                if Task.isCancelled || !self.isActive { break }
 
-                let next = isLatest ? 0 : frameIndex + 1
+                let next = isLatest ? 0 : self.frameIndex + 1
                 // Rather a pause than an image with holes in it.
                 var waited: TimeInterval = 0
-                while !isFrameLoaded(next), waited < Self.maxFrameLoadingTime, !Task.isCancelled {
+                while !self.isFrameLoaded(next), waited < Self.maxFrameLoadingTime, !Task.isCancelled, self.isActive {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                     waited += 0.1
                 }
-                if Task.isCancelled { break }
-                frameIndex = min(next, (self.timeline?.latestIndex ?? 0))
+                if Task.isCancelled || !self.isActive { break }
+                self.frameIndex = min(next, (self.timeline?.latestIndex ?? 0))
             }
+            self.isPlaying = false
         }
     }
 
@@ -553,14 +626,14 @@ final class RadarStore: ObservableObject {
         // What is on screen comes first, and is asked for at once.
         enqueue(neededAddresses(allFrames: false), isComplete: false)
         settleTask?.cancel()
-        settleTask = Task {
+        settleTask = Task { [weak self] in
             if delay > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
-            if Task.isCancelled { return }
-            let needed = neededAddresses(allFrames: true)
-            forgetTiles(except: Set(needed))
-            enqueue(needed, isComplete: true)
+            guard let self, !Task.isCancelled, self.isActive else { return }
+            let needed = self.neededAddresses(allFrames: true)
+            self.forgetTiles(except: Set(needed))
+            self.enqueue(needed, isComplete: true)
         }
     }
 
@@ -592,6 +665,9 @@ final class RadarStore: ObservableObject {
 
     /// - Parameter isComplete: nothing else is needed anymore: other downloads are given up.
     private func enqueue(_ needed: [String], isComplete: Bool) {
+        let now = Date()
+        // Expire old failure cooldowns even while stationary so retry/reload recovers after retryDelay.
+        failures = failures.filter { now.timeIntervalSince($0.value) < Self.retryDelay }
         let wanted = needed.filter { tiles[$0] == nil && failures[$0] == nil && downloads[$0] == nil }
         if isComplete {
             let all = Set(needed)
@@ -608,24 +684,37 @@ final class RadarStore: ObservableObject {
     }
 
     private func startDownloads() {
+        guard isActive else { return }
         while downloads.count < Self.maxConcurrentRequests, !queue.isEmpty {
             let address = queue.removeFirst()
             if tiles[address] != nil || downloads[address] != nil { continue }
-            downloads[address] = Task { [loader] in
+            downloads[address] = Task { [weak self, loader] in
                 let tile = try? await loader.tile(address)
-                // When it was given up, another download may already have taken its place.
-                if Task.isCancelled { return }
-                downloads[address] = nil
+                guard let self, !Task.isCancelled, self.isActive else { return }
+                self.downloads[address] = nil
                 if let tile {
-                    tiles[address] = tile
+                    self.tiles[address] = tile
+                    self.trimMemoryTilesIfNeeded()
                 } else {
-                    failures[address] = Date()
+                    self.failures[address] = Date()
                 }
-                updateRadarNowcastSignal()
-                updateStormTrackSignal()
-                revision += 1
-                startDownloads()
+                if !MapTiles.isMap(address) {
+                    self.updateRadarNowcastSignal()
+                    self.updateStormTrackSignal()
+                }
+                self.revision += 1
+                self.startDownloads()
             }
+        }
+    }
+
+    /// Keeps in-memory decoded tiles bounded during rapid continuous panning/zooming before `settleTask` runs.
+    private func trimMemoryTilesIfNeeded() {
+        guard tiles.count > Self.maxMemoryTiles else { return }
+        let keep = Set(neededAddresses(allFrames: false))
+        for key in Array(tiles.keys) where !keep.contains(key) {
+            tiles.removeValue(forKey: key)
+            if tiles.count <= Self.maxMemoryTiles { break }
         }
     }
 
@@ -640,15 +729,22 @@ final class RadarStore: ObservableObject {
             tileSize: tileSize
         )
         let sample = location.tilePixel(zoom: zoom, tileSize: RadarTimeline.tileSize)
-
         let nowURL = timeline.tileURL(frame: timeline.frames[timeline.latestPastIndex], tile: sample.tile)
+        let forecastFrames = timeline.frames.filter(\.isForecast)
+        let loadedForecastCount = forecastFrames.reduce(0) { count, frame in
+            count + (tiles[timeline.tileURL(frame: frame, tile: sample.tile)] != nil ? 1 : 0)
+        }
+        let nowcastKey = "\(nowURL)|\(tiles[nowURL] != nil)|\(loadedForecastCount)"
+        guard nowcastKey != lastNowcastKey else { return }
+        lastNowcastKey = nowcastKey
+
         if case let .image(nowImage)? = tiles[nowURL],
            Self.samplePeakRate(in: nowImage, cx: sample.x, cy: sample.y) != nil {
             setRadarNowcast(start: nil, peakMmH: nil)
             return
         }
 
-        for frame in timeline.frames where frame.isForecast {
+        for frame in forecastFrames {
             let url = timeline.tileURL(frame: frame, tile: sample.tile)
             guard case let .image(image)? = tiles[url] else { continue }
             if let rate = Self.samplePeakRate(in: image, cx: sample.x, cy: sample.y) {
@@ -706,7 +802,8 @@ final class RadarStore: ObservableObject {
         return peak
     }
 
-    /// Computes live storm-cell motion vector from two already-cached past RainViewer tiles around the city.
+    /// Computes live storm-cell motion vector off the main actor from two already-cached past RainViewer tiles,
+    /// deduplicated per `(currFrame, prevFrame, tileID, zoom)` so arriving tiles never stall UI responsiveness.
     private func updateStormTrackSignal() {
         guard let timeline, let location else { return }
         let latestIdx = timeline.latestPastIndex
@@ -720,44 +817,57 @@ final class RadarStore: ObservableObject {
         )
         let tileID = location.tile(zoom: zoom)
         let currFrame = timeline.frames[latestIdx]
-        guard case let .image(currImage)? = tiles[timeline.tileURL(frame: currFrame, tile: tileID)] else { return }
+        let currURL = timeline.tileURL(frame: currFrame, tile: tileID)
+        guard case let .image(currImage)? = tiles[currURL] else { return }
 
-        var chosenPrev: (frame: RadarFrame, image: CGImage)?
+        var chosenPrev: (frame: RadarFrame, url: String, image: CGImage)?
         for idx in [latestIdx - 2, latestIdx - 1] where idx >= 0 {
             let candidate = timeline.frames[idx]
             guard !candidate.isForecast else { continue }
-            if case let .image(prevImage)? = tiles[timeline.tileURL(frame: candidate, tile: tileID)] {
-                chosenPrev = (candidate, prevImage)
+            let url = timeline.tileURL(frame: candidate, tile: tileID)
+            if case let .image(prevImage)? = tiles[url] {
+                chosenPrev = (candidate, url, prevImage)
                 break
             }
         }
         guard let prev = chosenPrev else { return }
 
+        let key = "\(currURL)|\(prev.url)|\(zoom)"
+        guard key != lastStormTrackKey else { return }
+        lastStormTrackKey = key
+
         let dt = currFrame.time.timeIntervalSince(prev.frame.time)
         guard dt >= 120 else { return }
 
         let gridSize = 24
-        guard let prevGrid = Self.downsampleIntensityGrid(prev.image, gridSize: gridSize),
-              let currGrid = Self.downsampleIntensityGrid(currImage, gridSize: gridSize)
-        else { return }
-
         let tileMeters = 40_075_016.68557849 * cos(location.latitude * .pi / 180.0) / Double(1 << zoom)
         let metersPerCell = max(tileMeters, 1.0) / Double(gridSize)
+        let prevImage = prev.image
 
-        if let track = StormTrack.estimate(
-            prevGrid: prevGrid,
-            currGrid: currGrid,
-            gridSize: gridSize,
-            metersPerCell: metersPerCell,
-            deltaSeconds: dt
-        ) {
-            if stormTrack != track {
-                stormTrack = track
+        stormTrackTask?.cancel()
+        stormTrackTask = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled,
+                  let prevGrid = Self.downsampleIntensityGrid(prevImage, gridSize: gridSize),
+                  let currGrid = Self.downsampleIntensityGrid(currImage, gridSize: gridSize)
+            else { return }
+            let track = StormTrack.estimate(
+                prevGrid: prevGrid,
+                currGrid: currGrid,
+                gridSize: gridSize,
+                metersPerCell: metersPerCell,
+                deltaSeconds: dt
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.isActive, self.lastStormTrackKey == key else { return }
+                if let track, self.stormTrack != track {
+                    self.stormTrack = track
+                }
             }
         }
     }
 
-    private static func downsampleIntensityGrid(_ image: CGImage, gridSize: Int) -> [Double]? {
+    nonisolated private static func downsampleIntensityGrid(_ image: CGImage, gridSize: Int) -> [Double]? {
         var pixels = [UInt8](repeating: 0, count: gridSize * gridSize * 4)
         let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
             guard let context = CGContext(

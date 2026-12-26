@@ -121,16 +121,18 @@ struct ShareCardSnapshot: Equatable, Sendable {
 
         let axisTicks = buildAxisTicks(grid: comparison.grid, timeLabels: timeLabels, selectedDayTitle: selectedDayTitle)
 
-        let modelRows: [ShareCardModelRow] = models.prefix(6).map { model in
+        let modelRows: [ShareCardModelRow] = models.prefix(8).map { model in
             let raw = comparison.samples[model.id]?.first??[metric]
             let formatted = raw.map { formatter.detailed($0, metric: metric) } ?? "–"
             return ShareCardModelRow(model: model, valueText: formatted)
         }
 
+        let hasAEMET = models.contains { $0.source == .aemet }
         let footerText = buildFooter(
             summary: summary,
             biggestSplit: biggestSplit,
             modelCount: models.count,
+            hasAEMET: hasAEMET,
             formatter: formatter,
             timeLabels: timeLabels
         )
@@ -199,6 +201,7 @@ struct ShareCardSnapshot: Equatable, Sendable {
         summary: ConsensusSummary?,
         biggestSplit: PeakDivergence?,
         modelCount: Int,
+        hasAEMET: Bool,
         formatter: UnitFormatter,
         timeLabels: TimeLabels
     ) -> String {
@@ -217,7 +220,8 @@ struct ShareCardSnapshot: Equatable, Sendable {
             return parts.joined(separator: " · ")
         }
         let noun = modelCount == 1 ? "weather model" : "weather models"
-        return "\(modelCount) \(noun) · Open-Meteo & MET Norway"
+        let providers = hasAEMET ? "Open-Meteo, MET Norway & AEMET" : "Open-Meteo & MET Norway"
+        return "\(modelCount) \(noun) · \(providers)"
     }
 
     /// Generates a safe, lowercase ASCII filename such as `"skysplit-lisbon-forecast.png"`.

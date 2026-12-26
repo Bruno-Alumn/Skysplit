@@ -103,19 +103,20 @@ struct RainTimeline: Equatable, Sendable {
     /// Classifies an hourly point's snow fraction in `[0, 1]` using WMO weather code and a `0°C..2°C` ramp.
     /// Parity-aligned with Android `ConsensusEngine.snowFraction`.
     static func snowFraction(weatherCode: Int?, temperatureC: Double?) -> Double {
+        let validTemp: Double? = temperatureC.flatMap { $0.isFinite ? $0 : nil }
         if let code = weatherCode {
             switch code {
             case 71...77, 85, 86:
                 return 1.0
-            case 56, 57, 66, 67:
+            case 56, 57, 66, 67, 68, 69:
                 return 0.5
             case 51...55, 61...65, 80...82, 95...99:
-                return (temperatureC ?? 1.0) <= 0.0 ? 0.5 : 0.0
+                return (validTemp ?? 1.0) <= 0.0 ? 0.5 : 0.0
             default:
                 break
             }
         }
-        guard let temp = temperatureC else { return 0.0 }
+        guard let temp = validTemp else { return 0.0 }
         if temp <= 0.0 { return 1.0 }
         if temp >= 2.0 { return 0.0 }
         return (2.0 - temp) / 2.0
@@ -133,7 +134,8 @@ struct RainTimeline: Equatable, Sendable {
             var snowMm = 0.0
             for hour in hours {
                 guard let sample = comparison.sample(modelID, at: hour),
-                      let precip = sample.precipitation
+                      let precip = sample.precipitation,
+                      precip.isFinite
                 else { continue }
                 hasData = true
                 if precip > 0 {

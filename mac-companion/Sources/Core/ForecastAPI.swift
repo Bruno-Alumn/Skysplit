@@ -19,7 +19,9 @@ enum ForecastAPI {
     /// Truncating avoids being throttled, and gives more privacy. That's about 10 m.
     /// MET Norway doesn't accept more decimals anyway.
     static func truncated(_ coordinate: Double) -> Double {
-        (coordinate * 10_000).rounded() / 10_000
+        guard coordinate.isFinite else { return 0 }
+        let rounded = (coordinate * 10_000).rounded() / 10_000
+        return rounded == 0 ? 0 : rounded
     }
 
     static func openMeteoURL(modelID: String, latitude: Double, longitude: Double) -> URL {
@@ -198,6 +200,41 @@ enum ForecastParser {
         let reason: String?
     }
 
+    private static let isoLock = NSLock()
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static func parseISO8601(_ value: String) -> Date? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        isoLock.lock()
+        defer { isoLock.unlock() }
+        return isoPlain.date(from: trimmed) ?? isoFractional.date(from: trimmed)
+    }
+
+    private static func finite(_ value: Double?) -> Double? {
+        guard let value, value.isFinite else { return nil }
+        return value
+    }
+
+    private static func nonNegative(_ value: Double?) -> Double? {
+        guard let value, value.isFinite else { return nil }
+        return max(value, 0)
+    }
+
+    private static func percentage(_ value: Double?) -> Double? {
+        guard let value, value.isFinite else { return nil }
+        return min(max(value, 0), 100)
+    }
+
     /// Open-Meteo gives the precipitation of the preceding hour, whereas we want it for the hour that starts.
     ///
     /// - Parameter stepHours: step of the model. Open-Meteo always turns it into an hourly forecast.
@@ -208,7 +245,7 @@ enum ForecastParser {
 
         func value(_ values: [Double?]?, _ index: Int) -> Double? {
             guard let values, values.indices.contains(index) else { return nil }
-            return values[index]
+            return finite(values[index])
         }
 
         func intValue(_ values: [Int?]?, _ index: Int) -> Int? {
@@ -216,9 +253,10 @@ enum ForecastParser {
             return values[index]
         }
 
-        let points = hourly.time.enumerated().map { index, time in
+        let points: [ForecastPoint] = hourly.time.enumerated().compactMap { index, time in
+            guard time.isFinite else { return nil }
             let temp = value(hourly.temperature, index)
-            let hum = value(hourly.humidity, index)
+            let hum = percentage(value(hourly.humidity, index))
             let dp = value(hourly.dewPoint, index) ?? {
                 if let temp, let hum { return Solar.dewPoint(temperature: temp, humidity: hum) }
                 return nil
@@ -230,17 +268,17 @@ enum ForecastParser {
                 dewPoint: dp,
                 humidity: hum,
                 surfacePressure: value(hourly.pressureMsl, index) ?? value(hourly.surfacePressure, index),
-                uvIndex: value(hourly.uvIndex, index),
-                windSpeed: value(hourly.windSpeed, index),
-                windGusts: value(hourly.windGusts, index),
-                windDirection: value(hourly.windDirection, index),
-                precipitation: value(hourly.precipitation, index + 1),
-                precipitationProbability: value(hourly.precipitationProbability, index + 1),
-                cloudCover: value(hourly.cloudCover, index),
+                uvIndex: nonNegative(value(hourly.uvIndex, index)),
+                windSpeed: nonNegative(value(hourly.windSpeed, index)),
+                windGusts: nonNegative(value(hourly.windGusts, index)),
+                windDirection: value(hourly.windDirection, index).map { positiveRemainder($0, 360) },
+                precipitation: nonNegative(value(hourly.precipitation, index + 1)),
+                precipitationProbability: percentage(value(hourly.precipitationProbability, index + 1)),
+                cloudCover: percentage(value(hourly.cloudCover, index)),
                 weatherCode: intValue(hourly.weatherCode, index)
             )
         }
-        return try withoutEmptyEnd(points.withPrecipitationSteps(stepHours: stepHours))
+        return try withoutEmptyEnd(points.sorted { $0.time < $1.time }.withPrecipitationSteps(stepHours: stepHours))
     }
 
     /// What the weather was, hour by hour. The rain of an hour is the one of the next entry, so the last one has none.
@@ -251,14 +289,15 @@ enum ForecastParser {
 
         func value(_ values: [Double?]?, _ index: Int) -> Double? {
             guard let values, values.indices.contains(index) else { return nil }
-            return values[index]
+            return finite(values[index])
         }
         return hourly.time.enumerated().compactMap { index, time in
+            guard time.isFinite else { return nil }
             let observation = HourlyObservation(
                 time: Date(timeIntervalSince1970: time),
                 temperature: value(hourly.temperature, index),
-                windSpeed: value(hourly.windSpeed, index),
-                precipitation: value(hourly.precipitation, index + 1)
+                windSpeed: nonNegative(value(hourly.windSpeed, index)),
+                precipitation: nonNegative(value(hourly.precipitation, index + 1))
             )
             let isEmpty = observation.temperature == nil && observation.windSpeed == nil
                 && observation.precipitation == nil
@@ -331,17 +370,16 @@ enum ForecastParser {
     /// MET Norway has a step of 1 hour for the first days, and then of 6 hours.
     static func metNorway(_ data: Data) throws -> [ForecastPoint] {
         let response = try JSONDecoder().decode(MetNorwayResponse.self, from: data)
-        let formatter = ISO8601DateFormatter()
         let points: [ForecastPoint] = (response.properties?.timeseries ?? []).compactMap { step in
-            guard let time = formatter.date(from: step.time) else { return nil }
+            guard let time = parseISO8601(step.time) else { return nil }
             let instant = step.data?.instant?.details
             let next1 = step.data?.next1Hours
             let next6 = step.data?.next6Hours
             let nextHour = next1?.details
             let nextHours = nextHour ?? next6?.details
             let symbolCode = next1?.summary?.symbolCode ?? next6?.summary?.symbolCode
-            let temp = instant?.temperature
-            let hum = instant?.humidity
+            let temp = finite(instant?.temperature)
+            let hum = percentage(instant?.humidity)
             let dp: Double? = if let temp, let hum {
                 Solar.dewPoint(temperature: temp, humidity: hum)
             } else {
@@ -352,14 +390,14 @@ enum ForecastParser {
                 temperature: temp,
                 dewPoint: dp,
                 humidity: hum,
-                surfacePressure: instant?.pressure,
-                windSpeed: instant?.windSpeed,
-                windGusts: instant?.windGusts,
-                windDirection: instant?.windDirection,
-                precipitation: nextHours?.precipitation,
+                surfacePressure: finite(instant?.pressure),
+                windSpeed: nonNegative(instant?.windSpeed),
+                windGusts: nonNegative(instant?.windGusts),
+                windDirection: finite(instant?.windDirection).map { positiveRemainder($0, 360) },
+                precipitation: nonNegative(nextHours?.precipitation),
                 precipitationHours: nextHour != nil ? 1 : 6,
-                precipitationProbability: nextHours?.precipitationProbability,
-                cloudCover: instant?.cloudCover,
+                precipitationProbability: percentage(nextHours?.precipitationProbability),
+                cloudCover: percentage(instant?.cloudCover),
                 weatherCode: mapMetNorwaySymbolToWMO(symbolCode)
             )
         }
@@ -442,12 +480,18 @@ enum ForecastParser {
 
         func value(_ values: [Double?]?, _ index: Int) -> Double? {
             guard let values, values.indices.contains(index) else { return nil }
-            return values[index]
+            return nonNegative(values[index])
+        }
+
+        func aqiInt(_ values: [Double?]?, _ index: Int) -> Int? {
+            guard let raw = value(values, index) else { return nil }
+            return Int(min(raw, 1_000).rounded())
         }
 
         let points: [AirQualityPoint] = hourly.time.enumerated().compactMap { index, ts in
-            let eu = value(hourly.europeanAQI, index).map { Int($0.rounded()) }
-            let us = value(hourly.usAQI, index).map { Int($0.rounded()) }
+            guard ts.isFinite else { return nil }
+            let eu = aqiInt(hourly.europeanAQI, index)
+            let us = aqiInt(hourly.usAQI, index)
             let pm25 = value(hourly.pm25, index)
             let pm10 = value(hourly.pm10, index)
             let ozone = value(hourly.ozone, index)
@@ -467,6 +511,7 @@ enum ForecastParser {
                 ragweedPollen: value(hourly.ragweedPollen, index)
             )
         }
+        .sorted { $0.time < $1.time }
         guard !points.isEmpty else { throw ForecastParseError.noForecast }
         return AirQualityForecast(fetchedAt: fetchedAt, points: points)
     }
@@ -499,8 +544,12 @@ enum ForecastParser {
     static func geocoding(_ data: Data) throws -> [City] {
         let response = try JSONDecoder().decode(GeocodingResponse.self, from: data)
         if response.error == true { throw ForecastParseError.rejected(response.reason ?? "Unknown error") }
-        return (response.results ?? []).map { place in
-            City(
+        return (response.results ?? []).compactMap { place in
+            guard place.latitude.isFinite, place.longitude.isFinite,
+                  (-90...90).contains(place.latitude), (-180...180).contains(place.longitude) else {
+                return nil
+            }
+            return City(
                 id: place.id,
                 name: place.name,
                 region: place.admin1,

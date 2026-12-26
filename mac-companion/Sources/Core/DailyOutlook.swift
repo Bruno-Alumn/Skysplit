@@ -73,12 +73,30 @@ struct DailyOutlook: Equatable, Sendable {
         return med >= 0.05 || maxVal >= 0.2
     }
 
-    /// One entry per day of the grid, without the days no model covers well enough.
-    static func days(in comparison: Comparison, timeZone: TimeZone) -> [DailyOutlook] {
+    /// One entry per day of the grid (capped to 7 local days), without the days no model covers well enough.
+    /// When `now` is provided, skips any leading pre-today stub block created when UTC hour flooring falls
+    /// before local midnight in half-hour/45-min time zones (e.g. `Asia/Kolkata`, `Pacific/Chatham`).
+    static func days(in comparison: Comparison, timeZone: TimeZone, now: Date? = nil) -> [DailyOutlook] {
         // Blocks never span two days, so that blocks of 24 hours are days, even when the clock changes.
-        comparison.grid.blocks(stepHours: 24, timeZone: timeZone).compactMap { hours in
-            day(hours, in: comparison)
+        var blocks = comparison.grid.blocks(stepHours: 24, timeZone: timeZone)
+        if let now, let first = blocks.first {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let todayStart = calendar.startOfDay(for: now)
+            if comparison.grid.time(at: first.lowerBound) < todayStart {
+                blocks.removeFirst()
+            }
         }
+        let maxDays = daysAfterToday + 1
+        var result: [DailyOutlook] = []
+        result.reserveCapacity(min(blocks.count, maxDays))
+        for hours in blocks {
+            if result.count >= maxDays { break }
+            if let outlook = day(hours, in: comparison) {
+                result.append(outlook)
+            }
+        }
+        return result
     }
 
     /// Hours of the extended grid to show in the chart and hourly table when inspecting this day.
@@ -109,7 +127,10 @@ struct DailyOutlook: Equatable, Sendable {
             let hourSamples: [(hour: Int, sample: HourlySample)] = hours.compactMap { hour in
                 comparison.sample(id, at: hour).map { (hour, $0) }
             }
-            let temperatures = hourSamples.compactMap { $0.sample.temperature }
+            let temperatures = hourSamples.compactMap { item -> Double? in
+                guard let t = item.sample.temperature, t.isFinite else { return nil }
+                return t
+            }
             let hasTemp = covers(temperatures.count, of: hours)
             let modelHigh = temperatures.max()
             let modelLow = temperatures.min()
@@ -118,12 +139,15 @@ struct DailyOutlook: Equatable, Sendable {
                 lows.append((low, weight))
             }
 
-            let amounts = hourSamples.compactMap { $0.sample.rainAmount }
+            let amounts = hourSamples.compactMap { item -> Double? in
+                guard let amt = item.sample.rainAmount, amt.isFinite else { return nil }
+                return amt
+            }
             let hasRain = covers(amounts.count, of: hours)
             var precipSum = 0.0
             var snowSum = 0.0
             for item in hourSamples {
-                guard let precip = item.sample.precipitation, precip > 0 else { continue }
+                guard let precip = item.sample.precipitation, precip.isFinite, precip > 0 else { continue }
                 precipSum += precip
                 let temp = item.sample.temperature ?? comparison.consensus[item.hour][.temperature]?.median
                 snowSum += precip * RainTimeline.snowFraction(weatherCode: item.sample.weatherCode, temperatureC: temp)
@@ -168,6 +192,7 @@ struct DailyOutlook: Equatable, Sendable {
             for id in comparison.modelIDs {
                 guard let sample = comparison.sample(id, at: hour),
                       let p = sample.precipitation,
+                      p.isFinite,
                       p > 0
                 else { continue }
                 hourPrecip += p
@@ -207,6 +232,6 @@ struct DailyOutlook: Equatable, Sendable {
     }
 
     private static func covers(_ count: Int, of hours: Range<Int>) -> Bool {
-        count > 0 && Double(count) >= Double(hours.count) * minCoverage
+        count > 0 && Double(count) >= Double(hours.count) * minCoverage - 1e-6
     }
 }

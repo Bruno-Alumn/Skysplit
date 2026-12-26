@@ -18,10 +18,12 @@ struct RainAgreement: Equatable, Sendable {
     let rainyModels: Int
     let totalModels: Int
 
-    var ratio: Double { Double(rainyModels) / Double(totalModels) }
+    var ratio: Double { totalModels > 0 ? Double(rainyModels) / Double(totalModels) : 0 }
 
     /// Share of models agreeing with the majority, whether it is about rain or dry weather. Between 0.5 and 1.
-    var agreement: Double { Double(max(rainyModels, totalModels - rainyModels)) / Double(totalModels) }
+    var agreement: Double {
+        totalModels > 0 ? Double(max(rainyModels, totalModels - rainyModels)) / Double(totalModels) : 0
+    }
 }
 
 enum Confidence: Int, Comparable, CaseIterable, Sendable {
@@ -293,10 +295,14 @@ struct CustomOutdoorThresholds: Codable, Equatable, Sendable {
     var daylightMode: OutdoorDaylightMode = .daylight
 
     func normalized() -> CustomOutdoorThresholds {
-        let wind = min(max(maxWindKmh, 10.0), 60.0)
-        let cloud = min(max(maxCloudPct, 10.0), 100.0)
-        let lo = min(max(minTempC, -20.0), 35.0)
-        let hi = min(max(maxTempC, lo + 2.0), 45.0)
+        let safeWind = maxWindKmh.isFinite ? maxWindKmh : Self.defaultMaxWindKmh
+        let safeCloud = maxCloudPct.isFinite ? maxCloudPct : Self.defaultMaxCloudPct
+        let safeMin = minTempC.isFinite ? minTempC : Self.defaultMinTempC
+        let safeMax = maxTempC.isFinite ? maxTempC : Self.defaultMaxTempC
+        let wind = min(max(safeWind, 10.0), 60.0)
+        let cloud = min(max(safeCloud, 10.0), 100.0)
+        let lo = min(max(safeMin, -20.0), 35.0)
+        let hi = min(max(safeMax, lo + 2.0), 45.0)
         return CustomOutdoorThresholds(
             maxWindKmh: wind,
             maxCloudPct: cloud,
@@ -395,10 +401,10 @@ enum ConsensusEngine {
     /// Insights only look at the next two days.
     static let lookAheadHours = 48
 
-    /// About 25 km/h, which is a moderate breeze.
-    static let maxOutdoorWindSpeed = 7.0
-    /// About 45 km/h.
-    static let maxOutdoorWindGusts = 12.5
+    /// Exact 25 km/h (6.944 m/s), matching Skysplit for Android's `GENERAL` preset.
+    static let maxOutdoorWindSpeed = 25.0 / 3.6
+    /// Exact 45 km/h (12.5 m/s).
+    static let maxOutdoorWindGusts = 45.0 / 3.6
     /// At most one model out of five can forecast rain.
     static let maxOutdoorRainyModelsRatio = 0.2
     static let minOutdoorWindowHours = 2
@@ -498,27 +504,33 @@ enum ConsensusEngine {
     }
 
     static func weightedMean(of pairs: [(value: Double, weight: Double)]) -> Double? {
-        if pairs.isEmpty { return nil }
-        if pairs.count == 1 { return pairs[0].value }
+        let finitePairs = pairs.filter { $0.value.isFinite }
+        if finitePairs.isEmpty { return nil }
+        if finitePairs.count == 1 { return finitePairs[0].value }
         var weightedSum = 0.0
         var totalWeight = 0.0
-        for pair in pairs where pair.weight > 0 {
+        for pair in finitePairs where pair.weight.isFinite && pair.weight > 0 {
             weightedSum += pair.value * pair.weight
             totalWeight += pair.weight
         }
-        return totalWeight > 0 ? weightedSum / totalWeight : median(pairs.map(\.value))
+        if totalWeight > 0 && weightedSum.isFinite && totalWeight.isFinite {
+            let result = weightedSum / totalWeight
+            if result.isFinite { return result }
+        }
+        return median(finitePairs.map(\.value))
     }
 
     static func weightedEnvelope(of pairs: [(value: Double, weight: Double)]) -> Envelope? {
-        guard !pairs.isEmpty else { return nil }
-        let values = pairs.map(\.value)
+        let finitePairs = pairs.filter { $0.value.isFinite }
+        guard !finitePairs.isEmpty else { return nil }
+        let values = finitePairs.map(\.value)
         guard let unweighted = median(values), let minVal = values.min(), let maxVal = values.max() else { return nil }
-        let weighted = weightedMean(of: pairs) ?? unweighted
+        let weighted = weightedMean(of: finitePairs) ?? unweighted
         return Envelope(
             median: weighted,
             min: minVal,
             max: maxVal,
-            count: pairs.count,
+            count: finitePairs.count,
             unweightedMedian: unweighted
         )
     }
@@ -526,16 +538,22 @@ enum ConsensusEngine {
     /// 3-hour barometric tendency at `hour` in `comparison` (forward 3h change, falling back to trailing 3h near end).
     static func pressureTrend(in comparison: Comparison, at hour: Int) -> PressureTrend? {
         guard comparison.consensus.indices.contains(hour),
-              let current = comparison.consensus[hour].surfacePressure
+              let current = comparison.consensus[hour].surfacePressure,
+              current.isFinite
         else { return nil }
         let delta: Double
-        if hour + 3 < comparison.consensus.count, let future = comparison.consensus[hour + 3].surfacePressure {
+        if hour + 3 < comparison.consensus.count,
+           let future = comparison.consensus[hour + 3].surfacePressure,
+           future.isFinite {
             delta = future - current
-        } else if hour - 3 >= 0, let past = comparison.consensus[hour - 3].surfacePressure {
+        } else if hour - 3 >= 0,
+                  let past = comparison.consensus[hour - 3].surfacePressure,
+                  past.isFinite {
             delta = current - past
         } else {
             return nil
         }
+        guard delta.isFinite else { return nil }
         let direction: PressureTrendDirection
         if delta >= pressureTrendThresholdHpa - epsilon {
             direction = .rising
@@ -563,12 +581,12 @@ enum ConsensusEngine {
         var maxHpa = -Double.infinity
 
         for i in 0..<limit {
-            guard let median = comparison.consensus[i].surfacePressure else { continue }
+            guard let median = comparison.consensus[i].surfacePressure, median.isFinite else { continue }
             var lo = median
             var hi = median
             var count = 0
             for id in comparison.modelIDs {
-                guard let p = comparison.sample(id, at: i)?.surfacePressure else { continue }
+                guard let p = comparison.sample(id, at: i)?.surfacePressure, p.isFinite else { continue }
                 count += 1
                 if p < lo { lo = p }
                 if p > hi { hi = p }
@@ -576,9 +594,11 @@ enum ConsensusEngine {
             if lo < minHpa { minHpa = lo }
             if hi > maxHpa { maxHpa = hi }
 
-            let trailing3h: Double? = i >= 3 ? comparison.consensus[i - 3].surfacePressure.map { median - $0 } : nil
+            let trailing3h: Double? = i >= 3
+                ? comparison.consensus[i - 3].surfacePressure.flatMap { $0.isFinite ? median - $0 : nil }
+                : nil
             let forward3h: Double? = (trailing3h == nil && i + 3 < limit)
-                ? comparison.consensus[i + 3].surfacePressure.map { $0 - median }
+                ? comparison.consensus[i + 3].surfacePressure.flatMap { $0.isFinite ? $0 - median : nil }
                 : nil
 
             points.append(
@@ -594,13 +614,13 @@ enum ConsensusEngine {
             )
         }
 
-        guard points.count >= 2 else { return nil }
+        guard points.count >= 2, minHpa.isFinite, maxHpa.isFinite else { return nil }
 
         var candidates: [PressureFrontMarker] = []
         for i in 0..<limit {
-            guard let cur = comparison.consensus[i].surfacePressure else { continue }
-            let drop3 = i >= 3 ? comparison.consensus[i - 3].surfacePressure.map { cur - $0 } : nil
-            let drop6 = i >= 6 ? comparison.consensus[i - 6].surfacePressure.map { cur - $0 } : nil
+            guard let cur = comparison.consensus[i].surfacePressure, cur.isFinite else { continue }
+            let drop3 = i >= 3 ? comparison.consensus[i - 3].surfacePressure.flatMap { $0.isFinite ? cur - $0 : nil } : nil
+            let drop6 = i >= 6 ? comparison.consensus[i - 6].surfacePressure.flatMap { $0.isFinite ? cur - $0 : nil } : nil
 
             let isRapid3 = drop3.map { $0 <= pressureRapidDrop3hHpa + epsilon } ?? false
             let isRapid6 = drop6.map { $0 <= pressureRapidDrop6hHpa + epsilon } ?? false
@@ -727,7 +747,10 @@ enum ConsensusEngine {
         }
 
         let minutes = min(max(Int((chosenStart.timeIntervalSince(now) / 60).rounded()), 1), rainNowcastLookaheadHours * 60)
-        let peak = [radarPeakMmH, modelPeak].compactMap { $0 }.max()
+        let peak = [radarPeakMmH, modelPeak].compactMap { val -> Double? in
+            guard let val, val.isFinite, val >= 0 else { return nil }
+            return val
+        }.max()
         return RainNowcast(
             start: chosenStart,
             minutesUntilStart: minutes,
@@ -740,7 +763,7 @@ enum ConsensusEngine {
     }
 
     static func rainIntensityTier(_ rateMmH: Double?) -> RainIntensityTier {
-        guard let rateMmH, rateMmH >= 1.0 else { return .light }
+        guard let rateMmH, rateMmH.isFinite, rateMmH >= 1.0 else { return .light }
         return rateMmH >= 4.0 ? .heavy : .moderate
     }
 
@@ -753,25 +776,28 @@ enum ConsensusEngine {
     }
 
     static func median(_ values: [Double]) -> Double? {
-        if values.isEmpty { return nil }
-        let sorted = values.sorted()
+        let finite = values.filter(\.isFinite)
+        if finite.isEmpty { return nil }
+        let sorted = finite.sorted()
         let middle = sorted.count / 2
         return sorted.count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
     }
 
     static func envelope(of values: [Double]) -> Envelope? {
-        guard let median = median(values), let min = values.min(), let max = values.max() else { return nil }
-        return Envelope(median: median, min: min, max: max, count: values.count)
+        let finite = values.filter(\.isFinite)
+        guard let median = median(finite), let min = finite.min(), let max = finite.max() else { return nil }
+        return Envelope(median: median, min: min, max: max, count: finite.count)
     }
 
     static func isRain(_ amount: Double) -> Bool {
-        amount >= rainThreshold - epsilon
+        amount.isFinite && amount >= rainThreshold - epsilon
     }
 
     /// - Parameter amounts: see `HourlySample.rainAmount`.
     static func rainAgreement(of amounts: [Double]) -> RainAgreement? {
-        if amounts.isEmpty { return nil }
-        return RainAgreement(rainyModels: amounts.filter(isRain).count, totalModels: amounts.count)
+        let finite = amounts.filter(\.isFinite)
+        if finite.isEmpty { return nil }
+        return RainAgreement(rainyModels: finite.filter(isRain).count, totalModels: finite.count)
     }
 
     /// Confidence is the weakest of temperature and rain confidences: models agreeing on the temperature don't help
@@ -803,12 +829,14 @@ enum ConsensusEngine {
     ///
     /// - Returns: nil when there is no dominant direction.
     static func averageDirection(_ winds: [(direction: Double, speed: Double)]) -> Double? {
-        if winds.isEmpty { return nil }
+        let valid = winds.filter { $0.direction.isFinite && $0.speed.isFinite && $0.speed >= 0 }
+        if valid.isEmpty { return nil }
         // Direction still matters when all models forecast calm wind.
-        let weighted = winds.contains { $0.speed > 0 } ? winds : winds.map { (direction: $0.direction, speed: 1.0) }
+        let weighted = valid.contains { $0.speed > 0 } ? valid : valid.map { (direction: $0.direction, speed: 1.0) }
         let x = weighted.reduce(0) { $0 + cos($1.direction * .pi / 180) * $1.speed }
         let y = weighted.reduce(0) { $0 + sin($1.direction * .pi / 180) * $1.speed }
-        if x * x + y * y < 1e-9 { return nil }
+        let normSquared = x * x + y * y
+        guard normSquared.isFinite, normSquared >= 1e-9 else { return nil }
         return positiveRemainder(atan2(y, x) * 180 / .pi, 360)
     }
 
@@ -828,17 +856,19 @@ enum ConsensusEngine {
     static func biggestSplit(in comparison: Comparison, metric: Metric = .temperature) -> PeakDivergence? {
         var peak: (index: Int, spread: Double)?
         for index in nextHours(of: comparison) {
-            guard let envelope = comparison.consensus[index][metric], envelope.count >= 2 else { continue }
+            guard let envelope = comparison.consensus[index][metric],
+                  envelope.count >= 2,
+                  envelope.spread.isFinite else { continue }
             // The first hour wins when several have the same spread.
             if let current = peak, envelope.spread <= current.spread { continue }
             peak = (index, envelope.spread)
         }
-        guard let peak, peak.spread >= minDivergence(for: metric) else { return nil }
+        guard let peak, peak.spread >= minDivergence(for: metric) - epsilon else { return nil }
 
         var highest: (id: String, value: Double)?
         var lowest: (id: String, value: Double)?
         for id in comparison.modelIDs {
-            guard let value = comparison.sample(id, at: peak.index)?[metric] else { continue }
+            guard let value = comparison.sample(id, at: peak.index)?[metric], value.isFinite else { continue }
             if value > (highest?.value ?? -.infinity) { highest = (id, value) }
             if value < (lowest?.value ?? .infinity) { lowest = (id, value) }
         }

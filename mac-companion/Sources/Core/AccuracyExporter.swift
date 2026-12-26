@@ -219,21 +219,21 @@ enum AccuracyExporter {
                 displayName: catalog?.name ?? model.modelID,
                 rank: model.rank,
                 sampleCount: model.sampleCount,
-                overallScore: roundTo(model.score, 2),
-                temperatureScore: model.criterionScores[.temperature].map { roundTo($0, 2) },
-                rainScore: model.criterionScores[.rain].map { roundTo($0, 2) },
-                windScore: model.criterionScores[.wind].map { roundTo($0, 2) },
-                temperatureMaeC: model.temperatureError.map { roundTo($0, 3) },
-                temperatureBiasC: model.temperatureBias.map { roundTo($0, 3) },
-                windMaeMs: model.windError.map { roundTo($0, 3) },
-                windBiasMs: model.windBias.map { roundTo($0, 3) },
-                rainHitRatePct: model.rainHitRate.map { roundTo($0, 2) },
+                overallScore: roundTo(model.score, 2) ?? 0.0,
+                temperatureScore: model.criterionScores[.temperature].flatMap { roundTo($0, 2) },
+                rainScore: model.criterionScores[.rain].flatMap { roundTo($0, 2) },
+                windScore: model.criterionScores[.wind].flatMap { roundTo($0, 2) },
+                temperatureMaeC: model.temperatureError.flatMap { roundTo($0, 3) },
+                temperatureBiasC: model.temperatureBias.flatMap { roundTo($0, 3) },
+                windMaeMs: model.windError.flatMap { roundTo($0, 3) },
+                windBiasMs: model.windBias.flatMap { roundTo($0, 3) },
+                rainHitRatePct: model.rainHitRate.flatMap { roundTo($0, 2) },
                 tendency: tendencySummary(for: model, formatter: formatter),
                 leads: model.leads.map { lead in
                     AccuracyExportLead(
                         leadHours: lead.leadHours,
                         sampleCount: lead.sampleCount,
-                        score: lead.score.map { roundTo($0, 2) }
+                        score: lead.score.flatMap { roundTo($0, 2) }
                     )
                 }
             )
@@ -282,11 +282,55 @@ enum AccuracyExporter {
         return text
     }
 
+    /// RFC-4180 escaping with spreadsheet formula-injection neutralization (`=`, `+`, `-`, `@`, `\t`, `\r`).
+    /// Preserves pure signed numeric fields (such as `-0.850` in bias columns) while prefixing `'` on text cells
+    /// that start (even after leading spaces/tabs) with formula-trigger characters.
     static func escapeCSVField(_ value: String) -> String {
-        if value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r") {
-            return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        let neutralized = neutralizeFormula(value)
+        if neutralized.contains(",") || neutralized.contains("\"") || neutralized.contains("\n") || neutralized.contains("\r") {
+            return "\"" + neutralized.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
-        return value
+        return neutralized
+    }
+
+    private static func neutralizeFormula(_ value: String) -> String {
+        guard let first = value.first else { return value }
+        if first == "\t" || first == "\r" {
+            return "'" + value
+        }
+        let trimmedLeading = value.drop { $0 == " " || $0 == "\t" }
+        guard let leadingChar = trimmedLeading.first else { return value }
+        guard leadingChar == "=" || leadingChar == "+" || leadingChar == "-" || leadingChar == "@" else {
+            return value
+        }
+        // Keep pure signed finite decimal numbers (e.g. "-0.850") numeric for spreadsheet analysis.
+        if (leadingChar == "-" || leadingChar == "+"),
+           trimmedLeading.count == value.count,
+           isPlainDecimalNumber(value) {
+            return value
+        }
+        return "'" + value
+    }
+
+    private static func isPlainDecimalNumber(_ value: String) -> Bool {
+        var idx = value.startIndex
+        if idx < value.endIndex && (value[idx] == "-" || value[idx] == "+") {
+            idx = value.index(after: idx)
+        }
+        var digits = 0
+        var dots = 0
+        while idx < value.endIndex {
+            let ch = value[idx]
+            if ch >= "0" && ch <= "9" {
+                digits += 1
+            } else if ch == "." && dots == 0 {
+                dots += 1
+            } else {
+                return false
+            }
+            idx = value.index(after: idx)
+        }
+        return digits > 0
     }
 
     private static func csvRow(_ fields: [String]) -> String {
@@ -314,10 +358,14 @@ enum AccuracyExporter {
         return String(format: "%.\(decimals)f", locale: Locale(identifier: "en_US_POSIX"), value)
     }
 
-    private static func roundTo(_ value: Double, _ decimals: Int) -> Double {
+    private static func roundTo(_ value: Double, _ decimals: Int) -> Double? {
+        guard value.isFinite else { return nil }
         let scale = pow(10.0, Double(decimals))
-        return (value * scale).rounded() / scale
+        let rounded = (value * scale).rounded() / scale
+        return rounded.isFinite ? rounded : nil
     }
+
+    private static let formatterLock = NSLock()
 
     private static let utcDateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -340,10 +388,14 @@ enum AccuracyExporter {
     }
 
     private static func formatUTCDate(_ date: Date) -> String {
-        utcDateFormatter.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return utcDateFormatter.string(from: date)
     }
 
     private static func formatISOUTC(_ date: Date) -> String {
-        isoUTCFormatter.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return isoUTCFormatter.string(from: date)
     }
 }

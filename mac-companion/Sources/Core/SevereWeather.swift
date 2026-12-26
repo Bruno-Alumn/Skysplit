@@ -86,11 +86,22 @@ enum SevereWeatherEngine {
         timeZone: TimeZone = .current,
         now: Date = Date()
     ) -> [WeatherAdvisory] {
-        var seenOfficial = Set<String>()
-        let activeOfficial = officialWarnings.filter { warning in
-            if let expires = warning.expires, expires <= now { return false }
-            return seenOfficial.insert(warning.id).inserted
+        var bestByID: [String: WeatherAdvisory] = [:]
+        for warning in officialWarnings {
+            guard !warning.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            if let expires = warning.expires {
+                if expires <= now { continue }
+                if let onset = warning.onset, expires <= onset { continue }
+            }
+            if let existing = bestByID[warning.id] {
+                if warning.severity > existing.severity {
+                    bestByID[warning.id] = warning
+                }
+            } else {
+                bestByID[warning.id] = warning
+            }
         }
+        let activeOfficial = Array(bestByID.values)
 
         let consensusAdvisories: [WeatherAdvisory]
         if let comparison {
@@ -132,14 +143,14 @@ enum SevereWeatherEngine {
         var gustSupport = 0
         var gustTotal = 0
         for i in 0..<count {
-            guard let medianGust = comparison.consensus[i].windGusts?.median else { continue }
+            guard let medianGust = comparison.consensus[i].windGusts?.median, medianGust.isFinite else { continue }
             if medianGust > peakGustMs {
                 peakGustMs = medianGust
                 peakGustIdx = i
                 var support = 0
                 var total = 0
                 for id in comparison.modelIDs {
-                    guard let g = comparison.sample(id, at: i)?.windGusts else { continue }
+                    guard let g = comparison.sample(id, at: i)?.windGusts, g.isFinite else { continue }
                     total += 1
                     if g >= severeGustMs - epsilon { support += 1 }
                 }
@@ -174,7 +185,7 @@ enum SevereWeatherEngine {
         var peakHourlyRain = -1.0
         var peakHourlyIdx = -1
         for i in 0..<count {
-            if let mm = comparison.consensus[i][.rain]?.median, mm > peakHourlyRain {
+            if let mm = comparison.consensus[i][.rain]?.median, mm.isFinite, mm > peakHourlyRain {
                 peakHourlyRain = mm
                 peakHourlyIdx = i
             }
@@ -186,7 +197,7 @@ enum SevereWeatherEngine {
                 var sum = 0.0
                 var hasAny = false
                 for h in start..<(start + precipRollingWindowHours) {
-                    if let mm = comparison.consensus[h][.rain]?.median {
+                    if let mm = comparison.consensus[h][.rain]?.median, mm.isFinite, mm >= 0 {
                         sum += mm
                         hasAny = true
                     }
@@ -205,8 +216,8 @@ enum SevereWeatherEngine {
             let peakDate = comparison.grid.time(at: idx)
             let clock = labels.time(peakDate)
             let detail = hourlyTrigger
-                ? "Up to \(UnitFormatter.fixed(peakHourlyRain, 1)) mm/h around \(clock)"
-                : "\(UnitFormatter.fixed(peak6hRain, 1)) mm over 6 h from \(clock)"
+                ? "Up to \(formatter.detailed(peakHourlyRain, metric: .rain))/h around \(clock)"
+                : "\(formatter.detailed(peak6hRain, metric: .rain)) over 6 h from \(clock)"
             let rainSuffix: String
             if let ra = comparison.consensus[idx].rainAgreement, ra.totalModels >= 2 {
                 rainSuffix = " · \(ra.rainyModels)/\(ra.totalModels) models"
@@ -324,7 +335,9 @@ enum SevereWeatherEngine {
         var minColdIdx = -1
         for i in 0..<count {
             let c = comparison.consensus[i]
-            guard let effective = c.apparentTemperature ?? c[.temperature]?.median else { continue }
+            let apparent = c.apparentTemperature.flatMap { $0.isFinite ? $0 : nil }
+            let temp = (c[.temperature]?.median).flatMap { $0.isFinite ? $0 : nil }
+            guard let effective = apparent ?? temp else { continue }
             if effective > maxHeatC { maxHeatC = effective; maxHeatIdx = i }
             if effective < minColdC { minColdC = effective; minColdIdx = i }
         }
@@ -380,20 +393,28 @@ enum SevereWeatherEngine {
         let text = "\(official.title) \(official.summary)".lowercased()
         switch kind {
         case .windGusts:
-            return text.contains("wind") || text.contains("gale") || text.contains("storm") || text.contains("böen") || text.contains("vind")
+            return containsWord(text, "wind") || containsWord(text, "gale") || containsWord(text, "storm")
+                || text.contains("böen") || containsWord(text, "vind") || text.contains("vindkast")
         case .heavyRain:
             return text.contains("rain") || text.contains("flood") || text.contains("regen") || text.contains("nedbør")
         case .thunderstorm:
-            return text.contains("thunder") || text.contains("gewitter") || text.contains("lyn") || text.contains("torden")
+            return text.contains("thunder") || text.contains("gewitter") || containsWord(text, "lyn") || text.contains("torden")
         case .extremeHeat:
-            return text.contains("heat") || text.contains("hitze")
+            return containsWord(text, "heat") || text.contains("hitze")
         case .extremeCold:
-            return text.contains("cold") || text.contains("freeze") || text.contains("frost") || text.contains("kälte")
+            return containsWord(text, "cold") || text.contains("freeze") || text.contains("frost") || text.contains("kälte")
         case .freezingRain:
-            return text.contains("ice") || text.contains("freezing") || text.contains("glätte")
+            return containsWord(text, "ice") || text.contains("freezing") || text.contains("glätte")
+                || text.contains("glattis") || text.contains("isdekke") || text.contains("isingsfare")
+                || text.contains("underkjølt")
         case .official:
             return false
         }
+    }
+
+    private static func containsWord(_ haystack: String, _ word: String) -> Bool {
+        let tokens = haystack.split { !$0.isLetter && !$0.isNumber }
+        return tokens.contains { $0 == word }
     }
 }
 
@@ -577,13 +598,24 @@ enum SevereWeatherParser {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    private static let isoLock = NSLock()
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
     static func parseISO8601(_ value: String) -> Date? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        let frac = ISO8601DateFormatter()
-        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = frac.date(from: trimmed) { return date }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: trimmed)
+        guard !trimmed.isEmpty else { return nil }
+        isoLock.lock()
+        defer { isoLock.unlock() }
+        if let date = isoFractional.date(from: trimmed) { return date }
+        return isoPlain.date(from: trimmed)
     }
 }

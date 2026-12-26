@@ -550,6 +550,8 @@ enum RunTests {
         release210Tests()
         print("AEMET & Tailnet Sync")
         await aemetAndTailnetTests()
+        print("Pass 2 Hardening & Parity")
+        await pass2HardeningTests()
 
         print("")
         if failures.isEmpty {
@@ -839,14 +841,14 @@ enum RunTests {
             expect(!ConsensusEngine.isSuitableForOutdoor(ConsensusEngine.consensus(of: twoRainy)))
         }
 
-        test("best outdoor window rejects wind above 7 m/s and gusts above 12.5 m/s") {
+        test("best outdoor window rejects wind above 25 km/h (6.94 m/s) and gusts above 12.5 m/s") {
             func suitable(wind: Double, gusts: Double?) -> Bool {
                 let samples = [sample(18, wind: wind, gusts: gusts), sample(19, wind: wind, gusts: gusts)]
                 return ConsensusEngine.isSuitableForOutdoor(ConsensusEngine.consensus(of: samples))
             }
-            expect(suitable(wind: 7, gusts: 12.5))
+            expect(suitable(wind: 25.0 / 3.6, gusts: 12.5))
             expect(suitable(wind: 5, gusts: nil))
-            expect(!suitable(wind: 7.5, gusts: 10))
+            expect(!suitable(wind: 7.0, gusts: 10))
             expect(!suitable(wind: 5, gusts: 13))
         }
 
@@ -6334,6 +6336,393 @@ enum RunTests {
             expect(reply.bundle?.compareModels?.selectedIds.contains("aemet") == true)
             expectEqual(mac.settings.disabledModelIDs, [WeatherModel.gem.id])
             expect(!mac.settings.disabledModelIDs.contains(WeatherModel.aemet.id))
+        }
+    }
+
+    // MARK: Pass 2 Hardening & Parity
+
+    static func pass2HardeningTests() async {
+        test("ForecastAligner sorts unsorted points, guards duplicate timestamps, and bounds weatherCode coverage") {
+            // Unsorted input + duplicate timestamp at hour 0 + gap > 6h before hour 10
+            let pts = [
+                ForecastPoint(time: hour(2), temperature: 14, windSpeed: 4, windDirection: 10, precipitation: 0.5, weatherCode: 61),
+                ForecastPoint(time: hour(0), temperature: 10, windSpeed: 2, windDirection: 350, precipitation: 0.0, weatherCode: 1),
+                ForecastPoint(time: hour(0), temperature: 10, windSpeed: 2, windDirection: 350, precipitation: 0.0, weatherCode: 1),
+                ForecastPoint(time: hour(10), temperature: 20, windSpeed: 3, windDirection: -10, precipitation: 0.0, weatherCode: 3),
+            ]
+            let grid = TimeGrid(start: noon, size: 14)
+            let aligned = ForecastAligner.align(ModelForecast(modelID: "a", fetchedAt: noon, points: pts), to: grid)
+
+            // Exact match at hour 0, interpolated at hour 1, exact at hour 2
+            expectClose(aligned[0]?.temperature, 10)
+            expectClose(aligned[1]?.temperature, 12)
+            expectClose(aligned[1]?.windDirection, 0, accuracy: 1e-6)
+            expectClose(aligned[2]?.temperature, 14)
+            // Gap of 8h (hour 2 -> 10) must NOT fabricate temperature OR leak weatherCode across the gap
+            expectEqual(aligned[5], nil)
+            expectEqual(aligned[6], nil)
+            // After last point (hour 10, 1h step), hour 11..13 must be nil (no phantom 7-day coverage!)
+            expectEqual(aligned[11], nil)
+            expectEqual(aligned[12], nil)
+            // Exact match wind direction normalized into [0, 360)
+            expectClose(aligned[10]?.windDirection, 350, accuracy: 1e-6)
+        }
+
+        test("ForecastAligner clamps pre-spread precipitation steps and rejects NaN/Inf") {
+            let step = PrecipitationStep(start: hour(0), hours: 3, total: 3.0)
+            let pts = [
+                ForecastPoint(time: hour(0), temperature: .nan, windSpeed: .infinity, precipitation: 1.0, precipitationHours: 3, precipitationStep: step),
+                ForecastPoint(time: hour(1), temperature: 12, windSpeed: 3, precipitation: 1.0, precipitationHours: 3, precipitationStep: step),
+                ForecastPoint(time: hour(2), temperature: 13, windSpeed: 3, precipitation: 1.0, precipitationHours: 3, precipitationStep: step),
+            ]
+            let aligned = ForecastAligner.align(ModelForecast(modelID: "a", fetchedAt: noon, points: pts), to: TimeGrid(start: noon, size: 3))
+            // Pre-spread points clamped to next point so hour 1 is NOT double-counted as 1.0 + 0.33
+            expectClose(aligned[0]?.precipitation, 1.0, accuracy: 1e-6)
+            expectClose(aligned[1]?.precipitation, 1.0, accuracy: 1e-6)
+            expectClose(aligned[2]?.precipitation, 1.0 / 3.0, accuracy: 1e-6)
+            expectEqual(aligned[0]?.temperature, nil)
+            expectEqual(aligned[0]?.windSpeed, nil)
+            expectEqual(positiveRemainder(.nan, 360), 0)
+            expectEqual(positiveRemainder(10, 0), 0)
+        }
+
+        test("ConsensusEngine, Units, AirQuality, and ChartScale reject NaN, Infinity, and div-by-zero") {
+            expectClose(ConsensusEngine.median([10, .nan, 20, .infinity, -.infinity]), 15)
+            expectEqual(ConsensusEngine.median([.nan, .infinity]), nil)
+            expectClose(ConsensusEngine.weightedMean(of: [(10, 1), (.nan, 5), (20, -2), (30, 1)]), 20)
+            expectEqual(ConsensusEngine.averageDirection([(direction: .nan, speed: 5), (direction: 90, speed: .infinity)]), nil)
+            expectEqual(RainAgreement(rainyModels: 0, totalModels: 0).ratio, 0)
+            expectEqual(RainAgreement(rainyModels: 0, totalModels: 0).agreement, 0)
+
+            let badThresholds = CustomOutdoorThresholds(maxWindKmh: .nan, maxCloudPct: .infinity, minTempC: -.infinity, maxTempC: .nan)
+            let norm = badThresholds.normalized()
+            expect(norm.maxWindKmh.isFinite && norm.maxCloudPct.isFinite && norm.minTempC.isFinite && norm.maxTempC.isFinite)
+
+            let fmt = UnitFormatter(temperature: .celsius, wind: .kmh)
+            expectEqual(UnitFormatter.pressure(.nan), "–")
+            expectEqual(UnitFormatter.pressure(.infinity), "–")
+            expectEqual(UnitFormatter.fixed(.nan, 1), "–")
+            expectEqual(UnitFormatter.fixed(.infinity, 1), "–")
+            expectEqual(fmt.temperature(.nan), "–")
+            expectEqual(fmt.detailed(.nan, metric: .wind), "–")
+            expectEqual(UnitFormatter.uvValue(.nan), "–")
+
+            let scale = ChartScale(values: [.nan, .infinity, 10, 12], metric: .temperature)
+            expect(scale.lower.isFinite && scale.upper.isFinite && scale.step > 0)
+            expect(!scale.ticks.isEmpty)
+
+            let aq = AirQualityPoint(time: noon, birchPollen: -5, grassPollen: .infinity)
+            expect(!aq.pollenSummary.isAvailable)
+            expectEqual(AirQualityMetrics.pollenLevel(grainsPerM3: .nan), .none)
+        }
+
+        test("RainTimeline.snowFraction handles WMO 68/69 sleet and NaN temperatures consistently with Android") {
+            expectClose(RainTimeline.snowFraction(weatherCode: 68, temperatureC: 2.5), 0.5)
+            expectClose(RainTimeline.snowFraction(weatherCode: 69, temperatureC: 3.0), 0.5)
+            expectClose(RainTimeline.snowFraction(weatherCode: nil, temperatureC: .nan), 0.0)
+            expectClose(RainTimeline.snowFraction(weatherCode: 61, temperatureC: .nan), 0.0)
+        }
+
+        test("DailyOutlook & TimeGrid handle half-hour/45-min TZs without phantom 8th day or pre-today stub") {
+            // 00:15 IST (Asia/Kolkata, UTC+5:30) -> 18:45 UTC on previous UTC date; floorToHour = 18:00 UTC = 23:30 IST yesterday
+            let kolkata = TimeZone(identifier: "Asia/Kolkata")!
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = kolkata
+            let istNow = cal.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 0, minute: 15))!
+            let grid = TimeGrid.starting(at: istNow, daysAfterToday: DailyOutlook.daysAfterToday, timeZone: kolkata)
+            let forecast = ModelForecast(
+                modelID: "ecmwf_ifs025",
+                fetchedAt: istNow,
+                points: grid.indices.map { i in
+                    ForecastPoint(time: grid.time(at: i), temperature: 30, windSpeed: 3, precipitation: 0)
+                }
+            )
+            let comp = Comparison(forecasts: [forecast], grid: grid)
+            let days = DailyOutlook.days(in: comp, timeZone: kolkata, now: istNow)
+            expectEqual(days.count, 7)
+            // Day 0 must be June 15 (today), NOT the 1-hour June 14 23:30 stub!
+            expectEqual(cal.component(.day, from: days[0].start), 15)
+            expectEqual(cal.component(.day, from: days[6].start), 21)
+
+            // Pacific/Chatham (+12:45) at 00:15 local
+            let chatham = TimeZone(identifier: "Pacific/Chatham")!
+            cal.timeZone = chatham
+            let chathamNow = cal.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 0, minute: 15))!
+            let cGrid = TimeGrid.starting(at: chathamNow, daysAfterToday: DailyOutlook.daysAfterToday, timeZone: chatham)
+            let cForecast = ModelForecast(
+                modelID: "ecmwf_ifs025",
+                fetchedAt: chathamNow,
+                points: cGrid.indices.map { i in
+                    ForecastPoint(time: cGrid.time(at: i), temperature: 12, windSpeed: 5, precipitation: 0)
+                }
+            )
+            let cDays = DailyOutlook.days(in: Comparison(forecasts: [cForecast], grid: cGrid), timeZone: chatham, now: chathamNow)
+            expectEqual(cDays.count, 7)
+            expectEqual(cal.component(.day, from: cDays[0].start), 15)
+        }
+
+        test("TimeGrid DST spring-forward (23h) and fall-back (25h) days and overnight TimeLabels.range") {
+            let ny = TimeZone(identifier: "America/New_York")!
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = ny
+            // Spring forward: 2026-03-08 (23 hours)
+            let springStart = cal.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 0))!
+            let springGrid = TimeGrid.starting(at: springStart, daysAfterToday: 1, timeZone: ny)
+            let springBlocks = springGrid.blocks(stepHours: 24, timeZone: ny)
+            expectEqual(springBlocks[0].count, 23)
+            expectEqual(springBlocks[1].count, 24)
+
+            // Fall back: 2026-11-01 (25 hours)
+            let fallStart = cal.date(from: DateComponents(year: 2026, month: 11, day: 1, hour: 0))!
+            let fallGrid = TimeGrid.starting(at: fallStart, daysAfterToday: 1, timeZone: ny)
+            let fallBlocks = fallGrid.blocks(stepHours: 24, timeZone: ny)
+            expectEqual(fallBlocks[0].count, 25)
+            expectEqual(fallBlocks[1].count, 24)
+
+            // Overnight stargazing window crosses midnight into next day
+            let labels = TimeLabels(timeZone: utc, locale: Locale(identifier: "en_GB"), uses24Hours: true)
+            expectEqual(labels.range(from: hour(10), to: hour(14)), "Tue 22:00 – Wed 02:00")
+            expectEqual(labels.range(from: hour(8), to: hour(12)), "Tue 20:00–00:00")
+            expectEqual(TimeGrid(start: noon, size: 10).blocks(stepHours: 0, timeZone: utc), [])
+        }
+
+        test("Solar guards dewPoint singularity (-243.04°C), NaN coords, and preserves polar twilight") {
+            expectEqual(Solar.dewPoint(temperature: -243.04, humidity: 50), nil)
+            expectEqual(Solar.dewPoint(temperature: .nan, humidity: 50), nil)
+            expectEqual(Solar.elevation(at: noon, latitude: .nan, longitude: 0), 0)
+            expectEqual(Solar.elevation(at: noon, latitude: 40, longitude: .infinity), 0)
+
+            // Tromsø Dec 21: polar night (never rises above -0.833°), yet midday civil twilight peaks above -6°
+            let oslo = TimeZone(identifier: "Europe/Oslo")!
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = utc
+            let winterRef = cal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 11))!
+            let winter = Solar.day(at: winterRef, latitude: 69.65, longitude: 18.96, timeZone: oslo)
+            expect(winter.isPolarNight)
+            expectEqual(winter.sunrise, nil)
+            expectEqual(winter.sunset, nil)
+            expect(winter.morningBlueStart != nil && winter.eveningBlueEnd != nil)
+        }
+
+        test("SevereWeatherEngine.officialCoversKind uses word-safe matching (never matches 'service' or 'advisory' as ice)") {
+            let nwsNotice = WeatherAdvisory(
+                id: "nws:1",
+                kind: .official,
+                severity: .moderate,
+                title: "Heat Advisory",
+                summary: "National Weather Service office notice for elevated afternoon heat",
+                description: nil,
+                source: "NWS",
+                onset: noon,
+                expires: hour(6),
+                peakHourIndex: nil,
+                isOfficial: true
+            )
+            expect(!SevereWeatherEngine.officialCoversKind(nwsNotice, kind: .freezingRain))
+            expect(SevereWeatherEngine.officialCoversKind(nwsNotice, kind: .extremeHeat))
+
+            let iceWarning = WeatherAdvisory(
+                id: "nws:2",
+                kind: .official,
+                severity: .severe,
+                title: "Ice Storm Warning",
+                summary: "Significant ice accumulation expected",
+                description: nil,
+                source: "NWS",
+                onset: noon,
+                expires: hour(6),
+                peakHourIndex: nil,
+                isOfficial: true
+            )
+            expect(SevereWeatherEngine.officialCoversKind(iceWarning, kind: .freezingRain))
+
+            let norwegianIce = WeatherAdvisory(
+                id: "metno:1",
+                kind: .official,
+                severity: .severe,
+                title: "Isdekke / underkjølt regn",
+                summary: "Fare for glattis",
+                description: nil,
+                source: "MET Norway",
+                onset: noon,
+                expires: hour(6),
+                peakHourIndex: nil,
+                isOfficial: true
+            )
+            expect(SevereWeatherEngine.officialCoversKind(norwegianIce, kind: .freezingRain))
+        }
+
+        test("AccuracyEngine caps pending/buckets, merges duplicates, sanitizes NaN, and clamps rainHours") {
+            let today = AccuracyEngine.day(of: noon)
+            var history = AccuracyHistory()
+            // Over-limit pending snapshots (1700 > 1536) + corrupt NaN snapshot + excessive rainHours
+            for i in 0..<1_700 {
+                history.pending.append(ForecastSnapshot(
+                    modelID: "m\(i % 10)",
+                    leadHours: 6 + (i / 500) * 6,
+                    targetTime: noon.addingTimeInterval(Double(-(i % 70)) * 3600),
+                    temperature: 15,
+                    rainHours: 999
+                ))
+            }
+            history.pending.append(ForecastSnapshot(
+                modelID: "nan_model",
+                leadHours: 6,
+                targetTime: noon,
+                temperature: .nan,
+                windSpeed: .infinity,
+                precipitation: -5
+            ))
+            // Duplicate bucket keys + corrupt NaN bucket + over-limit buckets
+            for i in 0..<1_100 {
+                history.buckets.append(AccuracyBucket(
+                    modelID: "m\(i % 40)",
+                    day: today - (i % 28),
+                    leadHours: 6,
+                    sampleCount: 1,
+                    temperatureCount: 1,
+                    temperatureErrorSum: 1.0
+                ))
+            }
+            history.buckets.append(AccuracyBucket(
+                modelID: "corrupt",
+                day: today,
+                leadHours: 6,
+                sampleCount: 1,
+                temperatureCount: 1,
+                temperatureErrorSum: .nan
+            ))
+
+            let pruned = AccuracyEngine.prune(history, now: noon)
+            expect(pruned.pending.count <= AccuracyEngine.maxPendingSnapshots)
+            expect(pruned.buckets.count <= AccuracyEngine.maxBuckets)
+            expect(pruned.pending.allSatisfy { $0.rainHours <= AccuracyEngine.maxSnapshotRainHours })
+            expect(!pruned.pending.contains { $0.modelID == "nan_model" })
+            expect(!pruned.buckets.contains { $0.modelID == "corrupt" })
+
+            // Duplicate bucket merging preserves counts
+            let dup = AccuracyHistory(buckets: [
+                AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 2.0),
+                AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 3, temperatureCount: 3, temperatureErrorSum: 3.0),
+            ])
+            let merged = AccuracyEngine.prune(dup, now: noon)
+            expectEqual(merged.buckets.count, 1)
+            expectEqual(merged.buckets[0].sampleCount, 5)
+            expectClose(merged.buckets[0].temperatureErrorSum, 5.0)
+        }
+
+        test("AccuracyExporter neutralizes CSV formula injection while keeping negative numbers numeric and JSON NaN-safe") {
+            expectEqual(AccuracyExporter.escapeCSVField("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0")
+            expectEqual(AccuracyExporter.escapeCSVField("+1+1"), "'+1+1")
+            expectEqual(AccuracyExporter.escapeCSVField("-1+1"), "'-1+1")
+            expectEqual(AccuracyExporter.escapeCSVField("@SUM(A1:A2)"), "'@SUM(A1:A2)")
+            expectEqual(AccuracyExporter.escapeCSVField("  =HYPERLINK(\"http://evil\")"), "\"'  =HYPERLINK(\"\"http://evil\"\")\"")
+            expectEqual(AccuracyExporter.escapeCSVField("\t=1+2"), "'\t=1+2")
+            // Plain negative numbers (e.g. temperature/wind bias) stay numeric for spreadsheet formulas!
+            expectEqual(AccuracyExporter.escapeCSVField("-0.850"), "-0.850")
+            expectEqual(AccuracyExporter.escapeCSVField("-12"), "-12")
+            expectEqual(AccuracyExporter.escapeCSVField("0.000"), "0.000")
+
+            let hostileCity = City(id: 1, name: "=HYPERLINK(\"evil\")", latitude: 40, longitude: -3, timeZoneID: "UTC")
+            let badModel = ModelAccuracy(
+                modelID: "ecmwf_ifs025",
+                sampleCount: 10,
+                temperatureError: .nan,
+                windError: 1.0,
+                rainHitRate: 80,
+                score: .nan,
+                rank: 1,
+                temperatureCount: 10,
+                windCount: 10,
+                rainCount: 10,
+                criterionScores: [.temperature: .infinity, .rain: 80, .wind: 80],
+                temperatureBias: -0.75,
+                windBias: 0.25,
+                tendencies: [],
+                leads: []
+            )
+            let report = AccuracyReport(models: [badModel])
+            let csv = AccuracyExporter.exportCSV(city: hostileCity, report: report, history: AccuracyHistory())
+            expect(csv.contains("\"'=HYPERLINK(\"\"evil\"\")\""))
+            expect(csv.contains(",-0.750,"))
+            let json = AccuracyExporter.exportJSON(city: hostileCity, report: report, history: AccuracyHistory())
+            expect(json.contains("\"schemaVersion\""))
+            expect(json.contains("\"overallScore\" : 0"))
+        }
+
+        await asyncTest("ForecastCache, AccuracyStore, and TileDiskCache enforce bounds and clean up orphan/corrupt files") {
+            // ForecastCache memory & orphan cleanup
+            let fcDir = temporaryDirectory("fc-p2")
+            defer { try? FileManager.default.removeItem(at: fcDir) }
+            let fc = ForecastCache(directory: fcDir)
+            let orphanTmp = fcDir.appendingPathComponent("orphan.tmp")
+            let corruptJson = fcDir.appendingPathComponent("corrupt.json")
+            try Data("partial".utf8).write(to: orphanTmp)
+            try Data("{not valid json".utf8).write(to: corruptJson)
+            for i in 0..<(ForecastCache.maxMemoryForecasts + 8) {
+                let f = ModelForecast(modelID: "m\(i)", fetchedAt: noon.addingTimeInterval(Double(i)), points: [])
+                await fc.store(f, for: "m\(i)_0.0000_0.0000")
+            }
+            await fc.removeAll(olderThan: 24 * 3600, now: noon.addingTimeInterval(100))
+            expect(!FileManager.default.fileExists(atPath: orphanTmp.path))
+            expect(!FileManager.default.fileExists(atPath: corruptJson.path))
+            expect(await fc.forecast(for: "corrupt", maxAge: 3600, now: noon) == nil)
+
+            // AccuracyStore orphan & corrupt cleanup + NaN key safety
+            expectEqual(AccuracyStore.key(latitude: .nan, longitude: .infinity), "0.0_0.0")
+            let accDir = temporaryDirectory("acc-p2")
+            defer { try? FileManager.default.removeItem(at: accDir) }
+            try FileManager.default.createDirectory(at: accDir, withIntermediateDirectories: true)
+            let accTmp = accDir.appendingPathComponent("accuracy_1.0_2.0.tmp")
+            let accEmpty = accDir.appendingPathComponent("accuracy_3.0_4.0.json")
+            try Data("junk".utf8).write(to: accTmp)
+            try Data().write(to: accEmpty)
+            let accStore = AccuracyStore(directory: accDir)
+            accStore.prune(now: noon)
+            expect(!FileManager.default.fileExists(atPath: accTmp.path))
+            expect(!FileManager.default.fileExists(atPath: accEmpty.path))
+
+            // TileDiskCache infinite TTL guard & orphan .tmp/.tile cleanup
+            let tileDir = temporaryDirectory("tile-p2")
+            defer { try? FileManager.default.removeItem(at: tileDir) }
+            try FileManager.default.createDirectory(at: tileDir, withIntermediateDirectories: true)
+            let strayTmp = tileDir.appendingPathComponent("orphan.tmp")
+            let brokenTile = tileDir.appendingPathComponent("corrupt.tile")
+            try Data("junk".utf8).write(to: strayTmp)
+            try Data("junk".utf8).write(to: brokenTile)
+            let tileCache = TileDiskCache(directory: tileDir)
+            tileCache.store(Data([1, 2, 3]), for: "inf-ttl", timeToLive: .infinity)
+            expectEqual(tileCache.count, 0)
+            expect(!FileManager.default.fileExists(atPath: strayTmp.path))
+            expect(!FileManager.default.fileExists(atPath: brokenTile.path))
+        }
+
+        test("ShareCardData includes 7 models (with AEMET) and RadarMap guards edge inputs") {
+            let madrid = City(id: 3117735, name: "Madrid", countryCode: "ES", latitude: 40.4168, longitude: -3.7038, timeZoneID: "Europe/Madrid")
+            let grid = TimeGrid(start: noon, size: 6)
+            let forecasts = WeatherModel.catalog.map { model in
+                ModelForecast(modelID: model.id, fetchedAt: noon, points: [
+                    ForecastPoint(time: noon, temperature: 18, windSpeed: 3, precipitation: 0, cloudCover: 20),
+                ])
+            }
+            let comp = Comparison(forecasts: forecasts, grid: grid)
+            let snap = ShareCardSnapshot.build(
+                city: madrid,
+                comparison: comp,
+                summary: nil,
+                metric: .temperature,
+                formatter: UnitFormatter(),
+                timeLabels: TimeLabels(timeZone: utc)
+            )
+            expectEqual(snap.modelRows.count, 7)
+            expect(snap.modelRows.contains { $0.model == .aemet })
+            expect(snap.footerText.contains("AEMET"))
+
+            var rl = RateLimiter(maxRequests: 0, window: 60)
+            expectEqual(rl.reserve(now: noon), 0)
+            let wp = WorldPoint(latitude: .nan, longitude: .infinity)
+            expect(wp.x.isFinite && wp.y.isFinite)
+            expectEqual(StormTrack.estimate(prevGrid: Array(repeating: .nan, count: 64), currGrid: Array(repeating: 0.5, count: 64), gridSize: 8, metersPerCell: 1000, deltaSeconds: 600), nil)
         }
     }
 }

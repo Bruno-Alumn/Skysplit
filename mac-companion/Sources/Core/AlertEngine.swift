@@ -241,8 +241,10 @@ enum AlertEngine {
         timeZone: TimeZone = .current
     ) -> String? {
         guard comparison.modelIDs.count >= 2, comparison.grid.size > 0 else { return nil }
-        let rainThresholdMm = max(settings.rainThresholdMm, 0.5)
-        let tempSpreadC = max(settings.tempSpreadThresholdC, 1.5)
+        let safeRain = settings.rainThresholdMm.isFinite ? settings.rainThresholdMm : 3.0
+        let safeTemp = settings.tempSpreadThresholdC.isFinite ? settings.tempSpreadThresholdC : 5.0
+        let rainThresholdMm = max(safeRain, 0.5)
+        let tempSpreadC = max(safeTemp, 1.5)
         let quietShare = settings.divergenceStrictMode ? 0.5 : 0.4
         let gustThresholdMs = (settings.divergenceStrictMode ? 75.0 : 55.0) / 3.6
         let lookahead = min(comparison.grid.size, lookaheadHours)
@@ -300,7 +302,7 @@ enum AlertEngine {
                 var sum = 0.0
                 var complete = true
                 for h in start..<(start + rainWindowHours) {
-                    guard let amt = comparison.sample(id, at: h)?.precipitation else {
+                    guard let amt = comparison.sample(id, at: h)?.precipitation, amt.isFinite, amt >= 0 else {
                         complete = false
                         break
                     }
@@ -367,14 +369,14 @@ enum AlertEngine {
                 var maxInWin = -1.0
                 var count = 0
                 for h in winStart...winEnd {
-                    if let g = comparison.sample(id, at: h)?.windGusts {
+                    if let g = comparison.sample(id, at: h)?.windGusts, g.isFinite, g >= 0 {
                         count += 1
                         if g > maxInWin { maxInWin = g }
                     }
                 }
                 if count < winSize { continue }
                 reporting += 1
-                if let atHour = comparison.sample(id, at: i)?.windGusts, atHour > strongestAtHour {
+                if let atHour = comparison.sample(id, at: i)?.windGusts, atHour.isFinite, atHour > strongestAtHour {
                     strongestAtHour = atHour
                     strongestModel = id
                 }
@@ -424,7 +426,7 @@ enum AlertEngine {
             var count = 0
 
             for id in comparison.modelIDs {
-                guard let t = comparison.sample(id, at: i)?.temperature else { continue }
+                guard let t = comparison.sample(id, at: i)?.temperature, t.isFinite else { continue }
                 count += 1
                 if t > highVal { highVal = t; highModel = id }
                 if t < lowVal { lowVal = t; lowModel = id }

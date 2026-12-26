@@ -8,7 +8,10 @@ struct ChartScale: Equatable, Sendable {
     let step: Double
 
     var ticks: [Double] {
-        Array(stride(from: lower, through: upper + step / 1000, by: step))
+        guard step > 0, step.isFinite, lower.isFinite, upper.isFinite, upper >= lower else { return [] }
+        let estimatedCount = (upper - lower) / step
+        guard estimatedCount.isFinite, estimatedCount <= 64 else { return [lower, upper] }
+        return Array(stride(from: lower, through: upper + step / 1000, by: step))
     }
 
     /// Enough to tell two ticks apart.
@@ -21,8 +24,9 @@ struct ChartScale: Equatable, Sendable {
             return
         }
 
-        var low = values.min() ?? 0
-        var high = values.max() ?? 0
+        let finite = values.filter(\.isFinite)
+        var low = finite.min() ?? 0
+        var high = finite.max() ?? 0
         // A flat line in the middle of the chart says "models agree" better than a zoom on tenths of a degree.
         let minSpan: Double = metric == .rain ? 1 : 4
         if metric == .temperature {

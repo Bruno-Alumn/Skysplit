@@ -212,10 +212,12 @@ private struct DayRow: View {
     }
 
     private func segment(_ from: Double, _ to: Double, _ scale: ClosedRange<Double>, _ width: CGFloat) -> Path {
+        guard width > 0 else { return Path() }
         let span = max(scale.upperBound - scale.lowerBound, 0.1)
-        // A day whose temperature hardly changes still gets a dot.
-        let length = max(width * (to - from) / span, 6)
-        let x = min(width * (from - scale.lowerBound) / span, width - length)
+        // A day whose temperature hardly changes still gets a dot, clamped to available width.
+        let rawLength = width * max(to - from, 0) / span
+        let length = min(max(rawLength, min(6, width)), width)
+        let x = min(max(width * (from - scale.lowerBound) / span, 0), max(width - length, 0))
         return Path(roundedRect: CGRect(x: x, y: 0, width: length, height: 6), cornerRadius: 3)
     }
 

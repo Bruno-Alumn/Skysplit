@@ -83,16 +83,19 @@ struct UnitFormatter: Equatable, Sendable {
 
     /// "18°"
     func temperature(_ celsius: Double, decimals: Int = 0) -> String {
-        Self.fixed(temperature.convert(celsius), decimals) + "°"
+        guard celsius.isFinite else { return "–" }
+        return Self.fixed(temperature.convert(celsius), decimals) + "°"
     }
 
     /// "±0.8°": half the gap between the coldest and the warmest model.
     func halfSpread(_ envelope: Envelope) -> String {
-        "±" + Self.fixed(temperature.convertDelta(envelope.spread) / 2, 1) + "°"
+        guard envelope.spread.isFinite else { return "±–" }
+        return "±" + Self.fixed(temperature.convertDelta(envelope.spread) / 2, 1) + "°"
     }
 
     /// Bare number for the matrix, where the unit is given once for all cells.
     func compact(_ value: Double, metric: Metric) -> String {
+        guard value.isFinite else { return "–" }
         switch metric {
         case .temperature, .wind, .clouds:
             return Self.fixed(convert(value, metric: metric), 0)
@@ -105,6 +108,7 @@ struct UnitFormatter: Equatable, Sendable {
 
     /// Number with its unit, for the chart tooltip and the insights.
     func detailed(_ value: Double, metric: Metric) -> String {
+        guard value.isFinite else { return "–" }
         switch metric {
         case .temperature: return temperature(value, decimals: 1)
         case .wind: return Self.fixed(wind.convert(value), 0) + " " + wind.symbol
@@ -115,6 +119,7 @@ struct UnitFormatter: Equatable, Sendable {
 
     /// A gap between two models, such as "4.2°" or "12 km/h".
     func delta(_ value: Double, metric: Metric) -> String {
+        guard value.isFinite else { return "–" }
         switch metric {
         case .temperature: return Self.fixed(temperature.convertDelta(value), 1) + "°"
         default: return detailed(value, metric: metric)
@@ -123,7 +128,9 @@ struct UnitFormatter: Equatable, Sendable {
 
     /// Signed difference against consensus, such as "+1.4°", "−0.8°", "+6 km/h", "−0.5 mm", "+10%".
     func signedDelta(_ value: Double, metric: Metric) -> String {
+        guard value.isFinite else { return "–" }
         let converted = convertDelta(value, metric: metric)
+        guard converted.isFinite else { return "–" }
         let threshold: Double = (metric == .temperature || metric == .rain) ? 0.05 : 0.5
         let prefix: String
         if converted >= threshold {
@@ -147,10 +154,12 @@ struct UnitFormatter: Equatable, Sendable {
     }
 
     static func pressure(_ hpa: Double) -> String {
-        "\(Int(hpa.rounded())) hPa"
+        guard hpa.isFinite else { return "–" }
+        return "\(Int(hpa.rounded())) hPa"
     }
 
     static func pressureDelta(_ deltaHpa: Double) -> String {
+        guard deltaHpa.isFinite else { return "–" }
         let prefix: String
         if deltaHpa >= 0.05 {
             prefix = "+"
@@ -173,6 +182,7 @@ struct UnitFormatter: Equatable, Sendable {
     }
 
     static func dewPointComfort(_ celsius: Double) -> String {
+        guard celsius.isFinite else { return "–" }
         if celsius < 10 { return "Dry" }
         if celsius < 16 { return "Comfortable" }
         if celsius < 21 { return "Humid" }
@@ -180,6 +190,7 @@ struct UnitFormatter: Equatable, Sendable {
     }
 
     static func uvValue(_ value: Double) -> String {
+        guard value.isFinite else { return "–" }
         let safe = max(value, 0)
         if safe < 0.05 { return "0" }
         if safe < 10 { return Self.fixed(safe, 1) }
@@ -187,6 +198,7 @@ struct UnitFormatter: Equatable, Sendable {
     }
 
     static func uvCategory(_ value: Double) -> String {
+        guard value.isFinite else { return "Low" }
         if value < 3 { return "Low" }
         if value < 6 { return "Moderate" }
         if value < 8 { return "High" }
@@ -196,9 +208,12 @@ struct UnitFormatter: Equatable, Sendable {
 
     /// Fixed number of decimals, with a real minus sign and never "-0".
     static func fixed(_ value: Double, _ decimals: Int) -> String {
-        let scale = pow(10, Double(decimals))
+        guard value.isFinite else { return "–" }
+        let clampedDecimals = min(max(decimals, 0), 6)
+        let scale = pow(10, Double(clampedDecimals))
         let rounded = (value * scale).rounded() / scale
-        let text = String(format: "%.\(decimals)f", abs(rounded))
+        guard rounded.isFinite else { return "–" }
+        let text = String(format: "%.\(clampedDecimals)f", abs(rounded))
         return rounded < 0 ? "−" + text : text
     }
 }

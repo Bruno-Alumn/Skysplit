@@ -98,7 +98,8 @@ final class TileDiskCache: @unchecked Sendable {
             load()
             let name = Self.name(of: key)
             delete(name)
-            let lifetime = Int(timeToLive)
+            guard timeToLive.isFinite, timeToLive > 0 else { return }
+            let lifetime = Int(min(timeToLive, 365 * 24 * 3600))
             guard data.count <= maxSize, lifetime > 0 else { return }
 
             let now = clock()
@@ -132,12 +133,21 @@ final class TileDiskCache: @unchecked Sendable {
         }
     }
 
-    /// Removes all cached map and radar tiles from disk cleanly.
+    /// Removes all cached map and radar tiles (plus any interrupted `.tmp` files) from disk cleanly.
     func clearAll() {
         locked {
             load()
             for name in Array(entries.keys) {
                 delete(name)
+            }
+            totalSize = 0
+            let files = FileManager.default
+            let leftover = (try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+            for file in leftover where file.pathExtension == Self.fileExtension || file.pathExtension == Self.temporaryExtension {
+                let isRegular = (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+                if isRegular {
+                    try? files.removeItem(at: file)
+                }
             }
         }
     }
@@ -219,7 +229,9 @@ final class TileDiskCache: @unchecked Sendable {
     }
 
     private static func seconds(_ date: Date) -> Int {
-        Int(date.timeIntervalSince1970.rounded(.down))
+        let raw = date.timeIntervalSince1970
+        guard raw.isFinite else { return 0 }
+        return Int(raw.rounded(.down))
     }
 
     /// Addresses are too long, and have characters that are not allowed in the name of a file.

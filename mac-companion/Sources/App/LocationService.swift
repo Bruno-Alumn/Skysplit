@@ -24,6 +24,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     private(set) var lastRequest: Date?
     /// macOS also tells about the permission when the app starts, which nobody asked for.
     private var isWaiting = false
+    private var geocodeTask: Task<Void, Never>?
 
     override init() {
         super.init()
@@ -63,6 +64,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     private func found(_ location: CLLocation) async {
         // Without a name, the position is still worth showing.
         let resolved = await reverseGeocode(location)
+        guard !Task.isCancelled else { return }
         onEvent?(.found(.located(
             latitude: location.coordinate.latitude,
             longitude: location.coordinate.longitude,
@@ -125,7 +127,13 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let location = locations.last else { return }
-        Task { @MainActor in await found(location) }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.geocodeTask?.cancel()
+            self.geocodeTask = Task { [weak self] in
+                await self?.found(location)
+            }
+        }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {

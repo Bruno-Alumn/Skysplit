@@ -72,7 +72,10 @@ struct CitySearchView: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Theme.border(scheme, contrast: effectiveContrast), lineWidth: 0.5)
+                        .strokeBorder(
+                            Theme.border(scheme, contrast: effectiveContrast),
+                            lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                        )
                 )
 
                 if store.city != nil {
@@ -110,7 +113,7 @@ struct CitySearchView: View {
             if !store.cities.isEmpty, case .idle = phase {
                 Rectangle()
                     .fill(Theme.border(scheme, contrast: effectiveContrast))
-                    .frame(height: 0.5)
+                    .frame(height: effectiveContrast == .increased ? 1 : 0.5)
                 HStack(spacing: 10) {
                     Text("↑↓ Navigate")
                     Text("↩ Open")
@@ -549,7 +552,10 @@ private struct ShortcutKeycap: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .strokeBorder(Theme.border(scheme, contrast: contrast), lineWidth: 0.5)
+                    .strokeBorder(
+                        Theme.border(scheme, contrast: contrast),
+                        lineWidth: contrast == .increased ? 1 : 0.5
+                    )
             )
             .accessibilityHidden(true)
     }
