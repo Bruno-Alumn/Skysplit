@@ -10,6 +10,10 @@ import android.os.Bundle
 import androidx.core.net.toUri
 import io.github.brunoalumn.skysplit.MainActivity
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -237,5 +241,74 @@ object WidgetThemePalettes {
         val g = linearize((argb ushr 8) and 0xFF)
         val b = linearize(argb and 0xFF)
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+}
+
+/**
+ * Pure, JVM-testable concurrency guard for Android home-screen [android.appwidget.AppWidgetProvider]s.
+ *
+ * Guarantees:
+ * 1. Synchronous monotonic generation assignment per `appWidgetId` at broadcast receipt time so a
+ *    slower earlier `onUpdate` can never overwrite a newer resize (`onAppWidgetOptionsChanged`),
+ *    horizon toggle, or fresh background refresh.
+ * 2. Per-widget commit serialization (`Mutex`) so `updateAppWidget` pushes cannot interleave out of order.
+ * 3. Shared state lock serializing horizon preference read-modify-writes against deletes and resets.
+ */
+internal class WidgetRefreshCoordinator {
+    private val sequence = AtomicLong(0L)
+    private val latestGeneration = ConcurrentHashMap<Int, AtomicLong>()
+    private val pushMutexes = ConcurrentHashMap<Int, Mutex>()
+    private val stateMutex = Mutex()
+
+    fun beginBatch(appWidgetIds: IntArray): Map<Int, Long> {
+        val result = LinkedHashMap<Int, Long>(appWidgetIds.size)
+        for (id in appWidgetIds) {
+            val gen = sequence.incrementAndGet()
+            val slot = latestGeneration.computeIfAbsent(id) { AtomicLong(0L) }
+            while (true) {
+                val cur = slot.get()
+                if (gen <= cur) break
+                if (slot.compareAndSet(cur, gen)) break
+            }
+            result[id] = slot.get()
+        }
+        return result
+    }
+
+    fun isLatest(appWidgetId: Int, generation: Long): Boolean =
+        latestGeneration[appWidgetId]?.get() == generation
+
+    fun invalidate(appWidgetIds: IntArray) {
+        for (id in appWidgetIds) {
+            val gen = sequence.incrementAndGet()
+            latestGeneration.computeIfAbsent(id) { AtomicLong(0L) }.set(gen)
+            pushMutexes.remove(id)
+        }
+    }
+
+    fun invalidateAll() {
+        val gen = sequence.incrementAndGet()
+        for (slot in latestGeneration.values) {
+            slot.set(gen)
+        }
+        pushMutexes.clear()
+    }
+
+    suspend fun <T> withStateLock(block: suspend () -> T): T = stateMutex.withLock { block() }
+
+    suspend fun commitIfLatest(
+        appWidgetId: Int,
+        generation: Long,
+        push: () -> Unit,
+    ): Boolean {
+        val mutex = pushMutexes.computeIfAbsent(appWidgetId) { Mutex() }
+        return mutex.withLock {
+            if (!isLatest(appWidgetId, generation)) {
+                false
+            } else {
+                push()
+                true
+            }
+        }
     }
 }

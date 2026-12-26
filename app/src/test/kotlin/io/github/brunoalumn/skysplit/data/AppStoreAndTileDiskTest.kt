@@ -22,7 +22,9 @@ import io.github.brunoalumn.skysplit.data.network.TileDiskStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -707,5 +709,114 @@ class AppStoreAndTileDiskTest {
         assertTrue(store.forecastCacheFile("active_city").exists(), "Protected active city must survive file-count eviction")
         assertFalse(store.forecastCacheFile("browse_1").exists(), "Oldest non-protected snapshot must be evicted")
         assertTrue(store.forecastCacheFile("browse_2").exists(), "Newest snapshot should survive")
+    }
+
+    @Test
+    fun `AppStore strips UTF-8 BOM, salvages partially corrupt or truncated accuracy, settings, and secrets, and synchronizes across instances`() = runTest {
+        val baseDir = File(tempDir, "store_salvage_and_lock")
+        val storeA = AppStore(baseDir)
+        val storeB = AppStore(baseDir)
+        val now = 1_797_940_800_000L
+        val today = io.github.brunoalumn.skysplit.core.engine.AccuracyEngine.utcDay(now)
+
+        // 1. UTF-8 BOM prefixed settings.json, sync-secrets.json, and accuracy.json MUST load cleanly without deletion!
+        storeA.writeSettings(PersistedAppState(settings = AppSettings(tempUnit = TempUnit.FAHRENHEIT), activeCityId = "bom_city"))
+        storeA.settingsFileRef().writeText("\uFEFF" + storeA.settingsFileRef().readText(Charsets.UTF_8), Charsets.UTF_8)
+        val bomSettings = storeA.readSettings()
+        assertEquals(TempUnit.FAHRENHEIT, bomSettings.settings.tempUnit)
+        assertEquals("bom_city", bomSettings.activeCityId)
+        assertTrue(storeA.settingsFileRef().exists())
+
+        storeA.writeSyncSecrets(SyncSecrets(passphrase = "bom-pass", aemetApiKey = "bom-key", aemetKeyUpdatedAt = now))
+        storeA.secretsFileRef().writeText("\uFEFF" + storeA.secretsFileRef().readText(Charsets.UTF_8), Charsets.UTF_8)
+        val bomSecrets = storeA.readSyncSecrets()
+        assertEquals("bom-pass", bomSecrets.passphrase)
+        assertEquals("bom-key", bomSecrets.aemetApiKey)
+        assertTrue(storeA.secretsFileRef().exists())
+
+        storeA.writeAccuracyHistory(
+            AccuracyHistoryFile(
+                cityId = "madrid",
+                buckets = listOf(
+                    io.github.brunoalumn.skysplit.core.engine.AccuracyBucket("ecmwf_ifs", today, 6, sampleCount = 8, temperatureCount = 8, temperatureErrorSum = 4.0),
+                ),
+            ),
+        )
+        storeA.accuracyFile("madrid").writeText("\uFEFF" + storeA.accuracyFile("madrid").readText(Charsets.UTF_8), Charsets.UTF_8)
+        val bomAccuracy = storeA.readAccuracyHistory("madrid")
+        assertEquals(1, bomAccuracy.buckets.size)
+        assertEquals(8, bomAccuracy.buckets[0].sampleCount)
+        assertTrue(storeA.accuracyFile("madrid").exists())
+
+        // 2. Single corrupt entry in accuracy.json MUST NOT wipe valid buckets or valid pending snapshots!
+        val partialCorruptAcc = """
+            {
+              "version": 1,
+              "cityId": "madrid",
+              "pending": [
+                {"m": "ecmwf_ifs", "l": 6, "t": ${now + 6L * 3_600_000L}, "c": 18.5},
+                {"m": 12345, "l": "bad", "t": "oops"}
+              ],
+              "buckets": [
+                {"m": "ecmwf_ifs", "d": $today, "l": 6, "n": 10, "cn": 10, "ce": 5.0},
+                {"m": "gfs", "d": "corrupt_day", "l": 6, "n": "bad"},
+                {"m": "icon", "d": $today, "l": 12, "n": 7, "cn": 7, "ce": 7.0}
+              ]
+            }
+        """.trimIndent()
+        storeA.accuracyFile("madrid").writeText(partialCorruptAcc, Charsets.UTF_8)
+        val salvagedAcc = storeA.readAccuracyHistory("madrid")
+        assertEquals(1, salvagedAcc.pending.size)
+        assertEquals("ecmwf_ifs", salvagedAcc.pending[0].modelWireId)
+        assertEquals(2, salvagedAcc.buckets.size)
+        assertEquals(setOf("ecmwf_ifs", "icon"), salvagedAcc.buckets.map { it.modelWireId }.toSet())
+
+        // 3. Truncated accuracy.json with valid completed buckets before truncation cut salvages them!
+        val truncatedAcc = """{"version":1,"cityId":"madrid","buckets":[{"m":"ecmwf_ifs","d":$today,"l":6,"n":9,"cn":9,"ce":4.5},{"m":"gfs","d":$today,"l":"""
+        storeA.accuracyFile("madrid").writeText(truncatedAcc, Charsets.UTF_8)
+        val salvagedTruncAcc = storeA.readAccuracyHistory("madrid")
+        assertEquals(1, salvagedTruncAcc.buckets.size)
+        assertEquals("ecmwf_ifs", salvagedTruncAcc.buckets[0].modelWireId)
+        assertEquals(9, salvagedTruncAcc.buckets[0].sampleCount)
+
+        // 4. Truncated settings.json & sync-secrets.json salvage complete preceding sections instead of wiping all!
+        val truncatedSettings = """{"settings":{"tempUnit":"FAHRENHEIT","divergenceAlertsEnabled":true},"savedCities":[{"id":"es:mad","name":"Madrid","latitude":40.4168,"longitude":-3.7038,"timeZoneId":"Europe/Madrid"},{"id":"es:bcn","name":"Barc"""
+        storeA.settingsFileRef().writeText(truncatedSettings, Charsets.UTF_8)
+        val salvagedSettings = storeA.readSettings()
+        assertEquals(TempUnit.FAHRENHEIT, salvagedSettings.settings.tempUnit)
+        assertTrue(salvagedSettings.settings.divergenceAlertsEnabled)
+        assertEquals(1, salvagedSettings.savedCities.size)
+        assertEquals("Madrid", salvagedSettings.savedCities[0].name)
+
+        val truncatedSecrets = """{"passphrase":"keep-this-pass","aemetApiKey":"keep-this-key","aemetKeyUpdatedAt":"""
+        storeA.secretsFileRef().writeText(truncatedSecrets, Charsets.UTF_8)
+        val salvagedSecrets = storeA.readSyncSecrets()
+        assertEquals("keep-this-pass", salvagedSecrets.passphrase)
+        assertEquals("keep-this-key", salvagedSecrets.aemetApiKey)
+
+        // 5. Cross-instance locking: storeA and storeB pointing to the same baseDir never lose concurrent updates
+        storeA.writeAccuracyHistory(AccuracyHistoryFile(cityId = "concurrent"))
+        coroutineScope {
+            val jobs = (0 until 20).map { idx ->
+                async(Dispatchers.IO) {
+                    val targetStore = if (idx % 2 == 0) storeA else storeB
+                    targetStore.updateAccuracyHistory("concurrent") { current ->
+                        val inc = io.github.brunoalumn.skysplit.core.engine.AccuracyBucket(
+                            modelWireId = "ecmwf_ifs",
+                            utcDay = today,
+                            leadHours = 6,
+                            sampleCount = 1,
+                            temperatureCount = 1,
+                            temperatureErrorSum = 1.0,
+                        )
+                        val existing = current.buckets.firstOrNull()
+                        current.copy(buckets = listOf(if (existing == null) inc else existing + inc))
+                    }
+                }
+            }
+            jobs.forEach { it.await() }
+        }
+        val finalConcurrent = storeA.readAccuracyHistory("concurrent")
+        assertEquals(20, finalConcurrent.buckets.single().sampleCount)
     }
 }

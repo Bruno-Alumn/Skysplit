@@ -225,16 +225,28 @@ class SyncTcpServer(
             }
             serverSocket = socket
             acceptJob = scope.launch(Dispatchers.IO) {
-                while (isActive && !socket.isClosed) {
-                    val client = try {
-                        socket.accept()
-                    } catch (_: IOException) {
-                        break
-                    }
-                    launch(Dispatchers.IO) {
-                        connectionLimit.withPermit {
-                            handleClient(client)
+                try {
+                    while (isActive && !socket.isClosed) {
+                        val client = try {
+                            socket.accept()
+                        } catch (_: IOException) {
+                            break
                         }
+                        launch(Dispatchers.IO) {
+                            connectionLimit.withPermit {
+                                handleClient(client)
+                            }
+                        }
+                    }
+                } finally {
+                    synchronized(this@SyncTcpServer) {
+                        if (serverSocket === socket) {
+                            serverSocket = null
+                        }
+                    }
+                    try {
+                        socket.close()
+                    } catch (_: Exception) {
                     }
                 }
             }
@@ -697,6 +709,7 @@ class TailscaleSyncManager(
     private val sessionMutex = Mutex()
     private val mergeMutex = Mutex()
     private val syncOperationMutex = Mutex()
+    private val lifecycleMutex = Mutex()
     private val syncInProgress = AtomicBoolean(false)
     private val syncPending = AtomicBoolean(false)
     private val isClosed = AtomicBoolean(false)
@@ -776,47 +789,50 @@ class TailscaleSyncManager(
 
     fun setEnabled(enabled: Boolean) {
         scope.launch {
-            appStore.updateSettings { state ->
-                state.copy(
-                    syncEnabled = enabled,
-                    syncEnabledUserOverride = true,
-                    settings = state.settings.copy(syncEnabled = enabled),
-                )
-            }
-            val localIp = withContext(Dispatchers.IO) { TailscaleNetwork.localTailscaleAddress() }
-            if (enabled) {
-                val passphrase = _syncState.value.passphrase
-                _syncState.update {
-                    it.copy(
-                        isEnabled = true,
-                        localAddress = localIp,
-                        lastError = null,
+            lifecycleMutex.withLock {
+                if (isClosed.get()) return@withLock
+                appStore.updateSettings { state ->
+                    state.copy(
+                        syncEnabled = enabled,
+                        syncEnabledUserOverride = true,
+                        settings = state.settings.copy(syncEnabled = enabled),
                     )
                 }
-                registerNetworkCallback()
-                ensureSession(passphrase)
-                if (localIp != null) {
-                    startListener()
-                    if (_syncState.value.peers.isNotEmpty()) {
-                        syncNow()
+                val localIp = withContext(Dispatchers.IO) { TailscaleNetwork.localTailscaleAddress() }
+                if (enabled) {
+                    val passphrase = _syncState.value.passphrase
+                    _syncState.update {
+                        it.copy(
+                            isEnabled = true,
+                            localAddress = localIp,
+                            lastError = null,
+                        )
                     }
-                }
-            } else {
-                unregisterNetworkCallback()
-                autoSyncJob?.cancel()
-                launchDiscoveryJob?.cancel()
-                networkChangeJob?.cancel()
-                stopPeerDiscovery()
-                stopListener()
-                _syncState.update {
-                    it.copy(
-                        isEnabled = false,
-                        isListening = false,
-                        isSyncing = false,
-                        localAddress = localIp,
-                        nearbyPeers = emptyList(),
-                        lastError = null,
-                    )
+                    registerNetworkCallback()
+                    ensureSession(passphrase)
+                    if (localIp != null) {
+                        startListener()
+                        if (_syncState.value.peers.isNotEmpty()) {
+                            syncNow()
+                        }
+                    }
+                } else {
+                    unregisterNetworkCallback()
+                    autoSyncJob?.cancel()
+                    launchDiscoveryJob?.cancel()
+                    networkChangeJob?.cancel()
+                    stopPeerDiscovery()
+                    stopListener()
+                    _syncState.update {
+                        it.copy(
+                            isEnabled = false,
+                            isListening = false,
+                            isSyncing = false,
+                            localAddress = localIp,
+                            nearbyPeers = emptyList(),
+                            lastError = null,
+                        )
+                    }
                 }
             }
         }

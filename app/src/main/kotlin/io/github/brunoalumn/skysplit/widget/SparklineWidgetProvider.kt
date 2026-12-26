@@ -70,19 +70,22 @@ class SparklineWidgetProvider : AppWidgetProvider() {
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         super.onDeleted(context, appWidgetIds)
         if (appWidgetIds.isEmpty()) return
+        refreshCoordinator.invalidate(appWidgetIds)
         val appContext = context.applicationContext
         val pendingResult = goAsync()
         widgetScope.launch {
             try {
                 withTimeoutOrNull(WIDGET_UPDATE_TIMEOUT_MILLIS) {
-                    val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    prefs.edit {
-                        for (id in appWidgetIds) {
-                            remove(horizonKey(id))
+                    refreshCoordinator.withStateLock {
+                        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        prefs.edit(commit = true) {
+                            for (id in appWidgetIds) {
+                                remove(horizonKey(id))
+                            }
                         }
-                    }
-                    runCatching { AppWidgetManager.getInstance(appContext) }.getOrNull()?.let { manager ->
-                        pruneOrphanHorizonPrefs(appContext, manager)
+                        runCatching { AppWidgetManager.getInstance(appContext) }.getOrNull()?.let { manager ->
+                            pruneOrphanHorizonPrefsLocked(appContext, manager)
+                        }
                     }
                 }
             } catch (ce: CancellationException) {
@@ -96,12 +99,15 @@ class SparklineWidgetProvider : AppWidgetProvider() {
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
+        refreshCoordinator.invalidateAll()
         val appContext = context.applicationContext
         val pendingResult = goAsync()
         widgetScope.launch {
             try {
                 withTimeoutOrNull(WIDGET_UPDATE_TIMEOUT_MILLIS) {
-                    appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit { clear() }
+                    refreshCoordinator.withStateLock {
+                        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit(commit = true) { clear() }
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -124,19 +130,30 @@ class SparklineWidgetProvider : AppWidgetProvider() {
 
     private fun toggleAndUpdateWidgetAsync(context: Context, appWidgetId: Int) {
         val appContext = context.applicationContext
+        val generations = refreshCoordinator.beginBatch(intArrayOf(appWidgetId))
         val pendingResult = goAsync()
         widgetScope.launch {
             try {
                 withTimeoutOrNull(WIDGET_UPDATE_TIMEOUT_MILLIS) {
                     val manager = runCatching { AppWidgetManager.getInstance(appContext) }.getOrNull()
                         ?: return@withTimeoutOrNull
-                    val activeIds = runCatching {
-                        manager.getAppWidgetIds(ComponentName(appContext, SparklineWidgetProvider::class.java))
-                    }.getOrNull() ?: return@withTimeoutOrNull
-                    if (appWidgetId !in activeIds) return@withTimeoutOrNull
+                    val toggled = refreshCoordinator.withStateLock {
+                        val activeIds = runCatching {
+                            manager.getAppWidgetIds(ComponentName(appContext, SparklineWidgetProvider::class.java))
+                        }.getOrNull() ?: return@withStateLock false
+                        if (appWidgetId !in activeIds) return@withStateLock false
+                        toggleHorizonLocked(appContext, appWidgetId)
+                        true
+                    }
+                    if (!toggled) return@withTimeoutOrNull
 
-                    toggleHorizon(appContext, appWidgetId)
-                    renderAndPushWidgets(appContext, manager, intArrayOf(appWidgetId), overrideOptions = null)
+                    renderAndPushWidgets(
+                        appContext = appContext,
+                        appWidgetManager = manager,
+                        appWidgetIds = intArrayOf(appWidgetId),
+                        generations = generations,
+                        overrideOptions = null,
+                    )
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -156,11 +173,12 @@ class SparklineWidgetProvider : AppWidgetProvider() {
     ) {
         if (appWidgetIds.isEmpty()) return
         val appContext = context.applicationContext
+        val generations = refreshCoordinator.beginBatch(appWidgetIds)
         val pendingResult = goAsync()
         widgetScope.launch {
             try {
                 withTimeoutOrNull(WIDGET_UPDATE_TIMEOUT_MILLIS) {
-                    renderAndPushWidgets(appContext, appWidgetManager, appWidgetIds, overrideOptions)
+                    renderAndPushWidgets(appContext, appWidgetManager, appWidgetIds, generations, overrideOptions)
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -176,14 +194,20 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         appContext: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray,
+        generations: Map<Int, Long>,
         overrideOptions: Bundle?,
     ) {
-        pruneOrphanHorizonPrefs(appContext, appWidgetManager)
+        refreshCoordinator.withStateLock {
+            pruneOrphanHorizonPrefsLocked(appContext, appWidgetManager)
+        }
         val cached = ConsensusWidgetProvider.loadCachedWidgetData(appContext)
         val systemIs24Hour = DateFormat.is24HourFormat(appContext)
         for (appWidgetId in appWidgetIds) {
+            val generation = generations.getValue(appWidgetId)
+            if (!refreshCoordinator.isLatest(appWidgetId, generation)) continue
             val options = overrideOptions ?: appWidgetManager.getAppWidgetOptions(appWidgetId)
-            val horizon = readHorizon(appContext, appWidgetId)
+            val horizon = refreshCoordinator.withStateLock { readHorizonLocked(appContext, appWidgetId) }
+            if (!refreshCoordinator.isLatest(appWidgetId, generation)) continue
             val model = SparklineWidgetFormatter.format(
                 city = cached.city,
                 comparison = cached.comparison,
@@ -199,7 +223,9 @@ class SparklineWidgetProvider : AppWidgetProvider() {
                 themeMode = cached.settings.themeMode,
                 options = options,
             )
-            appWidgetManager.updateAppWidget(appWidgetId, views)
+            refreshCoordinator.commitIfLatest(appWidgetId, generation) {
+                appWidgetManager.updateAppWidget(appWidgetId, views)
+            }
         }
     }
 
@@ -424,25 +450,25 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    private fun readHorizon(context: Context, appWidgetId: Int): WidgetHorizon {
+    private fun readHorizonLocked(context: Context, appWidgetId: Int): WidgetHorizon {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return WidgetHorizon.fromStored(prefs.getString(horizonKey(appWidgetId), null))
     }
 
-    private fun toggleHorizon(context: Context, appWidgetId: Int) {
+    private fun toggleHorizonLocked(context: Context, appWidgetId: Int) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val next = WidgetHorizon.fromStored(prefs.getString(horizonKey(appWidgetId), null)).toggled()
-        prefs.edit { putString(horizonKey(appWidgetId), next.name) }
+        prefs.edit(commit = true) { putString(horizonKey(appWidgetId), next.name) }
     }
 
-    private fun pruneOrphanHorizonPrefs(context: Context, appWidgetManager: AppWidgetManager) {
+    private fun pruneOrphanHorizonPrefsLocked(context: Context, appWidgetManager: AppWidgetManager) {
         val activeIds = runCatching {
             appWidgetManager.getAppWidgetIds(ComponentName(context, SparklineWidgetProvider::class.java))
         }.getOrNull()?.toSet() ?: return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val orphans = findOrphanHorizonKeys(prefs.all.keys, activeIds)
         if (orphans.isNotEmpty()) {
-            prefs.edit {
+            prefs.edit(commit = true) {
                 for (key in orphans) {
                     remove(key)
                 }
@@ -459,6 +485,7 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         private const val DEFAULT_HEIGHT_DP = 140
 
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        internal val refreshCoordinator = WidgetRefreshCoordinator()
 
         internal fun horizonKey(appWidgetId: Int): String = "$HORIZON_KEY_PREFIX$appWidgetId"
 

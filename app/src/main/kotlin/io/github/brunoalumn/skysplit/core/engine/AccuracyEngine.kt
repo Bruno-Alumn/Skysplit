@@ -14,6 +14,12 @@ import io.github.brunoalumn.skysplit.core.model.WindUnit
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
@@ -199,13 +205,36 @@ object AccuracyEngine {
         return json.encodeToString(AccuracyHistoryFile.serializer(), safe)
     }
 
-    /** Deserializes an [AccuracyHistoryFile] from JSON, sanitizing corrupt fields and enforcing storage bounds. */
-    fun decodeHistory(text: String, fallbackCityId: String = ""): AccuracyHistoryFile {
-        return runCatching {
-            sanitizeHistory(json.decodeFromString(AccuracyHistoryFile.serializer(), text.removePrefix("\uFEFF")))
-        }.getOrElse {
-            AccuracyHistoryFile(cityId = fallbackCityId)
+    /** Deserializes an [AccuracyHistoryFile] from JSON, salvaging valid entries from partial or truncated files. */
+    fun decodeHistory(text: String, fallbackCityId: String = ""): AccuracyHistoryFile =
+        decodeHistoryWithSalvage(text, fallbackCityId).first
+
+    /**
+     * Deserializes [AccuracyHistoryFile] with element-level and truncated-prefix salvage.
+     * Returns `(history, recoveredValidData)` where `recoveredValidData` is true when the input
+     * was valid JSON or when truncated salvage recovered at least one valid pending snapshot or bucket.
+     */
+    internal fun decodeHistoryWithSalvage(text: String, fallbackCityId: String = ""): Pair<AccuracyHistoryFile, Boolean> {
+        val clean = text.removePrefix("\uFEFF")
+        val strict = runCatching {
+            sanitizeHistory(json.decodeFromString(AccuracyHistoryFile.serializer(), clean))
+        }.getOrNull()
+        if (strict != null) {
+            val resolved = if (strict.cityId.isBlank()) strict.copy(cityId = fallbackCityId) else strict
+            return resolved to true
         }
+
+        val root = runCatching { json.parseToJsonElement(clean) as? JsonObject }.getOrNull()
+        if (root != null) {
+            val salvaged = sanitizeHistory(decodeHistoryObjectTolerant(root, fallbackCityId))
+            return salvaged to true
+        }
+
+        val truncated = salvageTruncatedHistory(clean, fallbackCityId)
+        if (truncated != null) {
+            return sanitizeHistory(truncated) to true
+        }
+        return AccuracyHistoryFile(cityId = fallbackCityId) to false
     }
 
     /** Weight of each criterion in the overall accuracy score. */
@@ -314,10 +343,21 @@ object AccuracyEngine {
     ): AccuracyHistoryFile {
         val obsByHour = HashMap<Long, HourlyObservation>(observations.size * 2)
         for (obs in observations) {
-            obsByHour[ForecastAligner.floorToHour(obs.epochMillis)] = obs
+            val hour = ForecastAligner.floorToHour(obs.epochMillis)
+            val existing = obsByHour[hour]
+            obsByHour[hour] = if (existing == null) {
+                obs.copy(epochMillis = hour)
+            } else {
+                HourlyObservation(
+                    epochMillis = hour,
+                    temperatureC = obs.temperatureC?.takeIf(::isValidTemp) ?: existing.temperatureC?.takeIf(::isValidTemp),
+                    windSpeedMs = obs.windSpeedMs?.takeIf(::isValidWind) ?: existing.windSpeedMs?.takeIf(::isValidWind),
+                    precipitationMm = obs.precipitationMm?.takeIf(::isValidPrecip) ?: existing.precipitationMm?.takeIf(::isValidPrecip),
+                )
+            }
         }
 
-        val buckets = history.buckets.toMutableList()
+        val buckets = mergeAndCapBuckets(history.buckets.mapNotNull(::sanitizeBucket)).toMutableList()
         val bucketIndices = HashMap<BucketKey, Int>(buckets.size * 2)
         for (i in buckets.indices) {
             val b = buckets[i]
@@ -422,9 +462,18 @@ object AccuracyEngine {
      */
     fun prune(history: AccuracyHistoryFile, nowMillis: Long): AccuracyHistoryFile {
         val today = utcDay(nowMillis)
-        val firstDay = today - WINDOW_DAYS + 1
-        val oldestPending = nowMillis - MAX_PENDING_AGE_MILLIS
-        val newestPending = nowMillis + (LEAD_HOURS.max() + 1L) * ForecastAligner.HOUR_MILLIS
+        val firstDay = safeFirstWindowDay(today)
+        val oldestPending = if (nowMillis < Long.MIN_VALUE + MAX_PENDING_AGE_MILLIS) {
+            Long.MIN_VALUE
+        } else {
+            nowMillis - MAX_PENDING_AGE_MILLIS
+        }
+        val maxLeadWindow = (LEAD_HOURS.max() + 1L) * ForecastAligner.HOUR_MILLIS
+        val newestPending = if (nowMillis > Long.MAX_VALUE - maxLeadWindow) {
+            Long.MAX_VALUE
+        } else {
+            nowMillis + maxLeadWindow
+        }
 
         val prunedPending = deduplicatePending(
             history.pending.mapNotNull { snap ->
@@ -464,12 +513,14 @@ object AccuracyEngine {
         tempUnit: TempUnit = TempUnit.CELSIUS,
         windUnit: WindUnit = WindUnit.KMH,
         locale: Locale = Locale.getDefault(),
+        nowMillis: Long? = null,
     ): AccuracySummary {
-        val allCombined = sumBuckets(history.buckets)
-        val allByLead = history.buckets.groupBy { it.leadHours }.mapValues { (_, list) -> sumBuckets(list) }
+        val cleanBuckets = prepareReportBuckets(history.buckets, nowMillis)
+        val allCombined = sumBuckets(cleanBuckets)
+        val allByLead = cleanBuckets.groupBy { it.leadHours }.mapValues { (_, list) -> sumBuckets(list) }
 
         val bucketsByModel = LinkedHashMap<WeatherModel, MutableList<AccuracyBucket>>()
-        for (bucket in history.buckets) {
+        for (bucket in cleanBuckets) {
             val model = WeatherModel.fromWireId(bucket.modelWireId) ?: continue
             bucketsByModel.getOrPut(model) { ArrayList() }.add(bucket)
         }
@@ -571,7 +622,7 @@ object AccuracyEngine {
         val hasAnyRanked = scores.any { it.rank != null }
         val rankingReady = if (hasAnyRanked) null else computeRankingReadyMillis(entries.associate { it.model.wireId to it.metricSampleCount }, pendingGroups)
 
-        val trend = computeTrend(history, metric)
+        val trend = computeTrend(history.copy(buckets = cleanBuckets), metric, nowMillis = nowMillis)
         val tempSummary = AccuracySummary(
             cityName = cityName,
             windowDays = WINDOW_DAYS,
@@ -595,9 +646,11 @@ object AccuracyEngine {
     fun computeTrend(
         history: AccuracyHistoryFile,
         metric: AccuracyMetric = AccuracyMetric.OVERALL,
+        nowMillis: Long? = null,
     ): AccuracyTrend {
-        if (history.buckets.isEmpty()) return AccuracyTrend()
-        val byDay = history.buckets.groupBy { it.utcDay }
+        val cleanBuckets = prepareReportBuckets(history.buckets, nowMillis)
+        if (cleanBuckets.isEmpty()) return AccuracyTrend()
+        val byDay = cleanBuckets.groupBy { it.utcDay }
         val sortedDays = byDay.keys.sorted()
         val pointsByModel = LinkedHashMap<WeatherModel, MutableList<AccuracyTrendPoint>>()
 
@@ -661,8 +714,7 @@ object AccuracyEngine {
         if (summary == null) return emptyMap()
         val ranked = summary.scores.filter { item ->
             val score = item.scoreFor(metric)
-            item.rank != null &&
-                item.sampleCountFor(metric) >= MIN_RANK_SAMPLES &&
+            item.sampleCountFor(metric) >= MIN_RANK_SAMPLES &&
                 score != null &&
                 score.isFinite()
         }
@@ -703,9 +755,13 @@ object AccuracyEngine {
         val ranked = summary.scores
             .filter { item ->
                 val s = item.scoreFor(metric)
-                item.rank != null && s != null && s.isFinite()
+                item.sampleCountFor(metric) >= MIN_RANK_SAMPLES && s != null && s.isFinite()
             }
-            .sortedBy { it.rank }
+            .sortedWith(
+                compareByDescending<ModelAccuracyScore> { quantizedScoreKey(it.scoreFor(metric)) }
+                    .thenByDescending { it.sampleCountFor(metric) }
+                    .thenBy { it.model.wireId },
+            )
         if (ranked.size < 2) return null
 
         val first = ranked[0]
@@ -893,7 +949,8 @@ object AccuracyEngine {
         if (relCount > 0 && relSum.isFinite() && allModelsCombined != null) {
             val average = rawBucketScore(allModelsCombined, metric)
             if (average != null && average.isFinite()) {
-                val relAdjusted = (average + relSum / relCount.toDouble())
+                val clampedAverage = average.coerceIn(MIN_CRITERION_RELATIVE_SCORE, MAX_CRITERION_RELATIVE_SCORE)
+                val relAdjusted = (clampedAverage + relSum / relCount.toDouble())
                     .takeIf { it.isFinite() }
                     ?.coerceIn(0.0, 100.0)
                 if (relAdjusted != null) {
@@ -1057,7 +1114,11 @@ object AccuracyEngine {
     }
 
     private fun quantizedScoreKey(score: Double?): Long =
-        if (score != null && score.isFinite()) round(score * SCORE_QUANTIZE_SCALE).toLong() else Long.MIN_VALUE
+        if (score != null && score.isFinite()) {
+            round(score.coerceIn(-1e6, 1e6) * SCORE_QUANTIZE_SCALE).toLong()
+        } else {
+            Long.MIN_VALUE
+        }
 
     private fun bias(predicted: Double?, actual: Double?): Double? {
         if (predicted == null || actual == null || !predicted.isFinite() || !actual.isFinite()) return null
@@ -1144,14 +1205,50 @@ object AccuracyEngine {
         val rainHits = bucket.rainHits.coerceIn(0, rainCount)
         val rainFalseAlarms = bucket.rainFalseAlarms.coerceIn(0, (rainCount - rainHits).coerceAtLeast(0))
 
-        val relCount = if (bucket.relativeCount > 0 && bucket.relativeScoreSum.isFinite()) bucket.relativeCount else 0
-        val relSum = if (relCount > 0) bucket.relativeScoreSum else 0.0
-        val tempRelCount = if (bucket.temperatureRelativeCount > 0 && bucket.temperatureRelativeSum.isFinite()) bucket.temperatureRelativeCount else 0
-        val tempRelSum = if (tempRelCount > 0) bucket.temperatureRelativeSum else 0.0
-        val rainRelCount = if (bucket.rainRelativeCount > 0 && bucket.rainRelativeSum.isFinite()) bucket.rainRelativeCount else 0
-        val rainRelSum = if (rainRelCount > 0) bucket.rainRelativeSum else 0.0
-        val windRelCount = if (bucket.windRelativeCount > 0 && bucket.windRelativeSum.isFinite()) bucket.windRelativeCount else 0
-        val windRelSum = if (windRelCount > 0) bucket.windRelativeSum else 0.0
+        val relCount = if (bucket.relativeCount > 0 && bucket.relativeScoreSum.isFinite()) {
+            bucket.relativeCount.coerceAtMost(sampleCount)
+        } else {
+            0
+        }
+        val relSum = if (relCount > 0) {
+            val bound = 200.0 * relCount
+            bucket.relativeScoreSum.coerceIn(-bound, bound)
+        } else {
+            0.0
+        }
+        val tempRelCount = if (bucket.temperatureRelativeCount > 0 && bucket.temperatureRelativeSum.isFinite()) {
+            bucket.temperatureRelativeCount.coerceAtMost(safeTempCount)
+        } else {
+            0
+        }
+        val tempRelSum = if (tempRelCount > 0) {
+            val bound = 200.0 * tempRelCount
+            bucket.temperatureRelativeSum.coerceIn(-bound, bound)
+        } else {
+            0.0
+        }
+        val rainRelCount = if (bucket.rainRelativeCount > 0 && bucket.rainRelativeSum.isFinite()) {
+            bucket.rainRelativeCount.coerceAtMost(rainCount)
+        } else {
+            0
+        }
+        val rainRelSum = if (rainRelCount > 0) {
+            val bound = 200.0 * rainRelCount
+            bucket.rainRelativeSum.coerceIn(-bound, bound)
+        } else {
+            0.0
+        }
+        val windRelCount = if (bucket.windRelativeCount > 0 && bucket.windRelativeSum.isFinite()) {
+            bucket.windRelativeCount.coerceAtMost(safeWindCount)
+        } else {
+            0
+        }
+        val windRelSum = if (windRelCount > 0) {
+            val bound = 200.0 * windRelCount
+            bucket.windRelativeSum.coerceIn(-bound, bound)
+        } else {
+            0.0
+        }
 
         return AccuracyBucket(
             modelWireId = model.wireId,
@@ -1186,6 +1283,190 @@ object AccuracyEngine {
             if (key !in seen) seen[key] = snap
         }
         return seen.values.toList()
+    }
+
+    internal fun prepareBucketsForExport(buckets: List<AccuracyBucket>): List<AccuracyBucket> =
+        mergeAndCapBuckets(buckets.mapNotNull(::sanitizeBucket))
+
+    private fun prepareReportBuckets(buckets: List<AccuracyBucket>, nowMillis: Long?): List<AccuracyBucket> {
+        val sanitized = if (nowMillis != null) {
+            val today = utcDay(nowMillis)
+            val firstDay = safeFirstWindowDay(today)
+            buckets.mapNotNull { bucket ->
+                if (bucket.utcDay !in firstDay..today) return@mapNotNull null
+                sanitizeBucket(bucket)
+            }
+        } else {
+            buckets.mapNotNull(::sanitizeBucket)
+        }
+        return mergeAndCapBuckets(sanitized)
+    }
+
+    private fun safeFirstWindowDay(today: Int): Int =
+        if (today < Int.MIN_VALUE + (WINDOW_DAYS - 1)) Int.MIN_VALUE else today - WINDOW_DAYS + 1
+
+    private fun decodeHistoryObjectTolerant(root: JsonObject, fallbackCityId: String): AccuracyHistoryFile {
+        val version = (root["version"] as? JsonPrimitive)?.intOrNull ?: AccuracyHistoryFile.CURRENT_VERSION
+        val cityId = (root["cityId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?.takeIf { it.isNotBlank() } ?: fallbackCityId
+        val pending = (root["pending"] as? JsonArray)?.mapNotNull { elem ->
+            runCatching { json.decodeFromJsonElement(AccuracySnapshot.serializer(), elem) }.getOrNull()
+                ?: (elem as? JsonObject)?.let(::decodeSnapshotTolerant)
+        }.orEmpty()
+        val buckets = (root["buckets"] as? JsonArray)?.mapNotNull { elem ->
+            runCatching { json.decodeFromJsonElement(AccuracyBucket.serializer(), elem) }.getOrNull()
+                ?: (elem as? JsonObject)?.let(::decodeBucketTolerant)
+        }.orEmpty()
+        return AccuracyHistoryFile(version = version, cityId = cityId, pending = pending, buckets = buckets)
+    }
+
+    private fun decodeSnapshotTolerant(obj: JsonObject): AccuracySnapshot? {
+        val model = (obj["m"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+        val lead = (obj["l"] as? JsonPrimitive)?.intOrNull ?: return null
+        val target = (obj["t"] as? JsonPrimitive)?.longOrNull ?: return null
+        return AccuracySnapshot(
+            modelWireId = model,
+            leadHours = lead,
+            targetEpochMillis = target,
+            temperatureC = (obj["c"] as? JsonPrimitive)?.doubleOrNull,
+            windSpeedMs = (obj["w"] as? JsonPrimitive)?.doubleOrNull,
+            precipitationMm = (obj["p"] as? JsonPrimitive)?.doubleOrNull,
+            rainStartEpochMillis = (obj["s"] as? JsonPrimitive)?.longOrNull,
+            rainHours = (obj["h"] as? JsonPrimitive)?.intOrNull ?: 1,
+        )
+    }
+
+    private fun decodeBucketTolerant(obj: JsonObject): AccuracyBucket? {
+        val model = (obj["m"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+        val day = (obj["d"] as? JsonPrimitive)?.intOrNull ?: return null
+        val lead = (obj["l"] as? JsonPrimitive)?.intOrNull ?: return null
+        val sampleCount = (obj["n"] as? JsonPrimitive)?.intOrNull ?: return null
+        return AccuracyBucket(
+            modelWireId = model,
+            utcDay = day,
+            leadHours = lead,
+            sampleCount = sampleCount,
+            temperatureCount = (obj["cn"] as? JsonPrimitive)?.intOrNull ?: 0,
+            temperatureErrorSum = (obj["ce"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+            windCount = (obj["wn"] as? JsonPrimitive)?.intOrNull ?: 0,
+            windErrorSum = (obj["we"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+            rainCount = (obj["rn"] as? JsonPrimitive)?.intOrNull ?: 0,
+            rainHits = (obj["rh"] as? JsonPrimitive)?.intOrNull ?: 0,
+            relativeCount = (obj["vn"] as? JsonPrimitive)?.intOrNull ?: 0,
+            relativeScoreSum = (obj["vs"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+            temperatureBiasSum = (obj["cb"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+            windBiasSum = (obj["wb"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+            rainFalseAlarms = (obj["rf"] as? JsonPrimitive)?.intOrNull ?: 0,
+            temperatureRelativeCount = (obj["cv"] as? JsonPrimitive)?.intOrNull ?: 0,
+            temperatureRelativeSum = (obj["cs"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+            rainRelativeCount = (obj["rv"] as? JsonPrimitive)?.intOrNull ?: 0,
+            rainRelativeSum = (obj["rs"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+            windRelativeCount = (obj["wv"] as? JsonPrimitive)?.intOrNull ?: 0,
+            windRelativeSum = (obj["ws"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+        )
+    }
+
+    private fun salvageTruncatedHistory(raw: String, fallbackCityId: String): AccuracyHistoryFile? {
+        val trimmed = raw.trimStart()
+        if (!trimmed.startsWith('{')) return null
+        val cityId = extractJsonStringField(trimmed, "cityId")?.takeIf { it.isNotBlank() } ?: fallbackCityId
+        val pending = extractCompleteObjectsFromArrayField(trimmed, "pending").mapNotNull { objStr ->
+            val elem = runCatching { json.parseToJsonElement(objStr) as? JsonObject }.getOrNull() ?: return@mapNotNull null
+            val decoded = runCatching { json.decodeFromJsonElement(AccuracySnapshot.serializer(), elem) }.getOrNull()
+                ?: decodeSnapshotTolerant(elem)
+            decoded?.let(::sanitizeSnapshot)
+        }
+        val buckets = extractCompleteObjectsFromArrayField(trimmed, "buckets").mapNotNull { objStr ->
+            val elem = runCatching { json.parseToJsonElement(objStr) as? JsonObject }.getOrNull() ?: return@mapNotNull null
+            val decoded = runCatching { json.decodeFromJsonElement(AccuracyBucket.serializer(), elem) }.getOrNull()
+                ?: decodeBucketTolerant(elem)
+            decoded?.let(::sanitizeBucket)
+        }
+        if (pending.isEmpty() && buckets.isEmpty()) return null
+        return AccuracyHistoryFile(
+            version = AccuracyHistoryFile.CURRENT_VERSION,
+            cityId = cityId,
+            pending = pending,
+            buckets = buckets,
+        )
+    }
+
+    private fun extractJsonStringField(raw: String, fieldName: String): String? {
+        val keyToken = "\"$fieldName\""
+        val keyIdx = raw.indexOf(keyToken)
+        if (keyIdx < 0) return null
+        var i = keyIdx + keyToken.length
+        while (i < raw.length && raw[i].isWhitespace()) i++
+        if (i >= raw.length || raw[i] != ':') return null
+        i++
+        while (i < raw.length && raw[i].isWhitespace()) i++
+        if (i >= raw.length || raw[i] != '"') return null
+        val start = i
+        i++
+        var escaped = false
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == '"') {
+                val literal = raw.substring(start, i + 1)
+                return runCatching { (json.parseToJsonElement(literal) as? JsonPrimitive)?.content }.getOrNull()
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun extractCompleteObjectsFromArrayField(raw: String, fieldName: String): List<String> {
+        val keyToken = "\"$fieldName\""
+        val keyIdx = raw.indexOf(keyToken)
+        if (keyIdx < 0) return emptyList()
+        var i = keyIdx + keyToken.length
+        while (i < raw.length && raw[i].isWhitespace()) i++
+        if (i >= raw.length || raw[i] != ':') return emptyList()
+        i++
+        while (i < raw.length && raw[i].isWhitespace()) i++
+        if (i >= raw.length || raw[i] != '[') return emptyList()
+        i++
+        val results = ArrayList<String>()
+        var inString = false
+        var escaped = false
+        var objDepth = 0
+        var objStart = -1
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> {
+                        if (objDepth == 0) objStart = i
+                        objDepth++
+                    }
+                    '}' -> {
+                        if (objDepth > 0) {
+                            objDepth--
+                            if (objDepth == 0 && objStart >= 0) {
+                                results.add(raw.substring(objStart, i + 1))
+                                objStart = -1
+                            }
+                        }
+                    }
+                    ']' -> if (objDepth == 0) break
+                }
+            }
+            i++
+        }
+        return results
     }
 
     private fun mergeAndCapBuckets(buckets: List<AccuracyBucket>): List<AccuracyBucket> {

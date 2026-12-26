@@ -16,7 +16,11 @@ import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -1149,5 +1153,126 @@ class ConsensusWidgetTest {
         val staleAfterDoze = ConsensusWidgetProvider.loadCachedWidgetData(store, nowMillis = afterDoze)
         assertNull(staleAfterDoze.comparison)
         assertFalse(store.forecastCacheFile(madrid.id).exists())
+    }
+
+    @Test
+    fun `expired all-past hourly comparison is marked stale even when lastUpdatedMillis looks recent`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to buildForecast(WeatherModel.ECMWF, hours = 3, fetchedAtMillis = dayStartUtc, tempAt = { 18.0 }),
+            WeatherModel.GFS to buildForecast(WeatherModel.GFS, hours = 3, fetchedAtMillis = dayStartUtc, tempAt = { 19.0 }),
+        )
+        // Forecast covers hours 0, 1, 2 (ends at dayStartUtc + 3h), but metadata was stamped at dayStartUtc + 4h
+        val nowAfterExpiry = dayStartUtc + 4L * hourMs
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = dayStartUtc,
+        ).copy(lastUpdatedMillis = nowAfterExpiry - 10L * 60_000L)
+
+        val display = ConsensusWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(),
+            nowMillis = nowAfterExpiry,
+            locale = Locale.US,
+        )
+        assertTrue(display.isStale, "Comparison whose forecast hours have all ended must be flagged stale")
+    }
+
+    @Test
+    fun `WidgetRefreshCoordinator prevents stale out-of-order overwrites, serializes concurrent horizon toggles, and cancels deleted widgets`() = runTest {
+        val coordinator = WidgetRefreshCoordinator()
+        val pushed = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+        // 1. Overlapping onUpdate (gen1, slow) vs toggleHorizon/onAppWidgetOptionsChanged (gen2, fast)
+        val gen1 = coordinator.beginBatch(intArrayOf(7)).getValue(7)
+        val gen2 = coordinator.beginBatch(intArrayOf(7)).getValue(7)
+        assertFalse(coordinator.isLatest(7, gen1))
+        assertTrue(coordinator.isLatest(7, gen2))
+
+        // Newer gen2 commits cleanly
+        assertTrue(coordinator.commitIfLatest(7, gen2) { pushed.add("gen2_H48") })
+        // Slower older gen1 arrives later and MUST be dropped rather than reverting UI to H12!
+        assertFalse(coordinator.commitIfLatest(7, gen1) { pushed.add("gen1_stale_H12") })
+        assertEquals(listOf("gen2_H48"), pushed)
+
+        // 2. Widget deletion invalidates any in-flight refresh
+        val gen3 = coordinator.beginBatch(intArrayOf(7)).getValue(7)
+        coordinator.invalidate(intArrayOf(7))
+        assertFalse(coordinator.commitIfLatest(7, gen3) { pushed.add("gen3_after_delete") })
+        assertEquals(listOf("gen2_H48"), pushed)
+
+        // 3. Concurrent state-locked horizon toggles never lose a tap (21 rapid toggles -> H48)
+        var horizon = WidgetHorizon.H12
+        coroutineScope {
+            val taps = (0 until 21).map {
+                async(Dispatchers.Default) {
+                    coordinator.withStateLock {
+                        val current = horizon
+                        yield()
+                        horizon = current.toggled()
+                    }
+                }
+            }
+            taps.forEach { it.await() }
+        }
+        assertEquals(WidgetHorizon.H48, horizon)
+    }
+
+    @Test
+    fun `loadCachedWidgetData ignores accuracy buckets older than 30 days when weighting consensus`(
+        @TempDir tempDir: File,
+    ) = runTest {
+        val store = AppStore(File(tempDir, "widget_stale_accuracy"))
+        store.writeSettings(
+            PersistedAppState(
+                settings = AppSettings(
+                    enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+                    weightConsensusByAccuracy = true,
+                ),
+                savedCities = listOf(lisbon),
+                activeCityId = lisbon.id,
+                isUsingCurrentLocation = false,
+            ),
+        )
+        store.writeForecastCache(
+            cityId = lisbon.id,
+            forecasts = listOf(
+                buildForecast(WeatherModel.ECMWF, fetchedAtMillis = dayStartUtc, tempAt = { 20.0 }),
+                buildForecast(WeatherModel.GFS, fetchedAtMillis = dayStartUtc, tempAt = { 10.0 }),
+            ),
+            fetchedAtMillis = dayStartUtc,
+        )
+        // Write 45-day-old accuracy buckets heavily favoring ECMWF; must be excluded from 30-day rolling window!
+        val staleDay = io.github.brunoalumn.skysplit.core.engine.AccuracyEngine.utcDay(dayStartUtc) - 45
+        store.writeAccuracyHistory(
+            io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile(
+                cityId = lisbon.id,
+                buckets = listOf(
+                    io.github.brunoalumn.skysplit.core.engine.AccuracyBucket(
+                        modelWireId = WeatherModel.ECMWF.wireId,
+                        utcDay = staleDay,
+                        leadHours = 6,
+                        sampleCount = 20,
+                        temperatureCount = 20,
+                        temperatureErrorSum = 0.0,
+                    ),
+                    io.github.brunoalumn.skysplit.core.engine.AccuracyBucket(
+                        modelWireId = WeatherModel.GFS.wireId,
+                        utcDay = staleDay,
+                        leadHours = 6,
+                        sampleCount = 20,
+                        temperatureCount = 20,
+                        temperatureErrorSum = 80.0,
+                    ),
+                ),
+            ),
+        )
+        val loaded = ConsensusWidgetProvider.loadCachedWidgetData(store, nowMillis = dayStartUtc)
+        val comparison = loaded.comparison
+        assertNotNull(comparison)
+        assertFalse(comparison!!.isAccuracyWeighted, "Stale >30d accuracy buckets must not weight widget consensus")
+        assertEquals(15.0, comparison.current?.temperatureC?.median!!, 1e-6)
     }
 }

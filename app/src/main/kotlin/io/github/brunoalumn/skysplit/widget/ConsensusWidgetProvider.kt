@@ -60,6 +60,18 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
         updateWidgetsAsync(context, appWidgetManager, intArrayOf(appWidgetId), overrideOptions = newOptions)
     }
 
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        if (appWidgetIds.isNotEmpty()) {
+            refreshCoordinator.invalidate(appWidgetIds)
+        }
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        refreshCoordinator.invalidateAll()
+    }
+
     private fun refreshPlacedWidgetsAsync(context: Context) {
         val appContext = context.applicationContext
         val manager = runCatching { AppWidgetManager.getInstance(appContext) }.getOrNull() ?: return
@@ -78,12 +90,15 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
     ) {
         if (appWidgetIds.isEmpty()) return
         val appContext = context.applicationContext
+        val generations = refreshCoordinator.beginBatch(appWidgetIds)
         val pendingResult = goAsync()
         widgetScope.launch {
             try {
                 withTimeoutOrNull(WIDGET_UPDATE_TIMEOUT_MILLIS) {
                     val snapshot = loadWidgetSnapshot(appContext)
                     for (appWidgetId in appWidgetIds) {
+                        val generation = generations.getValue(appWidgetId)
+                        if (!refreshCoordinator.isLatest(appWidgetId, generation)) continue
                         val options = overrideOptions ?: appWidgetManager.getAppWidgetOptions(appWidgetId)
                         val views = buildRemoteViews(
                             context = appContext,
@@ -92,7 +107,9 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
                             themeMode = snapshot.themeMode,
                             options = options,
                         )
-                        appWidgetManager.updateAppWidget(appWidgetId, views)
+                        refreshCoordinator.commitIfLatest(appWidgetId, generation) {
+                            appWidgetManager.updateAppWidget(appWidgetId, views)
+                        }
                     }
                 }
             } catch (ce: CancellationException) {
@@ -279,6 +296,7 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
             action != null && action in SYSTEM_REFRESH_ACTIONS
 
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        internal val refreshCoordinator = WidgetRefreshCoordinator()
 
         internal data class CachedWidgetData(
             val city: City?,
@@ -319,7 +337,11 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
                 if (hasValidEnabled) {
                     val weights = if (persisted.settings.weightConsensusByAccuracy) {
                         val history = store.readAccuracyHistory(city.id)
-                        val summary = AccuracyEngine.summarize(history = history, cityName = city.name)
+                        val summary = AccuracyEngine.summarize(
+                            history = history,
+                            cityName = city.name,
+                            nowMillis = nowMillis,
+                        )
                         AccuracyEngine.modelWeights(summary)
                     } else {
                         emptyMap()

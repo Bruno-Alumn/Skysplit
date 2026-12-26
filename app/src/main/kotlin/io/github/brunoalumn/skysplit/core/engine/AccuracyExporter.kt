@@ -6,6 +6,7 @@ import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -104,6 +105,7 @@ object AccuracyExporter {
     // Pure numeric CSV columns (indices matching CSV_HEADER) may legitimately start with '-' (negative bias).
     private val NUMERIC_COLUMN_INDICES: Set<Int> = setOf(2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18)
     private val SIGNED_NUMBER_REGEX = Regex("""^-?\d+(?:\.\d+)?$""")
+    private val COMBINING_DIACRITICS_REGEX = Regex("""\p{M}+""")
 
     private val utcDateFormat = ThreadLocal.withInitial {
         SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
@@ -122,12 +124,15 @@ object AccuracyExporter {
         format: AccuracyExportFormat,
         exportedAtMillis: Long = System.currentTimeMillis(),
     ): String {
-        val slug = cityName
+        val folded = Normalizer.normalize(cityName, Normalizer.Form.NFKD)
+            .replace(COMBINING_DIACRITICS_REGEX, "")
+        val slug = folded
             .lowercase(Locale.US)
             .replace(Regex("[^a-z0-9]+"), "-")
             .trim('-')
-            .ifBlank { "city" }
             .take(36)
+            .trimEnd('-')
+            .ifBlank { "city" }
         val date = formatUtcDate(exportedAtMillis)
         return "skysplit-accuracy-$slug-$date.${format.extension}"
     }
@@ -197,7 +202,7 @@ object AccuracyExporter {
             }
         }
 
-        val sortedBuckets = history.buckets.sortedWith(
+        val sortedBuckets = AccuracyEngine.prepareBucketsForExport(history.buckets).sortedWith(
             compareBy<AccuracyBucket> { it.utcDay }
                 .thenBy { it.modelWireId }
                 .thenBy { it.leadHours },
@@ -288,7 +293,7 @@ object AccuracyExporter {
                 },
             )
         }
-        val buckets = history.buckets
+        val buckets = AccuracyEngine.prepareBucketsForExport(history.buckets)
             .sortedWith(
                 compareBy<AccuracyBucket> { it.utcDay }
                     .thenBy { it.modelWireId }
@@ -343,17 +348,27 @@ object AccuracyExporter {
     private fun neutralizeFormulaInjection(value: String, allowSignedNumber: Boolean): String {
         if (value.isEmpty()) return value
         if (allowSignedNumber && SIGNED_NUMBER_REGEX.matches(value)) return value
-        val first = value[0]
-        if (first == '\t' || first == '\r' || first == '\n') {
-            return "'$value"
+        for (ch in value) {
+            if (isIgnorableLeadingChar(ch)) {
+                if (ch == '\t' || ch == '\r' || ch == '\n' || ch == '\u000B' || ch == '\u000C') {
+                    return "'$value"
+                }
+                continue
+            }
+            return if (ch == '=' || ch == '+' || ch == '-' || ch == '@') {
+                "'$value"
+            } else {
+                value
+            }
         }
-        val firstNonSpace = value.firstOrNull { it != ' ' && it != '\t' }
-        return if (firstNonSpace == '=' || firstNonSpace == '+' || firstNonSpace == '-' || firstNonSpace == '@') {
-            "'$value"
-        } else {
-            value
-        }
+        return value
     }
+
+    private fun isIgnorableLeadingChar(ch: Char): Boolean =
+        ch.isWhitespace() ||
+            Character.isSpaceChar(ch) ||
+            Character.isISOControl(ch) ||
+            Character.getType(ch) == Character.FORMAT.toInt()
 
     private fun appendCsvRow(sb: StringBuilder, fields: List<String>) {
         for (i in fields.indices) {

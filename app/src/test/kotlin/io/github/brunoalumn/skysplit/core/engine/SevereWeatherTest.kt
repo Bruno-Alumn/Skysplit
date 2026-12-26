@@ -402,4 +402,50 @@ class SevereWeatherTest {
         val windAdvisory = activeConsensus.first { it.kind == WeatherAdvisoryKind.WIND_GUSTS }
         assertEquals("severe|us:nyc|consensus:WIND_GUSTS", SevereWeatherEngine.conditionDedupeKey(testCity.id, windAdvisory))
     }
+
+    @Test
+    fun `evaluate guards signed overflow on extreme open-ended onsetMillis, deduplicates blank IDs case-insensitively, and sanitizes control chars in dedupe keys`() {
+        val overflowOpenEnded = WeatherAdvisory(
+            id = "nws:overflow-onset",
+            kind = WeatherAdvisoryKind.OFFICIAL,
+            severity = WeatherAdvisorySeverity.EXTREME,
+            title = "Corrupt Ancient Warning",
+            summary = "Extreme onsetMillis",
+            source = "NWS",
+            onsetMillis = Long.MIN_VALUE,
+            expiresMillis = null,
+            isOfficial = true,
+        )
+        val blankIdA = WeatherAdvisory(
+            id = "  ",
+            kind = WeatherAdvisoryKind.OFFICIAL,
+            severity = WeatherAdvisorySeverity.MODERATE,
+            title = "Gale Warning ",
+            summary = "Moderate",
+            source = "NWS",
+            onsetMillis = baseMillis,
+            expiresMillis = baseMillis + 4L * ForecastAligner.HOUR_MILLIS,
+            isOfficial = true,
+        )
+        val blankIdB = blankIdA.copy(
+            id = "",
+            severity = WeatherAdvisorySeverity.EXTREME,
+            title = "gale warning",
+            source = " nws ",
+        )
+
+        val evaluated = SevereWeatherEngine.evaluate(
+            comparison = null,
+            officialWarnings = listOf(overflowOpenEnded, blankIdA, blankIdB),
+            nowMillis = baseMillis,
+        )
+        assertEquals(1, evaluated.size, "Overflow open-ended warning must be dropped and blank-ID duplicates collapsed")
+        assertEquals(WeatherAdvisorySeverity.EXTREME, evaluated[0].severity)
+
+        val dirtyIdAdvisory = blankIdB.copy(id = "nws:id\twith\nnewlines\r1")
+        val key = SevereWeatherEngine.conditionDedupeKey("us:nyc\t1", dirtyIdAdvisory)
+        assertFalse(key.contains('\n'))
+        assertFalse(key.contains('\r'))
+        assertFalse(key.contains('\t'))
+    }
 }

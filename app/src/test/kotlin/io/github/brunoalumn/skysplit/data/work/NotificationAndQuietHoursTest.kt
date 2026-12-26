@@ -1216,4 +1216,91 @@ class NotificationAndQuietHoursTest {
         assertNull(MainActivity.parseValidatedDeepLink(null, null, null, "skysplit://alert/unknown/pt:lisbon"))
         assertNull(MainActivity.parseValidatedDeepLink(null, null, null, "skysplit://alert/rain/..%2Fsecret"))
     }
+
+    @Test
+    fun `divergence and rain-starting fingerprints stay stable across 1h shifts and dedupe guards control chars and signed overflow`() {
+        val settings = AppSettings(
+            divergenceAlertsEnabled = true,
+            severeWeatherAlertsEnabled = false,
+            rainStartingAlertsEnabled = true,
+        )
+
+        // 1. Rain onset shifting from h=1 (13:00) to h=2 (14:00) keeps stable fingerprint inside 2h cooldown
+        val rainAtH1 = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = mapOf(
+                WeatherModel.ECMWF to buildModelForecast(WeatherModel.ECMWF, startMillis = noonUtc, rainAt = { h -> if (h == 1) 2.5 else 0.0 }),
+                WeatherModel.GFS to buildModelForecast(WeatherModel.GFS, startMillis = noonUtc, rainAt = { h -> if (h == 1) 2.5 else 0.0 }),
+            ),
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = noonUtc,
+        )
+        val rainAtH2 = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = mapOf(
+                WeatherModel.ECMWF to buildModelForecast(WeatherModel.ECMWF, startMillis = noonUtc, rainAt = { h -> if (h == 2) 2.5 else 0.0 }),
+                WeatherModel.GFS to buildModelForecast(WeatherModel.GFS, startMillis = noonUtc, rainAt = { h -> if (h == 2) 2.5 else 0.0 }),
+            ),
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = noonUtc,
+        )
+        val rainCand1 = SkysplitAlertEvaluator.evaluate(lisbon, rainAtH1, emptyList(), settings, ClockFormat.H24, noonUtc + 10L * 60_000L)!!
+        val rainCand2 = SkysplitAlertEvaluator.evaluate(lisbon, rainAtH2, emptyList(), settings, ClockFormat.H24, noonUtc + 20L * 60_000L)!!
+        assertEquals(rainCand1.fingerprint, rainCand2.fingerprint, "1-hour rain onset shift must not bypass 2h cooldown")
+
+        // 2. Divergence peak shifting from h=3 to h=4 keeps stable category fingerprint inside 4h cooldown
+        val divAtH3 = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = mapOf(
+                WeatherModel.ECMWF to buildModelForecast(WeatherModel.ECMWF, startMillis = noonUtc, tempAt = { h -> if (h == 3) 28.0 else 18.0 }),
+                WeatherModel.GFS to buildModelForecast(WeatherModel.GFS, startMillis = noonUtc, tempAt = { h -> if (h == 3) 18.0 else 18.0 }),
+            ),
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = noonUtc,
+        )
+        val divAtH4 = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = mapOf(
+                WeatherModel.ECMWF to buildModelForecast(WeatherModel.ECMWF, startMillis = noonUtc, tempAt = { h -> if (h == 4) 28.0 else 18.0 }),
+                WeatherModel.GFS to buildModelForecast(WeatherModel.GFS, startMillis = noonUtc, tempAt = { h -> if (h == 4) 18.0 else 18.0 }),
+            ),
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = noonUtc,
+        )
+        val divCand1 = SkysplitAlertEvaluator.evaluate(lisbon, divAtH3, emptyList(), settings.copy(rainStartingAlertsEnabled = false), ClockFormat.H24, noonUtc)!!
+        val divCand2 = SkysplitAlertEvaluator.evaluate(lisbon, divAtH4, emptyList(), settings.copy(rainStartingAlertsEnabled = false), ClockFormat.H24, noonUtc + 30L * 60_000L)!!
+        assertEquals(divCand1.fingerprint, divCand2.fingerprint, "1-hour divergence peak shift must not bypass 4h cooldown")
+
+        // 3. Control characters in fingerprint survive encode/decode round-trip and still suppress repeats
+        val dirtyFp = "severe|pt:lisbon|nws:id\twith\nbreak"
+        val recorded = AlertDedupeTracker.recordSent(dirtyFp, noonUtc, emptyMap(), severityRank = 2)
+        val roundTripped = AlertDedupeTracker.decode(AlertDedupeTracker.encode(recorded), nowMillis = noonUtc + 10L * 60_000L)
+        assertTrue(
+            AlertDedupeTracker.shouldSuppress(
+                fingerprint = dirtyFp,
+                cooldownMillis = 4L * hourMs,
+                nowMillis = noonUtc + 10L * 60_000L,
+                history = roundTripped,
+                severityRank = 2,
+            ),
+            "Dirty fingerprint with tab/newline must still match after encode/decode",
+        )
+
+        // 4. Signed Long.MIN_VALUE elapsed must NOT overflow negation to suppress alerts permanently
+        val extremeHistory = mapOf("severe|pt:lisbon|x" to AlertDedupeEntry(sentAtMillis = Long.MAX_VALUE, severityRank = 2))
+        assertFalse(
+            AlertDedupeTracker.shouldSuppress(
+                fingerprint = "severe|pt:lisbon|x",
+                cooldownMillis = 4L * hourMs,
+                nowMillis = -1L,
+                history = extremeHistory,
+                severityRank = 2,
+            ),
+        )
+
+        // 5. Widget refresh policy triggers whenever placed widgets exist even if fresh cache was reused
+        assertTrue(SkysplitBackgroundPolicy.shouldRequestWidgetUpdate(updatedForecastCache = false, hasPlacedWidgets = true))
+        assertTrue(SkysplitBackgroundPolicy.shouldRequestWidgetUpdate(updatedForecastCache = true, hasPlacedWidgets = false))
+        assertFalse(SkysplitBackgroundPolicy.shouldRequestWidgetUpdate(updatedForecastCache = false, hasPlacedWidgets = false))
+    }
 }

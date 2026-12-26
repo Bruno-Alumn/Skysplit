@@ -168,8 +168,11 @@ internal object SkysplitBackgroundPolicy {
         val lastHour = hourly.last()
         if (lastHour.epochMillis + ForecastAligner.HOUR_MILLIS <= nowMillis) return false
         // Guard against a stale forecast grid whose start hour is >= 3h + 1h in the past despite rewritten metadata.
-        val firstHourAge = nowMillis - hourly.first().epochMillis
-        if (firstHourAge >= maxAgeMillis + ForecastAligner.HOUR_MILLIS) return false
+        val firstEpoch = hourly.first().epochMillis
+        if (nowMillis >= firstEpoch) {
+            val firstHourAge = nowMillis - firstEpoch
+            if (firstHourAge < 0L || firstHourAge >= maxAgeMillis + ForecastAligner.HOUR_MILLIS) return false
+        }
         return true
     }
 
@@ -224,6 +227,15 @@ internal object SkysplitBackgroundPolicy {
         hasActiveCity: Boolean,
         hasPlacedWidgets: Boolean,
     ): Boolean = hasActiveCity && (shouldCheckAlerts || hasPlacedWidgets)
+
+    /**
+     * Returns true when placed home-screen widgets should be refreshed at the end of a background run
+     * (either because fresh forecasts were written OR because placed widgets need fresh relative times/weights).
+     */
+    fun shouldRequestWidgetUpdate(
+        updatedForecastCache: Boolean,
+        hasPlacedWidgets: Boolean,
+    ): Boolean = updatedForecastCache || hasPlacedWidgets
 
     /**
      * Validates that a fresh on-disk forecast cache actually contains usable data for the user's
@@ -483,7 +495,11 @@ internal object AlertDedupeTracker {
      * older versions never duplicate alerts and support clean escalation/de-escalation tracking.
      */
     internal fun normalizeKeyAndRank(rawFingerprint: String): Pair<String, Int> {
-        val trimmed = rawFingerprint.trim()
+        val trimmed = rawFingerprint
+            .replace('\n', ' ')
+            .replace('\r', ' ')
+            .replace('\t', ' ')
+            .trim()
         if (!trimmed.startsWith("severe|")) return trimmed to 0
         val lastPipe = trimmed.lastIndexOf('|')
         if (lastPipe <= "severe|".length) return trimmed to 0
@@ -531,8 +547,9 @@ internal object AlertDedupeTracker {
     private fun isWithinCooldown(sentAtMillis: Long, cooldownMillis: Long, nowMillis: Long): Boolean {
         val elapsed = safeElapsedMillis(nowMillis, sentAtMillis) ?: return false
         if (elapsed in 0L until cooldownMillis) return true
-        // Tolerate minor backward NTP clock adjustments (<= 5 min) without permanently blocking alerts.
-        return elapsed < 0L && -elapsed <= CLOCK_SKEW_TOLERANCE_MILLIS
+        // Tolerate minor backward NTP clock adjustments (<= 5 min) without permanently blocking alerts
+        // and without signed negation overflow on Long.MIN_VALUE.
+        return elapsed in -CLOCK_SKEW_TOLERANCE_MILLIS until 0L
     }
 
     private fun safeElapsedMillis(nowMillis: Long, sentAtMillis: Long): Long? {
@@ -648,14 +665,13 @@ internal object SkysplitAlertEvaluator {
             nowMillis = nowMillis,
         )
         if (divergence != null) {
-            val hourBucket = divergence.peakEpochMillis.floorDiv(ForecastAligner.HOUR_MILLIS)
             candidates.add(
                 AlertCandidate(
                     kind = SkysplitAlertKind.DIVERGENCE,
                     cityId = city.id,
                     title = "${city.name} · Models diverge",
                     body = divergence.message,
-                    fingerprint = "divergence|${city.id}|${divergence.category}|$hourBucket",
+                    fingerprint = "divergence|${city.id}|${divergence.category}",
                     severityRank = 0,
                 ),
             )
@@ -769,13 +785,12 @@ internal object SkysplitAlertEvaluator {
             }.orEmpty()
             parts.add("${nowcast.intensityTier.label}$rateSuffix")
         }
-        val startHourBucket = nowcast.startMillis.floorDiv(ForecastAligner.HOUR_MILLIS)
         return AlertCandidate(
             kind = SkysplitAlertKind.RAIN_STARTING,
             cityId = city.id,
             title = "${city.name} · Rain starting soon",
             body = parts.joinToString(" · "),
-            fingerprint = "rain|${city.id}|$startHourBucket",
+            fingerprint = "rain|${city.id}",
         )
     }
 
@@ -1131,8 +1146,10 @@ class SkysplitBackgroundWorker(
                             continue
                         }
                         observationFetches++
-                        client.fetchObservations(city.latitude, city.longitude).also {
-                            fetchedObservations.add(city to it)
+                        client.fetchObservations(city.latitude, city.longitude).also { obs ->
+                            if (obs.isNotEmpty()) {
+                                fetchedObservations.add(city to obs)
+                            }
                         }
                     }
                     store.updateAccuracyHistory(city.id) { current ->
@@ -1152,7 +1169,11 @@ class SkysplitBackgroundWorker(
             persisted.currentLocationCity?.id?.let(::add)
             persisted.savedCities.forEach { add(it.id) }
         }
-        store.pruneCacheFiles(retainedCityIds = retainedCityIds, nowMillis = nowMillis)
+        store.pruneCacheFiles(
+            retainedCityIds = retainedCityIds,
+            nowMillis = nowMillis,
+            protectedCityId = activeCity?.id,
+        )
 
         // 2. Active-city forecast refresh (for alerts outside quiet hours OR to keep placed widgets fresh).
         var updatedForecastCache = false
@@ -1224,7 +1245,7 @@ class SkysplitBackgroundWorker(
 
                     if (canAlertNow && !isStopped) {
                         val weights = if (persisted.settings.weightConsensusByAccuracy) {
-                            val summary = AccuracyEngine.summarize(captured, activeCity.name)
+                            val summary = AccuracyEngine.summarize(captured, activeCity.name, nowMillis = alertCheckNowMillis)
                             AccuracyEngine.modelWeights(summary)
                         } else {
                             emptyMap()
@@ -1325,7 +1346,7 @@ class SkysplitBackgroundWorker(
             }
         }
 
-        if (updatedForecastCache) {
+        if (SkysplitBackgroundPolicy.shouldRequestWidgetUpdate(updatedForecastCache, hasPlacedWidgets)) {
             ConsensusWidgetProvider.requestUpdate(applicationContext)
         }
         return Result.success()

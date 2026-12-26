@@ -51,6 +51,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -156,10 +157,11 @@ class AppStore(
 ) {
     constructor(context: Context) : this(File(context.filesDir, "skysplit"))
 
-    private val settingsMutex = Mutex()
-    private val secretsMutex = Mutex()
-    private val aemetCacheMutex = Mutex()
-    private val accuracyMutex = Mutex()
+    private val locks: StoreLocks = locksFor(baseDir)
+    private val settingsMutex: Mutex get() = locks.settingsMutex
+    private val secretsMutex: Mutex get() = locks.secretsMutex
+    private val aemetCacheMutex: Mutex get() = locks.aemetCacheMutex
+    private val accuracyMutex: Mutex get() = locks.accuracyMutex
 
     private val settingsFile: File get() = File(baseDir, "settings.json")
     private val secretsFile: File get() = File(baseDir, "sync-secrets.json")
@@ -204,11 +206,15 @@ class AppStore(
             return sanitizePersistedState(strict)
         }
         val root = runCatching { JSON.parseToJsonElement(text) as? JsonObject }.getOrNull()
-        if (root == null) {
-            deleteQuietly(settingsFile)
-            return PersistedAppState()
+        if (root != null) {
+            return sanitizePersistedState(decodePersistedStateTolerant(root))
         }
-        return sanitizePersistedState(decodePersistedStateTolerant(root))
+        val salvaged = salvageTruncatedSettings(text)
+        if (salvaged != null) {
+            return sanitizePersistedState(salvaged)
+        }
+        deleteQuietly(settingsFile)
+        return PersistedAppState()
     }
 
     // MARK: - Forecast Cache (up to 6h offline readability for instant cold start)
@@ -386,15 +392,8 @@ class AppStore(
         val file = accuracyFile(cityId)
         val text = readBoundedTextOrDelete(file, MAX_ACCURACY_FILE_BYTES)
             ?: return AccuracyHistoryFile(cityId = cityId)
-        // Verify JSON syntax and root object before AccuracyEngine.decodeHistory (which swallows syntax errors).
-        val parsedRoot = runCatching { JSON.parseToJsonElement(text) as? JsonObject }.getOrNull()
-        if (parsedRoot == null) {
-            deleteQuietly(file)
-            return AccuracyHistoryFile(cityId = cityId)
-        }
-        val decoded = runCatching {
-            AccuracyEngine.decodeHistory(text, fallbackCityId = cityId)
-        }.getOrElse {
+        val (decoded, recovered) = AccuracyEngine.decodeHistoryWithSalvage(text, fallbackCityId = cityId)
+        if (!recovered) {
             deleteQuietly(file)
             return AccuracyHistoryFile(cityId = cityId)
         }
@@ -594,18 +593,22 @@ class AppStore(
             return sanitizeSyncSecrets(strict)
         }
         val root = runCatching { JSON.parseToJsonElement(text) as? JsonObject }.getOrNull()
-        if (root == null) {
-            deleteQuietly(secretsFile)
-            return SyncSecrets()
+        if (root != null) {
+            return sanitizeSyncSecrets(
+                SyncSecrets(
+                    passphrase = root.stringOrNull("passphrase").orEmpty(),
+                    aemetApiKey = root.stringOrNull("aemetApiKey").orEmpty(),
+                    aemetKeyUpdatedAt = root.longOrNull("aemetKeyUpdatedAt") ?: 0L,
+                    aemetKeySourcePeer = root.stringOrNull("aemetKeySourcePeer"),
+                ),
+            )
         }
-        return sanitizeSyncSecrets(
-            SyncSecrets(
-                passphrase = root.stringOrNull("passphrase").orEmpty(),
-                aemetApiKey = root.stringOrNull("aemetApiKey").orEmpty(),
-                aemetKeyUpdatedAt = root.longOrNull("aemetKeyUpdatedAt") ?: 0L,
-                aemetKeySourcePeer = root.stringOrNull("aemetKeySourcePeer"),
-            ),
-        )
+        val salvaged = salvageTruncatedSecrets(text)
+        if (salvaged != null) {
+            return sanitizeSyncSecrets(salvaged)
+        }
+        deleteQuietly(secretsFile)
+        return SyncSecrets()
     }
 
     // MARK: - AEMET Municipality Cache (30-day TTL)
@@ -763,7 +766,7 @@ class AppStore(
             deleteQuietly(file)
             return null
         }
-        return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+        return runCatching { file.readText(Charsets.UTF_8).removePrefix("\uFEFF") }.getOrNull()
     }
 
     private fun deleteQuietly(file: File) {
@@ -945,6 +948,285 @@ class AppStore(
         )
     }
 
+    private fun salvageTruncatedSettings(raw: String): PersistedAppState? {
+        val trimmed = raw.trimStart()
+        if (!trimmed.startsWith('{')) return null
+        val defaults = PersistedAppState()
+        var recoveredAny = false
+
+        val settingsObj = extractBalancedJsonObject(trimmed, "settings")
+            ?.let { runCatching { JSON.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        val settings = if (settingsObj != null) {
+            recoveredAny = true
+            runCatching { JSON.decodeFromJsonElement(AppSettings.serializer(), settingsObj) }.getOrNull()
+                ?: decodeAppSettingsTolerant(settingsObj)
+        } else {
+            defaults.settings
+        }
+
+        val savedCities = extractCompleteArrayObjects(trimmed, "savedCities").mapNotNull { objStr ->
+            val obj = runCatching { JSON.parseToJsonElement(objStr) as? JsonObject }.getOrNull() ?: return@mapNotNull null
+            runCatching { JSON.decodeFromJsonElement(City.serializer(), obj) }.getOrNull()
+                ?: decodeCityTolerant(obj)
+        }
+        if (savedCities.isNotEmpty()) recoveredAny = true
+
+        val currentLocObj = extractBalancedJsonObject(trimmed, "currentLocationCity")
+            ?.let { runCatching { JSON.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        val currentLocationCity = currentLocObj?.let {
+            runCatching { JSON.decodeFromJsonElement(City.serializer(), it) }.getOrNull()
+                ?: decodeCityTolerant(it)
+        }
+        if (currentLocationCity != null) recoveredAny = true
+
+        val syncPeers = extractCompleteArrayObjects(trimmed, "syncPeers").mapNotNull { objStr ->
+            val obj = runCatching { JSON.parseToJsonElement(objStr) as? JsonObject }.getOrNull() ?: return@mapNotNull null
+            runCatching { JSON.decodeFromJsonElement(SyncPeer.serializer(), obj) }.getOrNull()
+                ?: decodeSyncPeerTolerant(obj)
+        }
+        if (syncPeers.isNotEmpty()) recoveredAny = true
+
+        val syncSectionsObj = extractBalancedJsonObject(trimmed, "syncSections")
+            ?.let { runCatching { JSON.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        val syncSections = if (syncSectionsObj != null) {
+            val recovered = LinkedHashMap<String, SyncSectionState>()
+            for ((k, v) in syncSectionsObj) {
+                val state = runCatching { JSON.decodeFromJsonElement(SyncSectionState.serializer(), v) }.getOrNull()
+                    ?: (v as? JsonObject)?.let { sObj ->
+                        val fp = sObj.stringOrNull("fingerprint") ?: return@let null
+                        val ts = sObj.longOrNull("updatedAt") ?: return@let null
+                        SyncSectionState(fp, ts)
+                    }
+                if (state != null) recovered[k] = state
+            }
+            if (recovered.isNotEmpty()) recoveredAny = true
+            recovered
+        } else {
+            defaults.syncSections
+        }
+
+        val activeCityId = extractJsonStringValue(trimmed, "activeCityId")
+        if (activeCityId != null) recoveredAny = true
+
+        if (!recoveredAny) return null
+        return PersistedAppState(
+            settings = settings,
+            savedCities = savedCities,
+            activeCityId = activeCityId,
+            currentLocationCity = currentLocationCity,
+            isUsingCurrentLocation = extractJsonBooleanValue(trimmed, "isUsingCurrentLocation") ?: defaults.isUsingCurrentLocation,
+            lastUpdateCheckMillis = extractJsonLongValue(trimmed, "lastUpdateCheckMillis"),
+            syncEnabled = extractJsonBooleanValue(trimmed, "syncEnabled") ?: defaults.syncEnabled,
+            syncEnabledUserOverride = extractJsonBooleanValue(trimmed, "syncEnabledUserOverride") ?: defaults.syncEnabledUserOverride,
+            syncApiKeys = extractJsonBooleanValue(trimmed, "syncApiKeys") ?: defaults.syncApiKeys,
+            syncPeers = syncPeers,
+            syncSections = syncSections,
+            lastAlertFingerprint = extractJsonStringValue(trimmed, "lastAlertFingerprint"),
+            lastAlertMillis = extractJsonLongValue(trimmed, "lastAlertMillis") ?: defaults.lastAlertMillis,
+        )
+    }
+
+    private fun salvageTruncatedSecrets(raw: String): SyncSecrets? {
+        val trimmed = raw.trimStart()
+        if (!trimmed.startsWith('{')) return null
+        val passphrase = extractJsonStringValue(trimmed, "passphrase").orEmpty()
+        val aemetApiKey = extractJsonStringValue(trimmed, "aemetApiKey").orEmpty()
+        val updatedAt = extractJsonLongValue(trimmed, "aemetKeyUpdatedAt") ?: 0L
+        val sourcePeer = extractJsonStringValue(trimmed, "aemetKeySourcePeer")
+        if (passphrase.isBlank() && aemetApiKey.isBlank()) return null
+        return SyncSecrets(
+            passphrase = passphrase,
+            aemetApiKey = aemetApiKey,
+            aemetKeyUpdatedAt = updatedAt,
+            aemetKeySourcePeer = sourcePeer,
+        )
+    }
+
+    private fun findTopLevelFieldValueStart(raw: String, fieldName: String): Int {
+        var i = 0
+        while (i < raw.length && raw[i].isWhitespace()) i++
+        if (i >= raw.length || raw[i] != '{') return -1
+        i++
+        var depth = 1
+        var inString = false
+        var escaped = false
+        while (i < raw.length && depth >= 1) {
+            val ch = raw[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                i++
+                continue
+            }
+            when (ch) {
+                '"' -> {
+                    if (depth == 1) {
+                        val keyStart = i
+                        var j = i + 1
+                        var keyEsc = false
+                        while (j < raw.length) {
+                            val c = raw[j]
+                            if (keyEsc) {
+                                keyEsc = false
+                            } else if (c == '\\') {
+                                keyEsc = true
+                            } else if (c == '"') {
+                                break
+                            }
+                            j++
+                        }
+                        if (j >= raw.length) return -1
+                        val key = raw.substring(keyStart + 1, j)
+                        var k = j + 1
+                        while (k < raw.length && raw[k].isWhitespace()) k++
+                        if (k < raw.length && raw[k] == ':') {
+                            k++
+                            while (k < raw.length && raw[k].isWhitespace()) k++
+                            if (key == fieldName) {
+                                return if (k < raw.length) k else -1
+                            }
+                        }
+                        i = j + 1
+                        continue
+                    } else {
+                        inString = true
+                    }
+                }
+                '{', '[' -> depth++
+                '}', ']' -> depth--
+            }
+            i++
+        }
+        return -1
+    }
+
+    private fun extractBalancedJsonObject(raw: String, fieldName: String): String? {
+        val start = findTopLevelFieldValueStart(raw, fieldName)
+        if (start < 0 || start >= raw.length || raw[start] != '{') return null
+        var i = start
+        var depth = 0
+        var inString = false
+        var escaped = false
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return raw.substring(start, i + 1)
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun extractCompleteArrayObjects(raw: String, fieldName: String): List<String> {
+        val start = findTopLevelFieldValueStart(raw, fieldName)
+        if (start < 0 || start >= raw.length || raw[start] != '[') return emptyList()
+        var i = start + 1
+        val out = ArrayList<String>()
+        var inString = false
+        var escaped = false
+        var objDepth = 0
+        var objStart = -1
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> {
+                        if (objDepth == 0) objStart = i
+                        objDepth++
+                    }
+                    '}' -> {
+                        if (objDepth > 0) {
+                            objDepth--
+                            if (objDepth == 0 && objStart >= 0) {
+                                out.add(raw.substring(objStart, i + 1))
+                                objStart = -1
+                            }
+                        }
+                    }
+                    ']' -> if (objDepth == 0) break
+                }
+            }
+            i++
+        }
+        return out
+    }
+
+    private fun extractJsonStringValue(raw: String, fieldName: String): String? {
+        val start = findTopLevelFieldValueStart(raw, fieldName)
+        if (start < 0 || start >= raw.length || raw[start] != '"') return null
+        var i = start + 1
+        var escaped = false
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (escaped) {
+                escaped = false
+            } else if (ch == '\\') {
+                escaped = true
+            } else if (ch == '"') {
+                val literal = raw.substring(start, i + 1)
+                return runCatching { (JSON.parseToJsonElement(literal) as? JsonPrimitive)?.takeIf { it.isString }?.content }.getOrNull()
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun extractJsonBooleanValue(raw: String, fieldName: String): Boolean? {
+        val start = findTopLevelFieldValueStart(raw, fieldName)
+        if (start < 0 || start >= raw.length) return null
+        return when {
+            raw.startsWith("true", start) && isJsonTokenEnd(raw, start + 4) -> true
+            raw.startsWith("false", start) && isJsonTokenEnd(raw, start + 5) -> false
+            else -> null
+        }
+    }
+
+    private fun extractJsonLongValue(raw: String, fieldName: String): Long? {
+        val start = findTopLevelFieldValueStart(raw, fieldName)
+        if (start < 0 || start >= raw.length) return null
+        var end = start
+        if (raw[end] == '-') end++
+        val digitsStart = end
+        while (end < raw.length && raw[end] in '0'..'9') end++
+        if (end == digitsStart || !isJsonTokenEnd(raw, end)) return null
+        return raw.substring(start, end).toLongOrNull()
+    }
+
+    private fun isJsonTokenEnd(raw: String, index: Int): Boolean {
+        if (index >= raw.length) return false // truncated mid-token; do not trust partial number/bool
+        val ch = raw[index]
+        return ch == ',' || ch == '}' || ch == ']' || ch.isWhitespace()
+    }
+
     private fun sanitizePersistedState(state: PersistedAppState): PersistedAppState {
         val s = state.settings
         val safeSettings = s.copy(
@@ -1122,7 +1404,21 @@ class AppStore(
         return if (clean.isEmpty()) suffix else "${clean}_$suffix"
     }
 
+    private class StoreLocks {
+        val settingsMutex = Mutex()
+        val secretsMutex = Mutex()
+        val aemetCacheMutex = Mutex()
+        val accuracyMutex = Mutex()
+    }
+
     companion object {
+        private val locksByDir = ConcurrentHashMap<String, StoreLocks>()
+
+        private fun locksFor(dir: File): StoreLocks {
+            val key = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+            return locksByDir.computeIfAbsent(key) { StoreLocks() }
+        }
+
         const val MAX_OFFLINE_CACHE_AGE_MILLIS: Long = 6L * 3_600_000L
         const val EXTENDED_OFFLINE_CACHE_AGE_MILLIS: Long = 24L * 3_600_000L
         const val STALE_SNAPSHOT_CACHE_MAX_AGE_MILLIS: Long = EXTENDED_OFFLINE_CACHE_AGE_MILLIS

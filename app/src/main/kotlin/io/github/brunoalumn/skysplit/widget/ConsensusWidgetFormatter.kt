@@ -1,6 +1,7 @@
 package io.github.brunoalumn.skysplit.widget
 
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
 import io.github.brunoalumn.skysplit.core.model.AppSettings
@@ -342,7 +343,15 @@ object ConsensusWidgetFormatter {
 
         val ageMillis = safeAgeMillis(nowMillis = nowMillis, lastUpdatedMillis = comparison.lastUpdatedMillis)
         val isFutureSkewed = ageMillis == null || ageMillis < -FUTURE_TIMESTAMP_TOLERANCE_MILLIS
-        val isStale = isFutureSkewed || ageMillis > STALE_THRESHOLD_MILLIS
+        val allHoursExpired = comparison.hourly.lastOrNull()?.let { lastHour ->
+            val end = if (lastHour.epochMillis > Long.MAX_VALUE - ForecastAligner.HOUR_MILLIS) {
+                Long.MAX_VALUE
+            } else {
+                lastHour.epochMillis + ForecastAligner.HOUR_MILLIS
+            }
+            end <= nowMillis
+        } ?: false
+        val isStale = isFutureSkewed || ageMillis > STALE_THRESHOLD_MILLIS || allHoursExpired
         val updatedText = if (isFutureSkewed) {
             ""
         } else {

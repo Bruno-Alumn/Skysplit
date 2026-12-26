@@ -69,10 +69,14 @@ object SevereWeatherEngine {
                 w.title.isNotBlank() &&
                     (w.expiresMillis == null || w.expiresMillis > nowMillis) &&
                     (w.onsetMillis == null || w.expiresMillis == null || w.expiresMillis > w.onsetMillis) &&
-                    (w.expiresMillis != null || w.onsetMillis == null || (nowMillis - w.onsetMillis) <= MAX_OPEN_ENDED_WARNING_AGE_MILLIS)
+                    (w.expiresMillis != null || isWithinOpenEndedAge(nowMillis, w.onsetMillis))
             }
             .sortedByDescending { it.severity.rank }
-            .distinctBy { w -> w.id.trim().ifEmpty { "${w.source}|${w.title}|${w.onsetMillis}" } }
+            .distinctBy { w ->
+                w.id.trim().ifEmpty {
+                    "${w.source.trim().lowercase(Locale.ROOT)}|${w.title.trim().lowercase(Locale.ROOT)}|${w.onsetMillis}"
+                }
+            }
 
         val consensusAdvisories = if (comparison != null) {
             detectConsensusAdvisories(
@@ -428,12 +432,26 @@ object SevereWeatherEngine {
      * same severity while genuine severity escalation (`SEVERE` -> `EXTREME`) bypasses cooldown cleanly.
      */
     fun conditionDedupeKey(cityId: String, advisory: WeatherAdvisory): String {
+        val cleanCity = sanitizeDedupeSegment(cityId)
         val subject = if (advisory.isOfficial) {
-            advisory.id.trim().ifEmpty { "${advisory.source}|${advisory.title}" }
+            sanitizeDedupeSegment(advisory.id).ifEmpty {
+                "${sanitizeDedupeSegment(advisory.source)}|${sanitizeDedupeSegment(advisory.title)}"
+            }
         } else {
             "consensus:${advisory.kind.name}"
         }
-        return "severe|$cityId|$subject"
+        return "severe|$cleanCity|$subject"
+    }
+
+    private fun sanitizeDedupeSegment(raw: String): String =
+        raw.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').trim()
+
+    private fun isWithinOpenEndedAge(nowMillis: Long, onsetMillis: Long?): Boolean {
+        if (onsetMillis == null) return true
+        if (nowMillis < onsetMillis) return true
+        val elapsed = nowMillis - onsetMillis
+        if (elapsed < 0L) return false // signed Long overflow on corrupt extreme onsetMillis
+        return elapsed <= MAX_OPEN_ENDED_WARNING_AGE_MILLIS
     }
 
     /**

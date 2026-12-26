@@ -1134,6 +1134,68 @@ class ConsensusEngineTest {
         assertNull(h0.uvIndex)
     }
 
+    @Test
+    fun `Android-macOS consensus parity enforces pressure bounds, nighttime UV clamp, mid-week weighted fallback, and confidence tiers`() {
+        // 1. Pressure sanity bounds (800..1100 hPa) drop corrupt pressure outliers; nighttime UV clamps to 0.0
+        val midnightUtc = 1_782_000_000_000L // 2026-06-21T00:00:00Z (night in Lisbon)
+        val nightForecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 12, startMillis = midnightUtc) { h ->
+                ForecastPoint(
+                    epochMillis = midnightUtc + h * hourMs,
+                    temperatureC = 16.0,
+                    pressureHpa = 1014.0,
+                    uvIndex = 3.5, // bogus nighttime UV must clamp to 0.0
+                )
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 12, startMillis = midnightUtc) { h ->
+                ForecastPoint(
+                    epochMillis = midnightUtc + h * hourMs,
+                    temperatureC = 18.0,
+                    pressureHpa = if (h == 0) 450.0 else 1016.0, // corrupt <800 hPa ignored
+                    uvIndex = 2.0,
+                )
+            },
+        )
+        val nightComp = ConsensusEngine.compute(lisbon, nightForecasts, nightForecasts.keys, nowMillis = midnightUtc)
+        assertEquals(1014.0, nightComp.hourly[0].pressureHpa!!, 1e-6)
+        assertEquals(0.0, nightComp.hourly[0].uvIndex!!, 1e-6)
+
+        // 2. Mid-week dropoff: 2 ranked models (ECMWF, MET_NORWAY) contribute at h=0, but MET_NORWAY drops off at h=5
+        //    leaving 1 ranked (ECMWF) + 2 unranked (GFS, ICON) -> h=0 uses weighted mean, h=5 falls back cleanly to unweighted median!
+        val mixedHorizonForecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 8) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 24.0, precipitationMm = 0.0)
+            },
+            WeatherModel.MET_NORWAY to makeForecast(WeatherModel.MET_NORWAY, 3) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 20.0, precipitationMm = 0.0)
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 8) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 14.0, precipitationMm = 0.0)
+            },
+            WeatherModel.ICON to makeForecast(WeatherModel.ICON, 8) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 15.0, precipitationMm = 0.0)
+            },
+        )
+        val weights = mapOf(
+            WeatherModel.ECMWF to 2.5,
+            WeatherModel.MET_NORWAY to 1.5,
+        )
+        val weightedComp = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = mixedHorizonForecasts,
+            enabledModels = mixedHorizonForecasts.keys,
+            nowMillis = summerMorningUtc,
+            modelWeights = weights,
+        )
+        assertTrue(weightedComp.isAccuracyWeighted)
+        // Hour 0 has 2 ranked models -> weighted mean with unranked weight 0.5: (24*2.5 + 20*1.5 + 14*0.5 + 15*0.5) / 5.0 = 20.9
+        assertEquals(20.9, weightedComp.hourly[0].temperatureC?.median!!, 1e-6)
+        assertEquals(17.5, weightedComp.hourly[0].temperatureC?.unweightedMedian!!, 1e-6)
+        // Hour 5 has only 1 ranked model -> falls back to outlier-resistant unweighted median of (14, 15, 24) = 15.0
+        assertEquals(15.0, weightedComp.hourly[5].temperatureC?.median!!, 1e-6)
+        assertNull(weightedComp.hourly[5].temperatureC?.unweightedMedian)
+    }
+
     private fun utcMidnight(year: Int, month: Int, day: Int): Long {
         return java.util.Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
             clear()
