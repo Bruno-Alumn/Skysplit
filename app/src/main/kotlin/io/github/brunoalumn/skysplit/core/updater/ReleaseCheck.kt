@@ -235,6 +235,7 @@ object ReleaseCheck {
         intervalMillis: Long = DEFAULT_CHECK_INTERVAL_MILLIS,
     ): Boolean {
         if (lastCheckedMillis == null) return true
+        if (lastCheckedMillis > nowMillis) return true
         val elapsed = nowMillis - lastCheckedMillis
         return elapsed < 0L || elapsed >= intervalMillis
     }

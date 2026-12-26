@@ -16,6 +16,7 @@ import io.github.brunoalumn.skysplit.data.network.awaitString
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -129,6 +130,7 @@ class AppUpdater(
                 )
             }
         } catch (ce: CancellationException) {
+            _updateState.update { it.copy(isChecking = false) }
             throw ce
         } catch (e: Exception) {
             _updateState.update {
@@ -183,11 +185,15 @@ class AppUpdater(
                         FileOutputStream(tempFile).use { output ->
                             val buffer = ByteArray(16 * 1024)
                             while (true) {
+                                ensureActive()
                                 val read = input.read(buffer)
                                 if (read < 0) break
+                                downloaded += read
+                                if (downloaded > MAX_APK_BYTES) {
+                                    throw IOException("Downloaded APK exceeds maximum allowed size")
+                                }
                                 output.write(buffer, 0, read)
                                 digest.update(buffer, 0, read)
-                                downloaded += read
                                 if (totalBytes > 0L) {
                                     val progress = (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
                                     if (lastReportedProgress < 0f || abs(progress - lastReportedProgress) >= 0.02f || progress >= 1f) {
@@ -316,6 +322,7 @@ class AppUpdater(
         const val LATEST_RELEASE_URL: String =
             "https://api.github.com/repos/${BuildConfig.GITHUB_ORG}/${BuildConfig.GITHUB_REPO}/releases/latest"
         private const val APK_MIME_TYPE: String = "application/vnd.android.package-archive"
+        private const val MAX_APK_BYTES: Long = 150L * 1024L * 1024L
 
         internal fun validateApkArchive(
             archivePackageName: String?,

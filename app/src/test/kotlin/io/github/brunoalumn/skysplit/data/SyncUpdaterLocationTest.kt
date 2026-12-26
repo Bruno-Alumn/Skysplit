@@ -8,15 +8,23 @@ import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.ForecastPoint
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
+import io.github.brunoalumn.skysplit.core.model.SyncPeer
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.core.sync.SyncBundle
 import io.github.brunoalumn.skysplit.core.sync.SyncCities
 import io.github.brunoalumn.skysplit.core.sync.SyncCity
+import io.github.brunoalumn.skysplit.core.sync.SyncCryptoException
 import io.github.brunoalumn.skysplit.core.sync.SyncEnvelope
+import io.github.brunoalumn.skysplit.core.sync.SyncPreferences
 import io.github.brunoalumn.skysplit.core.sync.SyncSession
 import io.github.brunoalumn.skysplit.core.sync.SyncUnits
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import org.junit.jupiter.api.Assertions.assertThrows
 import io.github.brunoalumn.skysplit.core.updater.ReleaseCheck
 import io.github.brunoalumn.skysplit.data.location.LocationProvider
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
@@ -515,5 +523,117 @@ class SyncUpdaterLocationTest {
         assertFalse(LocationProvider.isValidCoordinateFix(95.0, 0.0, now, 20f))
         assertFalse(LocationProvider.isValidCoordinateFix(40.0, -190.0, now, 20f))
         assertFalse(LocationProvider.isValidCoordinateFix(40.4168, -3.7038, 0L, 20f))
+    }
+
+    @Test
+    fun `SyncBundleBridge wires pressureUnit, prevents echo on clamped NaN prefs, dedups antimeridian cities, and hardens host and frame parsing`() {
+        // 1. PressureUnit sync round-trip + legacy peer omitting pressure/precipitation/clock24h preserves local settings
+        val localState = PersistedAppState(
+            settings = AppSettings(
+                tempUnit = TempUnit.CELSIUS,
+                windUnit = WindUnit.KMH,
+                precipUnit = PrecipUnit.INCHES,
+                pressureUnit = PressureUnit.MMHG,
+                clockFormat = ClockFormat.H12,
+            ),
+            savedCities = listOf(
+                City("es:malaga", "Málaga", country = "Spain", countryCode = "ES", latitude = 36.7213, longitude = -4.4214, timeZoneId = "Europe/Madrid"),
+            ),
+        )
+        val (localBundle, baseSections) = SyncBundleBridge.buildOutgoing(localState, resolvedClock24h = false, nowMillis = 10_000L)
+        assertEquals("mmhg", localBundle.units?.pressure)
+
+        // Legacy peer omits pressure, precipitation, clock24h -> local values are preserved, no echo loop!
+        val legacyUnitsRemote = SyncBundle(
+            units = SyncUnits(updatedAt = 20_000L, temperature = "F", speed = "mph", precipitation = null, clock24h = null, pressure = null),
+        )
+        val mergeLegacy = SyncBundle.merge(localBundle, legacyUnitsRemote, acceptApiKeys = false)
+        val afterLegacy = SyncBundleBridge.applyMerged(localState, mergeLegacy.bundle, mergeLegacy.adopted, baseSections)
+        assertEquals(TempUnit.FAHRENHEIT, afterLegacy.settings.tempUnit)
+        assertEquals(WindUnit.MPH, afterLegacy.settings.windUnit)
+        assertEquals(PrecipUnit.INCHES, afterLegacy.settings.precipUnit)
+        assertEquals(PressureUnit.MMHG, afterLegacy.settings.pressureUnit)
+        assertEquals(ClockFormat.H12, afterLegacy.settings.clockFormat)
+        assertFalse(SyncBundleBridge.hasPendingLocalChanges(afterLegacy, resolvedClock24h = false))
+
+        // Modern peer updates pressureUnit to inHg + sends NaN/out-of-range alert thresholds & diacritic/antimeridian duplicate cities
+        val modernRemote = SyncBundle(
+            units = SyncUnits(updatedAt = 30_000L, temperature = "C", speed = "km/h", precipitation = "mm", clock24h = true, pressure = "inhg"),
+            preferences = SyncPreferences(
+                updatedAt = 30_000L,
+                alertRainThresholdMm = Double.NaN,
+                alertTempSpreadC = Double.POSITIVE_INFINITY,
+                quietHoursStartHour = -2,
+                quietHoursEndHour = 27,
+                radarSpeed = 9,
+            ),
+            cities = SyncCities(
+                updatedAt = 30_000L,
+                items = listOf(
+                    SyncCity("Malaga", "Spain", 36.7220, -4.4210, "Europe/Madrid"),
+                    SyncCity("FijiEast", "Fiji", -16.85, 179.996, "Pacific/Fiji"),
+                    SyncCity("FijiWest", "Fiji", -16.85, -179.996, "Pacific/Fiji"),
+                ),
+            ),
+        )
+        val mergeModern = SyncBundle.merge(localBundle, modernRemote, acceptApiKeys = false)
+        val afterModern = SyncBundleBridge.applyMerged(afterLegacy, mergeModern.bundle, mergeModern.adopted, afterLegacy.syncSections)
+        assertEquals(PressureUnit.INHG, afterModern.settings.pressureUnit)
+        assertTrue(afterModern.settings.alertRainThresholdMm.isFinite())
+        assertTrue(afterModern.settings.alertTempSpreadC.isFinite())
+        assertEquals(22, afterModern.settings.quietHoursStartHour)
+        assertEquals(3, afterModern.settings.quietHoursEndHour)
+        assertEquals(2, afterModern.settings.radarPlaybackSpeed)
+        // Existing Málaga preserved by diacritic-folded match; antimeridian pair collapsed to 1 -> 2 total cities
+        assertEquals(2, afterModern.savedCities.size)
+        assertEquals("es:malaga", afterModern.savedCities[0].id)
+        // Fingerprints computed from sanitized state -> ZERO echo sync!
+        assertFalse(SyncBundleBridge.hasPendingLocalChanges(afterModern, resolvedClock24h = true))
+
+        // 2. normalizePeerHost rejects control chars, whitespace, >255 chars, bad ports/brackets
+        assertEquals("", SyncBundleBridge.normalizePeerHost("100.88.14.2\r\nEvil"))
+        assertEquals("", SyncBundleBridge.normalizePeerHost("100.88.14.2 bad"))
+        assertEquals("", SyncBundleBridge.normalizePeerHost("a".repeat(260) + ".ts.net"))
+        assertEquals("", SyncBundleBridge.normalizePeerHost("100.88.14.2:notaport"))
+        assertEquals("", SyncBundleBridge.normalizePeerHost("[fd7a:115c:a1e0::1"))
+        assertEquals("100.88.14.2", SyncBundleBridge.normalizePeerHost("100.88.14.2:47835"))
+        assertEquals("fd7a:115c:a1e0::1", SyncBundleBridge.normalizePeerHost("[fd7a:115c:a1e0::1]:47835"))
+
+        // 3. Peer list cap enforced at MAX_SYNC_PEERS (32)
+        var peers = (0 until SyncBundle.MAX_SYNC_PEERS).map { i ->
+            SyncPeer(host = "100.64.0.${i + 1}", deviceName = "Peer$i", lastSyncMillis = (i + 1) * 1_000L)
+        }
+        peers = SyncBundleBridge.upsertIncomingTailscalePeer(
+            peers = peers,
+            remoteHost = "100.64.1.99",
+            deviceName = "NewPeer",
+            nowMillis = 99_000L,
+            wasSyncExchange = true,
+        )
+        assertEquals(SyncBundle.MAX_SYNC_PEERS, peers.size)
+        assertTrue(peers.any { it.host == "100.64.1.99" })
+        assertFalse(peers.any { it.host == "100.64.0.1" }) // oldest evicted
+
+        // 4. readFrameLine accepts exact MAX_FRAME_BYTES + CRLF, rejects MAX_FRAME_BYTES + 1, rejects bad UTF-8
+        val exactPayload = ByteArray(SyncTcpTransport.MAX_FRAME_BYTES) { 'A'.code.toByte() }
+        val exactWithCrlf = exactPayload + byteArrayOf('\r'.code.toByte(), '\n'.code.toByte())
+        val readExact = SyncTcpTransport.readFrameLine(BufferedInputStream(ByteArrayInputStream(exactWithCrlf)))
+        assertEquals(SyncTcpTransport.MAX_FRAME_BYTES, readExact?.length)
+
+        val tooBig = ByteArray(SyncTcpTransport.MAX_FRAME_BYTES + 1) { 'A'.code.toByte() } + byteArrayOf('\n'.code.toByte())
+        val tooBigEx = assertThrows(SyncCryptoException::class.java) {
+            SyncTcpTransport.readFrameLine(BufferedInputStream(ByteArrayInputStream(tooBig)))
+        }
+        assertEquals(SyncCryptoException.Reason.FRAME_TOO_LARGE, tooBigEx.reason)
+
+        val badUtf8Line = byteArrayOf(0xFF.toByte(), 0xFE.toByte(), '\n'.code.toByte())
+        val badUtf8Ex = assertThrows(SyncCryptoException::class.java) {
+            SyncTcpTransport.readFrameLine(BufferedInputStream(ByteArrayInputStream(badUtf8Line)))
+        }
+        assertEquals(SyncCryptoException.Reason.MALFORMED_FRAME, badUtf8Ex.reason)
+
+        // 5. ReleaseCheck.isCheckDue overflow safety
+        assertTrue(ReleaseCheck.isCheckDue(lastCheckedMillis = Long.MIN_VALUE, nowMillis = 1_700_000_000_000L))
+        assertTrue(ReleaseCheck.isCheckDue(lastCheckedMillis = Long.MAX_VALUE, nowMillis = 1_700_000_000_000L))
     }
 }

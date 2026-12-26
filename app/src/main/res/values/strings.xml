@@ -28,7 +28,6 @@
     <string name="sunrise_label">Sunrise</string>
     <string name="sunset_label">Sunset</string>
     <string name="solar_noon_label">Solar noon</string>
-    <string name="daylight_label">Daylight</string>
     <string name="vs_consensus">vs consensus</string>
     <string name="back_to_48h">Back to 48 h</string>
     <string name="inspecting_day">Inspecting %1$s</string>

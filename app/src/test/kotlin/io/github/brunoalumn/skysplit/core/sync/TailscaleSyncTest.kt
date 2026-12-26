@@ -1,7 +1,9 @@
 package io.github.brunoalumn.skysplit.core.sync
 
+import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
@@ -413,5 +415,219 @@ class TailscaleSyncTest {
         val blankKeyRemote = SyncBundle(apiKeys = SyncApiKeys(updatedAt = syncNow + 10L, keys = mapOf("aemet" to "   ")))
         val mergeBlank = SyncBundle.merge(local = olderRemote, remote = blankKeyRemote, acceptApiKeys = true)
         assertEquals("old-key", mergeBlank.bundle.apiKeys?.keys?.get("aemet"))
+    }
+
+    @Test
+    fun `SyncUnits pressure wire parity and backward-forward compatibility with omitted or unknown units`() {
+        // Outgoing emits canonical lowercase "hpa"/"inhg"/"mmhg"
+        val hpaUnits = SyncUnits.fromSettings(AppSettings(pressureUnit = PressureUnit.HPA), updatedAt = syncNow)
+        val inHgUnits = SyncUnits.fromSettings(AppSettings(pressureUnit = PressureUnit.INHG), updatedAt = syncNow)
+        val mmHgUnits = SyncUnits.fromSettings(AppSettings(pressureUnit = PressureUnit.MMHG), updatedAt = syncNow)
+        assertEquals("hpa", hpaUnits.pressure)
+        assertEquals("inhg", inHgUnits.pressure)
+        assertEquals("mmhg", mmHgUnits.pressure)
+        assertEquals(PressureUnit.HPA, hpaUnits.toPressureUnit())
+        assertEquals(PressureUnit.INHG, inHgUnits.toPressureUnit())
+        assertEquals(PressureUnit.MMHG, mmHgUnits.toPressureUnit())
+
+        // Case-insensitive & alias parsing
+        assertEquals(PressureUnit.HPA, SyncUnits(updatedAt = 1L, pressure = "hPa").toPressureUnit())
+        assertEquals(PressureUnit.HPA, SyncUnits(updatedAt = 1L, pressure = "mbar").toPressureUnit())
+        assertEquals(PressureUnit.HPA, SyncUnits(updatedAt = 1L, pressure = "MB").toPressureUnit())
+        assertEquals(PressureUnit.INHG, SyncUnits(updatedAt = 1L, pressure = "inHg").toPressureUnit())
+        assertEquals(PressureUnit.INHG, SyncUnits(updatedAt = 1L, pressure = "in_hg").toPressureUnit())
+        assertEquals(PressureUnit.MMHG, SyncUnits(updatedAt = 1L, pressure = "mmHg").toPressureUnit())
+        assertEquals(PressureUnit.MMHG, SyncUnits(updatedAt = 1L, pressure = "torr").toPressureUnit())
+        assertNull(SyncUnits(updatedAt = 1L, pressure = "pascals_v99").toPressureUnit())
+        assertNull(SyncUnits(updatedAt = 1L, pressure = null).toPressureUnit())
+
+        // Older v2.13 peer omitting pressure/precipitation/clock24h decodes them as null (preserve local)
+        val legacyJson = """{"schemaVersion":1,"units":{"updatedAt":1797940795000,"temperature":"F","speed":"mph"}}"""
+        val legacy = SyncBundle.decodeFromJson(legacyJson)
+        assertEquals(TempUnit.FAHRENHEIT, legacy.units?.toTempUnit())
+        assertEquals(WindUnit.MPH, legacy.units?.toWindUnit())
+        assertNull(legacy.units?.precipitation)
+        assertNull(legacy.units?.clock24h)
+        assertNull(legacy.units?.pressure)
+        assertNull(legacy.units?.toPrecipUnit())
+        assertNull(legacy.units?.toPressureUnit())
+
+        // Future peer adding unknown JSON keys and unknown enum values decodes cleanly without crashing
+        val futureJson = """
+            {
+              "schemaVersion": 1,
+              "futureSection": {"foo": [1, 2, 3]},
+              "units": {
+                "updatedAt": 1797940795000,
+                "temperature": "K",
+                "speed": "mach",
+                "precipitation": "cubits",
+                "pressure": "atm",
+                "clock24h": true,
+                "futureUnitFlag": 42
+              },
+              "preferences": {
+                "updatedAt": 1797940795000,
+                "outdoorPreset": "SUBMARINE_MODE",
+                "alertRainThresholdMm": "not-a-number",
+                "futureNested": {"nested": true}
+              }
+            }
+        """.trimIndent()
+        val future = SyncBundle.decodeFromJson(futureJson)
+        assertNull(future.units?.toTempUnit())
+        assertNull(future.units?.toWindUnit())
+        assertNull(future.units?.toPrecipUnit())
+        assertNull(future.units?.toPressureUnit())
+        assertEquals(OutdoorPreset.GENERAL, future.preferences?.toOutdoorPreset())
+        assertEquals(3.0, future.preferences!!.alertRainThresholdMm, 1e-9)
+    }
+
+    @Test
+    fun `unsupported future or invalid schemaVersion and malformed UTF-8 are rejected cleanly`() {
+        for (badJson in listOf(
+            """{"schemaVersion":2,"units":{"updatedAt":100}}""",
+            """{"schemaVersion":0}""",
+            """{"schemaVersion":-5}""",
+            """{"schemaVersion":"two"}""",
+        )) {
+            val ex = assertThrows(SyncCryptoException::class.java) {
+                SyncBundle.decodeFromJson(badJson)
+            }
+            assertEquals(SyncCryptoException.Reason.UNSUPPORTED_VERSION, ex.reason)
+        }
+
+        // Also rejected when wrapped inside a valid v=1 encrypted SyncEnvelope
+        val key = TailscaleSyncCrypto.deriveKey(syncPassphrase)
+        val session = SyncSession(key, deviceName = "android")
+        val futureEnvelopeJson =
+            """{"v":1,"id":"future-schema-1","ts":$syncNow,"from":"mac","type":"SYNC_EXCHANGE","bundle":{"schemaVersion":2}}"""
+        val futureFrame = TailscaleSyncCrypto.seal(key, futureEnvelopeJson)
+        val envEx = assertThrows(SyncCryptoException::class.java) {
+            session.open(futureFrame)
+        }
+        assertEquals(SyncCryptoException.Reason.UNSUPPORTED_VERSION, envEx.reason)
+
+        // Malformed UTF-8 bytes inside a valid AES-GCM frame are rejected (not silently U+FFFD-replaced)
+        val badUtf8 = byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x80.toByte(), 0xC0.toByte())
+        val badUtf8Frame = TailscaleSyncCrypto.seal(key, badUtf8)
+        val utf8Ex = assertThrows(SyncCryptoException::class.java) {
+            TailscaleSyncCrypto.openString(key, badUtf8Frame)
+        }
+        assertEquals(SyncCryptoException.Reason.MALFORMED_ENVELOPE, utf8Ex.reason)
+    }
+
+    @Test
+    fun `replay guard and openReply resist Long overflow on extreme timestamps`() {
+        val guard = SyncReplayGuard()
+        for (badTs in listOf(Long.MIN_VALUE, Long.MIN_VALUE + 1L, Long.MAX_VALUE, -1_000_000L, 0L)) {
+            val ex = assertThrows(SyncCryptoException::class.java) {
+                guard.admit(id = "overflow-$badTs", sentAtMillis = badTs, nowMillis = syncNow)
+            }
+            assertEquals(SyncCryptoException.Reason.CLOCK_SKEW, ex.reason)
+        }
+
+        val key = TailscaleSyncCrypto.deriveKey(syncPassphrase)
+        val session = SyncSession(key, deviceName = "android")
+        val (_, req) = session.createRequest(SyncEnvelope.TYPE_PING, nowMillis = syncNow)
+        val badReplyFrame = session.seal(
+            SyncEnvelope(
+                v = SyncEnvelope.VERSION,
+                id = SyncEnvelope.REPLY_PREFIX + req.id,
+                ts = Long.MIN_VALUE,
+                from = "peer",
+                type = SyncEnvelope.TYPE_PONG,
+            ),
+        )
+        val replyEx = assertThrows(SyncCryptoException::class.java) {
+            session.openReply(badReplyFrame, req, nowMillis = syncNow)
+        }
+        assertEquals(SyncCryptoException.Reason.CLOCK_SKEW, replyEx.reason)
+    }
+
+    @Test
+    fun `merge resists future clock poisoning, epoch 0, Long MAX overflow, invalid cities, antimeridian duplicates, and bounds`() {
+        val localCities = SyncCities(
+            updatedAt = syncNow - 10_000L,
+            items = listOf(SyncCity("Madrid", "Spain", 40.4168, -3.7038, "Europe/Madrid")),
+        )
+        val localBundle = SyncBundle(
+            cities = localCities,
+            units = SyncUnits(updatedAt = syncNow - 10_000L, temperature = "C", speed = "km/h", precipitation = "mm", clock24h = true, pressure = "hpa"),
+        )
+
+        // 1. Far-future skewed peer (+1 day & Long.MAX_VALUE) MUST NOT overwrite valid local data
+        val poisonedRemote = SyncBundle(
+            cities = SyncCities(
+                updatedAt = Long.MAX_VALUE,
+                items = listOf(SyncCity("Tokyo", "Japan", 35.6762, 139.6503, "Asia/Tokyo")),
+            ),
+            units = SyncUnits(updatedAt = syncNow + 86_400_000L, temperature = "F", speed = "mph", precipitation = "in", clock24h = false, pressure = "inhg"),
+        )
+        val protectedResult = SyncBundle.merge(localBundle, poisonedRemote, nowMillis = syncNow)
+        assertTrue(protectedResult.adopted.isEmpty())
+        assertEquals("Madrid", protectedResult.bundle.cities!!.items.single().name)
+        assertEquals("C", protectedResult.bundle.units!!.temperature)
+
+        // 2. When local is empty (epoch 0), far-future remote IS adopted but timestamp is clamped to nowMillis (no poisoning!)
+        val emptyLocal = SyncBundle(cities = SyncCities(updatedAt = 0L, items = emptyList()))
+        val clampedAdopt = SyncBundle.merge(emptyLocal, poisonedRemote, nowMillis = syncNow)
+        assertTrue(SyncSection.CITIES in clampedAdopt.adopted)
+        assertEquals(syncNow, clampedAdopt.bundle.cities!!.updatedAt)
+        assertEquals("Tokyo", clampedAdopt.bundle.cities.items.single().name)
+        // Idempotent on second merge
+        val secondPass = SyncBundle.merge(clampedAdopt.bundle, poisonedRemote, nowMillis = syncNow)
+        assertTrue(secondPass.adopted.isEmpty())
+
+        // 3. Epoch-0 / negative remote timestamp cannot overwrite valid local
+        val epochZeroRemote = SyncBundle(
+            units = SyncUnits(updatedAt = 0L, temperature = "F", speed = "mph", precipitation = "in", clock24h = false, pressure = "inhg"),
+        )
+        assertTrue(SyncBundle.merge(localBundle, epochZeroRemote, nowMillis = syncNow).adopted.isEmpty())
+
+        // 4. SyncSectionState.resolve never overflows Long.MAX_VALUE
+        val maxPrev = SyncSectionState(fingerprint = "old", updatedAt = Long.MAX_VALUE)
+        val resolvedMax = SyncSectionState.resolve(maxPrev, fingerprint = "new", isDefault = false, nowMillis = syncNow)
+        assertEquals(syncNow, resolvedMax.updatedAt)
+
+        // 5. Invalid remote cities are filtered BEFORE isEmpty check -> cannot wipe valid local cities
+        val invalidOnlyRemote = SyncBundle(
+            cities = SyncCities(
+                updatedAt = syncNow + 1_000L,
+                items = listOf(
+                    SyncCity(name = "", country = "XX", latitude = 10.0, longitude = 10.0),
+                    SyncCity(name = "BadLat", country = "XX", latitude = 123.0, longitude = 10.0),
+                    SyncCity(name = "NaNLon", country = "XX", latitude = 10.0, longitude = Double.NaN),
+                ),
+            ),
+        )
+        val afterInvalid = SyncBundle.merge(localBundle, invalidOnlyRemote, nowMillis = syncNow)
+        assertFalse(SyncSection.CITIES in afterInvalid.adopted)
+        assertEquals("Madrid", afterInvalid.bundle.cities!!.items.single().name)
+
+        // 6. Antimeridian-safe & diacritic-folded city deduplication + invalid timezone fallback + 50-city / 32-key caps
+        val dupAndMany = mutableListOf(
+            SyncCity(name = "Málaga", country = "Spain", latitude = 36.7213, longitude = -4.4214, timeZone = "Europe/Madrid"),
+            SyncCity(name = "Malaga", country = "Spain", latitude = 36.7240, longitude = -4.4200, timeZone = "Mars/Olympus"),
+            SyncCity(name = "Taveuni", country = "Fiji", latitude = -16.85, longitude = 179.995, timeZone = "Pacific/Fiji"),
+            SyncCity(name = "Taveuni", country = "Fiji", latitude = -16.85, longitude = -179.995, timeZone = "Pacific/Fiji"),
+        )
+        for (i in 0 until 70) {
+            dupAndMany.add(SyncCity(name = "City$i", country = "XX", latitude = -40.0 + i, longitude = -100.0 + i * 2.0, timeZone = "Bad/Zone"))
+        }
+        val manyKeys = (0 until 45).associate { "key_$it" to "val_$it" }
+        val boundedRemote = SyncBundle(
+            cities = SyncCities(updatedAt = syncNow + 1_000L, items = dupAndMany),
+            apiKeys = SyncApiKeys(updatedAt = syncNow + 1_000L, keys = manyKeys),
+        )
+        val boundedMerged = SyncBundle.merge(SyncBundle(), boundedRemote, acceptApiKeys = true, nowMillis = syncNow)
+        val resultCities = boundedMerged.bundle.cities!!.items
+        assertEquals(SyncBundle.MAX_SYNC_CITIES, resultCities.size)
+        // Only ONE Malaga and ONE Taveuni survived dedup
+        assertEquals(1, resultCities.count { it.name.contains("laga", ignoreCase = true) })
+        assertEquals(1, resultCities.count { it.name == "Taveuni" })
+        // Invalid timeZone sanitized to "" -> City.timeZoneId falls back to "UTC"
+        assertEquals("UTC", resultCities.last().toCity().timeZoneId)
+        assertEquals(SyncBundle.MAX_SYNC_API_KEYS, boundedMerged.bundle.apiKeys!!.keys.size)
     }
 }

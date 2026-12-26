@@ -9,6 +9,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.text.format.DateFormat
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
@@ -23,6 +24,7 @@ import io.github.brunoalumn.skysplit.core.sync.SyncCompareModels
 import io.github.brunoalumn.skysplit.core.sync.SyncCryptoException
 import io.github.brunoalumn.skysplit.core.sync.SyncEnvelope
 import io.github.brunoalumn.skysplit.core.sync.SyncPreferences
+import io.github.brunoalumn.skysplit.core.sync.SyncReplayGuard
 import io.github.brunoalumn.skysplit.core.sync.SyncSection
 import io.github.brunoalumn.skysplit.core.sync.SyncSectionState
 import io.github.brunoalumn.skysplit.core.sync.SyncSession
@@ -61,6 +63,9 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -146,18 +151,45 @@ object SyncTcpTransport {
         while (true) {
             val byte = input.read()
             if (byte == -1) {
-                return if (buffer.size() == 0) null else buffer.toString(Charsets.UTF_8.name()).trimEnd('\r')
+                if (buffer.size() == 0) return null
+                return decodeValidatedFrameBytes(buffer.toByteArray())
             }
             if (byte == '\n'.code) {
-                return buffer.toString(Charsets.UTF_8.name()).trimEnd('\r')
+                return decodeValidatedFrameBytes(buffer.toByteArray())
             }
-            if (buffer.size() >= MAX_FRAME_BYTES) {
+            if (buffer.size() > MAX_FRAME_BYTES || (buffer.size() == MAX_FRAME_BYTES && byte != '\r'.code)) {
                 throw SyncCryptoException(
                     SyncCryptoException.Reason.FRAME_TOO_LARGE,
                     "Sync frame exceeded $MAX_FRAME_BYTES bytes",
                 )
             }
             buffer.write(byte)
+        }
+    }
+
+    private fun decodeValidatedFrameBytes(raw: ByteArray): String {
+        var end = raw.size
+        while (end > 0 && raw[end - 1] == '\r'.code.toByte()) {
+            end--
+        }
+        if (end > MAX_FRAME_BYTES) {
+            throw SyncCryptoException(
+                SyncCryptoException.Reason.FRAME_TOO_LARGE,
+                "Sync frame exceeded $MAX_FRAME_BYTES bytes",
+            )
+        }
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(raw, 0, end))
+                .toString()
+        } catch (e: CharacterCodingException) {
+            throw SyncCryptoException(
+                SyncCryptoException.Reason.MALFORMED_FRAME,
+                "Invalid UTF-8 frame",
+                e,
+            )
         }
     }
 }
@@ -254,7 +286,9 @@ class SyncTcpServer(
                 if (line.isBlank()) continue
 
                 val reply = onFrame(line, remoteHost) ?: break
-                output.write((reply + "\n").toByteArray(Charsets.UTF_8))
+                val replyBytes = (reply + "\n").toByteArray(Charsets.UTF_8)
+                if (replyBytes.size > SyncTcpTransport.MAX_FRAME_BYTES + 1) break
+                output.write(replyBytes)
                 output.flush()
             }
         } catch (_: IOException) {
@@ -288,10 +322,10 @@ object SyncBundleBridge {
     ): Pair<SyncBundle, Map<String, SyncSectionState>> {
         val nextSections = LinkedHashMap<String, SyncSectionState>(state.syncSections)
 
-        val syncCityItems = state.savedCities.map { SyncCity.fromCity(it) }
-        val citiesFp = syncCityItems.joinToString("|") {
-            "${it.name}|${it.country}|${String.format(Locale.US, "%.4f,%.4f", it.latitude, it.longitude)}"
-        }
+        val syncCityItems = state.savedCities
+            .map { SyncCity.fromCity(it) }
+            .let { SyncCities(updatedAt = 0L, items = it).sanitized().items }
+        val citiesFp = citiesFingerprint(syncCityItems)
         val citiesSection = SyncSectionState.resolve(
             previous = nextSections[SyncSection.CITIES.id],
             fingerprint = citiesFp,
@@ -311,11 +345,12 @@ object SyncBundleBridge {
         nextSections[SyncSection.COMPARE_MODELS.id] = modelsSection
 
         val units = SyncUnits.fromSettings(state.settings, updatedAt = 0L, resolvedClock24h = resolvedClock24h)
-        val unitsFp = "${units.temperature}|${units.speed}|${units.precipitation}|${units.clock24h}"
+        val unitsFp = unitsFingerprint(units)
         val defaultSettings = AppSettings()
         val isDefaultUnits = state.settings.tempUnit == defaultSettings.tempUnit &&
             state.settings.windUnit == defaultSettings.windUnit &&
             state.settings.precipUnit == defaultSettings.precipUnit &&
+            state.settings.pressureUnit == defaultSettings.pressureUnit &&
             state.settings.clockFormat == defaultSettings.clockFormat
         val unitsSection = SyncSectionState.resolve(
             previous = nextSections[SyncSection.UNITS.id],
@@ -326,7 +361,7 @@ object SyncBundleBridge {
         nextSections[SyncSection.UNITS.id] = unitsSection
 
         val prefs = SyncPreferences.fromSettings(state.settings, updatedAt = 0L)
-        val prefsFp = "${prefs.outdoorPreset}|${prefs.radarWindOverlay}|${prefs.radarSpeed}|${prefs.divergenceAlerts}|${prefs.divergenceStrict}|${prefs.rainStartingAlerts}|${prefs.effectiveSevereWeatherAlerts}|${prefs.alertRainThresholdMm}|${prefs.alertTempSpreadC}|${prefs.quietHoursEnabled}|${prefs.quietHoursStartHour}|${prefs.quietHoursEndHour}|${prefs.weightConsensusByAccuracy}|${prefs.effectiveShowAirQuality}|${prefs.aqiScale.orEmpty()}|${prefs.customOutdoorMaxWindKmh}|${prefs.customOutdoorMaxCloudPct}|${prefs.customOutdoorMinTempC}|${prefs.customOutdoorMaxTempC}|${prefs.customOutdoorDaylightMode.orEmpty()}|${prefs.effectiveRadarCityPins}"
+        val prefsFp = preferencesFingerprint(prefs)
         val isDefaultPrefs = state.settings.outdoorPreset == defaultSettings.outdoorPreset &&
             state.settings.customOutdoorThresholds == defaultSettings.customOutdoorThresholds &&
             state.settings.radarWindOverlay == defaultSettings.radarWindOverlay &&
@@ -387,25 +422,26 @@ object SyncBundleBridge {
         val nextSections = LinkedHashMap<String, SyncSectionState>(baseSections)
 
         if (SyncSection.CITIES in adopted && merged.cities != null) {
-            val validItems = merged.cities.items.filter { syncCity ->
-                syncCity.name.isNotBlank() &&
-                    syncCity.latitude.isFinite() && syncCity.latitude in -90.0..90.0 &&
-                    syncCity.longitude.isFinite() && syncCity.longitude in -180.0..180.0
-            }
+            val validItems = merged.cities.sanitized().items
             if (validItems.isNotEmpty() || merged.cities.items.isEmpty()) {
-                nextCities = validItems.map { syncCity ->
-                    // Preserve existing city ID if coordinates already match a saved city.
-                    val existing = current.savedCities.firstOrNull {
-                        it.name.equals(syncCity.name, ignoreCase = true) &&
-                            kotlin.math.abs(it.latitude - syncCity.latitude) < 0.01 &&
-                            kotlin.math.abs(it.longitude - syncCity.longitude) < 0.01
+                val resolvedCities = ArrayList<City>(validItems.size)
+                for (syncCity in validItems) {
+                    val candidate = syncCity.toCity()
+                    val existing = current.savedCities.firstOrNull { saved ->
+                        Formatters.isSameCity(saved, candidate)
                     }
-                    existing ?: syncCity.toCity()
-                }.distinctBy { it.id }
-                val fp = validItems.joinToString("|") {
-                    "${it.name}|${it.country}|${String.format(Locale.US, "%.4f,%.4f", it.latitude, it.longitude)}"
+                    val chosen = existing ?: candidate
+                    if (resolvedCities.none { Formatters.isSameCity(it, chosen) }) {
+                        resolvedCities.add(chosen)
+                        if (resolvedCities.size >= SyncBundle.MAX_SYNC_CITIES) break
+                    }
                 }
-                nextSections[SyncSection.CITIES.id] = SyncSectionState(fp, merged.cities.updatedAt)
+                nextCities = resolvedCities
+                val sanitizedSyncCities = nextCities.map { SyncCity.fromCity(it) }
+                nextSections[SyncSection.CITIES.id] = SyncSectionState(
+                    fingerprint = citiesFingerprint(sanitizedSyncCities),
+                    updatedAt = merged.cities.updatedAt.coerceAtLeast(0L),
+                )
             }
         }
 
@@ -413,7 +449,10 @@ object SyncBundleBridge {
             val models = merged.compareModels.toWeatherModels()
             nextSettings = nextSettings.copy(enabledModels = models)
             val fp = WeatherModel.entries.filter { it in models }.joinToString(",") { it.wireId }
-            nextSections[SyncSection.COMPARE_MODELS.id] = SyncSectionState(fp, merged.compareModels.updatedAt)
+            nextSections[SyncSection.COMPARE_MODELS.id] = SyncSectionState(
+                fingerprint = fp,
+                updatedAt = merged.compareModels.updatedAt.coerceAtLeast(0L),
+            )
         }
 
         if (SyncSection.UNITS in adopted && merged.units != null) {
@@ -422,14 +461,23 @@ object SyncBundleBridge {
                 tempUnit = u.toTempUnit() ?: nextSettings.tempUnit,
                 windUnit = u.toWindUnit() ?: nextSettings.windUnit,
                 precipUnit = u.toPrecipUnit() ?: nextSettings.precipUnit,
-                clockFormat = if (u.clock24h) ClockFormat.H24 else ClockFormat.H12,
+                pressureUnit = u.toPressureUnit() ?: nextSettings.pressureUnit,
+                clockFormat = u.clock24h?.let { if (it) ClockFormat.H24 else ClockFormat.H12 } ?: nextSettings.clockFormat,
             )
-            val fp = "${u.temperature}|${u.speed}|${u.precipitation}|${u.clock24h}"
-            nextSections[SyncSection.UNITS.id] = SyncSectionState(fp, u.updatedAt)
+            val effectiveClock24h = u.clock24h ?: (nextSettings.clockFormat != ClockFormat.H12)
+            val canonicalUnits = SyncUnits.fromSettings(nextSettings, updatedAt = 0L, resolvedClock24h = effectiveClock24h)
+            nextSections[SyncSection.UNITS.id] = SyncSectionState(
+                fingerprint = unitsFingerprint(canonicalUnits),
+                updatedAt = u.updatedAt.coerceAtLeast(0L),
+            )
         }
 
         if (SyncSection.PREFERENCES in adopted && merged.preferences != null) {
-            val p = merged.preferences
+            val p = merged.preferences.sanitized()
+            val safeRain = p.alertRainThresholdMm.takeIf { it.isFinite() }?.coerceIn(0.5, 25.0)
+                ?: nextSettings.alertRainThresholdMm
+            val safeSpread = p.alertTempSpreadC.takeIf { it.isFinite() }?.coerceIn(1.5, 15.0)
+                ?: nextSettings.alertTempSpreadC
             nextSettings = nextSettings.copy(
                 outdoorPreset = p.toOutdoorPreset(),
                 customOutdoorThresholds = p.toCustomOutdoorThresholds(nextSettings.customOutdoorThresholds),
@@ -440,8 +488,8 @@ object SyncBundleBridge {
                 divergenceStrictMode = p.divergenceStrict,
                 rainStartingAlertsEnabled = p.rainStartingAlerts,
                 severeWeatherAlertsEnabled = p.effectiveSevereWeatherAlerts,
-                alertRainThresholdMm = p.alertRainThresholdMm.coerceIn(0.5, 25.0),
-                alertTempSpreadC = p.alertTempSpreadC.coerceIn(1.5, 15.0),
+                alertRainThresholdMm = safeRain,
+                alertTempSpreadC = safeSpread,
                 quietHoursEnabled = p.quietHoursEnabled,
                 quietHoursStartHour = ((p.quietHoursStartHour % 24) + 24) % 24,
                 quietHoursEndHour = ((p.quietHoursEndHour % 24) + 24) % 24,
@@ -449,8 +497,11 @@ object SyncBundleBridge {
                 showAirQuality = p.effectiveShowAirQuality,
                 aqiScale = p.toAqiScale() ?: nextSettings.aqiScale,
             )
-            val fp = "${p.outdoorPreset}|${p.radarWindOverlay}|${p.radarSpeed}|${p.divergenceAlerts}|${p.divergenceStrict}|${p.rainStartingAlerts}|${p.effectiveSevereWeatherAlerts}|${p.alertRainThresholdMm}|${p.alertTempSpreadC}|${p.quietHoursEnabled}|${p.quietHoursStartHour}|${p.quietHoursEndHour}|${p.weightConsensusByAccuracy}|${p.effectiveShowAirQuality}|${p.aqiScale.orEmpty()}|${p.customOutdoorMaxWindKmh}|${p.customOutdoorMaxCloudPct}|${p.customOutdoorMinTempC}|${p.customOutdoorMaxTempC}|${p.customOutdoorDaylightMode.orEmpty()}|${p.effectiveRadarCityPins}"
-            nextSections[SyncSection.PREFERENCES.id] = SyncSectionState(fp, p.updatedAt)
+            val canonicalPrefs = SyncPreferences.fromSettings(nextSettings, updatedAt = 0L)
+            nextSections[SyncSection.PREFERENCES.id] = SyncSectionState(
+                fingerprint = preferencesFingerprint(canonicalPrefs),
+                updatedAt = p.updatedAt.coerceAtLeast(0L),
+            )
         }
 
         return current.copy(
@@ -460,22 +511,46 @@ object SyncBundleBridge {
         )
     }
 
+    private fun citiesFingerprint(items: List<SyncCity>): String = items.joinToString("|") {
+        "${it.name}|${it.country}|${String.format(Locale.US, "%.4f,%.4f", it.latitude, it.longitude)}"
+    }
+
+    private fun unitsFingerprint(units: SyncUnits): String =
+        "${units.temperature}|${units.speed}|${units.precipitation.orEmpty()}|${units.clock24h}|${units.pressure.orEmpty()}"
+
+    private fun preferencesFingerprint(prefs: SyncPreferences): String =
+        "${prefs.outdoorPreset}|${prefs.radarWindOverlay}|${prefs.radarSpeed}|${prefs.divergenceAlerts}|${prefs.divergenceStrict}|${prefs.rainStartingAlerts}|${prefs.effectiveSevereWeatherAlerts}|${prefs.alertRainThresholdMm}|${prefs.alertTempSpreadC}|${prefs.quietHoursEnabled}|${prefs.quietHoursStartHour}|${prefs.quietHoursEndHour}|${prefs.weightConsensusByAccuracy}|${prefs.effectiveShowAirQuality}|${prefs.aqiScale.orEmpty()}|${prefs.customOutdoorMaxWindKmh}|${prefs.customOutdoorMaxCloudPct}|${prefs.customOutdoorMinTempC}|${prefs.customOutdoorMaxTempC}|${prefs.customOutdoorDaylightMode.orEmpty()}|${prefs.effectiveRadarCityPins}"
+
+    private const val MAX_PEER_HOST_LENGTH = 255
+
     fun normalizePeerHost(raw: String): String {
         var host = raw.trim()
+        if (host.isEmpty()) return ""
+        if (host.any { it.isWhitespace() || Character.isISOControl(it) }) return ""
         if (host.startsWith("http://", ignoreCase = true)) host = host.substring(7)
         if (host.startsWith("https://", ignoreCase = true)) host = host.substring(8)
         host = host.substringBefore('/')
         if (host.startsWith('[')) {
             val closeIdx = host.indexOf(']')
-            if (closeIdx > 1) {
-                host = host.substring(1, closeIdx)
+            if (closeIdx <= 1) return ""
+            val afterBracket = host.substring(closeIdx + 1)
+            if (afterBracket.isNotEmpty()) {
+                if (afterBracket.startsWith(':')) {
+                    val portPart = afterBracket.substring(1)
+                    if (portPart.isEmpty() || !portPart.all(Char::isDigit)) return ""
+                } else if (!afterBracket.startsWith('%')) {
+                    return ""
+                }
             }
+            host = host.substring(1, closeIdx)
         } else {
             val colonIdx = host.lastIndexOf(':')
             if (colonIdx > 0 && host.indexOf(':') == colonIdx) {
                 val portPart = host.substring(colonIdx + 1)
-                if (portPart.all(Char::isDigit)) {
+                if (portPart.isNotEmpty() && portPart.all(Char::isDigit)) {
                     host = host.substring(0, colonIdx)
+                } else {
+                    return ""
                 }
             }
         }
@@ -487,7 +562,26 @@ object SyncBundleBridge {
                 host = v4
             }
         }
-        return host.trim()
+        host = host.trim()
+        if (host.isEmpty() || host.length > MAX_PEER_HOST_LENGTH) return ""
+        if (host.any { it.isWhitespace() || Character.isISOControl(it) }) return ""
+        return if (isValidPeerHost(host)) host else ""
+    }
+
+    private fun isValidPeerHost(host: String): Boolean {
+        if (TailscaleNetwork.ipv4Bytes(host) != null) return true
+        if (TailscaleNetwork.ipv6Bytes(host) != null) return true
+        if (host.contains(':')) return false
+        val withoutTrailingDot = host.trimEnd('.')
+        if (withoutTrailingDot.isEmpty() || withoutTrailingDot.length > MAX_PEER_HOST_LENGTH) return false
+        val labels = withoutTrailingDot.split('.')
+        return labels.all { label ->
+            label.isNotEmpty() &&
+                label.length <= 63 &&
+                label.first() != '-' &&
+                label.last() != '-' &&
+                label.all { ch -> ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '-' }
+        }
     }
 
     /**
@@ -541,12 +635,20 @@ object SyncBundleBridge {
             return peers.toMutableList().apply { set(existingIdx, updated) }
         }
         if (!TailscaleNetwork.isTailscaleAddress(normalized)) return peers
-        return peers + SyncPeer(
+        val incoming = SyncPeer(
             host = normalized,
-            deviceName = cleanName,
+            deviceName = cleanName.take(64),
             lastSyncMillis = if (wasSyncExchange) nowMillis else null,
             lastError = null,
         )
+        if (peers.size < SyncBundle.MAX_SYNC_PEERS) {
+            return peers + incoming
+        }
+        val evictIdx = peers.indices.minByOrNull { peers[it].lastSyncMillis ?: Long.MIN_VALUE } ?: return peers
+        return peers.toMutableList().apply {
+            removeAt(evictIdx)
+            add(incoming)
+        }
     }
 
     /** Masks a private API key for safe display in UI without exposing the full credential. */
@@ -755,7 +857,17 @@ class TailscaleSyncManager(
             val now = System.currentTimeMillis()
             val updated = mergeMutex.withLock {
                 appStore.updateSyncSecrets { current ->
-                    val stamped = maxOf(now, current.aemetKeyUpdatedAt + 1L)
+                    val maxReasonable = if (now > Long.MAX_VALUE - SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS) {
+                        Long.MAX_VALUE
+                    } else {
+                        now + SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS
+                    }
+                    val stamped = when {
+                        current.aemetKeyUpdatedAt < 0L -> now
+                        current.aemetKeyUpdatedAt > maxReasonable -> now
+                        current.aemetKeyUpdatedAt == Long.MAX_VALUE -> Long.MAX_VALUE
+                        else -> maxOf(now, current.aemetKeyUpdatedAt + 1L)
+                    }
                     current.copy(
                         aemetApiKey = sanitized,
                         aemetKeyUpdatedAt = stamped,
@@ -817,7 +929,12 @@ class TailscaleSyncManager(
                 if (state.syncPeers.any { it.host.equals(host, ignoreCase = true) }) {
                     state
                 } else {
-                    state.copy(syncPeers = state.syncPeers + newPeer)
+                    val nextPeers = if (state.syncPeers.size < SyncBundle.MAX_SYNC_PEERS) {
+                        state.syncPeers + newPeer
+                    } else {
+                        state.syncPeers.drop(1) + newPeer
+                    }
+                    state.copy(syncPeers = nextPeers)
                 }
             }
             _syncState.update { it.copy(peers = updated.syncPeers, lastError = null) }
@@ -837,6 +954,8 @@ class TailscaleSyncManager(
     }
 
     fun pingPeer(host: String) {
+        val normalizedHost = SyncBundleBridge.normalizePeerHost(host)
+        if (normalizedHost.isEmpty()) return
         scope.launch {
             if (!_syncState.value.isEnabled) return@launch
             val activeSession = ensureSession(_syncState.value.passphrase)
@@ -848,10 +967,10 @@ class TailscaleSyncManager(
             )
             val started = System.nanoTime()
             try {
-                val replyFrame = SyncTcpTransport.exchange(host = host, frame = frame)
+                val replyFrame = SyncTcpTransport.exchange(host = normalizedHost, frame = frame)
                 val elapsedMs = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
                 val reply = activeSession.openReply(replyFrame, request, System.currentTimeMillis())
-                updatePeerStatus(host) { peer ->
+                updatePeerStatus(normalizedHost) { peer ->
                     peer.copy(
                         deviceName = reply.from.ifBlank { peer.deviceName },
                         latencyMillis = elapsedMs,
@@ -861,7 +980,7 @@ class TailscaleSyncManager(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                updatePeerStatus(host) { peer ->
+                updatePeerStatus(normalizedHost) { peer ->
                     peer.copy(
                         latencyMillis = null,
                         lastError = describeSyncError(e),
@@ -967,6 +1086,8 @@ class TailscaleSyncManager(
                         lastError = describeSyncError(e),
                     )
                 }
+            } finally {
+                _syncState.update { if (it.isSyncing) it.copy(isSyncing = false) else it }
             }
         }
     }
@@ -1327,6 +1448,7 @@ class TailscaleSyncManager(
                     local = localBundle,
                     remote = if (allowApiKeys) remote else remote.withoutApiKeys(),
                     acceptApiKeys = allowApiKeys,
+                    nowMillis = nowMillis,
                 )
                 adoptedCount = mergeResult.adopted.size
                 if (allowApiKeys && SyncSection.API_KEYS in mergeResult.adopted) {
@@ -1338,7 +1460,7 @@ class TailscaleSyncManager(
             }
 
             adoptedApiKeys?.let { section ->
-                keyChangedTo = applyAdoptedApiKeysLocked(section, peerLabel)
+                keyChangedTo = applyAdoptedApiKeysLocked(section, peerLabel, nowMillis)
             }
         }
 
@@ -1378,6 +1500,7 @@ class TailscaleSyncManager(
                     local = localBundle,
                     remote = if (allowApiKeys) remote else remote.withoutApiKeys(),
                     acceptApiKeys = allowApiKeys,
+                    nowMillis = nowMillis,
                 )
                 resultBundle = mergeResult.bundle
                 adoptedCount = mergeResult.adopted.size
@@ -1390,7 +1513,7 @@ class TailscaleSyncManager(
             }
 
             adoptedApiKeys?.let { section ->
-                keyChangedTo = applyAdoptedApiKeysLocked(section, peerLabel)
+                keyChangedTo = applyAdoptedApiKeysLocked(section, peerLabel, nowMillis)
             }
         }
 
@@ -1401,22 +1524,33 @@ class TailscaleSyncManager(
         return resultBundle
     }
 
-    private suspend fun applyAdoptedApiKeysLocked(section: SyncApiKeys, peerLabel: String): String? {
+    private suspend fun applyAdoptedApiKeysLocked(section: SyncApiKeys, peerLabel: String, nowMillis: Long): String? {
         val rawAemet = section.keys[SyncApiKeys.KEY_AEMET].orEmpty()
         val cleanAemet = SyncApiKeys.sanitize(rawAemet).orEmpty()
         if (cleanAemet.isEmpty()) return null
+        val maxReasonable = if (nowMillis > Long.MAX_VALUE - SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS) {
+            Long.MAX_VALUE
+        } else {
+            nowMillis + SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS
+        }
+        val safeSectionTs = when {
+            section.updatedAt < 0L -> 0L
+            section.updatedAt > maxReasonable -> nowMillis.coerceAtLeast(0L)
+            else -> section.updatedAt
+        }
 
         var changed = false
         val updated = appStore.updateSyncSecrets { current ->
+            val currentTs = current.aemetKeyUpdatedAt.coerceIn(0L, maxReasonable)
             if (current.aemetApiKey != cleanAemet) {
                 changed = true
                 current.copy(
                     aemetApiKey = cleanAemet,
-                    aemetKeyUpdatedAt = maxOf(section.updatedAt, current.aemetKeyUpdatedAt),
+                    aemetKeyUpdatedAt = maxOf(safeSectionTs, currentTs),
                     aemetKeySourcePeer = peerLabel,
                 )
             } else {
-                current.copy(aemetKeyUpdatedAt = maxOf(section.updatedAt, current.aemetKeyUpdatedAt))
+                current.copy(aemetKeyUpdatedAt = maxOf(safeSectionTs, currentTs))
             }
         }
         _syncState.update {
@@ -1609,8 +1743,10 @@ class TailscaleSyncManager(
             val peer = SyncPeer(host = normalized, deviceName = name)
             val next = if (existingIdx >= 0) {
                 state.nearbyPeers.toMutableList().apply { set(existingIdx, peer) }
-            } else {
+            } else if (state.nearbyPeers.size < SyncBundle.MAX_SYNC_PEERS) {
                 state.nearbyPeers + peer
+            } else {
+                state.nearbyPeers
             }
             state.copy(nearbyPeers = next)
         }
@@ -1651,6 +1787,7 @@ class TailscaleSyncManager(
             SyncCryptoException.Reason.AUTHENTICATION_FAILED,
             SyncCryptoException.Reason.MALFORMED_FRAME,
             -> "Passphrase mismatch"
+            SyncCryptoException.Reason.UNSUPPORTED_VERSION -> "Update app to sync with peer"
             SyncCryptoException.Reason.CLOCK_SKEW -> "Clocks over 15 min apart"
             SyncCryptoException.Reason.REPLAYED -> "Duplicate frame"
             else -> "Sync error"

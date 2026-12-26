@@ -4,13 +4,30 @@ import android.content.Context
 import android.system.Os
 import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
 import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.OfficialWarningsCache
+import io.github.brunoalumn.skysplit.core.model.OutdoorDaylightMode
+import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.SyncPeer
+import io.github.brunoalumn.skysplit.core.model.TempUnit
+import io.github.brunoalumn.skysplit.core.model.ThemeMode
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.core.model.WindUnit
+import io.github.brunoalumn.skysplit.core.sync.SyncApiKeys
+import io.github.brunoalumn.skysplit.core.sync.SyncBundle
+import io.github.brunoalumn.skysplit.core.sync.SyncCity
+import io.github.brunoalumn.skysplit.core.sync.SyncReplayGuard
 import io.github.brunoalumn.skysplit.core.sync.SyncSectionState
+import io.github.brunoalumn.skysplit.data.sync.SyncBundleBridge
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -18,8 +35,18 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
@@ -143,13 +170,14 @@ class AppStore(
 
     suspend fun readSettings(): PersistedAppState = withContext(ioDispatcher) {
         settingsMutex.withLock {
-            readJsonOrDefault(settingsFile, PersistedAppState.serializer()) { PersistedAppState() }
+            readSettingsLocked()
         }
     }
 
     suspend fun writeSettings(state: PersistedAppState) = withContext(ioDispatcher) {
         settingsMutex.withLock {
-            val encoded = JSON.encodeToString(PersistedAppState.serializer(), state)
+            val safe = sanitizePersistedState(state)
+            val encoded = JSON.encodeToString(PersistedAppState.serializer(), safe)
             atomicWriteText(settingsFile, encoded, ownerOnly = false)
         }
     }
@@ -157,13 +185,29 @@ class AppStore(
     suspend fun updateSettings(transform: (PersistedAppState) -> PersistedAppState): PersistedAppState =
         withContext(ioDispatcher) {
             settingsMutex.withLock {
-                val current = readJsonOrDefault(settingsFile, PersistedAppState.serializer()) { PersistedAppState() }
-                val updated = transform(current)
+                val current = readSettingsLocked()
+                val updated = sanitizePersistedState(transform(current))
                 val encoded = JSON.encodeToString(PersistedAppState.serializer(), updated)
                 atomicWriteText(settingsFile, encoded, ownerOnly = false)
                 updated
             }
         }
+
+    private fun readSettingsLocked(): PersistedAppState {
+        val text = readBoundedTextOrDelete(settingsFile, MAX_SETTINGS_FILE_BYTES) ?: return PersistedAppState()
+        val strict = runCatching {
+            JSON.decodeFromString(PersistedAppState.serializer(), text)
+        }.getOrNull()
+        if (strict != null) {
+            return sanitizePersistedState(strict)
+        }
+        val root = runCatching { JSON.parseToJsonElement(text) as? JsonObject }.getOrNull()
+        if (root == null) {
+            deleteQuietly(settingsFile)
+            return PersistedAppState()
+        }
+        return sanitizePersistedState(decodePersistedStateTolerant(root))
+    }
 
     // MARK: - Forecast Cache (up to 6h offline readability for instant cold start)
 
@@ -173,16 +217,16 @@ class AppStore(
         nowMillis: Long = System.currentTimeMillis(),
     ): CachedCityForecast? = withContext(ioDispatcher) {
         val file = forecastCacheFile(cityId)
-        if (!file.isFile) return@withContext null
+        val text = readBoundedTextOrDelete(file, MAX_CACHE_FILE_BYTES) ?: return@withContext null
         val cached = runCatching {
-            JSON.decodeFromString(CachedCityForecast.serializer(), file.readText(Charsets.UTF_8))
+            JSON.decodeFromString(CachedCityForecast.serializer(), text)
         }.getOrElse {
-            file.delete()
+            deleteQuietly(file)
             return@withContext null
         }
-        val age = nowMillis - cached.fetchedAtMillis
-        if (age > STALE_CACHE_FILE_MAX_AGE_MILLIS) {
-            file.delete()
+        val age = safeCacheAge(nowMillis = nowMillis, fetchedAtMillis = cached.fetchedAtMillis)
+        if (age == null || age > STALE_CACHE_FILE_MAX_AGE_MILLIS || age < -FUTURE_CACHE_TOLERANCE_MILLIS) {
+            deleteQuietly(file)
             return@withContext null
         }
         if (age < 0L || age > maxAgeMillis) return@withContext null
@@ -215,16 +259,16 @@ class AppStore(
         nowMillis: Long = System.currentTimeMillis(),
     ): AirQualityForecast? = withContext(ioDispatcher) {
         val file = airQualityCacheFile(cityId)
-        if (!file.isFile) return@withContext null
+        val text = readBoundedTextOrDelete(file, MAX_CACHE_FILE_BYTES) ?: return@withContext null
         val cached = runCatching {
-            JSON.decodeFromString(AirQualityForecast.serializer(), file.readText(Charsets.UTF_8))
+            JSON.decodeFromString(AirQualityForecast.serializer(), text)
         }.getOrElse {
-            file.delete()
+            deleteQuietly(file)
             return@withContext null
         }
-        val age = nowMillis - cached.fetchedAtMillis
-        if (age > STALE_CACHE_FILE_MAX_AGE_MILLIS) {
-            file.delete()
+        val age = safeCacheAge(nowMillis = nowMillis, fetchedAtMillis = cached.fetchedAtMillis)
+        if (age == null || age > STALE_CACHE_FILE_MAX_AGE_MILLIS || age < -FUTURE_CACHE_TOLERANCE_MILLIS) {
+            deleteQuietly(file)
             return@withContext null
         }
         if (age < 0L || age > maxAgeMillis) return@withContext null
@@ -248,16 +292,16 @@ class AppStore(
         nowMillis: Long = System.currentTimeMillis(),
     ): OfficialWarningsCache? = withContext(ioDispatcher) {
         val file = officialWarningsCacheFile(cityId)
-        if (!file.isFile) return@withContext null
+        val text = readBoundedTextOrDelete(file, MAX_CACHE_FILE_BYTES) ?: return@withContext null
         val cached = runCatching {
-            JSON.decodeFromString(OfficialWarningsCache.serializer(), file.readText(Charsets.UTF_8))
+            JSON.decodeFromString(OfficialWarningsCache.serializer(), text)
         }.getOrElse {
-            file.delete()
+            deleteQuietly(file)
             return@withContext null
         }
-        val age = nowMillis - cached.fetchedAtMillis
-        if (age > STALE_CACHE_FILE_MAX_AGE_MILLIS) {
-            file.delete()
+        val age = safeCacheAge(nowMillis = nowMillis, fetchedAtMillis = cached.fetchedAtMillis)
+        if (age == null || age > STALE_CACHE_FILE_MAX_AGE_MILLIS || age < -FUTURE_CACHE_TOLERANCE_MILLIS) {
+            deleteQuietly(file)
             return@withContext null
         }
         if (age < 0L || age > maxAgeMillis) return@withContext null
@@ -317,22 +361,19 @@ class AppStore(
 
     private fun readAccuracyHistoryLocked(cityId: String): AccuracyHistoryFile {
         val file = accuracyFile(cityId)
-        if (!file.isFile) return AccuracyHistoryFile(cityId = cityId)
-        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+        val text = readBoundedTextOrDelete(file, MAX_ACCURACY_FILE_BYTES)
             ?: return AccuracyHistoryFile(cityId = cityId)
+        // Verify JSON syntax and root object before AccuracyEngine.decodeHistory (which swallows syntax errors).
+        val parsedRoot = runCatching { JSON.parseToJsonElement(text) as? JsonObject }.getOrNull()
+        if (parsedRoot == null) {
+            deleteQuietly(file)
+            return AccuracyHistoryFile(cityId = cityId)
+        }
         val decoded = runCatching {
             AccuracyEngine.decodeHistory(text, fallbackCityId = cityId)
         }.getOrElse {
-            file.delete()
+            deleteQuietly(file)
             return AccuracyHistoryFile(cityId = cityId)
-        }
-        // Self-heal if file contained non-blank corrupt JSON that fell back to an empty history.
-        if (text.isNotBlank() &&
-            decoded.pending.isEmpty() &&
-            decoded.buckets.isEmpty() &&
-            !text.trimStart().startsWith("{")
-        ) {
-            file.delete()
         }
         return if (decoded.cityId.isBlank()) decoded.copy(cityId = cityId) else decoded
     }
@@ -452,13 +493,14 @@ class AppStore(
 
     suspend fun readSyncSecrets(): SyncSecrets = withContext(ioDispatcher) {
         secretsMutex.withLock {
-            readJsonOrDefault(secretsFile, SyncSecrets.serializer()) { SyncSecrets() }
+            readSyncSecretsLocked()
         }
     }
 
     suspend fun writeSyncSecrets(secrets: SyncSecrets) = withContext(ioDispatcher) {
         secretsMutex.withLock {
-            val encoded = JSON.encodeToString(SyncSecrets.serializer(), secrets)
+            val safe = sanitizeSyncSecrets(secrets)
+            val encoded = JSON.encodeToString(SyncSecrets.serializer(), safe)
             atomicWriteText(secretsFile, encoded, ownerOnly = true)
         }
     }
@@ -466,13 +508,36 @@ class AppStore(
     suspend fun updateSyncSecrets(transform: (SyncSecrets) -> SyncSecrets): SyncSecrets =
         withContext(ioDispatcher) {
             secretsMutex.withLock {
-                val current = readJsonOrDefault(secretsFile, SyncSecrets.serializer()) { SyncSecrets() }
-                val updated = transform(current)
+                val current = readSyncSecretsLocked()
+                val updated = sanitizeSyncSecrets(transform(current))
                 val encoded = JSON.encodeToString(SyncSecrets.serializer(), updated)
                 atomicWriteText(secretsFile, encoded, ownerOnly = true)
                 updated
             }
         }
+
+    private fun readSyncSecretsLocked(): SyncSecrets {
+        val text = readBoundedTextOrDelete(secretsFile, MAX_SECRETS_FILE_BYTES) ?: return SyncSecrets()
+        val strict = runCatching {
+            JSON.decodeFromString(SyncSecrets.serializer(), text)
+        }.getOrNull()
+        if (strict != null) {
+            return sanitizeSyncSecrets(strict)
+        }
+        val root = runCatching { JSON.parseToJsonElement(text) as? JsonObject }.getOrNull()
+        if (root == null) {
+            deleteQuietly(secretsFile)
+            return SyncSecrets()
+        }
+        return sanitizeSyncSecrets(
+            SyncSecrets(
+                passphrase = root.stringOrNull("passphrase").orEmpty(),
+                aemetApiKey = root.stringOrNull("aemetApiKey").orEmpty(),
+                aemetKeyUpdatedAt = root.longOrNull("aemetKeyUpdatedAt") ?: 0L,
+                aemetKeySourcePeer = root.stringOrNull("aemetKeySourcePeer"),
+            ),
+        )
+    }
 
     // MARK: - AEMET Municipality Cache (30-day TTL)
 
@@ -590,39 +655,306 @@ class AppStore(
 
     internal fun accuracyFile(cityId: String): File = File(accuracyDir, "accuracy_${safeKey(cityId)}.json")
 
+    internal fun settingsFileRef(): File = settingsFile
+
     internal fun secretsFileRef(): File = secretsFile
 
     internal fun aemetMunicipalityFileRef(): File = aemetMunicipalityFile
 
     internal fun aemetMaestroFileRef(): File = aemetMaestroFile
 
-    private fun <T> readJsonOrDefault(
-        file: File,
-        serializer: kotlinx.serialization.KSerializer<T>,
-        defaultValue: () -> T,
-    ): T {
-        if (!file.isFile) return defaultValue()
-        return runCatching {
-            JSON.decodeFromString(serializer, file.readText(Charsets.UTF_8))
-        }.getOrElse { defaultValue() }
+    private fun readBoundedTextOrDelete(file: File, maxBytes: Long): String? {
+        if (!file.isFile) return null
+        val len = file.length()
+        if (len > maxBytes) {
+            deleteQuietly(file)
+            return null
+        }
+        return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+    }
+
+    private fun deleteQuietly(file: File) {
+        try {
+            file.delete()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun safeCacheAge(nowMillis: Long, fetchedAtMillis: Long): Long? {
+        if (fetchedAtMillis < 0L) return null
+        // Guard signed Long subtraction overflow.
+        if (nowMillis >= 0L && fetchedAtMillis > Long.MAX_VALUE - FUTURE_CACHE_TOLERANCE_MILLIS && fetchedAtMillis > nowMillis) {
+            return null
+        }
+        val diff = nowMillis - fetchedAtMillis
+        // Detect wrap-around when subtracting across opposite signs.
+        if (nowMillis > 0L && fetchedAtMillis < 0L && diff < 0L) return null
+        if (nowMillis < 0L && fetchedAtMillis > 0L && diff > 0L) return null
+        return diff
     }
 
     private fun <T> readJsonOrRecover(
         file: File,
         serializer: kotlinx.serialization.KSerializer<T>,
+        maxBytes: Long = MAX_CACHE_FILE_BYTES,
         defaultValue: () -> T,
     ): T {
-        if (!file.isFile) return defaultValue()
+        val text = readBoundedTextOrDelete(file, maxBytes) ?: return defaultValue()
         return runCatching {
-            JSON.decodeFromString(serializer, file.readText(Charsets.UTF_8))
+            JSON.decodeFromString(serializer, text)
         }.getOrElse {
-            try {
-                file.delete()
-            } catch (_: Exception) {
-            }
+            deleteQuietly(file)
             defaultValue()
         }
     }
+
+    private fun decodePersistedStateTolerant(root: JsonObject): PersistedAppState {
+        val defaults = PersistedAppState()
+        val settings = root["settings"]?.let { elem ->
+            runCatching { JSON.decodeFromJsonElement(AppSettings.serializer(), elem) }.getOrNull()
+                ?: (elem as? JsonObject)?.let(::decodeAppSettingsTolerant)
+        } ?: defaults.settings
+
+        val savedCities = (root["savedCities"] as? JsonArray)?.mapNotNull { elem ->
+            runCatching { JSON.decodeFromJsonElement(City.serializer(), elem) }.getOrNull()
+                ?: (elem as? JsonObject)?.let(::decodeCityTolerant)
+        } ?: defaults.savedCities
+
+        val currentLocationCity = root["currentLocationCity"]?.takeIf { it !is JsonNull }?.let { elem ->
+            runCatching { JSON.decodeFromJsonElement(City.serializer(), elem) }.getOrNull()
+                ?: (elem as? JsonObject)?.let(::decodeCityTolerant)
+        }
+
+        val syncPeers = (root["syncPeers"] as? JsonArray)?.mapNotNull { elem ->
+            runCatching { JSON.decodeFromJsonElement(SyncPeer.serializer(), elem) }.getOrNull()
+                ?: (elem as? JsonObject)?.let(::decodeSyncPeerTolerant)
+        } ?: defaults.syncPeers
+
+        val syncSections = (root["syncSections"] as? JsonObject)?.let { secObj ->
+            val recovered = LinkedHashMap<String, SyncSectionState>()
+            for ((k, v) in secObj) {
+                val state = runCatching { JSON.decodeFromJsonElement(SyncSectionState.serializer(), v) }.getOrNull()
+                    ?: (v as? JsonObject)?.let { sObj ->
+                        val fp = sObj.stringOrNull("fingerprint") ?: return@let null
+                        val ts = sObj.longOrNull("updatedAt") ?: return@let null
+                        SyncSectionState(fp, ts)
+                    }
+                if (state != null) recovered[k] = state
+            }
+            recovered
+        } ?: defaults.syncSections
+
+        return PersistedAppState(
+            settings = settings,
+            savedCities = savedCities,
+            activeCityId = root.stringOrNull("activeCityId"),
+            currentLocationCity = currentLocationCity,
+            isUsingCurrentLocation = root.booleanOrNull("isUsingCurrentLocation") ?: defaults.isUsingCurrentLocation,
+            lastUpdateCheckMillis = root.longOrNull("lastUpdateCheckMillis"),
+            syncEnabled = root.booleanOrNull("syncEnabled") ?: defaults.syncEnabled,
+            syncEnabledUserOverride = root.booleanOrNull("syncEnabledUserOverride") ?: defaults.syncEnabledUserOverride,
+            syncApiKeys = root.booleanOrNull("syncApiKeys") ?: defaults.syncApiKeys,
+            syncPeers = syncPeers,
+            syncSections = syncSections,
+            lastAlertFingerprint = root.stringOrNull("lastAlertFingerprint"),
+            lastAlertMillis = root.longOrNull("lastAlertMillis") ?: defaults.lastAlertMillis,
+        )
+    }
+
+    private fun decodeAppSettingsTolerant(obj: JsonObject): AppSettings {
+        val d = AppSettings()
+        val enabledModels = (obj["enabledModels"] as? JsonArray)?.mapNotNullTo(LinkedHashSet()) { elem ->
+            val raw = (elem as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@mapNotNullTo null
+            WeatherModel.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                ?: WeatherModel.fromWireId(raw)
+        }?.takeIf { it.isNotEmpty() } ?: d.enabledModels
+
+        val customThresholds = obj["customOutdoorThresholds"]?.let { elem ->
+            runCatching { JSON.decodeFromJsonElement(CustomOutdoorThresholds.serializer(), elem) }.getOrNull()
+                ?: (elem as? JsonObject)?.let { cObj ->
+                    CustomOutdoorThresholds(
+                        maxWindKmh = cObj.finiteDoubleOrNull("maxWindKmh") ?: CustomOutdoorThresholds.DEFAULT_MAX_WIND_KMH,
+                        maxCloudPct = cObj.finiteDoubleOrNull("maxCloudPct") ?: CustomOutdoorThresholds.DEFAULT_MAX_CLOUD_PCT,
+                        minTempC = cObj.finiteDoubleOrNull("minTempC") ?: CustomOutdoorThresholds.DEFAULT_MIN_TEMP_C,
+                        maxTempC = cObj.finiteDoubleOrNull("maxTempC") ?: CustomOutdoorThresholds.DEFAULT_MAX_TEMP_C,
+                        daylightMode = cObj.stringOrNull("daylightMode")?.let { raw ->
+                            OutdoorDaylightMode.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                                ?: OutdoorDaylightMode.fromWireCode(raw)
+                        } ?: OutdoorDaylightMode.DAYLIGHT,
+                    )
+                }
+        } ?: d.customOutdoorThresholds
+
+        return AppSettings(
+            enabledModels = enabledModels,
+            tempUnit = obj.enumOrDefault("tempUnit", TempUnit.entries, d.tempUnit),
+            windUnit = obj.enumOrDefault("windUnit", WindUnit.entries, d.windUnit),
+            precipUnit = obj.enumOrDefault("precipUnit", PrecipUnit.entries, d.precipUnit),
+            pressureUnit = obj.enumOrDefault("pressureUnit", PressureUnit.entries, d.pressureUnit),
+            clockFormat = obj.enumOrDefault("clockFormat", ClockFormat.entries, d.clockFormat),
+            themeMode = obj.enumOrDefault("themeMode", ThemeMode.entries, d.themeMode),
+            outdoorPreset = obj.stringOrNull("outdoorPreset")?.let { raw ->
+                OutdoorPreset.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                    ?: OutdoorPreset.fromWireId(raw)
+            } ?: d.outdoorPreset,
+            customOutdoorThresholds = customThresholds,
+            radarWindOverlay = obj.booleanOrNull("radarWindOverlay") ?: d.radarWindOverlay,
+            radarRangeRings = obj.booleanOrNull("radarRangeRings") ?: d.radarRangeRings,
+            radarCityPins = obj.booleanOrNull("radarCityPins") ?: d.radarCityPins,
+            radarPlaybackSpeed = obj.intOrNull("radarPlaybackSpeed") ?: d.radarPlaybackSpeed,
+            divergenceAlertsEnabled = obj.booleanOrNull("divergenceAlertsEnabled") ?: d.divergenceAlertsEnabled,
+            divergenceStrictMode = obj.booleanOrNull("divergenceStrictMode") ?: d.divergenceStrictMode,
+            rainStartingAlertsEnabled = obj.booleanOrNull("rainStartingAlertsEnabled") ?: d.rainStartingAlertsEnabled,
+            severeWeatherAlertsEnabled = obj.booleanOrNull("severeWeatherAlertsEnabled") ?: d.severeWeatherAlertsEnabled,
+            alertRainThresholdMm = obj.finiteDoubleOrNull("alertRainThresholdMm") ?: d.alertRainThresholdMm,
+            alertTempSpreadC = obj.finiteDoubleOrNull("alertTempSpreadC") ?: d.alertTempSpreadC,
+            quietHoursEnabled = obj.booleanOrNull("quietHoursEnabled") ?: d.quietHoursEnabled,
+            quietHoursStartHour = obj.intOrNull("quietHoursStartHour") ?: d.quietHoursStartHour,
+            quietHoursEndHour = obj.intOrNull("quietHoursEndHour") ?: d.quietHoursEndHour,
+            weightConsensusByAccuracy = obj.booleanOrNull("weightConsensusByAccuracy") ?: d.weightConsensusByAccuracy,
+            showAirQuality = obj.booleanOrNull("showAirQuality") ?: d.showAirQuality,
+            aqiScale = obj.stringOrNull("aqiScale")?.let { raw ->
+                AqiScale.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                    ?: AqiScale.fromWireCode(raw)
+            } ?: d.aqiScale,
+            autoCheckUpdates = obj.booleanOrNull("autoCheckUpdates") ?: d.autoCheckUpdates,
+            syncEnabled = obj.booleanOrNull("syncEnabled") ?: d.syncEnabled,
+            syncApiKeys = obj.booleanOrNull("syncApiKeys") ?: d.syncApiKeys,
+        )
+    }
+
+    private fun decodeCityTolerant(obj: JsonObject): City? {
+        val name = obj.stringOrNull("name")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val lat = obj.finiteDoubleOrNull("latitude")?.takeIf { it in -90.0..90.0 } ?: return null
+        val lon = obj.finiteDoubleOrNull("longitude")?.takeIf { it in -180.0..180.0 } ?: return null
+        val id = obj.stringOrNull("id")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: String.format(Locale.US, "recovered:%.4f,%.4f", lat, lon)
+        return City(
+            id = id,
+            name = name,
+            region = obj.stringOrNull("region").orEmpty(),
+            country = obj.stringOrNull("country").orEmpty(),
+            countryCode = obj.stringOrNull("countryCode").orEmpty(),
+            latitude = lat,
+            longitude = lon,
+            timeZoneId = obj.stringOrNull("timeZoneId").orEmpty().ifBlank { "UTC" },
+            isCurrentLocation = obj.booleanOrNull("isCurrentLocation") ?: false,
+        )
+    }
+
+    private fun decodeSyncPeerTolerant(obj: JsonObject): SyncPeer? {
+        val host = obj.stringOrNull("host") ?: return null
+        return SyncPeer(
+            host = host,
+            deviceName = obj.stringOrNull("deviceName").orEmpty(),
+            lastSyncMillis = obj.longOrNull("lastSyncMillis"),
+            lastError = obj.stringOrNull("lastError"),
+            latencyMillis = obj.longOrNull("latencyMillis"),
+        )
+    }
+
+    private fun sanitizePersistedState(state: PersistedAppState): PersistedAppState {
+        val s = state.settings
+        val safeSettings = s.copy(
+            enabledModels = s.enabledModels.ifEmpty { WeatherModel.defaultEnabled },
+            customOutdoorThresholds = s.customOutdoorThresholds.normalized(),
+            radarPlaybackSpeed = if (s.radarPlaybackSpeed >= 2) 2 else 1,
+            alertRainThresholdMm = s.alertRainThresholdMm.takeIf { it.isFinite() }?.coerceIn(0.5, 25.0) ?: 3.0,
+            alertTempSpreadC = s.alertTempSpreadC.takeIf { it.isFinite() }?.coerceIn(1.5, 15.0) ?: 5.0,
+            quietHoursStartHour = ((s.quietHoursStartHour % 24) + 24) % 24,
+            quietHoursEndHour = ((s.quietHoursEndHour % 24) + 24) % 24,
+        )
+
+        val safeCities = ArrayList<City>(minOf(state.savedCities.size, SyncBundle.MAX_SYNC_CITIES))
+        for (city in state.savedCities) {
+            val clean = sanitizeCity(city) ?: continue
+            if (safeCities.none { Formatters.isSameCity(it, clean) }) {
+                safeCities.add(clean)
+                if (safeCities.size >= SyncBundle.MAX_SYNC_CITIES) break
+            }
+        }
+
+        val safeCurrentLoc = state.currentLocationCity?.let(::sanitizeCity)
+
+        val safePeers = ArrayList<SyncPeer>(minOf(state.syncPeers.size, SyncBundle.MAX_SYNC_PEERS))
+        for (peer in state.syncPeers) {
+            val normalizedHost = SyncBundleBridge.normalizePeerHost(peer.host)
+            if (normalizedHost.isEmpty()) continue
+            if (safePeers.none { it.host.equals(normalizedHost, ignoreCase = true) }) {
+                safePeers.add(
+                    peer.copy(
+                        host = normalizedHost,
+                        deviceName = peer.deviceName.trim().take(64),
+                        lastSyncMillis = peer.lastSyncMillis?.takeIf { it >= 0L },
+                        latencyMillis = peer.latencyMillis?.takeIf { it >= 0L },
+                    ),
+                )
+                if (safePeers.size >= SyncBundle.MAX_SYNC_PEERS) break
+            }
+        }
+
+        val safeSections = LinkedHashMap<String, SyncSectionState>(state.syncSections.size)
+        for ((k, v) in state.syncSections) {
+            if (k.isNotBlank()) {
+                safeSections[k] = v.copy(updatedAt = v.updatedAt.coerceAtLeast(0L))
+            }
+        }
+
+        return state.copy(
+            settings = safeSettings,
+            savedCities = safeCities,
+            activeCityId = state.activeCityId?.takeIf { it.isNotBlank() },
+            currentLocationCity = safeCurrentLoc,
+            lastUpdateCheckMillis = state.lastUpdateCheckMillis?.takeIf { it >= 0L },
+            syncPeers = safePeers,
+            syncSections = safeSections,
+            lastAlertMillis = state.lastAlertMillis.coerceAtLeast(0L),
+        )
+    }
+
+    private fun sanitizeCity(city: City): City? {
+        val cleanName = city.name.trim()
+        if (cleanName.isEmpty()) return null
+        if (!city.latitude.isFinite() || city.latitude !in -90.0..90.0) return null
+        if (!city.longitude.isFinite() || city.longitude !in -180.0..180.0) return null
+        val validTz = SyncCity.validateTimeZoneId(city.timeZoneId).ifBlank { "UTC" }
+        return if (cleanName == city.name && validTz == city.timeZoneId) {
+            city
+        } else {
+            city.copy(name = cleanName, timeZoneId = validTz)
+        }
+    }
+
+    private fun sanitizeSyncSecrets(secrets: SyncSecrets): SyncSecrets = secrets.copy(
+        passphrase = secrets.passphrase.trim(),
+        aemetApiKey = SyncApiKeys.sanitize(secrets.aemetApiKey).orEmpty(),
+        aemetKeyUpdatedAt = secrets.aemetKeyUpdatedAt.coerceAtLeast(0L),
+        aemetKeySourcePeer = secrets.aemetKeySourcePeer?.trim()?.take(64)?.takeIf { it.isNotEmpty() },
+    )
+
+    private fun <E : Enum<E>> JsonObject.enumOrDefault(
+        key: String,
+        entries: List<E>,
+        defaultValue: E,
+    ): E {
+        val raw = stringOrNull(key) ?: return defaultValue
+        return entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: defaultValue
+    }
+
+    private fun JsonObject.stringOrNull(key: String): String? =
+        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    private fun JsonObject.booleanOrNull(key: String): Boolean? =
+        (this[key] as? JsonPrimitive)?.booleanOrNull
+
+    private fun JsonObject.intOrNull(key: String): Int? =
+        (this[key] as? JsonPrimitive)?.intOrNull
+
+    private fun JsonObject.longOrNull(key: String): Long? =
+        (this[key] as? JsonPrimitive)?.longOrNull
+
+    private fun JsonObject.finiteDoubleOrNull(key: String): Double? =
+        (this[key] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() }
 
     private fun atomicWriteText(target: File, text: String, ownerOnly: Boolean) {
         val parent = target.parentFile
@@ -646,7 +978,7 @@ class AppStore(
                 target.delete()
                 if (!temp.renameTo(target)) {
                     temp.delete()
-                    return
+                    throw IOException("Failed to atomically replace ${target.name}")
                 }
             }
             if (ownerOnly) {
@@ -699,6 +1031,11 @@ class AppStore(
         const val STALE_CACHE_FILE_MAX_AGE_MILLIS: Long = 30L * 86_400_000L
         const val AEMET_MUNICIPALITY_TTL_MILLIS: Long = 30L * 86_400_000L
         const val MAX_TOTAL_CACHE_BYTES: Long = 24L * 1024L * 1024L
+        const val MAX_SETTINGS_FILE_BYTES: Long = 2L * 1024L * 1024L
+        const val MAX_SECRETS_FILE_BYTES: Long = 256L * 1024L
+        const val MAX_CACHE_FILE_BYTES: Long = 8L * 1024L * 1024L
+        const val MAX_ACCURACY_FILE_BYTES: Long = 4L * 1024L * 1024L
+        const val FUTURE_CACHE_TOLERANCE_MILLIS: Long = SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS
         private const val ORPHAN_TMP_MAX_AGE_MILLIS: Long = 5L * 60_000L
         private val tempFileCounter = AtomicLong(0L)
 

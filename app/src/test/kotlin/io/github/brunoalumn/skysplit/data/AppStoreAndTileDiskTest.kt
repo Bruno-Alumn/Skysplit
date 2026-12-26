@@ -2,13 +2,19 @@ package io.github.brunoalumn.skysplit.data.store
 
 import io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile
 import io.github.brunoalumn.skysplit.core.engine.AccuracySnapshot
+import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
+import io.github.brunoalumn.skysplit.core.model.AirQualityPoint
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.ForecastPoint
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.OfficialWarningsCache
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.SyncPeer
 import io.github.brunoalumn.skysplit.core.model.TempUnit
+import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.sync.SyncSectionState
 import io.github.brunoalumn.skysplit.data.network.TileCache
@@ -396,5 +402,135 @@ class AppStoreAndTileDiskTest {
         } finally {
             offlineScope.cancel()
         }
+    }
+
+    @Test
+    fun `AppStore recovers valid settings and cities from partial corruption, unknown enums, out-of-range values, and duplicate legacy backups`() = runTest {
+        val baseDir = File(tempDir, "store_corrupt_recovery")
+        val store = AppStore(baseDir)
+        baseDir.mkdirs()
+
+        // settings.json with: unknown future enums (pressureUnit, themeMode, clockFormat, enabledModels entry),
+        // wrong field types, out-of-range numeric settings, corrupt/NaN/out-of-range cities,
+        // and legacy diacritic + antimeridian duplicates — valid fields & cities MUST survive!
+        val messySettingsJson = """
+            {
+              "settings": {
+                "enabledModels": ["ECMWF", "FUTURE_AI_MODEL", "GFS"],
+                "tempUnit": "FAHRENHEIT",
+                "windUnit": "MPH",
+                "pressureUnit": "BAR_FUTURE",
+                "clockFormat": "MILITARY_24",
+                "themeMode": "OLED_ULTRA",
+                "radarPlaybackSpeed": 99,
+                "alertRainThresholdMm": "bad-string",
+                "alertTempSpreadC": 999.0,
+                "quietHoursStartHour": -3,
+                "quietHoursEndHour": 29,
+                "divergenceAlertsEnabled": true,
+                "unknownFutureSetting": {"nested": [1, 2, 3]}
+              },
+              "savedCities": [
+                {"id": "es:mad", "name": "Madrid", "country": "Spain", "countryCode": "ES", "latitude": 40.4168, "longitude": -3.7038, "timeZoneId": "Europe/Madrid"},
+                {"id": "es:mal1", "name": "Málaga", "country": "Spain", "countryCode": "ES", "latitude": 36.7213, "longitude": -4.4214, "timeZoneId": "Europe/Madrid"},
+                {"id": "es:mal2", "name": "Malaga", "country": "Spain", "countryCode": "ES", "latitude": 36.7220, "longitude": -4.4210, "timeZoneId": "Invalid/Zone"},
+                {"id": "fj:1", "name": "Taveuni", "country": "Fiji", "latitude": -16.85, "longitude": 179.995, "timeZoneId": "Pacific/Fiji"},
+                {"id": "fj:2", "name": "Taveuni", "country": "Fiji", "latitude": -16.85, "longitude": -179.995, "timeZoneId": "Pacific/Fiji"},
+                {"id": "bad:1", "name": "", "latitude": 10.0, "longitude": 10.0},
+                {"id": "bad:2", "name": "Mars", "latitude": 120.0, "longitude": 0.0},
+                {"id": "bad:3", "name": "WrongType", "latitude": "NaN", "longitude": 0.0}
+              ],
+              "activeCityId": "es:mad",
+              "isUsingCurrentLocation": false,
+              "syncPeers": [
+                {"host": "https://100.88.14.2:47835/", "deviceName": "MacBook"},
+                {"host": "bad host\r\ninjection", "deviceName": "Evil"},
+                {"host": 12345}
+              ]
+            }
+        """.trimIndent()
+        store.settingsFileRef().writeText(messySettingsJson, Charsets.UTF_8)
+
+        val recovered = store.readSettings()
+        assertEquals(setOf(WeatherModel.ECMWF, WeatherModel.GFS), recovered.settings.enabledModels)
+        assertEquals(TempUnit.FAHRENHEIT, recovered.settings.tempUnit)
+        assertEquals(PressureUnit.HPA, recovered.settings.pressureUnit) // unknown enum fell back safely
+        assertEquals(ClockFormat.SYSTEM, recovered.settings.clockFormat)
+        assertEquals(ThemeMode.SYSTEM, recovered.settings.themeMode)
+        assertEquals(2, recovered.settings.radarPlaybackSpeed)
+        assertEquals(3.0, recovered.settings.alertRainThresholdMm, 1e-9)
+        assertEquals(15.0, recovered.settings.alertTempSpreadC, 1e-9)
+        assertEquals(21, recovered.settings.quietHoursStartHour)
+        assertEquals(5, recovered.settings.quietHoursEndHour)
+        assertTrue(recovered.settings.divergenceAlertsEnabled)
+        assertEquals(3, recovered.savedCities.size) // Madrid, Málaga, Taveuni (duplicates + invalids removed)
+        assertEquals("es:mad", recovered.activeCityId)
+        assertFalse(recovered.isUsingCurrentLocation)
+        assertEquals(1, recovered.syncPeers.size)
+        assertEquals("100.88.14.2", recovered.syncPeers[0].host)
+
+        // Truncated settings.json self-heals to defaults and deletes corrupt file without leaking .tmp files
+        store.settingsFileRef().writeText("""{"settings":{"tempUnit":""", Charsets.UTF_8)
+        val fromTruncated = store.readSettings()
+        assertEquals(PersistedAppState(), fromTruncated)
+        assertFalse(store.settingsFileRef().exists())
+        assertTrue(baseDir.listFiles()?.none { it.name.contains(".tmp.") } == true)
+
+        // Partial sync-secrets.json recovers valid passphrase/key and strips control chars
+        store.secretsFileRef().writeText(
+            """{"passphrase":"  my-pass  ","aemetApiKey":"abc\ndef\t123","aemetKeyUpdatedAt":"oops"}""",
+            Charsets.UTF_8,
+        )
+        val recoveredSecrets = store.readSyncSecrets()
+        assertEquals("my-pass", recoveredSecrets.passphrase)
+        assertEquals("abcdef123", recoveredSecrets.aemetApiKey)
+        assertEquals(0L, recoveredSecrets.aemetKeyUpdatedAt)
+
+        // Truncated sync-secrets.json self-heals and deletes corrupt file
+        store.secretsFileRef().writeText("""{"passphrase":""", Charsets.UTF_8)
+        assertEquals(SyncSecrets(), store.readSyncSecrets())
+        assertFalse(store.secretsFileRef().exists())
+    }
+
+    @Test
+    fun `AppStore self-heals truncated brace-prefixed accuracy files, future-poisoned caches, and oversized files`() = runTest {
+        val baseDir = File(tempDir, "store_self_heal")
+        val store = AppStore(baseDir)
+        val now = 1_797_940_800_000L
+
+        // 1. Truncated accuracy JSON starting with '{' MUST be detected and deleted!
+        val accFile = store.accuracyFile("madrid")
+        accFile.parentFile?.mkdirs()
+        accFile.writeText("""{"version":1,"cityId":"madrid","pending":[{""", Charsets.UTF_8)
+        val accRecovered = store.readAccuracyHistory("madrid")
+        assertEquals("madrid", accRecovered.cityId)
+        assertTrue(accRecovered.pending.isEmpty())
+        assertFalse(accFile.exists(), "Truncated brace-prefixed accuracy file must be deleted on read")
+
+        // 2. Extreme-future fetchedAtMillis caches self-heal by deleting poisoned cache files
+        val futureTime = now + 86_400_000L
+        store.writeForecastCache(
+            cityId = "madrid",
+            forecasts = listOf(ModelForecast(WeatherModel.ECMWF, futureTime, listOf(ForecastPoint(futureTime, temperatureC = 20.0)))),
+            fetchedAtMillis = futureTime,
+        )
+        assertNull(store.readForecastCache("madrid", nowMillis = now))
+        assertFalse(store.forecastCacheFile("madrid").exists())
+
+        store.writeAirQualityCache(
+            AirQualityForecast("madrid", futureTime, listOf(AirQualityPoint(futureTime, europeanAqi = 20))),
+        )
+        assertNull(store.readAirQualityCache("madrid", nowMillis = now))
+        assertFalse(store.airQualityCacheFile("madrid").exists())
+
+        store.writeOfficialWarningsCache(OfficialWarningsCache("madrid", futureTime, emptyList()))
+        assertNull(store.readOfficialWarningsCache("madrid", nowMillis = now))
+        assertFalse(store.officialWarningsCacheFile("madrid").exists())
+
+        // 3. Oversized sync-secrets.json (> 256 KB) is rejected & deleted cleanly without OOM
+        store.secretsFileRef().parentFile?.mkdirs()
+        store.secretsFileRef().writeBytes(ByteArray((AppStore.MAX_SECRETS_FILE_BYTES + 1024).toInt()) { 'x'.code.toByte() })
+        assertEquals(SyncSecrets(), store.readSyncSecrets())
+        assertFalse(store.secretsFileRef().exists())
     }
 }

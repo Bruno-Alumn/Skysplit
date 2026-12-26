@@ -1,6 +1,14 @@
 package io.github.brunoalumn.skysplit.core.sync
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -11,7 +19,6 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.experimental.xor
 import kotlin.io.encoding.Base64
-import kotlin.math.abs
 
 /**
  * Failure reasons when sealing, opening, or validating Tailscale Sync frames.
@@ -179,7 +186,14 @@ object TailscaleSyncCrypto {
         val combined = ByteArray(NONCE_BYTES + cipherAndTag.size)
         nonce.copyInto(combined, destinationOffset = 0)
         cipherAndTag.copyInto(combined, destinationOffset = NONCE_BYTES)
-        return FRAME_PREFIX + Base64.Default.encode(combined)
+        val frame = FRAME_PREFIX + Base64.Default.encode(combined)
+        if (frame.length > MAX_FRAME_BYTES) {
+            throw SyncCryptoException(
+                SyncCryptoException.Reason.FRAME_TOO_LARGE,
+                "Sealed sync frame exceeded $MAX_FRAME_BYTES bytes",
+            )
+        }
+        return frame
     }
 
     /** Encrypts UTF-8 [plaintext] into an `SKS1:` frame without trailing newline. */
@@ -234,8 +248,26 @@ object TailscaleSyncCrypto {
         }
     }
 
-    /** Decrypts and authenticates an `SKS1:` frame into a UTF-8 string. */
-    fun openString(key: SyncKey, frame: String): String = String(open(key, frame), Charsets.UTF_8)
+    /**
+     * Decrypts and authenticates an `SKS1:` frame into a strict UTF-8 string, rejecting malformed
+     * byte sequences with [SyncCryptoException.Reason.MALFORMED_ENVELOPE].
+     */
+    fun openString(key: SyncKey, frame: String): String {
+        val bytes = open(key, frame)
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (e: CharacterCodingException) {
+            throw SyncCryptoException(
+                SyncCryptoException.Reason.MALFORMED_ENVELOPE,
+                "Invalid UTF-8 payload in sync frame",
+                e,
+            )
+        }
+    }
 
     /** Generates 16 random bytes as 32 lowercase hex characters for [SyncEnvelope.id]. */
     fun randomId(): String {
@@ -289,7 +321,7 @@ class SyncReplayGuard(
 
     @Synchronized
     fun admit(id: String, sentAtMillis: Long, nowMillis: Long) {
-        if (abs(nowMillis - sentAtMillis) > maxClockSkewMillis) {
+        if (!isWithinWindow(nowMillis = nowMillis, timestampMillis = sentAtMillis, windowMillis = maxClockSkewMillis)) {
             throw SyncCryptoException(
                 SyncCryptoException.Reason.CLOCK_SKEW,
                 "Envelope timestamp outside ${maxClockSkewMillis}ms clock window",
@@ -301,11 +333,11 @@ class SyncReplayGuard(
                 "Invalid envelope id length",
             )
         }
-        val pruneWindow = maxClockSkewMillis * 2L
+        val pruneWindow = if (maxClockSkewMillis > Long.MAX_VALUE / 2L) Long.MAX_VALUE else maxClockSkewMillis * 2L
         val iterator = seen.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            if (abs(nowMillis - entry.value) > pruneWindow) {
+            if (!isWithinWindow(nowMillis = nowMillis, timestampMillis = entry.value, windowMillis = pruneWindow)) {
                 iterator.remove()
             }
         }
@@ -323,6 +355,24 @@ class SyncReplayGuard(
         /** 15 minutes in milliseconds, matching `mac-companion` and Android v1.9.0. */
         const val MAX_CLOCK_SKEW_MILLIS: Long = 900_000L
         const val MAX_REMEMBERED: Int = 4096
+
+        /**
+         * Overflow-safe check that `|nowMillis - timestampMillis| <= windowMillis`.
+         * Avoids signed `Long` subtraction overflow when `timestampMillis` is near `Long.MIN_VALUE` / `Long.MAX_VALUE`.
+         */
+        internal fun isWithinWindow(nowMillis: Long, timestampMillis: Long, windowMillis: Long): Boolean {
+            if (windowMillis < 0L) return false
+            val diff = if (nowMillis >= timestampMillis) {
+                val d = nowMillis - timestampMillis
+                if (d < 0L) return false
+                d
+            } else {
+                val d = timestampMillis - nowMillis
+                if (d < 0L) return false
+                d
+            }
+            return diff <= windowMillis
+        }
     }
 }
 
@@ -356,24 +406,60 @@ class SyncSession(
     /** Decrypts and parses [frame] into a [SyncEnvelope] without checking clock skew or replays. */
     fun open(frame: String): SyncEnvelope {
         val plaintext = TailscaleSyncCrypto.openString(key, frame)
-        val envelope = try {
-            SyncBundle.JSON.decodeFromString(SyncEnvelope.serializer(), plaintext)
+        val root = try {
+            SyncBundle.JSON.parseToJsonElement(plaintext)
         } catch (e: Exception) {
             throw SyncCryptoException(SyncCryptoException.Reason.MALFORMED_ENVELOPE, "Invalid envelope JSON", e)
         }
-        if (envelope.v != SyncEnvelope.VERSION) {
+        val obj = root as? JsonObject
+            ?: throw SyncCryptoException(SyncCryptoException.Reason.MALFORMED_ENVELOPE, "Envelope must be a JSON object")
+
+        val versionElem = obj["v"]
+        val version = when {
+            versionElem == null || versionElem is JsonNull -> SyncEnvelope.VERSION
+            else -> (versionElem as? JsonPrimitive)?.intOrNull
+                ?: throw SyncCryptoException(SyncCryptoException.Reason.MALFORMED_ENVELOPE, "Invalid envelope version field")
+        }
+        if (version != SyncEnvelope.VERSION) {
             throw SyncCryptoException(
                 SyncCryptoException.Reason.UNSUPPORTED_VERSION,
-                "Unsupported envelope version: ${envelope.v}",
+                "Unsupported envelope version: $version",
             )
         }
-        if (envelope.id.isEmpty() || envelope.id.length > TailscaleSyncCrypto.MAX_ENVELOPE_ID_LENGTH) {
+
+        val id = (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: throw SyncCryptoException(SyncCryptoException.Reason.MALFORMED_ENVELOPE, "Missing envelope id")
+        if (id.isEmpty() || id.length > TailscaleSyncCrypto.MAX_ENVELOPE_ID_LENGTH) {
             throw SyncCryptoException(
                 SyncCryptoException.Reason.MALFORMED_ENVELOPE,
                 "Invalid envelope id length",
             )
         }
-        return envelope
+
+        val ts = (obj["ts"] as? JsonPrimitive)?.longOrNull
+            ?: throw SyncCryptoException(SyncCryptoException.Reason.MALFORMED_ENVELOPE, "Missing envelope timestamp")
+        val from = (obj["from"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.take(120).orEmpty()
+        val type = (obj["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: throw SyncCryptoException(SyncCryptoException.Reason.MALFORMED_ENVELOPE, "Missing envelope type")
+        val re = (obj["re"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?.takeIf { it.length <= TailscaleSyncCrypto.MAX_ENVELOPE_ID_LENGTH }
+
+        val bundleElem = obj["bundle"]
+        val bundle = if (bundleElem == null || bundleElem is JsonNull) {
+            null
+        } else {
+            SyncBundle.decodeFromJsonElement(bundleElem).also { it.validateSchemaVersion() }
+        }
+
+        return SyncEnvelope(
+            v = version,
+            id = id,
+            ts = ts,
+            from = from,
+            type = type,
+            re = re,
+            bundle = bundle,
+        )
     }
 
     /** Creates and seals a request envelope (`PING` or `SYNC_EXCHANGE`). */
@@ -400,7 +486,7 @@ class SyncSession(
         nowMillis: Long,
     ): SyncEnvelope {
         val reply = open(frame)
-        if (abs(nowMillis - reply.ts) > SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS) {
+        if (!SyncReplayGuard.isWithinWindow(nowMillis = nowMillis, timestampMillis = reply.ts, windowMillis = SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS)) {
             throw SyncCryptoException(SyncCryptoException.Reason.CLOCK_SKEW, "Reply outside clock skew window")
         }
         val expectedType = when (request.type) {

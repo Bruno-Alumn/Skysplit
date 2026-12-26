@@ -1,5 +1,6 @@
 package io.github.brunoalumn.skysplit.core.sync
 
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.City
@@ -8,16 +9,28 @@ import io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds
 import io.github.brunoalumn.skysplit.core.model.OutdoorDaylightMode
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
 
 /**
  * Sync sections carried inside [SyncBundle], each merged independently by last-write-wins.
@@ -52,13 +65,27 @@ data class SyncBundle(
 
     fun encodeToJson(): String = JSON.encodeToString(serializer(), this)
 
+    /** Rejects unknown/future major schema versions instead of silently coercing them. */
+    fun validateSchemaVersion() {
+        if (schemaVersion !in 1..CURRENT_SCHEMA_VERSION) {
+            throw SyncCryptoException(
+                SyncCryptoException.Reason.UNSUPPORTED_VERSION,
+                "Unsupported sync bundle schema version: $schemaVersion",
+            )
+        }
+    }
+
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
+        const val MAX_SYNC_CITIES = 50
+        const val MAX_SYNC_MODEL_IDS = 32
+        const val MAX_SYNC_API_KEYS = 32
+        const val MAX_SYNC_PEERS = 32
 
         /**
          * Wire JSON codec shared by [SyncBundle] and [SyncEnvelope]:
          * - `encodeDefaults = true` ensures `v` and `schemaVersion` are always emitted for Swift Codable.
-         * - `explicitNulls = false` omits null optional sections (`bundle`, `re`, `apiKeys`) on the wire.
+         * - `explicitNulls = false` omits null optional sections (`bundle`, `re`, `apiKeys`, `pressure`) on the wire.
          * - `ignoreUnknownKeys = true` keeps forward compatibility across app versions.
          */
         val JSON: Json = Json {
@@ -68,14 +95,183 @@ data class SyncBundle(
             coerceInputValues = true
         }
 
-        fun decodeFromJson(text: String): SyncBundle = JSON.decodeFromString(serializer(), text)
+        /**
+         * Decodes a [SyncBundle] from JSON with strict schema-version checking (`1..CURRENT_SCHEMA_VERSION`)
+         * and section-level resilience so a single future/corrupt field never crashes or wipes valid sections.
+         */
+        fun decodeFromJson(text: String): SyncBundle {
+            val element = try {
+                JSON.parseToJsonElement(text)
+            } catch (e: Exception) {
+                throw SyncCryptoException(
+                    SyncCryptoException.Reason.MALFORMED_ENVELOPE,
+                    "Invalid sync bundle JSON",
+                    e,
+                )
+            }
+            return decodeFromJsonElement(element)
+        }
+
+        internal fun decodeFromJsonElement(element: JsonElement): SyncBundle {
+            val obj = element as? JsonObject
+                ?: throw SyncCryptoException(
+                    SyncCryptoException.Reason.MALFORMED_ENVELOPE,
+                    "Sync bundle must be a JSON object",
+                )
+
+            val versionElem = obj["schemaVersion"]
+            val version = when {
+                versionElem == null || versionElem is JsonNull -> CURRENT_SCHEMA_VERSION
+                else -> (versionElem as? JsonPrimitive)?.intOrNull
+                    ?: throw SyncCryptoException(
+                        SyncCryptoException.Reason.UNSUPPORTED_VERSION,
+                        "Invalid sync bundle schema version",
+                    )
+            }
+            if (version !in 1..CURRENT_SCHEMA_VERSION) {
+                throw SyncCryptoException(
+                    SyncCryptoException.Reason.UNSUPPORTED_VERSION,
+                    "Unsupported sync bundle schema version: $version",
+                )
+            }
+
+            val cities = obj["cities"]?.let(::decodeCitiesTolerant)
+            val compareModels = obj["compareModels"]?.let(::decodeCompareModelsTolerant)
+            val units = obj["units"]?.let(::decodeUnitsTolerant)
+            val preferences = obj["preferences"]?.let(::decodePreferencesTolerant)
+            val apiKeys = obj["apiKeys"]?.let(::decodeApiKeysTolerant)
+
+            return SyncBundle(
+                schemaVersion = version,
+                cities = cities,
+                compareModels = compareModels,
+                units = units,
+                preferences = preferences,
+                apiKeys = apiKeys,
+            )
+        }
+
+        private fun decodeCitiesTolerant(element: JsonElement): SyncCities? {
+            if (element is JsonNull) return null
+            runCatching { JSON.decodeFromJsonElement(SyncCities.serializer(), element) }.getOrNull()?.let { return it }
+            val obj = element as? JsonObject ?: return null
+            val updatedAt = (obj["updatedAt"] as? JsonPrimitive)?.longOrNull ?: return null
+            val rawItems = obj["items"] as? JsonArray ?: return SyncCities(updatedAt = updatedAt, items = emptyList())
+            val items = rawItems.mapNotNull { itemElem ->
+                runCatching { JSON.decodeFromJsonElement(SyncCity.serializer(), itemElem) }.getOrNull()
+                    ?: decodeCityTolerant(itemElem)
+            }
+            return SyncCities(updatedAt = updatedAt, items = items)
+        }
+
+        private fun decodeCityTolerant(element: JsonElement): SyncCity? {
+            val obj = element as? JsonObject ?: return null
+            val name = obj.stringOrNull("name") ?: return null
+            val lat = obj.finiteDoubleOrNull("latitude") ?: return null
+            val lon = obj.finiteDoubleOrNull("longitude") ?: return null
+            return SyncCity(
+                name = name,
+                country = obj.stringOrNull("country").orEmpty(),
+                latitude = lat,
+                longitude = lon,
+                timeZone = obj.stringOrNull("timeZone").orEmpty(),
+                forecastSource = obj.stringOrNull("forecastSource") ?: "openmeteo",
+            )
+        }
+
+        private fun decodeCompareModelsTolerant(element: JsonElement): SyncCompareModels? {
+            if (element is JsonNull) return null
+            runCatching { JSON.decodeFromJsonElement(SyncCompareModels.serializer(), element) }.getOrNull()?.let { return it }
+            val obj = element as? JsonObject ?: return null
+            val updatedAt = (obj["updatedAt"] as? JsonPrimitive)?.longOrNull ?: return null
+            val ids = (obj["selectedIds"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+                ?: emptyList()
+            return SyncCompareModels(updatedAt = updatedAt, selectedIds = ids)
+        }
+
+        private fun decodeUnitsTolerant(element: JsonElement): SyncUnits? {
+            if (element is JsonNull) return null
+            runCatching { JSON.decodeFromJsonElement(SyncUnits.serializer(), element) }.getOrNull()?.let { return it }
+            val obj = element as? JsonObject ?: return null
+            val updatedAt = (obj["updatedAt"] as? JsonPrimitive)?.longOrNull ?: return null
+            return SyncUnits(
+                updatedAt = updatedAt,
+                temperature = obj.stringOrNull("temperature") ?: "C",
+                speed = obj.stringOrNull("speed") ?: "km/h",
+                precipitation = obj.stringOrNull("precipitation"),
+                clock24h = obj.booleanOrNull("clock24h"),
+                pressure = obj.stringOrNull("pressure"),
+            )
+        }
+
+        private fun decodePreferencesTolerant(element: JsonElement): SyncPreferences? {
+            if (element is JsonNull) return null
+            runCatching { JSON.decodeFromJsonElement(SyncPreferences.serializer(), element) }.getOrNull()?.let { return it }
+            val obj = element as? JsonObject ?: return null
+            val updatedAt = (obj["updatedAt"] as? JsonPrimitive)?.longOrNull ?: return null
+            return SyncPreferences(
+                updatedAt = updatedAt,
+                outdoorPreset = obj.stringOrNull("outdoorPreset") ?: "GENERAL",
+                radarWindOverlay = obj.booleanOrNull("radarWindOverlay") ?: false,
+                radarSpeed = obj.intOrNull("radarSpeed") ?: 1,
+                divergenceAlerts = obj.booleanOrNull("divergenceAlerts") ?: false,
+                divergenceStrict = obj.booleanOrNull("divergenceStrict") ?: false,
+                rainStartingAlerts = obj.booleanOrNull("rainStartingAlerts") ?: true,
+                alertRainThresholdMm = obj.finiteDoubleOrNull("alertRainThresholdMm") ?: 3.0,
+                alertTempSpreadC = obj.finiteDoubleOrNull("alertTempSpreadC") ?: 5.0,
+                quietHoursEnabled = obj.booleanOrNull("quietHoursEnabled") ?: true,
+                quietHoursStartHour = obj.intOrNull("quietHoursStartHour") ?: 22,
+                quietHoursEndHour = obj.intOrNull("quietHoursEndHour") ?: 7,
+                weightConsensusByAccuracy = obj.booleanOrNull("weightConsensusByAccuracy") ?: false,
+                showAirQuality = obj.booleanOrNull("showAirQuality"),
+                aqiScale = obj.stringOrNull("aqiScale"),
+                severeWeatherAlerts = obj.booleanOrNull("severeWeatherAlerts"),
+                customOutdoorMaxWindKmh = obj.finiteDoubleOrNull("customOutdoorMaxWindKmh"),
+                customOutdoorMaxCloudPct = obj.finiteDoubleOrNull("customOutdoorMaxCloudPct"),
+                customOutdoorMinTempC = obj.finiteDoubleOrNull("customOutdoorMinTempC"),
+                customOutdoorMaxTempC = obj.finiteDoubleOrNull("customOutdoorMaxTempC"),
+                customOutdoorDaylightMode = obj.stringOrNull("customOutdoorDaylightMode"),
+                radarCityPins = obj.booleanOrNull("radarCityPins"),
+            )
+        }
+
+        private fun decodeApiKeysTolerant(element: JsonElement): SyncApiKeys? {
+            if (element is JsonNull) return null
+            runCatching { JSON.decodeFromJsonElement(SyncApiKeys.serializer(), element) }.getOrNull()?.let { return it }
+            val obj = element as? JsonObject ?: return null
+            val updatedAt = (obj["updatedAt"] as? JsonPrimitive)?.longOrNull ?: return null
+            val keysObj = obj["keys"] as? JsonObject ?: return SyncApiKeys(updatedAt = updatedAt, keys = emptyMap())
+            val keys = LinkedHashMap<String, String>()
+            for ((k, v) in keysObj) {
+                val str = (v as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
+                keys[k] = str
+            }
+            return SyncApiKeys(updatedAt = updatedAt, keys = keys)
+        }
+
+        private fun JsonObject.stringOrNull(key: String): String? =
+            (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+        private fun JsonObject.booleanOrNull(key: String): Boolean? =
+            (this[key] as? JsonPrimitive)?.booleanOrNull
+
+        private fun JsonObject.intOrNull(key: String): Int? =
+            (this[key] as? JsonPrimitive)?.intOrNull
+
+        private fun JsonObject.finiteDoubleOrNull(key: String): Double? =
+            (this[key] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() }
 
         /**
-         * Section-by-section last-write-wins merge with non-empty protection for [cities] and [apiKeys].
+         * Section-by-section last-write-wins merge with non-empty protection for [cities] and [apiKeys],
+         * clock-skew resilience, duplicate-city collapsing, and strict collection caps.
          *
          * Rules (matching `mac-companion/Sources/Core/SyncBundle.swift`):
          * - A section is adopted from [remote] when `remote.updatedAt > local.updatedAt`, except an empty
-         *   [cities] or [apiKeys] section never wipes a non-empty local section.
+         *   [cities] or [apiKeys] section (after sanitizing invalid entries) never wipes a non-empty local section.
+         * - When [nowMillis] is provided, remote timestamps `<= 0` or far in the future (`> nowMillis + 15 min`)
+         *   cannot overwrite valid local sections (`local.updatedAt > 0`); if filling an empty/default local
+         *   section, a far-future remote timestamp is clamped to [nowMillis] so LWW is never poisoned.
          * - On equal `updatedAt`, each device keeps its own unless local is empty and remote is non-empty.
          * - Merging the same bundle twice is idempotent.
          * - When [acceptApiKeys] is false, [apiKeys] is neither adopted nor emitted in the result.
@@ -84,22 +280,31 @@ data class SyncBundle(
             local: SyncBundle,
             remote: SyncBundle,
             acceptApiKeys: Boolean = true,
+            nowMillis: Long? = null,
         ): SyncMergeResult {
             val adopted = LinkedHashSet<SyncSection>()
 
+            val sanitizedLocalCities = local.cities?.sanitized()
+            val sanitizedRemoteCities = remote.cities?.sanitized()
             val (mergedCities, adoptedCities) = mergeSection(
-                local = local.cities,
-                remote = remote.cities,
+                local = sanitizedLocalCities,
+                remote = sanitizedRemoteCities,
                 updatedAt = { it.updatedAt },
+                withUpdatedAt = { section, ts -> section.copy(updatedAt = ts) },
                 isEmpty = { it.items.isEmpty() },
+                nowMillis = nowMillis,
             )
             if (adoptedCities) adopted.add(SyncSection.CITIES)
 
+            val sanitizedLocalModels = local.compareModels?.sanitized()
+            val sanitizedRemoteModels = remote.compareModels?.sanitized()
             val (mergedModels, adoptedModels) = mergeSection(
-                local = local.compareModels,
-                remote = remote.compareModels,
+                local = sanitizedLocalModels,
+                remote = sanitizedRemoteModels,
                 updatedAt = { it.updatedAt },
-                isEmpty = { false },
+                withUpdatedAt = { section, ts -> section.copy(updatedAt = ts) },
+                isEmpty = { it.selectedIds.none { id -> WeatherModel.fromWireId(id) != null } },
+                nowMillis = nowMillis,
             )
             if (adoptedModels) adopted.add(SyncSection.COMPARE_MODELS)
 
@@ -107,26 +312,36 @@ data class SyncBundle(
                 local = local.units,
                 remote = remote.units,
                 updatedAt = { it.updatedAt },
+                withUpdatedAt = { section, ts -> section.copy(updatedAt = ts) },
                 isEmpty = { false },
+                nowMillis = nowMillis,
             )
             if (adoptedUnits) adopted.add(SyncSection.UNITS)
 
+            val sanitizedLocalPrefs = local.preferences?.sanitized()
+            val sanitizedRemotePrefs = remote.preferences?.sanitized()
             val (mergedPrefs, adoptedPrefs) = mergeSection(
-                local = local.preferences,
-                remote = remote.preferences,
+                local = sanitizedLocalPrefs,
+                remote = sanitizedRemotePrefs,
                 updatedAt = { it.updatedAt },
+                withUpdatedAt = { section, ts -> section.copy(updatedAt = ts) },
                 isEmpty = { false },
+                nowMillis = nowMillis,
             )
             if (adoptedPrefs) adopted.add(SyncSection.PREFERENCES)
 
             val mergedKeys: SyncApiKeys? = if (!acceptApiKeys) {
                 null
             } else {
+                val sanitizedLocalKeys = local.apiKeys?.sanitized()
+                val sanitizedRemoteKeys = remote.apiKeys?.sanitized()
                 val (keys, adoptedKeys) = mergeSection(
-                    local = local.apiKeys,
-                    remote = remote.apiKeys,
+                    local = sanitizedLocalKeys,
+                    remote = sanitizedRemoteKeys,
                     updatedAt = { it.updatedAt },
-                    isEmpty = { it.keys.values.none { v -> v.isNotBlank() } },
+                    withUpdatedAt = { section, ts -> section.copy(updatedAt = ts) },
+                    isEmpty = { it.keys.isEmpty() },
+                    nowMillis = nowMillis,
                 )
                 if (adoptedKeys) adopted.add(SyncSection.API_KEYS)
                 keys
@@ -147,19 +362,69 @@ data class SyncBundle(
             local: T?,
             remote: T?,
             updatedAt: (T) -> Long,
+            withUpdatedAt: (T, Long) -> T,
             isEmpty: (T) -> Boolean,
+            nowMillis: Long?,
         ): Pair<T?, Boolean> {
-            if (local == null) return if (remote != null) (remote to true) else (null to false)
-            if (remote == null) return local to false
+            val maxAllowedTime = nowMillis?.let { now ->
+                if (now > Long.MAX_VALUE - SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS) {
+                    Long.MAX_VALUE
+                } else {
+                    now + SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS
+                }
+            }
 
-            val localTime = updatedAt(local)
-            val remoteTime = updatedAt(remote)
+            fun clampedTimestamp(raw: Long): Long {
+                if (raw <= 0L) return 0L
+                if (nowMillis != null && maxAllowedTime != null && raw > maxAllowedTime) {
+                    return nowMillis.coerceAtLeast(0L)
+                }
+                return raw
+            }
+
+            fun effectiveRemoteTimestamp(raw: Long): Long {
+                if (raw <= 0L) return 0L
+                if (maxAllowedTime != null && raw > maxAllowedTime) {
+                    // Far-future skewed peer clock cannot overwrite valid local state.
+                    return 0L
+                }
+                return raw
+            }
+
+            if (local == null) {
+                if (remote == null) return null to false
+                val remoteRaw = updatedAt(remote)
+                val safeRemote = withUpdatedAt(remote, clampedTimestamp(remoteRaw))
+                return safeRemote to true
+            }
+            if (remote == null) {
+                val localRaw = updatedAt(local)
+                val safeLocal = withUpdatedAt(local, clampedTimestamp(localRaw))
+                return safeLocal to false
+            }
+
+            val localTime = clampedTimestamp(updatedAt(local))
+            val safeLocal = if (localTime != updatedAt(local)) withUpdatedAt(local, localTime) else local
+
+            val remoteRaw = updatedAt(remote)
+            val remoteEffectiveTime = effectiveRemoteTimestamp(remoteRaw)
+            val remoteClampedTime = clampedTimestamp(remoteRaw)
+
             val takeRemote = when {
-                remoteTime > localTime -> !isEmpty(remote) || isEmpty(local)
-                remoteTime == localTime -> isEmpty(local) && !isEmpty(remote)
+                remoteEffectiveTime > localTime -> !isEmpty(remote) || isEmpty(safeLocal)
+                remoteEffectiveTime == localTime -> isEmpty(safeLocal) && !isEmpty(remote)
                 else -> false
             }
-            return if (takeRemote) (remote to true) else (local to false)
+            return if (takeRemote) {
+                val adoptedRemote = if (remoteClampedTime != remoteRaw) {
+                    withUpdatedAt(remote, remoteClampedTime)
+                } else {
+                    remote
+                }
+                adoptedRemote to true
+            } else {
+                safeLocal to false
+            }
         }
     }
 }
@@ -174,7 +439,29 @@ data class SyncMergeResult(
 data class SyncCities(
     val updatedAt: Long,
     val items: List<SyncCity> = emptyList(),
-)
+) {
+    /**
+     * Filters out invalid entries, collapses duplicates using antimeridian-safe coordinates and
+     * diacritic-folded names (matching [Formatters.isSameCity]), and caps at [SyncBundle.MAX_SYNC_CITIES].
+     */
+    fun sanitized(): SyncCities {
+        if (items.isEmpty()) return this
+        val keptCities = ArrayList<City>(minOf(items.size, SyncBundle.MAX_SYNC_CITIES))
+        val keptSync = ArrayList<SyncCity>(minOf(items.size, SyncBundle.MAX_SYNC_CITIES))
+        for (item in items) {
+            if (!item.isValid()) continue
+            val normalizedItem = item.sanitized()
+            val candidateCity = normalizedItem.toCity()
+            val duplicate = keptCities.any { existing -> Formatters.isSameCity(existing, candidateCity) }
+            if (!duplicate) {
+                keptCities.add(candidateCity)
+                keptSync.add(normalizedItem)
+                if (keptSync.size >= SyncBundle.MAX_SYNC_CITIES) break
+            }
+        }
+        return if (keptSync == items) this else copy(items = keptSync)
+    }
+}
 
 @Serializable
 data class SyncCity(
@@ -185,26 +472,60 @@ data class SyncCity(
     val timeZone: String = "",
     val forecastSource: String = "openmeteo",
 ) {
+    fun isValid(): Boolean =
+        name.trim().isNotEmpty() &&
+            latitude.isFinite() && latitude in -90.0..90.0 &&
+            longitude.isFinite() && longitude in -180.0..180.0
+
+    fun sanitized(): SyncCity = copy(
+        name = name.trim().take(MAX_NAME_LENGTH),
+        country = country.trim().take(MAX_COUNTRY_LENGTH),
+        timeZone = validateTimeZoneId(timeZone),
+        forecastSource = forecastSource.trim().take(32).ifEmpty { "openmeteo" },
+    )
+
     /** Converts this wire city to Skysplit 2.0's [City] model. */
     fun toCity(): City {
-        val coordId = String.format(Locale.US, "%.4f,%.4f", latitude, longitude)
+        val safeLat = if (latitude.isFinite() && latitude in -90.0..90.0) {
+            if (abs(latitude) < 1e-6) 0.0 else latitude
+        } else {
+            0.0
+        }
+        val safeLon = if (longitude.isFinite() && longitude in -180.0..180.0) {
+            if (abs(longitude) < 1e-6) 0.0 else longitude
+        } else {
+            0.0
+        }
+        val coordId = String.format(Locale.US, "%.4f,%.4f", safeLat, safeLon)
         return City(
             id = "sync:$coordId",
-            name = name,
-            country = country,
-            latitude = latitude,
-            longitude = longitude,
-            timeZoneId = timeZone.ifBlank { "UTC" },
+            name = name.trim().take(MAX_NAME_LENGTH),
+            country = country.trim().take(MAX_COUNTRY_LENGTH),
+            latitude = safeLat,
+            longitude = safeLon,
+            timeZoneId = validateTimeZoneId(timeZone).ifBlank { "UTC" },
         )
     }
 
     companion object {
+        private const val MAX_NAME_LENGTH = 120
+        private const val MAX_COUNTRY_LENGTH = 100
+        private val VALID_TIME_ZONE_IDS: Set<String> by lazy {
+            TimeZone.getAvailableIDs().toHashSet()
+        }
+
+        internal fun validateTimeZoneId(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            return if (trimmed in VALID_TIME_ZONE_IDS) trimmed else ""
+        }
+
         fun fromCity(city: City, forecastSource: String = "openmeteo"): SyncCity = SyncCity(
-            name = city.name,
-            country = city.country,
+            name = city.name.trim().take(MAX_NAME_LENGTH),
+            country = city.country.trim().take(MAX_COUNTRY_LENGTH),
             latitude = city.latitude,
             longitude = city.longitude,
-            timeZone = city.timeZoneId,
+            timeZone = validateTimeZoneId(city.timeZoneId).ifBlank { "UTC" },
             forecastSource = forecastSource,
         )
     }
@@ -215,6 +536,14 @@ data class SyncCompareModels(
     val updatedAt: Long,
     val selectedIds: List<String> = emptyList(),
 ) {
+    fun sanitized(): SyncCompareModels {
+        val clean = selectedIds
+            .mapNotNull { id -> id.trim().takeIf { it.isNotEmpty() && it.length <= 64 } }
+            .distinct()
+            .take(SyncBundle.MAX_SYNC_MODEL_IDS)
+        return if (clean == selectedIds) this else copy(selectedIds = clean)
+    }
+
     fun toWeatherModels(): Set<WeatherModel> {
         val resolved = selectedIds.mapNotNullTo(LinkedHashSet()) { WeatherModel.fromWireId(it) }
         return resolved.ifEmpty { WeatherModel.defaultEnabled }
@@ -233,8 +562,9 @@ data class SyncUnits(
     val updatedAt: Long,
     val temperature: String = "C",
     val speed: String = "km/h",
-    val precipitation: String = "mm",
-    val clock24h: Boolean = true,
+    val precipitation: String? = null,
+    val clock24h: Boolean? = null,
+    val pressure: String? = null,
 ) {
     fun toTempUnit(): TempUnit? = when (temperature.trim().uppercase(Locale.ROOT)) {
         "C", "°C", "CELSIUS" -> TempUnit.CELSIUS
@@ -250,20 +580,34 @@ data class SyncUnits(
         else -> null
     }
 
-    fun toPrecipUnit(): PrecipUnit? = when (precipitation.trim().lowercase(Locale.ROOT)) {
-        "mm", "millimeters" -> PrecipUnit.MM
+    fun toPrecipUnit(): PrecipUnit? = when (precipitation?.trim()?.lowercase(Locale.ROOT)) {
+        "mm", "millimeters", "millimetres" -> PrecipUnit.MM
         "in", "inch", "inches" -> PrecipUnit.INCHES
         else -> null
     }
 
+    fun toPressureUnit(): PressureUnit? = when (pressure?.trim()?.lowercase(Locale.ROOT)) {
+        "hpa", "mb", "mbar" -> PressureUnit.HPA
+        "inhg", "in_hg", "in hg" -> PressureUnit.INHG
+        "mmhg", "mm_hg", "mm hg", "torr" -> PressureUnit.MMHG
+        else -> null
+    }
+
     companion object {
-        fun fromSettings(settings: AppSettings, updatedAt: Long, resolvedClock24h: Boolean = settings.clockFormat != ClockFormat.H12): SyncUnits {
+        fun pressureWireCode(unit: PressureUnit): String = unit.wireCode.lowercase(Locale.ROOT)
+
+        fun fromSettings(
+            settings: AppSettings,
+            updatedAt: Long,
+            resolvedClock24h: Boolean = settings.clockFormat != ClockFormat.H12,
+        ): SyncUnits {
             return SyncUnits(
                 updatedAt = updatedAt,
                 temperature = settings.tempUnit.wireCode,
                 speed = settings.windUnit.wireCode,
                 precipitation = settings.precipUnit.wireCode,
                 clock24h = resolvedClock24h,
+                pressure = pressureWireCode(settings.pressureUnit),
             )
         }
     }
@@ -294,6 +638,18 @@ data class SyncPreferences(
     val customOutdoorDaylightMode: String? = null,
     val radarCityPins: Boolean? = null,
 ) {
+    fun sanitized(): SyncPreferences = copy(
+        radarSpeed = if (radarSpeed >= 2) 2 else 1,
+        alertRainThresholdMm = alertRainThresholdMm.takeIf { it.isFinite() }?.coerceIn(0.5, 25.0) ?: 3.0,
+        alertTempSpreadC = alertTempSpreadC.takeIf { it.isFinite() }?.coerceIn(1.5, 15.0) ?: 5.0,
+        quietHoursStartHour = ((quietHoursStartHour % 24) + 24) % 24,
+        quietHoursEndHour = ((quietHoursEndHour % 24) + 24) % 24,
+        customOutdoorMaxWindKmh = customOutdoorMaxWindKmh?.takeIf { it.isFinite() },
+        customOutdoorMaxCloudPct = customOutdoorMaxCloudPct?.takeIf { it.isFinite() },
+        customOutdoorMinTempC = customOutdoorMinTempC?.takeIf { it.isFinite() },
+        customOutdoorMaxTempC = customOutdoorMaxTempC?.takeIf { it.isFinite() },
+    )
+
     fun toOutdoorPreset(): OutdoorPreset = OutdoorPreset.fromWireId(outdoorPreset)
 
     val effectiveShowAirQuality: Boolean
@@ -308,19 +664,23 @@ data class SyncPreferences(
     fun toAqiScale(): AqiScale? = AqiScale.fromWireCode(aqiScale)
 
     fun toCustomOutdoorThresholds(fallback: CustomOutdoorThresholds = CustomOutdoorThresholds()): CustomOutdoorThresholds {
-        if (customOutdoorMaxWindKmh == null &&
-            customOutdoorMaxCloudPct == null &&
-            customOutdoorMinTempC == null &&
-            customOutdoorMaxTempC == null &&
+        val safeWind = customOutdoorMaxWindKmh?.takeIf { it.isFinite() }
+        val safeCloud = customOutdoorMaxCloudPct?.takeIf { it.isFinite() }
+        val safeMin = customOutdoorMinTempC?.takeIf { it.isFinite() }
+        val safeMax = customOutdoorMaxTempC?.takeIf { it.isFinite() }
+        if (safeWind == null &&
+            safeCloud == null &&
+            safeMin == null &&
+            safeMax == null &&
             customOutdoorDaylightMode == null
         ) {
             return fallback
         }
         return CustomOutdoorThresholds(
-            maxWindKmh = customOutdoorMaxWindKmh ?: fallback.maxWindKmh,
-            maxCloudPct = customOutdoorMaxCloudPct ?: fallback.maxCloudPct,
-            minTempC = customOutdoorMinTempC ?: fallback.minTempC,
-            maxTempC = customOutdoorMaxTempC ?: fallback.maxTempC,
+            maxWindKmh = safeWind ?: fallback.maxWindKmh,
+            maxCloudPct = safeCloud ?: fallback.maxCloudPct,
+            minTempC = safeMin ?: fallback.minTempC,
+            maxTempC = safeMax ?: fallback.maxTempC,
             daylightMode = customOutdoorDaylightMode?.let { OutdoorDaylightMode.fromWireCode(it) } ?: fallback.daylightMode,
         ).normalized()
     }
@@ -328,19 +688,21 @@ data class SyncPreferences(
     companion object {
         fun fromSettings(settings: AppSettings, updatedAt: Long): SyncPreferences {
             val custom = settings.customOutdoorThresholds.normalized()
+            val safeRain = settings.alertRainThresholdMm.takeIf { it.isFinite() }?.coerceIn(0.5, 25.0) ?: 3.0
+            val safeTemp = settings.alertTempSpreadC.takeIf { it.isFinite() }?.coerceIn(1.5, 15.0) ?: 5.0
             return SyncPreferences(
                 updatedAt = updatedAt,
                 outdoorPreset = settings.outdoorPreset.wireId,
                 radarWindOverlay = settings.radarWindOverlay,
-                radarSpeed = settings.radarPlaybackSpeed,
+                radarSpeed = if (settings.radarPlaybackSpeed >= 2) 2 else 1,
                 divergenceAlerts = settings.divergenceAlertsEnabled,
                 divergenceStrict = settings.divergenceStrictMode,
                 rainStartingAlerts = settings.rainStartingAlertsEnabled,
-                alertRainThresholdMm = settings.alertRainThresholdMm,
-                alertTempSpreadC = settings.alertTempSpreadC,
+                alertRainThresholdMm = safeRain,
+                alertTempSpreadC = safeTemp,
                 quietHoursEnabled = settings.quietHoursEnabled,
-                quietHoursStartHour = settings.quietHoursStartHour,
-                quietHoursEndHour = settings.quietHoursEndHour,
+                quietHoursStartHour = ((settings.quietHoursStartHour % 24) + 24) % 24,
+                quietHoursEndHour = ((settings.quietHoursEndHour % 24) + 24) % 24,
                 weightConsensusByAccuracy = settings.weightConsensusByAccuracy,
                 showAirQuality = settings.showAirQuality,
                 aqiScale = settings.aqiScale.wireCode,
@@ -361,12 +723,26 @@ data class SyncApiKeys(
     val updatedAt: Long,
     val keys: Map<String, String> = emptyMap(),
 ) {
+    fun sanitized(): SyncApiKeys {
+        if (keys.isEmpty()) return this
+        val clean = LinkedHashMap<String, String>(minOf(keys.size, SyncBundle.MAX_SYNC_API_KEYS))
+        for ((rawName, rawValue) in keys) {
+            val name = rawName.trim()
+            if (name.isEmpty() || name.length > MAX_KEY_NAME_LENGTH) continue
+            val value = sanitize(rawValue)?.takeIf { it.isNotEmpty() } ?: continue
+            clean[name] = value
+            if (clean.size >= SyncBundle.MAX_SYNC_API_KEYS) break
+        }
+        return if (clean == keys) this else copy(keys = clean)
+    }
+
     override fun toString(): String =
         "SyncApiKeys(updatedAt=$updatedAt, keyNames=${keys.keys})"
 
     companion object {
         const val KEY_AEMET = "aemet"
         const val MAX_KEY_LENGTH = 1024
+        const val MAX_KEY_NAME_LENGTH = 64
 
         /** Strips whitespace and control characters from a pasted API key, or null if over limit. */
         fun sanitize(raw: String): String? {
@@ -392,10 +768,24 @@ data class SyncSectionState(
 ) {
     companion object {
         fun resolve(previous: SyncSectionState?, fingerprint: String, isDefault: Boolean, nowMillis: Long): SyncSectionState {
+            val safeNow = nowMillis.coerceAtLeast(0L)
             return when {
-                previous == null -> SyncSectionState(fingerprint, if (isDefault) 0L else nowMillis)
+                previous == null -> SyncSectionState(fingerprint, if (isDefault) 0L else safeNow)
                 previous.fingerprint == fingerprint -> previous
-                else -> SyncSectionState(fingerprint, maxOf(nowMillis, previous.updatedAt + 1L))
+                else -> {
+                    val maxReasonable = if (safeNow > Long.MAX_VALUE - SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS) {
+                        Long.MAX_VALUE
+                    } else {
+                        safeNow + SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS
+                    }
+                    val nextTimestamp = when {
+                        previous.updatedAt < 0L -> safeNow
+                        safeNow > 0L && previous.updatedAt > maxReasonable -> safeNow
+                        previous.updatedAt == Long.MAX_VALUE -> Long.MAX_VALUE
+                        else -> maxOf(safeNow, previous.updatedAt + 1L)
+                    }
+                    SyncSectionState(fingerprint, nextTimestamp)
+                }
             }
         }
     }
