@@ -61,6 +61,11 @@ final class IOSTailscaleSyncService: ObservableObject {
         case starting
         case listening
         case failed(String)
+
+        var isFailed: Bool {
+            if case .failed = self { return true }
+            return false
+        }
     }
 
     enum PeerActivity: Equatable {
@@ -84,6 +89,7 @@ final class IOSTailscaleSyncService: ObservableObject {
     @Published private(set) var activity: [String: PeerActivity] = [:]
     @Published private(set) var lastSynced: [String: Date]
     @Published private(set) var isSyncingAll = false
+    @Published private(set) var isLocalNetworkDenied = false
     @Published private(set) var failure: String?
 
     let deviceName: String
@@ -102,6 +108,7 @@ final class IOSTailscaleSyncService: ObservableObject {
     private let preferences: Preferences
     private let secrets: SyncSecretStore
     private let isLive: Bool
+    private let demoLocalNetworkDenied: Bool
 
     private var record: SyncRecord
     private var apiKeys: [String: String] = [:]
@@ -114,17 +121,22 @@ final class IOSTailscaleSyncService: ObservableObject {
     private var isApplyingRemoteSync = false
     private var inFlightPeerIDs: Set<String> = []
     private var syncAllTask: Task<Void, Never>?
+    private var hasStarted = false
+    private var isBackgrounded = false
+    private var lifecycleGeneration: UInt64 = 0
 
     init(
         store: IOSWeatherStore,
         preferences: Preferences = Preferences(),
         secrets: SyncSecretStore? = nil,
-        isLive: Bool = true
+        isLive: Bool = true,
+        demoLocalNetworkDenied: Bool = false
     ) {
         self.store = store
         self.preferences = preferences
         self.secrets = secrets ?? (isLive ? IOSKeychainSecretStore() : MemorySecretStore())
         self.isLive = isLive
+        self.demoLocalNetworkDenied = demoLocalNetworkDenied
         self.deviceName = UIDevice.current.name
         self.isEnabled = preferences.isSyncEnabled
         self.syncsAPIKeys = preferences.syncsAPIKeys
@@ -142,6 +154,8 @@ final class IOSTailscaleSyncService: ObservableObject {
     }
 
     func start() {
+        guard !hasStarted else { return }
+        hasStarted = true
         if !isLive {
             loadDemoPeers()
             return
@@ -167,6 +181,7 @@ final class IOSTailscaleSyncService: ObservableObject {
         guard isLive else {
             listener = enabled ? .listening : .off
             homeAssistantListener = enabled ? .listening : .off
+            if !enabled { isLocalNetworkDenied = false }
             return
         }
         if enabled {
@@ -176,32 +191,77 @@ final class IOSTailscaleSyncService: ObservableObject {
         }
     }
 
+    func handleSceneInactive() {
+        // Keep listeners warm during transient system interruptions (Control Center, Notification Center);
+        // full socket & browser teardown happens cleanly on `.background`.
+    }
+
     func handleSceneActive() {
         guard isLive else { return }
+        let wasBackgrounded = isBackgrounded
+        isBackgrounded = false
         localAddress = TailscaleNetwork.localTailscaleIP()
         guard isEnabled else { return }
         if session == nil {
             rebuildSession()
         }
-        startListener()
-        startHomeAssistantServer()
+        if wasBackgrounded || isLocalNetworkDenied {
+            lifecycleGeneration &+= 1
+            if isLocalNetworkDenied {
+                isLocalNetworkDenied = false
+                stopBrowser()
+            }
+            startListener(forceRestart: true)
+            startHomeAssistantServer(forceRestart: true)
+            startBrowser()
+        } else {
+            if listener == .off || listener.isFailed {
+                startListener(forceRestart: false)
+            }
+            if homeAssistantListener == .off || homeAssistantListener.isFailed {
+                startHomeAssistantServer(forceRestart: false)
+            }
+            if browser == nil {
+                startBrowser()
+            }
+        }
     }
 
     func handleSceneBackground() {
         guard isLive else { return }
+        isBackgrounded = true
+        lifecycleGeneration &+= 1
+        syncAllTask?.cancel()
+        syncAllTask = nil
+        isSyncingAll = false
         stopBrowser()
-        syncListener.stop { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.listener = .off
-            }
-        }
         listener = .off
-        homeAssistantServer.stop { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.homeAssistantListener = .off
-            }
-        }
         homeAssistantListener = .off
+        syncListener.stop()
+        homeAssistantServer.stop()
+    }
+
+    func retryLocalNetwork() {
+        guard isLive else {
+            isLocalNetworkDenied = false
+            return
+        }
+        guard isEnabled, !isBackgrounded else {
+            isLocalNetworkDenied = false
+            return
+        }
+        lifecycleGeneration &+= 1
+        isLocalNetworkDenied = false
+        localAddress = TailscaleNetwork.localTailscaleIP()
+        stopBrowser()
+        listener = .off
+        homeAssistantListener = .off
+        if session == nil {
+            rebuildSession()
+        }
+        startListener(forceRestart: true)
+        startHomeAssistantServer(forceRestart: true)
+        startBrowser()
     }
 
     func setSyncsAPIKeys(_ enabled: Bool) {
@@ -266,14 +326,19 @@ final class IOSTailscaleSyncService: ObservableObject {
     }
 
     func beginDiscovery() {
-        guard isLive, isEnabled else { return }
+        guard isLive, isEnabled, !isBackgrounded else { return }
         localAddress = TailscaleNetwork.localTailscaleIP()
+        if isLocalNetworkDenied {
+            stopBrowser()
+        }
         startBrowser()
     }
 
     func endDiscovery() {
         guard isLive else { return }
-        stopBrowser()
+        if !isEnabled || isBackgrounded {
+            stopBrowser()
+        }
     }
 
     func syncAll() {
@@ -352,8 +417,16 @@ final class IOSTailscaleSyncService: ObservableObject {
             lastSynced[peer.id] = finishedAt
             preferences.syncLastSynced = lastSynced
             activity[peer.id] = .synced(finishedAt)
+            if case .bonjour = peer.route, isLocalNetworkDenied {
+                isLocalNetworkDenied = false
+            }
         } catch let err as SyncTransportError {
-            activity[peer.id] = .failed(transportMessage(err))
+            if case let .unreachable(detail) = err, Self.isLocalNetworkPermissionMessage(detail) {
+                isLocalNetworkDenied = true
+                activity[peer.id] = .failed("Local Network access denied")
+            } else {
+                activity[peer.id] = .failed(transportMessage(err))
+            }
         } catch let err as SyncCryptoError {
             activity[peer.id] = .failed(cryptoMessage(err))
         } catch {
@@ -373,29 +446,29 @@ final class IOSTailscaleSyncService: ObservableObject {
     }
 
     private func activate() {
+        lifecycleGeneration &+= 1
+        isLocalNetworkDenied = false
         store.setAccuracyMeshEnabled(true)
         localAddress = TailscaleNetwork.localTailscaleIP()
         rebuildSession()
-        startListener()
-        startHomeAssistantServer()
+        guard !isBackgrounded else { return }
+        startListener(forceRestart: true)
+        startHomeAssistantServer(forceRestart: true)
         startBrowser()
     }
 
     private func deactivate() {
+        lifecycleGeneration &+= 1
+        syncAllTask?.cancel()
+        syncAllTask = nil
+        isSyncingAll = false
         stopBrowser()
-        syncListener.stop { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.listener = .off
-            }
-        }
-        homeAssistantServer.stop { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.homeAssistantListener = .off
-            }
-        }
+        syncListener.stop()
+        homeAssistantServer.stop()
         session = nil
         listener = .off
         homeAssistantListener = .off
+        isLocalNetworkDenied = false
         store.setAccuracyMeshEnabled(false)
     }
 
@@ -408,19 +481,27 @@ final class IOSTailscaleSyncService: ObservableObject {
         }
     }
 
-    private func startListener() {
-        guard isEnabled, isLive, session != nil else { return }
+    private func startListener(forceRestart: Bool = false) {
+        guard isEnabled, isLive, !isBackgrounded, session != nil else { return }
+        if !forceRestart && (listener == .listening || listener == .starting) { return }
+        let gen = lifecycleGeneration
         listener = .starting
         syncListener.start(
             port: SyncCrypto.port,
             serviceName: deviceName,
             onState: { [weak self] state in
                 Task { @MainActor [weak self] in
-                    guard let self, self.isEnabled else { return }
+                    guard let self, self.lifecycleGeneration == gen, self.isEnabled, !self.isBackgrounded else { return }
                     switch state {
                     case .ready:
                         self.listener = .listening
+                        if self.isLocalNetworkDenied {
+                            self.isLocalNetworkDenied = false
+                        }
                     case let .failed(message):
+                        if Self.isLocalNetworkPermissionMessage(message) {
+                            self.isLocalNetworkDenied = true
+                        }
                         self.listener = .failed(NetworkSecurity.redactSecrets(message, knownSecrets: [self.passphrase, self.aemetKey]))
                     case .stopped:
                         self.listener = .off
@@ -434,15 +515,17 @@ final class IOSTailscaleSyncService: ObservableObject {
         )
     }
 
-    private func startHomeAssistantServer() {
-        guard isEnabled, isLive else { return }
+    private func startHomeAssistantServer(forceRestart: Bool = false) {
+        guard isEnabled, isLive, !isBackgrounded else { return }
+        if !forceRestart && (homeAssistantListener == .listening || homeAssistantListener == .starting) { return }
+        let gen = lifecycleGeneration
         homeAssistantListener = .starting
         homeAssistantServer.start(
             port: HomeAssistantAPI.defaultPort,
             onState: { [weak self] state in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    guard self.isEnabled else {
+                    guard let self, self.lifecycleGeneration == gen else { return }
+                    guard self.isEnabled, !self.isBackgrounded else {
                         self.homeAssistantListener = .off
                         return
                     }
@@ -450,6 +533,9 @@ final class IOSTailscaleSyncService: ObservableObject {
                     case .ready:
                         self.homeAssistantListener = .listening
                     case let .failed(message):
+                        if Self.isLocalNetworkPermissionMessage(message) {
+                            self.isLocalNetworkDenied = true
+                        }
                         self.homeAssistantListener = .failed(NetworkSecurity.redactSecrets(message, knownSecrets: [self.passphrase, self.aemetKey]))
                     case .stopped:
                         self.homeAssistantListener = .off
@@ -611,10 +697,33 @@ final class IOSTailscaleSyncService: ObservableObject {
     }
 
     private func startBrowser() {
-        guard browser == nil else { return }
+        guard isLive, isEnabled, !isBackgrounded, browser == nil else { return }
+        let gen = lifecycleGeneration
         let params = NWParameters()
         params.includePeerToPeer = false
         let nextBrowser = NWBrowser(for: .bonjour(type: SyncCrypto.bonjourType, domain: nil), using: params)
+        nextBrowser.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor [weak self] in
+                guard let self, self.lifecycleGeneration == gen, self.isEnabled, !self.isBackgrounded else { return }
+                switch state {
+                case .ready:
+                    if self.isLocalNetworkDenied {
+                        self.isLocalNetworkDenied = false
+                    }
+                case let .waiting(error):
+                    if Self.isLocalNetworkPermissionError(error) {
+                        self.isLocalNetworkDenied = true
+                    }
+                case let .failed(error):
+                    if Self.isLocalNetworkPermissionError(error) {
+                        self.isLocalNetworkDenied = true
+                    }
+                    self.stopBrowser()
+                default:
+                    break
+                }
+            }
+        }
         nextBrowser.browseResultsChangedHandler = { [weak self] results, _ in
             let discovered: [(name: String, domain: String)] = results.compactMap { result in
                 if case let .service(name: name, type: _, domain: domain, interface: _) = result.endpoint {
@@ -623,7 +732,7 @@ final class IOSTailscaleSyncService: ObservableObject {
                 return nil
             }
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.lifecycleGeneration == gen, self.isEnabled, !self.isBackgrounded else { return }
                 self.services = discovered
                 self.rebuildPeerList()
             }
@@ -633,8 +742,32 @@ final class IOSTailscaleSyncService: ObservableObject {
     }
 
     private func stopBrowser() {
+        browser?.stateUpdateHandler = nil
+        browser?.browseResultsChangedHandler = nil
         browser?.cancel()
         browser = nil
+    }
+
+    /// Detects iOS Local Network privacy denial (`kDNSServiceErr_PolicyDenied` / `-65570`, `POSIXError.EPERM`).
+    nonisolated static func isLocalNetworkPermissionError(_ error: NWError) -> Bool {
+        switch error {
+        case let .dns(code):
+            return Int32(code) == -65570
+        case let .posix(code):
+            return code == .EPERM || code == .EACCES
+        default:
+            return isLocalNetworkPermissionMessage(String(describing: error))
+                || isLocalNetworkPermissionMessage(error.localizedDescription)
+        }
+    }
+
+    nonisolated static func isLocalNetworkPermissionMessage(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("-65570")
+            || lower.contains("policydenied")
+            || lower.contains("policy denied")
+            || lower.contains("operation not permitted")
+            || lower.contains("local network")
     }
 
     private func rebuildPeerList() {
@@ -675,8 +808,9 @@ final class IOSTailscaleSyncService: ObservableObject {
 
     private func loadDemoPeers() {
         isEnabled = true
-        listener = .listening
-        homeAssistantListener = .listening
+        listener = demoLocalNetworkDenied ? .failed("Local Network access denied") : .listening
+        homeAssistantListener = demoLocalNetworkDenied ? .failed("Local Network access denied") : .listening
+        isLocalNetworkDenied = demoLocalNetworkDenied
         localAddress = "100.84.22.14"
         aemetKey = "demo-aemet-key"
         let now = Date()

@@ -73,7 +73,7 @@ enum IOSTheme {
     }
 
     static func snow(_ scheme: ColorScheme) -> Color {
-        Color(hex: scheme == .dark ? 0xB8DCFF : 0x5A92D6)
+        Color(hex: scheme == .dark ? 0xB8DCFF : 0x2563A8)
     }
 
     static func warning(_ scheme: ColorScheme) -> Color {
@@ -93,7 +93,7 @@ enum IOSTheme {
         case .european:
             switch value {
             case ..<20: return Color(hex: scheme == .dark ? 0x3DBE6C : 0x0B7A34)
-            case 20..<40: return Color(hex: scheme == .dark ? 0x7ED957 : 0x4E8E1E)
+            case 20..<40: return Color(hex: scheme == .dark ? 0x7ED957 : 0x36730F)
             case 40..<60: return Color(hex: scheme == .dark ? 0xF2B33D : 0x9A6200)
             case 60..<80: return Color(hex: scheme == .dark ? 0xFF8C42 : 0xC95B00)
             default: return Color(hex: scheme == .dark ? 0xFF7B72 : 0xC62828)
@@ -214,11 +214,17 @@ struct IOSSegmentedBar<Item: Hashable>: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var compactHeight: CGFloat = 28
+    @ScaledMetric(relativeTo: .footnote) private var regularHeight: CGFloat = 32
 
     var body: some View {
         let radius: CGFloat = compact ? 7 : 9
         let trackRadius: CGFloat = compact ? 9 : 11
-        HStack(spacing: 2) {
+        let minSegmentHeight = compact ? min(compactHeight, 44) : min(regularHeight, 48)
+        let scrollAtA11y = !compact && dynamicTypeSize.isAccessibilitySize && items.count >= 3
+
+        let segments = HStack(spacing: 2) {
             ForEach(items, id: \.self) { item in
                 let isSelected = selection == item
                 Button {
@@ -227,12 +233,15 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                     }
                 } label: {
                     Text(title(item))
-                        .font(.system(size: compact ? 12 : 13, weight: isSelected ? .semibold : .medium))
+                        .font((compact ? Font.caption : Font.footnote).weight(isSelected ? .semibold : .medium))
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(scrollAtA11y ? 1.0 : 0.78)
+                        .fixedSize(horizontal: scrollAtA11y, vertical: false)
                         .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                        .padding(.horizontal, compact ? 10 : 8)
-                        .frame(maxWidth: compact ? nil : .infinity)
-                        .frame(height: compact ? 28 : 32)
+                        .padding(.horizontal, scrollAtA11y ? 14 : (compact ? 10 : 8))
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: (compact || scrollAtA11y) ? nil : .infinity, minHeight: minSegmentHeight)
                         .background(
                             RoundedRectangle(cornerRadius: radius, style: .continuous)
                                 .fill(isSelected ? (scheme == .dark ? Color(hex: 0x22252B) : Color.white) : Color.clear)
@@ -241,7 +250,7 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                             RoundedRectangle(cornerRadius: radius, style: .continuous)
                                 .strokeBorder(
                                     isSelected ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear,
-                                    lineWidth: 0.5
+                                    lineWidth: contrast == .increased ? 1 : 0.5
                                 )
                         )
                         .shadow(
@@ -259,6 +268,31 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         .background(
             RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
                 .fill(IOSTheme.subtleFill(scheme))
+        )
+
+        if scrollAtA11y {
+            ScrollView(.horizontal, showsIndicators: false) {
+                segments
+            }
+        } else {
+            segments
+        }
+    }
+}
+
+extension View {
+    /// Measures the view's actual laid-out width without distorting ScrollView or stack sizing.
+    func measureWidth(_ width: Binding<CGFloat>) -> some View {
+        background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        if geo.size.width > 0 { width.wrappedValue = geo.size.width }
+                    }
+                    .onChange(of: geo.size.width) { _, newWidth in
+                        if newWidth > 0 { width.wrappedValue = newWidth }
+                    }
+            }
         )
     }
 }

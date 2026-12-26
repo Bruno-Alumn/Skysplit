@@ -8,6 +8,7 @@ struct SkysplitIOSApp: App {
     @StateObject private var sync: IOSTailscaleSyncService
 
     private let initialTab: PopoverTab?
+    private let initialOpenSettings: Bool
 
     init() {
         let args = ProcessInfo.processInfo.arguments
@@ -29,13 +30,23 @@ struct SkysplitIOSApp: App {
             return nil
         }()
         self.initialTab = tabArg
+        self.initialOpenSettings = isDemo && (
+            args.contains("-settings")
+                || args.contains("--settings")
+                || env["SKYSPLIT_SHEET"] == "settings"
+        )
+        let demoLocalNetworkDenied = isDemo && (
+            args.contains("-demo-ln-denied")
+                || env["SKYSPLIT_DEMO_LN_DENIED"] == "1"
+        )
 
         let prefs = isDemo ? Preferences(defaults: MemoryDefaults()) : Preferences()
         let weatherStore = IOSWeatherStore(preferences: prefs, isDemo: isDemo)
         let syncService = IOSTailscaleSyncService(
             store: weatherStore,
             preferences: prefs,
-            isLive: !isDemo
+            isLive: !isDemo,
+            demoLocalNetworkDenied: demoLocalNetworkDenied
         )
         _store = StateObject(wrappedValue: weatherStore)
         _sync = StateObject(wrappedValue: syncService)
@@ -43,7 +54,7 @@ struct SkysplitIOSApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(store: store, sync: sync)
+            RootView(store: store, sync: sync, initialShowSettings: initialOpenSettings)
                 .onAppear {
                     store.start(initialTab: initialTab)
                     sync.start()
@@ -53,10 +64,13 @@ struct SkysplitIOSApp: App {
                     case .active:
                         store.handleSceneActive()
                         sync.handleSceneActive()
+                    case .inactive:
+                        store.handleSceneInactive()
+                        sync.handleSceneInactive()
                     case .background:
                         store.handleSceneBackground()
                         sync.handleSceneBackground()
-                    default:
+                    @unknown default:
                         break
                     }
                 }

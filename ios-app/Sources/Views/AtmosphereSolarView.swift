@@ -7,10 +7,22 @@ struct AtmosphereSolarView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showPressureChart = false
+    @State private var containerWidth: CGFloat = 0
 
     private var currentConsensus: Consensus? {
         store.comparison?.consensus.first
+    }
+
+    private var gridColumnCount: Int {
+        if dynamicTypeSize.isAccessibilitySize {
+            return containerWidth >= 640 ? 2 : 1
+        }
+        if containerWidth > 0 && containerWidth < 340 {
+            return 2
+        }
+        return 3
     }
 
     var body: some View {
@@ -27,20 +39,21 @@ struct AtmosphereSolarView: View {
                 airQualitySection(aq)
             }
         }
+        .measureWidth($containerWidth)
     }
 
     // MARK: - Atmosphere Metrics + 48h Pressure Chart
 
     private func atmosphereSection(_ c: Consensus) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: gridColumnCount)
+        return VStack(alignment: .leading, spacing: 12) {
             Text("Atmosphere")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
                 .tracking(0.5)
                 .accessibilityAddTraits(.isHeader)
 
-            let cols = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
             LazyVGrid(columns: cols, alignment: .leading, spacing: 14) {
                 metricTile(
                     title: "Feels like",
@@ -75,30 +88,33 @@ struct AtmosphereSolarView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 4) {
                             Text("Pressure")
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                             if store.pressureHistory48h != nil {
                                 Image(systemName: showPressureChart ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
                             }
                         }
                         Text(c.surfacePressure.map { store.formatter.pressure($0) } ?? "—")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.headline.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
                         if let trend = store.pressureTrend {
                             Text("\(trend.direction.label) \(store.formatter.pressureDelta(trend.deltaHpa, includeUnit: true))")
-                                .font(.system(size: 11))
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
-                                .lineLimit(1)
+                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint(store.pressureHistory48h != nil ? "Double-tap to \(showPressureChart ? "hide" : "show") 48-hour pressure chart." : "")
             }
 
             if showPressureChart, let history = store.pressureHistory48h, history.points.count >= 2 {
@@ -121,22 +137,23 @@ struct AtmosphereSolarView: View {
     private func metricTile(title: String, value: String, subtitle: String?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.headline.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 .minimumScaleFactor(0.85)
             if let subtitle {
                 Text(subtitle)
-                    .font(.system(size: 11))
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .minimumScaleFactor(0.85)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 
     private func pressureChartView(_ history: PressureHistory48h) -> some View {
@@ -148,19 +165,23 @@ struct AtmosphereSolarView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("48h Barometric Pressure")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer()
                 Text("Net \(store.formatter.pressureDelta(history.netChangeHpa, includeUnit: true))")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(history.hasRapidDrop ? IOSTheme.warning(scheme) : .secondary)
             }
             Canvas { context, size in
+                guard size.width > 10, size.height > 12 else { return }
                 let pts = history.points
                 let n = max(pts.count - 1, 1)
                 func x(_ i: Int) -> CGFloat { CGFloat(i) / CGFloat(n) * size.width }
-                func y(_ p: Double) -> CGFloat { size.height - 6 - CGFloat((p - minP) / span) * (size.height - 12) }
+                func y(_ p: Double) -> CGFloat {
+                    let norm = min(max((p - minP) / span, 0), 1)
+                    return size.height - 6 - CGFloat(norm) * (size.height - 12)
+                }
 
                 // 1013.25 hPa standard reference line when in range
                 if (minP...maxP).contains(1013.25) {
@@ -172,13 +193,15 @@ struct AtmosphereSolarView: View {
                 }
 
                 var curve = Path()
-                for (i, pt) in pts.enumerated() {
+                for (i, pt) in pts.enumerated() where pt.medianHpa.isFinite {
                     let p = CGPoint(x: x(i), y: y(pt.medianHpa))
-                    if i == 0 { curve.move(to: p) } else { curve.addLine(to: p) }
+                    if curve.isEmpty { curve.move(to: p) } else { curve.addLine(to: p) }
                 }
                 context.stroke(curve, with: .color(IOSTheme.accent(scheme)), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
             }
             .frame(height: 64)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("48-hour barometric pressure chart, net change \(store.formatter.pressureDelta(history.netChangeHpa, includeUnit: true))")
         }
         .padding(12)
         .background(
@@ -190,63 +213,119 @@ struct AtmosphereSolarView: View {
     // MARK: - Daylight Solar Arc & Moon Phase
 
     private func solarAndMoonSection(_ solar: SolarDay) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Daylight & Moon")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                    .tracking(0.5)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if solar.isDaylight {
+        let titleView = Text("Daylight & Moon")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .textCase(.uppercase)
+            .tracking(0.5)
+            .accessibilityAddTraits(.isHeader)
+
+        let remainingView: AnyView = {
+            if solar.isDaylight {
+                return AnyView(
                     Text("\(UnitFormatter.duration(minutes: solar.remainingDaylightMinutes)) left")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.caption.weight(.medium))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                } else if let until = solar.minutesUntilSunrise {
+                )
+            } else if let until = solar.minutesUntilSunrise {
+                return AnyView(
                     Text("Sunrise in \(UnitFormatter.duration(minutes: until))")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.caption.weight(.medium))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                )
+            }
+            return AnyView(EmptyView())
+        }()
+
+        let sunTimes = HStack(spacing: 16) {
+            if let sunrise = solar.sunrise {
+                Label(store.timeLabels.time(sunrise), systemImage: "sunrise.fill")
+                    .font(.footnote.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .accessibilityLabel("Sunrise \(store.timeLabels.time(sunrise))")
+            }
+            if let sunset = solar.sunset {
+                Label(store.timeLabels.time(sunset), systemImage: "sunset.fill")
+                    .font(.footnote.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .accessibilityLabel("Sunset \(store.timeLabels.time(sunset))")
+            }
+        }
+
+        let moonBadge = HStack(spacing: 5) {
+            Image(systemName: moonSymbol(store.moon.kind))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("\(store.moon.kind.label) · \(store.moon.illuminationPct)%")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(store.moon.kind.label), \(store.moon.illuminationPct) percent illuminated")
+
+        return VStack(alignment: .leading, spacing: 12) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    titleView
+                    remainingView
+                }
+            } else {
+                HStack {
+                    titleView
+                    Spacer()
+                    remainingView
                 }
             }
 
             solarArcCanvas(solar)
                 .frame(height: 68)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(solarAccessibilityLabel(solar))
 
-            HStack(spacing: 16) {
-                if let sunrise = solar.sunrise {
-                    Label(store.timeLabels.time(sunrise), systemImage: "sunrise.fill")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    sunTimes
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    moonBadge
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                if let sunset = solar.sunset {
-                    Label(store.timeLabels.time(sunset), systemImage: "sunset.fill")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                }
-                Spacer()
-                HStack(spacing: 5) {
-                    Image(systemName: moonSymbol(store.moon.kind))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Text("\(store.moon.kind.label) · \(store.moon.illuminationPct)%")
-                        .font(.system(size: 12))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    sunTimes
+                    moonBadge
                 }
             }
 
             if let golden = solar.eveningGoldenRange {
                 Text("Golden hour \(store.timeLabels.range(from: golden.start, to: golden.end))")
-                    .font(.system(size: 12))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
         }
+    }
+
+    private func solarAccessibilityLabel(_ solar: SolarDay) -> String {
+        var parts = ["Solar daylight progress"]
+        if solar.isDaylight {
+            parts.append("\(UnitFormatter.duration(minutes: solar.remainingDaylightMinutes)) of daylight remaining")
+        } else if let until = solar.minutesUntilSunrise {
+            parts.append("sunrise in \(UnitFormatter.duration(minutes: until))")
+        }
+        if let sunrise = solar.sunrise {
+            parts.append("sunrise at \(store.timeLabels.time(sunrise))")
+        }
+        if let sunset = solar.sunset {
+            parts.append("sunset at \(store.timeLabels.time(sunset))")
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func solarArcCanvas(_ solar: SolarDay) -> some View {
@@ -254,6 +333,7 @@ struct AtmosphereSolarView: View {
         let sunColor = Color(hex: scheme == .dark ? 0xF5BE41 : 0xD9820B)
 
         return Canvas { context, size in
+            guard size.width > 10, size.height > 12 else { return }
             let horizonY = size.height * 0.68
             var horizon = Path()
             horizon.move(to: CGPoint(x: 0, y: horizonY))
@@ -301,40 +381,62 @@ struct AtmosphereSolarView: View {
         let aqi = point.aqiValue(for: scale)
         let pollen = point.pollenSummary
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Air Quality")
-                    .font(.system(size: 13, weight: .semibold))
+        let titleView = Text("Air Quality")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .textCase(.uppercase)
+            .tracking(0.5)
+            .accessibilityAddTraits(.isHeader)
+        let scaleToggle = IOSSegmentedBar(items: AQIScale.allCases, selection: $store.aqiScale, compact: true) { $0.shortLabel }
+
+        let aqiBadge = Group {
+            if let aqi {
+                let badgeColor = IOSTheme.aqiColor(aqi, scale: scale, scheme: scheme)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(aqi)")
+                        .font(.title2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(badgeColor)
+                    Text(AirQualityMetrics.categoryLabel(aqi: aqi, scale: scale))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+
+        let pollenText = Group {
+            if pollen.isAvailable, let dominant = pollen.dominantType {
+                Text("\(dominant) pollen · \(pollen.level.label)")
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                    .tracking(0.5)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                IOSSegmentedBar(items: AQIScale.allCases, selection: $store.aqiScale, compact: true) { $0.shortLabel }
             }
+        }
 
-            HStack(spacing: 14) {
-                if let aqi {
-                    let badgeColor = IOSTheme.aqiColor(aqi, scale: scale, scheme: scheme)
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("\(aqi)")
-                            .font(.system(size: 28, weight: .semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(badgeColor)
-                        Text(AirQualityMetrics.categoryLabel(aqi: aqi, scale: scale))
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.primary)
-                    }
+        return VStack(alignment: .leading, spacing: 10) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    titleView
+                    scaleToggle
                 }
-                Spacer()
-                if pollen.isAvailable, let dominant = pollen.dominantType {
-                    Text("\(dominant) pollen · \(pollen.level.label)")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    aqiBadge
+                    pollenText
+                }
+            } else {
+                HStack {
+                    titleView
+                    Spacer()
+                    scaleToggle
+                }
+                HStack(spacing: 14) {
+                    aqiBadge
+                    Spacer()
+                    pollenText
                 }
             }
 
-            HStack(spacing: 16) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 130 : 90), spacing: 12)], alignment: .leading, spacing: 8) {
                 if let pm25 = point.pm25 {
                     aqPill(label: "PM2.5", value: "\(UnitFormatter.fixed(pm25, 1)) µg/m³")
                 }
@@ -351,11 +453,12 @@ struct AtmosphereSolarView: View {
     private func aqPill(label: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label)
-                .font(.system(size: 10.5, weight: .medium))
+                .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.footnote.weight(.medium))
                 .monospacedDigit()
         }
+        .accessibilityElement(children: .combine)
     }
 }

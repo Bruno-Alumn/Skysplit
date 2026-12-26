@@ -6,6 +6,7 @@ struct CitySearchSheet: View {
     @ObservedObject var store: IOSWeatherStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var query = ""
     @State private var results: [City] = []
@@ -30,6 +31,9 @@ struct CitySearchSheet: View {
             .onChange(of: query) { _, next in
                 scheduleSearch(next)
             }
+            .onDisappear {
+                searchTask?.cancel()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
@@ -41,32 +45,45 @@ struct CitySearchSheet: View {
 
     private var currentLocationSection: some View {
         Section {
-            Button {
-                store.requestCurrentLocation()
-                dismiss()
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: store.followsLocation ? "location.fill" : "location")
-                        .foregroundStyle(IOSTheme.accent(scheme))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Current Location")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.primary)
-                        if store.locationState == .denied {
-                            Text("Location access denied in Settings")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        } else if store.locationState == .locating {
-                            Text("Locating…")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                Button {
+                    store.requestCurrentLocation()
+                    if store.locationState != .denied {
+                        dismiss()
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: store.followsLocation ? "location.fill" : "location")
+                            .foregroundStyle(IOSTheme.accent(scheme))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Current Location")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.primary)
+                            if store.locationState == .denied {
+                                Text("Location access denied in Settings")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else if store.locationState == .locating {
+                                Text("Locating…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
+                        Spacer(minLength: 4)
                     }
-                    Spacer()
-                    if store.locationState == .denied {
-                        Button("Settings") { IOSLocationService.openSettings() }
-                            .font(.system(size: 12, weight: .semibold))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(store.locationState == .denied ? "Current Location, access denied in Settings" : "Use Current Location")
+
+                if store.locationState == .denied {
+                    Button("Open Settings") {
+                        IOSLocationService.openSettings()
                     }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
             }
         }
@@ -84,40 +101,13 @@ struct CitySearchSheet: View {
                     store.select(saved)
                     dismiss()
                 } label: {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(saved.name)
-                                    .font(.system(size: 15.5, weight: isSelected ? .semibold : .medium))
-                                    .foregroundStyle(.primary)
-                                if isSelected {
-                                    Circle()
-                                        .fill(IOSTheme.accent(scheme))
-                                        .frame(width: 6, height: 6)
-                                }
-                            }
-                            if !entry.detail.isEmpty {
-                                Text(entry.detail)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        if let glance, let temp = glance.temperature {
-                            HStack(spacing: 8) {
-                                if let conf = glance.confidence {
-                                    Circle()
-                                        .fill(IOSTheme.color(for: conf, scheme: scheme))
-                                        .frame(width: 7, height: 7)
-                                }
-                                Text(store.formatter.temperature(temp.median))
-                                    .font(.system(size: 17, weight: .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.primary)
-                            }
-                        }
-                    }
+                    savedCityRowLabel(city: saved, detail: entry.detail, glance: glance, isSelected: isSelected)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(savedCityAccessibilityLabel(city: saved, detail: entry.detail, glance: glance))
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
             .onDelete { offsets in
                 for index in offsets {
@@ -130,6 +120,70 @@ struct CitySearchSheet: View {
                 store.moveCities(from: source, to: dest)
             }
         }
+    }
+
+    @ViewBuilder
+    private func savedCityRowLabel(city: City, detail: String, glance: CityGlance?, isSelected: Bool) -> some View {
+        let nameBlock = VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(city.name)
+                    .font(.body.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(.primary)
+                if isSelected {
+                    Circle()
+                        .fill(IOSTheme.accent(scheme))
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                }
+            }
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        let tempBlock = Group {
+            if let glance, let temp = glance.temperature {
+                HStack(spacing: 8) {
+                    if let conf = glance.confidence {
+                        Circle()
+                            .fill(IOSTheme.color(for: conf, scheme: scheme))
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                    }
+                    Text(store.formatter.temperature(temp.median))
+                        .font(.headline.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                }
+            }
+        }
+
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                nameBlock
+                tempBlock
+            }
+        } else {
+            HStack(spacing: 12) {
+                nameBlock
+                Spacer()
+                tempBlock
+            }
+        }
+    }
+
+    private func savedCityAccessibilityLabel(city: City, detail: String, glance: CityGlance?) -> String {
+        var parts = [city.name]
+        if !detail.isEmpty { parts.append(detail) }
+        if let glance, let temp = glance.temperature {
+            parts.append(store.formatter.temperature(temp.median))
+            if let conf = glance.confidence {
+                parts.append("\(conf.label) agreement")
+            }
+        }
+        return parts.joined(separator: ", ")
     }
 
     private var searchResultsSection: some View {
@@ -155,15 +209,16 @@ struct CitySearchSheet: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(entry.city.name)
-                                .font(.system(size: 15, weight: .medium))
+                                .font(.body.weight(.medium))
                                 .foregroundStyle(.primary)
                             if !entry.detail.isEmpty {
                                 Text(entry.detail)
-                                    .font(.system(size: 12))
+                                    .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                         }
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
         }

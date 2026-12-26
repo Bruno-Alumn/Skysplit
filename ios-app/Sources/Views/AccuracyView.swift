@@ -8,8 +8,18 @@ struct AccuracyView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var exportURL: URL?
     @State private var showExportSheet = false
+    @State private var containerWidth: CGFloat = 0
+
+    private var effectiveWidth: CGFloat {
+        containerWidth > 0 ? containerWidth : (isRegularWidth ? 760 : 390)
+    }
+
+    private var useTwoColumns: Bool {
+        effectiveWidth >= 700 && !dynamicTypeSize.isAccessibilitySize
+    }
 
     private var rankings: [ModelRanking] {
         store.accuracy.ranking(of: store.accuracyMetric)
@@ -23,7 +33,7 @@ struct AccuracyView: View {
                 if store.accuracy.isLearning(store.accuracyMetric) {
                     learningState
                 } else {
-                    if isRegularWidth {
+                    if useTwoColumns {
                         HStack(alignment: .top, spacing: 28) {
                             VStack(alignment: .leading, spacing: 18) {
                                 leaderCallout
@@ -42,10 +52,11 @@ struct AccuracyView: View {
                     }
                 }
             }
-            .padding(.horizontal, isRegularWidth ? 28 : IOSTheme.horizontalPadding)
+            .padding(.horizontal, useTwoColumns ? 28 : IOSTheme.horizontalPadding)
             .padding(.top, 14)
             .padding(.bottom, 32)
         }
+        .measureWidth($containerWidth)
         .background(IOSTheme.background(scheme))
         .sheet(isPresented: $showExportSheet) {
             if let exportURL {
@@ -57,38 +68,51 @@ struct AccuracyView: View {
     // MARK: - Top Controls
 
     private var headerControls: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("30-Day Accuracy")
-                        .font(.system(size: 20, weight: .semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    if let city = store.city {
-                        Text("\(city.name) · Verified against observations")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.secondary)
-                    }
+        let titleBlock = VStack(alignment: .leading, spacing: 2) {
+            Text("30-Day Accuracy")
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            if let city = store.city {
+                Text("\(city.name) · Verified against observations")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+
+        let exportMenu = Menu {
+            Button {
+                triggerExport(.csv)
+            } label: {
+                Label("Export CSV", systemImage: "tablecells")
+            }
+            Button {
+                triggerExport(.json)
+            } label: {
+                Label("Export JSON", systemImage: "curlybraces")
+            }
+        } label: {
+            Label("Export", systemImage: "square.and.arrow.up")
+                .font(.footnote.weight(.medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(IOSTheme.subtleFill(scheme)))
+        }
+        .disabled(store.accuracy.models.isEmpty)
+        .accessibilityLabel("Export accuracy data as CSV or JSON")
+
+        return VStack(alignment: .leading, spacing: 14) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    titleBlock
+                    exportMenu
                 }
-                Spacer()
-                Menu {
-                    Button {
-                        triggerExport(.csv)
-                    } label: {
-                        Label("Export CSV", systemImage: "tablecells")
-                    }
-                    Button {
-                        triggerExport(.json)
-                    } label: {
-                        Label("Export JSON", systemImage: "curlybraces")
-                    }
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
-                        .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(IOSTheme.subtleFill(scheme)))
+            } else {
+                HStack {
+                    titleBlock
+                    Spacer()
+                    exportMenu
                 }
-                .disabled(store.accuracy.models.isEmpty)
             }
 
             IOSSegmentedBar(items: AccuracyMetric.allCases, selection: $store.accuracyMetric) {
@@ -98,10 +122,11 @@ struct AccuracyView: View {
             Toggle(isOn: $store.weightConsensusByAccuracy) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Weight consensus by local accuracy")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                     Text("Models verified more accurately here carry higher weight in the median.")
-                        .font(.system(size: 12))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .tint(IOSTheme.accent(scheme))
@@ -118,27 +143,51 @@ struct AccuracyView: View {
         let tint = store.accuracyMeshLastSyncedAt != nil
             ? IOSTheme.color(for: .high, scheme: scheme)
             : IOSTheme.accent(scheme)
-        return HStack(spacing: 10) {
-            Image(systemName: "network")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(tint)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Tailscale Accuracy Mesh")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(accuracyMeshDetail)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        let statusPill = Text(store.accuracyMeshLastSyncedAt != nil ? "Synced" : "Active")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(tint.opacity(scheme == .dark ? 0.18 : 0.12)))
+
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "network")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(tint)
+                            .accessibilityHidden(true)
+                        Text("Tailscale Accuracy Mesh")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    Text(accuracyMeshDetail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    statusPill
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "network")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Tailscale Accuracy Mesh")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(accuracyMeshDetail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 6)
+                    statusPill
+                }
             }
-            Spacer(minLength: 6)
-            Text(store.accuracyMeshLastSyncedAt != nil ? "Synced" : "Active")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(tint)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(tint.opacity(scheme == .dark ? 0.18 : 0.12)))
         }
         .padding(12)
         .background(
@@ -169,25 +218,30 @@ struct AccuracyView: View {
         if let leader = store.accuracy.leader(of: store.accuracyMetric),
            let best = WeatherModel.named(leader.modelID),
            let runner = WeatherModel.named(leader.runnerUpID) {
-            HStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
                 Circle()
                     .fill(best.color(scheme))
                     .frame(width: 10, height: 10)
+                    .padding(.top, 5)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(best.name) leads in \(store.city?.name ?? "this area")")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
                     Text("Ahead of \(runner.shortName) by \(UnitFormatter.fixed(leader.margin, 1)) pts (\(AccuracyLabels.unit(of: store.accuracyMetric)))")
-                        .font(.system(size: 12.5))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
+                Spacer(minLength: 0)
             }
             .padding(12)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(IOSTheme.elevated(scheme))
             )
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -200,19 +254,22 @@ struct AccuracyView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("Score Trend")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .textCase(.uppercase)
                         .tracking(0.5)
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
                     Text("\(trend.days.count) days")
-                        .font(.system(size: 11.5))
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
 
                 trendCanvas(trend)
                     .frame(height: 120)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(trendAccessibilitySummary(trend))
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
@@ -222,13 +279,17 @@ struct AccuracyView: View {
                                     Circle()
                                         .fill(model.color(scheme))
                                         .frame(width: 6, height: 6)
+                                        .accessibilityHidden(true)
                                     Text(model.shortName)
-                                        .font(.system(size: 11.5, weight: .medium))
+                                        .font(.caption.weight(.medium))
                                         .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: true, vertical: false)
                                     Text(UnitFormatter.fixed(s.latestScore, 0))
-                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .font(.caption.weight(.semibold))
                                         .monospacedDigit()
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
+                                .accessibilityElement(children: .combine)
                             }
                         }
                     }
@@ -237,23 +298,35 @@ struct AccuracyView: View {
         }
     }
 
+    private func trendAccessibilitySummary(_ trend: AccuracyTrend) -> String {
+        let latest = trend.series.prefix(4).compactMap { series -> String? in
+            guard let model = WeatherModel.named(series.modelID) else { return nil }
+            return "\(model.name) \(UnitFormatter.fixed(series.latestScore, 0))"
+        }
+        let detail = latest.isEmpty ? "" : ". Latest scores: \(latest.joined(separator: ", "))"
+        return "Accuracy score trend over \(trend.days.count) days for \(AccuracyLabels.title(of: store.accuracyMetric))\(detail)."
+    }
+
     private func trendCanvas(_ trend: AccuracyTrend) -> some View {
         let allDays = trend.days
         let minDay = allDays.min() ?? 0
         let maxDay = max(allDays.max() ?? 1, minDay + 1)
-        let allScores = trend.series.flatMap { $0.points.map(\.score) }
+        let allScores = trend.series.flatMap { $0.points.map(\.score) }.filter(\.isFinite)
         let lo = max(0, (allScores.min() ?? 50) - 5)
         let hi = min(100, (allScores.max() ?? 100) + 3)
         let span = max(hi - lo, 5)
         let ruleColor = IOSTheme.hairline(scheme, contrast: contrast)
 
         return Canvas { context, size in
-            let plot = CGRect(x: 30, y: 8, width: max(size.width - 36, 10), height: max(size.height - 16, 10))
+            guard size.width > 40, size.height > 20 else { return }
+            let plot = CGRect(x: 30, y: 8, width: size.width - 36, height: size.height - 16)
             func xPos(_ day: Int) -> CGFloat {
-                plot.minX + CGFloat(Double(day - minDay) / Double(maxDay - minDay)) * plot.width
+                let norm = min(max(Double(day - minDay) / Double(maxDay - minDay), 0), 1)
+                return plot.minX + CGFloat(norm) * plot.width
             }
             func yPos(_ score: Double) -> CGFloat {
-                plot.maxY - CGFloat((score - lo) / span) * plot.height
+                let norm = min(max((score - lo) / span, 0), 1)
+                return plot.maxY - CGFloat(norm) * plot.height
             }
 
             for tick in [lo, (lo + hi) / 2, hi] {
@@ -274,9 +347,9 @@ struct AccuracyView: View {
             for series in trend.series where series.points.count >= 2 {
                 guard let model = WeatherModel.named(series.modelID) else { continue }
                 var path = Path()
-                for (idx, pt) in series.points.enumerated() {
+                for pt in series.points where pt.score.isFinite {
                     let p = CGPoint(x: xPos(pt.day), y: yPos(pt.score))
-                    if idx == 0 { path.move(to: p) } else { path.addLine(to: p) }
+                    if path.isEmpty { path.move(to: p) } else { path.addLine(to: p) }
                 }
                 context.stroke(
                     path,
@@ -293,14 +366,14 @@ struct AccuracyView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Model Leaderboard")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .textCase(.uppercase)
                     .tracking(0.5)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Text(AccuracyLabels.unit(of: store.accuracyMetric))
-                    .font(.system(size: 11.5))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
@@ -322,84 +395,153 @@ struct AccuracyView: View {
         let tendencies = item.accuracy.tendencies(of: store.accuracyMetric)
         let leads = AccuracyLabels.leads(of: item.accuracy)
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Text(item.rank.map { "#\($0)" } ?? "·")
-                    .font(.system(size: 13, weight: .semibold))
+        let scoreView = Group {
+            if let valueText, item.rank != nil {
+                Text(valueText)
+                    .font(.headline.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(item.rank == 1 ? IOSTheme.accent(scheme) : .secondary)
-                    .frame(width: 26, alignment: .leading)
+                    .foregroundStyle(.primary)
+            } else {
+                Text("Learning")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
 
-                Circle()
-                    .fill(model.color(scheme))
-                    .frame(width: 8, height: 8)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(model.name)
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(AccuracyLabels.checks(item.sampleCount))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+        return VStack(alignment: .leading, spacing: 6) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(item.rank.map { "#\($0)" } ?? "·")
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(item.rank == 1 ? IOSTheme.accent(scheme) : .secondary)
+                        Circle()
+                            .fill(model.color(scheme))
+                            .frame(width: 8, height: 8)
+                        Text(model.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    HStack {
+                        Text(AccuracyLabels.checks(item.sampleCount))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Spacer()
+                        scoreView
+                    }
                 }
-
-                Spacer()
-
-                if let valueText, item.rank != nil {
-                    Text(valueText)
-                        .font(.system(size: 16, weight: .semibold))
+            } else {
+                HStack(spacing: 10) {
+                    Text(item.rank.map { "#\($0)" } ?? "·")
+                        .font(.footnote.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(.primary)
-                } else {
-                    Text("Learning")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(item.rank == 1 ? IOSTheme.accent(scheme) : .secondary)
+                        .frame(minWidth: 26, alignment: .leading)
+
+                    Circle()
+                        .fill(model.color(scheme))
+                        .frame(width: 8, height: 8)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(model.name)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(AccuracyLabels.checks(item.sampleCount))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+
+                    Spacer(minLength: 6)
+
+                    scoreView
                 }
             }
 
             if let rel = item.relativeScore {
                 GeometryReader { geo in
+                    let clampedRel = min(max(rel, 0), 1)
                     ZStack(alignment: .leading) {
                         Capsule()
                             .fill(IOSTheme.subtleFill(scheme))
                             .frame(height: 4)
                         Capsule()
                             .fill(model.color(scheme))
-                            .frame(width: max(6, geo.size.width * CGFloat(rel)), height: 4)
+                            .frame(width: max(6, geo.size.width * CGFloat(clampedRel)), height: 4)
                     }
                 }
                 .frame(height: 4)
-                .padding(.leading, 36)
+                .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : 36)
+                .accessibilityHidden(true)
             }
 
             if !tendencies.isEmpty || leads != nil {
                 VStack(alignment: .leading, spacing: 2) {
                     if let first = tendencies.first {
                         Text(AccuracyLabels.note(for: first, formatter: store.formatter))
-                            .font(.system(size: 12))
+                            .font(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if let leads {
                         Text(leads)
-                            .font(.system(size: 11.5))
+                            .font(.caption2)
                             .monospacedDigit()
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.leading, 36)
+                .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : 36)
             }
         }
         .padding(.vertical, 12)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(leaderboardRowAccessibilityLabel(
+            model: model,
+            item: item,
+            valueText: valueText,
+            tendencyNote: tendencies.first.map { AccuracyLabels.note(for: $0, formatter: store.formatter) },
+            leads: leads
+        ))
+    }
+
+    private func leaderboardRowAccessibilityLabel(
+        model: WeatherModel,
+        item: ModelRanking,
+        valueText: String?,
+        tendencyNote: String?,
+        leads: String?
+    ) -> String {
+        var parts: [String] = []
+        if let rank = item.rank {
+            parts.append("Rank \(rank)")
+        }
+        parts.append(model.name)
+        if let valueText, item.rank != nil {
+            parts.append(valueText)
+        } else {
+            parts.append("learning")
+        }
+        parts.append(AccuracyLabels.checks(item.sampleCount))
+        if let tendencyNote {
+            parts.append(tendencyNote)
+        }
+        if let leads {
+            parts.append(leads)
+        }
+        return parts.joined(separator: ", ")
     }
 
     private var learningState: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(AccuracyLabels.learning(store.accuracy, metric: store.accuracyMetric))
-                .font(.system(size: 15, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
             Text("Skysplit snapshots each model's +6h, +12h, and +24h forecasts locally and grades them once observations arrive. Rankings unlock after \(AccuracyEngine.minSamples) verified checks.")
-                .font(.system(size: 13.5))
+                .font(.footnote)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)

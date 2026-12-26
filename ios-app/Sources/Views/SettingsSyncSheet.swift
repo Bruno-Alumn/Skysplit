@@ -9,6 +9,8 @@ struct SettingsSyncSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var passphraseDraft = ""
     @State private var aemetKeyDraft = ""
@@ -18,6 +20,9 @@ struct SettingsSyncSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if sync.isLocalNetworkDenied {
+                    localNetworkDeniedSection
+                }
                 tailscaleSyncSection
                 homeAssistantSection
                 peersSection
@@ -50,6 +55,78 @@ struct SettingsSyncSheet: View {
         }
     }
 
+    // MARK: - Local Network Permission-Denied Banner
+
+    private var localNetworkDeniedSection: some View {
+        let tint = IOSTheme.warning(scheme)
+        return Section {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Local Network Access Needed")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("Allow Local Network access in Settings → Privacy & Security → Local Network so Skysplit can discover devices, sync accuracy, and serve the Home Assistant API.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                let openButton = Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "gear")
+                            .font(.footnote.weight(.semibold))
+                            .accessibilityHidden(true)
+                        Text("Open Settings")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(IOSTheme.accent(scheme))
+                .controlSize(.small)
+
+                let retryButton = Button("Retry") {
+                    sync.retryLocalNetwork()
+                }
+                .font(.footnote.weight(.semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        openButton
+                        retryButton
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        openButton
+                        retryButton
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(tint.opacity(scheme == .dark ? 0.14 : 0.09))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(tint.opacity(contrast == .increased ? 0.65 : 0.35), lineWidth: contrast == .increased ? 1 : 0.75)
+                )
+        )
+    }
+
     // MARK: - Tailscale Sync
 
     private var tailscaleSyncSection: some View {
@@ -63,21 +140,19 @@ struct SettingsSyncSheet: View {
             )
             .tint(IOSTheme.accent(scheme))
 
-            HStack {
-                Text("Status")
-                Spacer()
-                Text(listenerText)
-                    .foregroundStyle(sync.listener == .listening ? IOSTheme.color(for: .high, scheme: scheme) : .secondary)
-            }
+            keyValueRow(
+                title: "Status",
+                value: listenerText,
+                valueColor: sync.listener == .listening ? IOSTheme.color(for: .high, scheme: scheme) : .secondary
+            )
 
             if let addr = sync.localAddress {
-                HStack {
-                    Text("Tailnet IP")
-                    Spacer()
-                    Text(addr)
-                        .font(.system(.subheadline, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
+                keyValueRow(
+                    title: "Tailnet IP",
+                    value: addr,
+                    valueColor: .secondary,
+                    monospaced: true
+                )
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -145,9 +220,7 @@ struct SettingsSyncSheet: View {
 
     private var homeAssistantSection: some View {
         Section {
-            HStack {
-                Text("Local API Status")
-                Spacer()
+            adaptiveRow(title: "Local API Status") {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(homeAssistantStatusColor)
@@ -155,12 +228,11 @@ struct SettingsSyncSheet: View {
                         .accessibilityHidden(true)
                     Text(homeAssistantListenerText)
                         .foregroundStyle(sync.homeAssistantListener == .listening ? IOSTheme.color(for: .high, scheme: scheme) : .secondary)
+                        .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
                 }
             }
 
-            HStack {
-                Text("Accuracy Mesh")
-                Spacer()
+            adaptiveRow(title: "Accuracy Mesh") {
                 Text(accuracyMeshStatusText)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(sync.isEnabled ? IOSTheme.color(for: .high, scheme: scheme) : .secondary)
@@ -175,24 +247,39 @@ struct SettingsSyncSheet: View {
             }
 
             if let endpoint = sync.homeAssistantEndpointURL {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
+                let copyButton = Button(hasCopiedHAEndpoint ? "Copied" : "Copy") {
+                    UIPasteboard.general.string = endpoint
+                    hasCopiedHAEndpoint = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityLabel(hasCopiedHAEndpoint ? "Copied Home Assistant endpoint URL" : "Copy Home Assistant endpoint URL")
+
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
                         Text("Endpoint URL")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text(endpoint)
                             .font(.system(.subheadline, design: .monospaced))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
                             .textSelection(.enabled)
+                        copyButton
                     }
-                    Spacer(minLength: 6)
-                    Button(hasCopiedHAEndpoint ? "Copied" : "Copy") {
-                        UIPasteboard.general.string = endpoint
-                        hasCopiedHAEndpoint = true
+                } else {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Endpoint URL")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(endpoint)
+                                .font(.system(.subheadline, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                        Spacer(minLength: 6)
+                        copyButton
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                 }
             }
         } header: {
@@ -213,6 +300,7 @@ struct SettingsSyncSheet: View {
                     newPeerHost = ""
                 }
                 .disabled(newPeerHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel("Add manual peer")
             }
 
             if sync.peers.isEmpty {
@@ -221,27 +309,43 @@ struct SettingsSyncSheet: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(sync.peers) { peer in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(peer.name)
-                                .font(.system(size: 14.5, weight: .medium))
-                            Text(peerSubtitle(peer))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    let syncButton = Button {
+                        Task { await sync.sync(peer) }
+                    } label: {
+                        if case .syncing = sync.activity[peer.id] {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Sync")
+                                .font(.caption.weight(.semibold))
                         }
-                        Spacer()
-                        Button {
-                            Task { await sync.sync(peer) }
-                        } label: {
-                            if case .syncing = sync.activity[peer.id] {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text("Sync")
-                                    .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!sync.isEnabled)
+                    .accessibilityLabel("Sync with \(peer.name)")
+
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(peer.name)
+                                    .font(.body.weight(.medium))
+                                Text(peerSubtitle(peer))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                syncButton
+                            }
+                        } else {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(peer.name)
+                                        .font(.subheadline.weight(.medium))
+                                    Text(peerSubtitle(peer))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                syncButton
                             }
                         }
-                        .buttonStyle(.bordered)
-                        .disabled(!sync.isEnabled)
                     }
                     .swipeActions(edge: .trailing) {
                         if let manual = peer.manualEntry {
@@ -319,12 +423,46 @@ struct SettingsSyncSheet: View {
         }
     }
 
+    // MARK: - Adaptive Form Row Helpers
+
+    private func keyValueRow(
+        title: String,
+        value: String,
+        valueColor: Color,
+        monospaced: Bool = false
+    ) -> some View {
+        adaptiveRow(title: title) {
+            Text(value)
+                .font(monospaced ? .system(.subheadline, design: .monospaced) : .subheadline)
+                .foregroundStyle(valueColor)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func adaptiveRow<Content: View>(title: String, @ViewBuilder trailing: () -> Content) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                trailing()
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            HStack {
+                Text(title)
+                Spacer(minLength: 8)
+                trailing()
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
     private var listenerText: String {
         switch sync.listener {
         case .off: return "Off"
         case .starting: return "Starting…"
         case .listening: return "Listening · :47835"
-        case let .failed(msg): return msg
+        case let .failed(msg): return sync.isLocalNetworkDenied ? "Permission needed" : msg
         }
     }
 
@@ -333,7 +471,7 @@ struct SettingsSyncSheet: View {
         case .off: return "Off"
         case .starting: return "Starting…"
         case .listening: return "Listening · :\(HomeAssistantAPI.defaultPort)"
-        case let .failed(msg): return msg
+        case let .failed(msg): return sync.isLocalNetworkDenied ? "Permission needed" : msg
         }
     }
 

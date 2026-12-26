@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import SwiftUI
+import UIKit
 
 struct IOSRadarCityPin: Identifiable, Equatable {
     let id: Int
@@ -151,6 +152,9 @@ final class IOSRadarStore: ObservableObject {
     private static let lastFrameDuration: TimeInterval = 1.2
     private static let maxRadarTiles = 9
     private static let maxConcurrentRequests = 6
+    private static let timelineFreshFor: TimeInterval = 600
+    private static let maxMemoryTileCount = 96
+    private static let maxMemoryBytes = 16 * 1024 * 1024
 
     @Published private(set) var timeline: RadarTimeline?
     @Published var frameIndex: Int = 0
@@ -168,22 +172,37 @@ final class IOSRadarStore: ObservableObject {
 
     private let loader: IOSRadarTileLoader
     private var memoryTiles = RadarTileMemoryCache<IOSRadarTile>(
-        maxCount: RadarTileMemoryCache<IOSRadarTile>.defaultMaxCount,
-        maxBytes: RadarTileMemoryCache<IOSRadarTile>.defaultMaxBytes
+        maxCount: IOSRadarStore.maxMemoryTileCount,
+        maxBytes: IOSRadarStore.maxMemoryBytes
     )
     private var inFlight: Set<String> = []
     private var failedBackoff = RadarFailureBackoff()
     private var timelineTask: Task<Void, Never>?
+    private var timelineFetchedAt: Date?
     private var playbackTask: Task<Void, Never>?
     private var tileTasks: [String: Task<Void, Never>] = [:]
     private var viewportSize = CGSize(width: 390, height: 420)
     private var isActive = false
+    private var resumePlaybackOnActive = false
+    private var memoryWarningObserver: NSObjectProtocol?
 
     init(diskCache: TileDiskCache?) {
         self.loader = IOSRadarTileLoader(disk: diskCache)
+        self.memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleMemoryWarning()
+            }
+        }
     }
 
     deinit {
+        if let observer = memoryWarningObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         timelineTask?.cancel()
         playbackTask?.cancel()
         tileTasks.values.forEach { $0.cancel() }
@@ -210,14 +229,56 @@ final class IOSRadarStore: ObservableObject {
         prefetchVisibleTiles()
     }
 
-    func deactivate() {
+    func pauseForInactive() {
+        if isPlaying {
+            resumePlaybackOnActive = true
+            stopPlayback()
+        }
+        cancelInFlightTiles()
+    }
+
+    func resumeFromInactive(for city: City, isDemo: Bool) {
+        let shouldResume = resumePlaybackOnActive
+        resumePlaybackOnActive = false
+        activate(for: city, isDemo: isDemo)
+        if shouldResume, let timeline, timeline.frames.count > 1 {
+            startPlayback()
+        }
+    }
+
+    func deactivate(preservePlaybackIntent: Bool = false, purgeMemory: Bool = false) {
+        if preservePlaybackIntent {
+            if isPlaying {
+                resumePlaybackOnActive = true
+            }
+        } else {
+            resumePlaybackOnActive = false
+        }
         isActive = false
         stopPlayback()
         timelineTask?.cancel()
         timelineTask = nil
+        isLoading = false
+        cancelInFlightTiles()
+        if purgeMemory {
+            memoryTiles.removeAll()
+        }
+    }
+
+    private func cancelInFlightTiles() {
         tileTasks.values.forEach { $0.cancel() }
         tileTasks.removeAll()
         inFlight.removeAll()
+    }
+
+    private func handleMemoryWarning() {
+        if isActive && !isDemoMode {
+            let visibleKeys = Set(visibleTileAddresses())
+            memoryTiles.retainOnly(visibleKeys)
+        } else {
+            memoryTiles.removeAll()
+        }
+        tileRevision &+= 1
     }
 
     func recenter() {
@@ -250,6 +311,7 @@ final class IOSRadarStore: ObservableObject {
     }
 
     func togglePlayback() {
+        resumePlaybackOnActive = false
         if isPlaying {
             stopPlayback()
         } else {
@@ -304,12 +366,15 @@ final class IOSRadarStore: ObservableObject {
             seedDemoTimeline()
             return
         }
+        failedBackoff = RadarFailureBackoff()
         hasFailed = false
         loadTimeline(force: true)
+        prefetchVisibleTiles()
     }
 
     private func loadTimelineIfNeeded() {
-        if timeline == nil || hasFailed {
+        let isStale = timelineFetchedAt.map { Date().timeIntervalSince($0) >= Self.timelineFreshFor } ?? true
+        if timeline == nil || hasFailed || isStale {
             loadTimeline(force: false)
         }
     }
@@ -325,21 +390,26 @@ final class IOSRadarStore: ObservableObject {
                 let loaded = try await self.loader.timeline()
                 guard !Task.isCancelled else { return }
                 self.timeline = loaded
-                self.frameIndex = max(0, loaded.latestPastIndex)
+                self.timelineFetchedAt = Date()
+                if loaded.frames.isEmpty {
+                    self.frameIndex = 0
+                } else {
+                    self.frameIndex = min(max(0, loaded.latestPastIndex), loaded.frames.count - 1)
+                }
                 self.isLoading = false
                 self.hasFailed = false
                 self.prefetchVisibleTiles()
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
-                self.hasFailed = self.timeline == nil
+                let timelineExpired = self.timelineFetchedAt.map { Date().timeIntervalSince($0) >= Self.timelineFreshFor } ?? true
+                self.hasFailed = self.timeline == nil || force || timelineExpired
             }
             self.timelineTask = nil
         }
     }
 
-    func prefetchVisibleTiles() {
-        guard isActive, !isDemoMode else { return }
+    private func visibleTileAddresses() -> [String] {
         var addresses: [String] = []
         for tile in visibleMapTiles(in: viewportSize) {
             addresses.append(MapTiles.url(for: tile.id))
@@ -349,6 +419,13 @@ final class IOSRadarStore: ObservableObject {
                 addresses.append(timeline.tileURL(frame: frame, tile: tile.id))
             }
         }
+        return addresses
+    }
+
+    func prefetchVisibleTiles() {
+        guard isActive, !isDemoMode else { return }
+        let addresses = visibleTileAddresses()
+        let protectedKeys = Set(addresses)
         let now = Date()
         for address in addresses {
             guard inFlight.count < Self.maxConcurrentRequests else { break }
@@ -361,19 +438,32 @@ final class IOSRadarStore: ObservableObject {
                 do {
                     let decoded = try await self.loader.tile(address)
                     guard !Task.isCancelled else { return }
-                    self.memoryTiles.insert(decoded, for: address, bytes: decoded.decodedBytes)
+                    self.memoryTiles.insert(
+                        decoded,
+                        for: address,
+                        bytes: decoded.decodedBytes,
+                        protectedKeys: protectedKeys
+                    )
                     self.inFlight.remove(address)
                     self.tileTasks.removeValue(forKey: address)
                     self.tileRevision &+= 1
+                    if self.isActive && !self.isDemoMode {
+                        self.prefetchVisibleTiles()
+                    }
                 } catch IOSRadarTileError.expiredFrame {
                     self.inFlight.remove(address)
                     self.tileTasks.removeValue(forKey: address)
                     self.failedBackoff.record(address, now: Date(), cooldown: 300)
-                    self.loadTimeline(force: true)
+                    if self.timelineTask == nil {
+                        self.loadTimeline(force: false)
+                    }
                 } catch {
                     self.inFlight.remove(address)
                     self.tileTasks.removeValue(forKey: address)
                     self.failedBackoff.record(address, now: Date(), cooldown: 30)
+                    if self.isActive && !self.isDemoMode {
+                        self.prefetchVisibleTiles()
+                    }
                 }
             }
             tileTasks[address] = task

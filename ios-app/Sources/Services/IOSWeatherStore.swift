@@ -88,7 +88,7 @@ final class IOSWeatherStore: ObservableObject {
                     radar.activate(for: city, isDemo: isDemoMode)
                 }
             } else {
-                radar.deactivate()
+                radar.deactivate(preservePlaybackIntent: false)
             }
         }
     }
@@ -194,7 +194,10 @@ final class IOSWeatherStore: ObservableObject {
     private var airQualityTask: Task<Void, Never>?
     private var warningsTask: Task<Void, Never>?
     private var accuracyTask: Task<Void, Never>?
+    private var cityGlancesTask: Task<Void, Never>?
     private var networkMonitor: NWPathMonitor?
+    private var hasStarted = false
+    private var isInBackground = false
 
     init(
         preferences: Preferences = Preferences(),
@@ -262,6 +265,7 @@ final class IOSWeatherStore: ObservableObject {
         airQualityTask?.cancel()
         warningsTask?.cancel()
         accuracyTask?.cancel()
+        cityGlancesTask?.cancel()
     }
 
     // MARK: - Derived Helpers
@@ -348,6 +352,8 @@ final class IOSWeatherStore: ObservableObject {
         if let initialTab {
             tab = initialTab
         }
+        guard !hasStarted else { return }
+        hasStarted = true
         if isDemoMode {
             loadDemoData()
             return
@@ -377,18 +383,52 @@ final class IOSWeatherStore: ObservableObject {
     }
 
     func handleSceneActive() {
-        guard !isDemoMode, let city else { return }
-        let stale = lastUpdated.map { Date().timeIntervalSince($0) >= Self.refreshInterval } ?? true
-        if stale {
+        let returningFromBackground = isInBackground
+        isInBackground = false
+        if isDemoMode {
+            if tab == .radar, let city {
+                radar.resumeFromInactive(for: city, isDemo: true)
+            }
+            return
+        }
+        guard let city else { return }
+        let stale = forecasts.isEmpty
+            || hasStaleData
+            || (lastUpdated.map { Date().timeIntervalSince($0) >= Self.refreshInterval } ?? true)
+        if stale && !isRefreshing && (!isOffline || forecasts.isEmpty) {
             refresh(force: false)
+        } else if returningFromBackground && tab == .radar {
+            refreshCityGlances()
         }
         if tab == .radar {
-            radar.activate(for: city, isDemo: false)
+            radar.resumeFromInactive(for: city, isDemo: false)
         }
     }
 
+    func handleSceneInactive() {
+        radar.pauseForInactive()
+    }
+
     func handleSceneBackground() {
-        radar.deactivate()
+        isInBackground = true
+        radar.deactivate(preservePlaybackIntent: true, purgeMemory: true)
+        if refreshTask != nil {
+            refreshTask?.cancel()
+            refreshTask = nil
+            isRefreshing = false
+        }
+        airQualityTask?.cancel()
+        airQualityTask = nil
+        warningsTask?.cancel()
+        warningsTask = nil
+        accuracyTask?.cancel()
+        accuracyTask = nil
+        cityGlancesTask?.cancel()
+        cityGlancesTask = nil
+        if locationState == .locating {
+            locationService.cancelPending()
+            locationState = .idle
+        }
     }
 
     // MARK: - Cities & Location
@@ -729,11 +769,13 @@ final class IOSWeatherStore: ObservableObject {
         }
         let saved = cities
         let disabled = disabledModelIDs
-        Task { [weak self] in
+        cityGlancesTask?.cancel()
+        cityGlancesTask = Task { [weak self] in
             guard let self else { return }
             let now = Date()
             var updated = self.cityGlances
             for savedCity in saved {
+                guard !Task.isCancelled else { return }
                 var loaded: [ModelForecast] = []
                 for model in WeatherModel.catalog where !disabled.contains(model.id) {
                     let key = ForecastCache.key(modelID: model.id, latitude: savedCity.latitude, longitude: savedCity.longitude)
@@ -749,6 +791,7 @@ final class IOSWeatherStore: ObservableObject {
                     updated[savedCity.id] = glance
                 }
             }
+            guard !Task.isCancelled else { return }
             self.cityGlances = updated
             self.updateRadarCityPins()
         }
@@ -1014,6 +1057,7 @@ final class IOSWeatherStore: ObservableObject {
     // MARK: - Network Monitor
 
     private func startNetworkMonitor() {
+        networkMonitor?.cancel()
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             let offline = path.status != .satisfied
@@ -1021,7 +1065,7 @@ final class IOSWeatherStore: ObservableObject {
                 guard let self else { return }
                 let wasOffline = self.isOffline
                 self.isOffline = offline
-                if wasOffline && !offline {
+                if wasOffline && !offline && !self.isInBackground {
                     self.refresh(force: false)
                 }
             }

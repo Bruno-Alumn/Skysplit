@@ -12,51 +12,60 @@ struct HourlyMatrixView: View {
     @ObservedObject var scrubber: IOSScrubber
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var scaledLabelWidth: CGFloat = 78
+    @ScaledMetric(relativeTo: .caption) private var scaledCellWidth: CGFloat = 48
+    @ScaledMetric(relativeTo: .caption) private var scaledHeaderHeight: CGFloat = 24
+    @ScaledMetric(relativeTo: .caption) private var scaledRowHeight: CGFloat = 28
 
     private var columns: [Comparison.Column] {
         comparison.columns(stepHours: stepHours, timeZone: timeZone)
     }
 
-    private let modelLabelWidth: CGFloat = 78
-    private let cellWidth: CGFloat = 46
+    private var modelLabelWidth: CGFloat { min(scaledLabelWidth, 132) }
+    private var cellWidth: CGFloat { min(scaledCellWidth, 82) }
+    private var headerHeight: CGFloat { min(scaledHeaderHeight, 38) }
+    private var rowHeight: CGFloat { min(scaledRowHeight, 44) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Hourly Comparison")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                    .tracking(0.5)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                IOSSegmentedBar(items: [1, 3], selection: $stepHours, compact: true) { "\($0)h" }
-            }
+            matrixHeader
 
             HStack(alignment: .top, spacing: 0) {
                 // Pinned left model names column
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("")
-                        .frame(height: 24)
+                    Color.clear
+                        .frame(width: modelLabelWidth, height: headerHeight)
+                        .accessibilityHidden(true)
                     Text("Consensus")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                        .frame(width: modelLabelWidth, height: 28, alignment: .leading)
+                        .minimumScaleFactor(0.75)
+                        .frame(width: modelLabelWidth, height: rowHeight, alignment: .leading)
                     ForEach(comparison.modelIDs, id: \.self) { id in
                         if let model = WeatherModel.named(id) {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(model.color(scheme))
-                                    .frame(width: 6, height: 6)
-                                Text(model.shortName)
-                                    .font(.system(size: 11.5, weight: scrubber.focusedModelID == id ? .semibold : .regular))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
+                            let isFocused = scrubber.focusedModelID == id
+                            Button {
+                                scrubber.toggleModelFocus(id)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(model.color(scheme))
+                                        .frame(width: 6, height: 6)
+                                        .accessibilityHidden(true)
+                                    Text(model.shortName)
+                                        .font(.caption.weight(isFocused ? .semibold : .regular))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+                                }
+                                .frame(width: modelLabelWidth, height: rowHeight, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
-                            .frame(width: modelLabelWidth, height: 28, alignment: .leading)
-                            .contentShape(Rectangle())
-                            .onTapGesture { scrubber.toggleModelFocus(id) }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(model.name), \(isFocused ? "focused" : "tap to focus")")
+                            .accessibilityAddTraits(isFocused ? .isSelected : [])
                         }
                     }
                 }
@@ -67,37 +76,45 @@ struct HourlyMatrixView: View {
                         ForEach(Array(columns.enumerated()), id: \.offset) { colIndex, col in
                             let hourIndex = col.hours.lowerBound
                             let isSelected = scrubber.scrubbedHour.map { col.hours.contains($0) } ?? false
-                            VStack(spacing: 2) {
-                                Text(colIndex == 0 ? "Now" : labels.hour(col.time))
-                                    .font(.system(size: 10.5, weight: isSelected ? .bold : .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(isSelected ? IOSTheme.accent(scheme) : .secondary)
-                                    .frame(width: cellWidth, height: 24)
+                            let timeText = colIndex == 0 ? "Now" : labels.hour(col.time)
+                            Button {
+                                scrubber.scrubbedHour = isSelected ? nil : hourIndex
+                            } label: {
+                                VStack(spacing: 2) {
+                                    Text(timeText)
+                                        .font(.caption2.weight(isSelected ? .bold : .medium))
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+                                        .foregroundStyle(isSelected ? IOSTheme.accent(scheme) : .secondary)
+                                        .frame(width: cellWidth, height: headerHeight)
 
-                                // Consensus cell
-                                cell(
-                                    rawValue: col.consensus.envelopes[metric]?.median,
-                                    isConsensus: true,
-                                    isHighlighted: isSelected
-                                )
-
-                                // Per-model cells
-                                ForEach(comparison.modelIDs, id: \.self) { id in
+                                    // Consensus cell
                                     cell(
-                                        rawValue: col.samples[id]?[metric],
-                                        isConsensus: false,
+                                        rawValue: col.consensus.envelopes[metric]?.median,
+                                        isConsensus: true,
                                         isHighlighted: isSelected
                                     )
+
+                                    // Per-model cells
+                                    ForEach(comparison.modelIDs, id: \.self) { id in
+                                        cell(
+                                            rawValue: col.samples[id]?[metric],
+                                            isConsensus: false,
+                                            isHighlighted: isSelected
+                                        )
+                                    }
                                 }
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(isSelected ? IOSTheme.accent(scheme) : Color.clear, lineWidth: 1)
+                                )
+                                .contentShape(Rectangle())
                             }
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .strokeBorder(isSelected ? IOSTheme.accent(scheme) : Color.clear, lineWidth: 1)
-                            )
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                scrubber.scrubbedHour = isSelected ? nil : hourIndex
-                            }
+                            .buttonStyle(.plain)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(columnAccessibilityLabel(timeText: timeText, column: col))
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
                     }
                 }
@@ -105,14 +122,55 @@ struct HourlyMatrixView: View {
         }
     }
 
+    @ViewBuilder
+    private var matrixHeader: some View {
+        let titleView = Text("Hourly Comparison")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .textCase(.uppercase)
+            .tracking(0.5)
+            .accessibilityAddTraits(.isHeader)
+        let stepToggle = IOSSegmentedBar(items: [1, 3], selection: $stepHours, compact: true) { "\($0)h" }
+
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 8) {
+                titleView
+                stepToggle
+            }
+        } else {
+            HStack {
+                titleView
+                Spacer()
+                stepToggle
+            }
+        }
+    }
+
+    private func columnAccessibilityLabel(timeText: String, column: Comparison.Column) -> String {
+        var parts = [timeText]
+        if let med = column.consensus.envelopes[metric]?.median {
+            parts.append("consensus \(formatter.detailed(med, metric: metric))")
+        }
+        let modelReads: [String] = comparison.modelIDs.prefix(4).compactMap { id in
+            guard let model = WeatherModel.named(id), let raw = column.samples[id]?[metric] else { return nil }
+            return "\(model.shortName) \(formatter.compact(raw, metric: metric))"
+        }
+        if !modelReads.isEmpty {
+            parts.append(modelReads.joined(separator: ", "))
+        }
+        return parts.joined(separator: ", ")
+    }
+
     private func cell(rawValue: Double?, isConsensus: Bool, isHighlighted: Bool) -> some View {
         let text = rawValue.map { formatter.compact($0, metric: metric) } ?? "—"
         let fill = rawValue.map { IOSTheme.cellColor(metric: metric, value: $0, scheme: scheme) } ?? .clear
         return Text(text)
-            .font(.system(size: 11.5, weight: isConsensus || isHighlighted ? .semibold : .regular))
+            .font(.caption.weight(isConsensus || isHighlighted ? .semibold : .regular))
             .monospacedDigit()
-            .foregroundStyle(rawValue == nil ? .tertiary : .primary)
-            .frame(width: cellWidth, height: 28)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .foregroundStyle(rawValue == nil ? .secondary : .primary)
+            .frame(width: cellWidth, height: rowHeight)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(fill)

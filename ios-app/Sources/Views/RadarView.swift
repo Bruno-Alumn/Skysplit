@@ -10,9 +10,12 @@ struct RadarView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var lastDragTranslation: CGSize = .zero
     @State private var lastPinchScale: CGFloat = 1.0
+    @GestureState private var isPanning = false
+    @GestureState private var isPinching = false
 
     private var useImperial: Bool {
         store.windUnit == .mph || store.temperatureUnit == .fahrenheit
@@ -39,35 +42,64 @@ struct RadarView: View {
                 radar.activate(for: city, isDemo: store.isDemoMode)
             }
         }
+        .onDisappear {
+            lastDragTranslation = .zero
+            lastPinchScale = 1.0
+            radar.pauseForInactive()
+        }
+        .onChange(of: isPanning) { _, active in
+            if !active { lastDragTranslation = .zero }
+        }
+        .onChange(of: isPinching) { _, active in
+            if !active { lastPinchScale = 1.0 }
+        }
     }
 
     // MARK: - Nowcast Banner
 
     private func nowcastBanner(_ nowcast: RainNowcast) -> some View {
         let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
-        return HStack(spacing: 8) {
+        let primaryInfo = HStack(spacing: 6) {
             Image(systemName: "cloud.rain.fill")
-                .font(.system(size: 13))
+                .font(.footnote)
                 .foregroundStyle(IOSTheme.rain(scheme))
+                .accessibilityHidden(true)
             Text("\(nowcast.intensityTier.label) rain \(countdown)")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.footnote.weight(.semibold))
                 .foregroundStyle(.primary)
             Text("· \(nowcast.rainyModels)/\(nowcast.totalModels) models")
-                .font(.system(size: 12.5))
+                .font(.caption)
                 .foregroundStyle(.secondary)
-            Spacer()
+        }
+
+        let trackInfo = Group {
             if let track = radar.stormTrack {
                 let speed = store.formatter.detailed(track.speedMs, metric: .wind)
                 Text("Moving \(track.compassDirection) · \(speed)")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
+        }
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                primaryInfo.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 6)
+                trackInfo.fixedSize(horizontal: true, vertical: false)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                primaryInfo
+                trackInfo
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, isRegularWidth ? 24 : 16)
         .padding(.vertical, 10)
         .background(IOSTheme.elevated(scheme))
         .overlay(alignment: .bottom) { HairlineDivider() }
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Interactive Map & Radar Canvas
@@ -78,6 +110,8 @@ struct RadarView: View {
             let _ = radar.tileRevision
 
             Canvas { context, canvasSize in
+                guard canvasSize.width > 10, canvasSize.height > 10 else { return }
+
                 // Background base
                 let baseBg = scheme == .dark ? Color(hex: 0x0D1117) : Color(hex: 0xECEFF3)
                 context.fill(Path(CGRect(origin: .zero, size: canvasSize)), with: .color(baseBg))
@@ -98,7 +132,7 @@ struct RadarView: View {
                     tileSize: Double(RadarTimeline.tileSize),
                     useImperial: useImperial
                 ) {
-                    let ringColor = (scheme == .dark ? Color.white : Color.black).opacity(0.24)
+                    let ringColor = (scheme == .dark ? Color.white : Color.black).opacity(contrast == .increased ? 0.42 : 0.24)
                     for (radius, label) in [(rings.innerRadiusPt, rings.innerLabel), (rings.outerRadiusPt, rings.outerLabel)] {
                         let r = CGFloat(radius)
                         guard r > 12, r < max(canvasSize.width, canvasSize.height) * 1.4 else { continue }
@@ -183,8 +217,13 @@ struct RadarView: View {
             }
             .onAppear { radar.updateViewport(size) }
             .onChange(of: size) { _, newSize in radar.updateViewport(newSize) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(radarAccessibilitySummary)
             .gesture(
                 DragGesture()
+                    .updating($isPanning) { _, state, _ in
+                        state = true
+                    }
                     .onChanged { value in
                         let delta = CGSize(
                             width: value.translation.width - lastDragTranslation.width,
@@ -199,6 +238,9 @@ struct RadarView: View {
             )
             .simultaneousGesture(
                 MagnificationGesture()
+                    .updating($isPinching) { _, state, _ in
+                        state = true
+                    }
                     .onChanged { scale in
                         let delta = Double(scale / max(lastPinchScale, 0.01))
                         lastPinchScale = scale
@@ -209,6 +251,20 @@ struct RadarView: View {
                     }
             )
         }
+    }
+
+    private var radarAccessibilitySummary: String {
+        var parts = ["Precipitation radar map centered on \(store.city?.name ?? "selected city")"]
+        if let frame = radar.currentFrame {
+            parts.append("\(frame.isForecast ? "forecast" : "observed") frame at \(store.timeLabels.time(frame.time))")
+        }
+        if let track = radar.stormTrack {
+            parts.append("storm moving \(track.compassDirection) at \(store.formatter.detailed(track.speedMs, metric: .wind))")
+        }
+        if radar.hasFailed {
+            parts.append("radar temporarily unavailable")
+        }
+        return parts.joined(separator: ", ")
     }
 
     private func drawLiveTiles(in context: inout GraphicsContext, size: CGSize) {
@@ -277,7 +333,7 @@ struct RadarView: View {
                 // Intensity legend
                 HStack(spacing: 4) {
                     Text("Light")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                     HStack(spacing: 1) {
                         Color(hex: 0x38BDF8)
@@ -288,12 +344,14 @@ struct RadarView: View {
                     .frame(width: 56, height: 6)
                     .clipShape(Capsule())
                     Text("Heavy")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(.ultraThinMaterial, in: Capsule())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Rain intensity legend, light blue to heavy red")
 
                 Spacer()
 
@@ -301,29 +359,32 @@ struct RadarView: View {
                 VStack(spacing: 8) {
                     Button { radar.recenter() } label: {
                         Image(systemName: "location.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .frame(width: 34, height: 34)
+                            .font(.footnote.weight(.semibold))
+                            .frame(width: 40, height: 40)
                             .background(.ultraThinMaterial, in: Circle())
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Recenter map")
+                    .accessibilityLabel("Recenter radar on \(store.city?.name ?? "city")")
 
                     VStack(spacing: 0) {
                         Button { radar.zoomStep(1) } label: {
                             Image(systemName: "plus")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(width: 34, height: 32)
+                                .font(.footnote.weight(.semibold))
+                                .frame(width: 40, height: 38)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Zoom in")
+                        .accessibilityLabel("Zoom in radar")
                         Divider().frame(width: 24)
                         Button { radar.zoomStep(-1) } label: {
                             Image(systemName: "minus")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(width: 34, height: 32)
+                                .font(.footnote.weight(.semibold))
+                                .frame(width: 40, height: 38)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Zoom out")
+                        .accessibilityLabel("Zoom out radar")
                     }
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
@@ -332,16 +393,30 @@ struct RadarView: View {
 
             Spacer()
 
-            if radar.hasFailed {
+            if radar.isLoading && radar.timeline == nil {
                 HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading radar…")
+                        .font(.caption.weight(.medium))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.bottom, 12)
+            } else if radar.hasFailed {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(IOSTheme.warning(scheme))
+                        .accessibilityHidden(true)
                     Text("Radar temporarily unavailable")
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.caption.weight(.medium))
                     Button("Retry") { radar.reload() }
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(IOSTheme.accent(scheme))
                         .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(.ultraThinMaterial, in: Capsule())
                 .padding(.bottom, 12)
@@ -355,67 +430,100 @@ struct RadarView: View {
         let frames = radar.timeline?.frames ?? []
         let frame = radar.currentFrame
 
+        let playButton = Button {
+            radar.togglePlayback()
+        } label: {
+            Image(systemName: radar.isPlaying ? "pause.fill" : "play.fill")
+                .font(.body.weight(.semibold))
+                .frame(width: 42, height: 42)
+                .background(Circle().fill(IOSTheme.subtleFill(scheme)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(radar.isPlaying ? "Pause radar animation" : "Play radar animation")
+
+        let speedButton = Button {
+            radar.cycleSpeed()
+        } label: {
+            Text("\(radar.speed)×")
+                .font(.footnote.weight(.semibold))
+                .monospacedDigit()
+                .frame(minWidth: 42, minHeight: 36)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(IOSTheme.subtleFill(scheme)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Playback speed \(radar.speed)x")
+        .accessibilityHint("Double-tap to toggle 1x or 2x playback speed.")
+
+        let timelineMeta = Group {
+            if let frame {
+                HStack(spacing: 6) {
+                    Text(store.timeLabels.time(frame.time))
+                        .font(.footnote.weight(.semibold))
+                        .monospacedDigit()
+                    Text(frame.isForecast ? "Forecast" : "Observed")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(frame.isForecast ? IOSTheme.accent(scheme) : .secondary)
+                }
+            } else {
+                Text(radar.isLoading ? "Loading radar…" : "Radar")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        let sliderView = Group {
+            if frames.count > 1 {
+                Slider(
+                    value: Binding(
+                        get: { Double(radar.frameIndex) },
+                        set: { radar.selectFrame(Int($0.rounded())) }
+                    ),
+                    in: 0...Double(frames.count - 1),
+                    step: 1
+                )
+                .tint(IOSTheme.accent(scheme))
+                .accessibilityLabel("Radar timeline frame")
+                .accessibilityValue(frame.map { "\(store.timeLabels.time($0.time)), \($0.isForecast ? "Forecast" : "Observed")" } ?? "Unavailable")
+            }
+        }
+
         return VStack(spacing: 10) {
             HairlineDivider()
-            HStack(spacing: 14) {
-                Button {
-                    radar.togglePlayback()
-                } label: {
-                    Image(systemName: radar.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(IOSTheme.subtleFill(scheme)))
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        playButton
+                        timelineMeta
+                        Spacer()
+                        speedButton
+                    }
+                    sliderView
+                    Text("RainViewer · OSM")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(radar.isPlaying ? "Pause radar" : "Play radar")
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        if let frame {
-                            Text(store.timeLabels.time(frame.time))
-                                .font(.system(size: 13, weight: .semibold))
-                                .monospacedDigit()
-                            Text(frame.isForecast ? "Forecast" : "Observed")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(frame.isForecast ? IOSTheme.accent(scheme) : .secondary)
-                        } else {
-                            Text(radar.isLoading ? "Loading radar…" : "Radar")
-                                .font(.system(size: 13))
+                .padding(.horizontal, isRegularWidth ? 24 : 16)
+                .padding(.bottom, 12)
+            } else {
+                HStack(spacing: 14) {
+                    playButton
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            timelineMeta
+                            Spacer()
+                            Text("RainViewer · OSM")
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        Text("RainViewer · OSM")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
+                        sliderView
                     }
-
-                    if frames.count > 1 {
-                        Slider(
-                            value: Binding(
-                                get: { Double(radar.frameIndex) },
-                                set: { radar.selectFrame(Int($0.rounded())) }
-                            ),
-                            in: 0...Double(frames.count - 1),
-                            step: 1
-                        )
-                        .tint(IOSTheme.accent(scheme))
-                    }
+                    speedButton
                 }
-
-                Button {
-                    radar.cycleSpeed()
-                } label: {
-                    Text("\(radar.speed)×")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .monospacedDigit()
-                        .frame(width: 36, height: 30)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(IOSTheme.subtleFill(scheme)))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Playback speed \(radar.speed)x")
+                .padding(.horizontal, isRegularWidth ? 24 : 16)
+                .padding(.bottom, 12)
             }
-            .padding(.horizontal, isRegularWidth ? 24 : 16)
-            .padding(.bottom, 12)
         }
         .background(IOSTheme.background(scheme))
     }
