@@ -70,7 +70,9 @@ enum SyncCrypto {
         let box = try AES.GCM.seal(plaintext, using: key, nonce: nonce)
         // With a 12-byte nonce, `combined` is exactly nonce || ciphertext || tag.
         guard let combined = box.combined else { throw SyncCryptoError.malformedFrame }
-        return framePrefix + combined.base64EncodedString()
+        let frame = framePrefix + combined.base64EncodedString()
+        guard frame.utf8.count <= maxFrameBytes else { throw SyncCryptoError.malformedFrame }
+        return frame
     }
 
     static func open(_ frame: String, key: SymmetricKey) throws -> Data {
@@ -181,8 +183,9 @@ struct SyncReplayGuard: Sendable {
     static let maxIDLength = 128
 
     private let maxRemembered: Int
-    /// When each id was sent.
-    private var seen: [String: Int64] = [:]
+    /// When each id was sent, plus monotonic admission sequence for FIFO eviction (never attacker-controlled `ts`).
+    private var seen: [String: (ts: Int64, seq: UInt64)] = [:]
+    private var nextSeq: UInt64 = 0
 
     init(maxRemembered: Int = SyncReplayGuard.defaultMaxRemembered) {
         self.maxRemembered = max(1, maxRemembered)
@@ -190,19 +193,30 @@ struct SyncReplayGuard: Sendable {
 
     var count: Int { seen.count }
 
+    /// Overflow-safe window check: `|ts - now| <= maxSkew` without trapping on `Int64.min` / `Int64.max`.
+    static func isWithinClockSkew(_ ts: Int64, now: Int64, maxSkew: Int64 = maxClockSkew) -> Bool {
+        let skew = max(maxSkew, 0)
+        let lower = now >= Int64.min + skew ? now - skew : Int64.min
+        let upper = now <= Int64.max - skew ? now + skew : Int64.max
+        return ts >= lower && ts <= upper
+    }
+
     /// Remembers the id when the envelope is accepted.
     mutating func admit(_ envelope: SyncEnvelope, now: Int64) throws {
         guard !envelope.id.isEmpty, envelope.id.count <= Self.maxIDLength else {
             throw SyncCryptoError.malformedEnvelope
         }
-        guard abs(now - envelope.ts) <= Self.maxClockSkew else { throw SyncCryptoError.clockSkew }
+        guard Self.isWithinClockSkew(envelope.ts, now: now, maxSkew: Self.maxClockSkew) else {
+            throw SyncCryptoError.clockSkew
+        }
         // Past twice the window, a frame is refused for its age: its id is no longer needed.
-        seen = seen.filter { abs(now - $0.value) <= 2 * Self.maxClockSkew }
+        seen = seen.filter { Self.isWithinClockSkew($0.value.ts, now: now, maxSkew: 2 * Self.maxClockSkew) }
         guard seen[envelope.id] == nil else { throw SyncCryptoError.replayed }
-        if seen.count >= maxRemembered, let oldest = seen.min(by: { $0.value < $1.value }) {
+        if seen.count >= maxRemembered, let oldest = seen.min(by: { $0.value.seq < $1.value.seq }) {
             seen[oldest.key] = nil
         }
-        seen[envelope.id] = envelope.ts
+        nextSeq &+= 1
+        seen[envelope.id] = (envelope.ts, nextSeq)
     }
 }
 
@@ -235,6 +249,9 @@ struct SyncSession: Sendable {
             throw SyncCryptoError.malformedEnvelope
         }
         guard envelope.v == SyncEnvelope.version else { throw SyncCryptoError.unsupportedVersion }
+        if let bundle = envelope.bundle, !bundle.hasSupportedSchemaVersion {
+            throw SyncCryptoError.unsupportedVersion
+        }
         return envelope
     }
 
@@ -250,7 +267,7 @@ struct SyncSession: Sendable {
     /// made once.
     func reply(_ frame: String, to request: SyncEnvelope, now: Int64) throws -> SyncEnvelope {
         let envelope = try open(frame)
-        guard abs(now - envelope.ts) <= SyncReplayGuard.maxClockSkew else { throw SyncCryptoError.clockSkew }
+        guard SyncReplayGuard.isWithinClockSkew(envelope.ts, now: now) else { throw SyncCryptoError.clockSkew }
         let expectedType = request.type == SyncEnvelope.ping ? SyncEnvelope.pong : SyncEnvelope.acknowledgement
         let matchesID = envelope.id == SyncEnvelope.replyPrefix + request.id || envelope.re == request.id
         guard matchesID, envelope.type == expectedType else {

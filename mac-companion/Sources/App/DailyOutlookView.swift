@@ -111,11 +111,13 @@ private struct DayRow: View {
                 rain.frame(width: 38, alignment: .leading)
                 Text(day.low.map { formatter.temperature($0.median) } ?? "–")
                     .foregroundStyle(.secondary)
-                    .frame(width: 32, alignment: .trailing)
+                    .minimumScaleFactor(0.85)
+                    .frame(width: 36, alignment: .trailing)
                 bar
                 Text(day.high.map { formatter.temperature($0.median) } ?? "–")
                     .fontWeight(.semibold)
-                    .frame(width: 32, alignment: .leading)
+                    .minimumScaleFactor(0.85)
+                    .frame(width: 36, alignment: .leading)
                 Image(systemName: isExpanded ? "chevron.up" : (isChartFocused ? "checkmark.circle.fill" : "chevron.down"))
                     .font(.system(size: isChartFocused && !isExpanded ? 11 : 9, weight: .semibold))
                     .foregroundStyle(
@@ -363,18 +365,34 @@ private struct DailyEnvelopeSparklineCanvas: View {
     }
 
     var body: some View {
-        let minT = sparkline.compactMap { $0.tempMin ?? $0.tempMedian }.min()
-        let maxT = sparkline.compactMap { $0.tempMax ?? $0.tempMedian }.max()
+        let minT = sparkline.compactMap { pt -> Double? in
+            let v = pt.tempMin ?? pt.tempMedian
+            return v.flatMap { $0.isFinite ? $0 : nil }
+        }.min()
+        let maxT = sparkline.compactMap { pt -> Double? in
+            let v = pt.tempMax ?? pt.tempMedian
+            return v.flatMap { $0.isFinite ? $0 : nil }
+        }.max()
 
-        if let lo = minT, let hi = maxT {
+        if let lo = minT, let hi = maxT, lo.isFinite, hi.isFinite {
             let safeHi = max(hi, lo + 1.5)
-            let maxPrecip = sparkline.map { max($0.precipMedianMm, $0.precipMaxMm * 0.5) }.max() ?? 0
+            let maxPrecip = sparkline.compactMap { pt -> Double? in
+                let m = pt.precipMedianMm.isFinite ? pt.precipMedianMm : 0
+                let x = pt.precipMaxMm.isFinite ? pt.precipMaxMm * 0.5 : 0
+                return max(m, x)
+            }.max() ?? 0
             let spoken = "\(dayTitle) hourly multi-model temperature envelope spanning \(formatter.temperature(lo)) to \(formatter.temperature(safeHi))."
 
             Canvas { context, size in
                 guard size.width > 24, size.height > 24 else { return }
 
-                let axisLabelW: CGFloat = 28
+                let hiLabel = context.resolve(Text(formatter.temperature(safeHi)).font(.system(size: 9)).monospacedDigit().styled(.secondary))
+                let loLabel = context.resolve(Text(formatter.temperature(lo)).font(.system(size: 9)).monospacedDigit().styled(.secondary))
+                let maxAxisW = max(
+                    hiLabel.measure(in: CGSize(width: 80, height: 20)).width,
+                    loLabel.measure(in: CGSize(width: 80, height: 20)).width
+                )
+                let axisLabelW: CGFloat = max(32, ceil(maxAxisW) + 6)
                 let padRight: CGFloat = 4
                 let agreementH: CGFloat = 3.5
                 let padTop: CGFloat = agreementH + 5
@@ -390,7 +408,8 @@ private struct DailyEnvelopeSparklineCanvas: View {
 
                 func xFor(_ idx: Int) -> CGFloat { plotLeft + CGFloat(idx) * stepX }
                 func yFor(_ temp: Double) -> CGFloat {
-                    let frac = CGFloat(min(max((temp - lo) / span, 0), 1))
+                    let safe = temp.isFinite ? temp : lo
+                    let frac = CGFloat(min(max((safe - lo) / span, 0), 1))
                     return plotBottom - frac * plotH
                 }
 
@@ -423,60 +442,87 @@ private struct DailyEnvelopeSparklineCanvas: View {
                 if maxPrecip >= 0.08 {
                     let maxBarH = plotH * 0.34
                     let barW = min(max(stepX * 0.52, 2), 5.5)
-                    for (i, pt) in sparkline.enumerated() where pt.precipMedianMm >= 0.08 {
+                    for (i, pt) in sparkline.enumerated() where pt.precipMedianMm.isFinite && pt.precipMedianMm >= 0.08 {
                         let intensity = CGFloat(min(max(pt.precipMedianMm / max(maxPrecip, 2.5), 0), 1).squareRoot())
-                        let bh = max(maxBarH * (0.22 + 0.78 * intensity), 2.5)
+                        let bh = min(max(maxBarH * (0.22 + 0.78 * intensity), 2.5), plotH)
                         let cx = xFor(i)
                         let bx = min(max(cx - barW / 2, plotLeft), size.width - padRight - barW)
-                        let col = pt.snowFraction >= 0.5 ? snowColor : Theme.rain(scheme)
+                        let snowFrac = pt.snowFraction.isFinite ? pt.snowFraction : 0
+                        let col = snowFrac >= 0.5 ? snowColor : Theme.rain(scheme)
                         let rect = CGRect(x: bx, y: plotBottom - bh, width: barW, height: bh)
                         context.fill(Path(roundedRect: rect, cornerRadius: barW / 2), with: .color(col.opacity(scheme == .dark ? 0.58 : 0.48)))
                     }
                 }
 
-                // Multi-model min..max temperature spread envelope band
-                var band = Path()
-                var validIndices: [Int] = []
-                for (i, pt) in sparkline.enumerated() {
-                    guard let hiVal = pt.tempMax ?? pt.tempMedian else { continue }
-                    let p = CGPoint(x: xFor(i), y: yFor(hiVal))
-                    if validIndices.isEmpty { band.move(to: p) } else { band.addLine(to: p) }
-                    validIndices.append(i)
-                }
-                if validIndices.count >= 2 {
-                    for idx in validIndices.reversed() {
-                        guard let loVal = sparkline[idx].tempMin ?? sparkline[idx].tempMedian else { continue }
-                        band.addLine(to: CGPoint(x: xFor(idx), y: yFor(loVal)))
+                // Multi-model min..max temperature spread envelope band (broken cleanly across missing hours)
+                var bandRun: [(idx: Int, hi: Double, lo: Double)] = []
+                func flushBand() {
+                    defer { bandRun = [] }
+                    guard bandRun.count >= 2 else { return }
+                    var band = Path()
+                    band.move(to: CGPoint(x: xFor(bandRun[0].idx), y: yFor(bandRun[0].hi)))
+                    for item in bandRun.dropFirst() {
+                        band.addLine(to: CGPoint(x: xFor(item.idx), y: yFor(item.hi)))
+                    }
+                    for item in bandRun.reversed() {
+                        band.addLine(to: CGPoint(x: xFor(item.idx), y: yFor(item.lo)))
                     }
                     band.closeSubpath()
                     context.fill(band, with: .color(.primary.opacity(scheme == .dark ? 0.14 : 0.09)))
                 }
-
-                // Thermal-tinted consensus median curve
-                var line = Path()
-                var started = false
                 for (i, pt) in sparkline.enumerated() {
-                    guard let med = pt.tempMedian else { continue }
-                    let p = CGPoint(x: xFor(i), y: yFor(med))
-                    if !started { line.move(to: p); started = true } else { line.addLine(to: p) }
+                    if let hiVal = pt.tempMax ?? pt.tempMedian,
+                       let loVal = pt.tempMin ?? pt.tempMedian,
+                       hiVal.isFinite, loVal.isFinite, hiVal > loVal + 1e-6 {
+                        bandRun.append((i, hiVal, loVal))
+                    } else {
+                        flushBand()
+                    }
                 }
-                if started {
-                    let loColor = thermalColor(lo)
-                    let hiColor = thermalColor(safeHi)
-                    context.stroke(
-                        line,
-                        with: .linearGradient(
-                            Gradient(colors: [hiColor, loColor]),
-                            startPoint: CGPoint(x: 0, y: padTop),
-                            endPoint: CGPoint(x: 0, y: plotBottom)
-                        ),
-                        style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
-                    )
+                flushBand()
+
+                // Thermal-tinted consensus median curve (broken cleanly across missing hours, dot on lonely points)
+                let loColor = thermalColor(lo)
+                let hiColor = thermalColor(safeHi)
+                let gradient = GraphicsContext.Shading.linearGradient(
+                    Gradient(colors: [hiColor, loColor]),
+                    startPoint: CGPoint(x: 0, y: padTop),
+                    endPoint: CGPoint(x: 0, y: plotBottom)
+                )
+                var line = Path()
+                var runLen = 0
+                var runFirst: CGPoint?
+                var lonelyDots: [CGPoint] = []
+                func flushLineRun() {
+                    if runLen == 1, let pt = runFirst { lonelyDots.append(pt) }
+                    runLen = 0
+                    runFirst = nil
+                }
+                for (i, pt) in sparkline.enumerated() {
+                    guard let med = pt.tempMedian, med.isFinite else {
+                        flushLineRun()
+                        continue
+                    }
+                    let p = CGPoint(x: xFor(i), y: yFor(med))
+                    if runLen == 0 {
+                        line.move(to: p)
+                        runFirst = p
+                    } else {
+                        line.addLine(to: p)
+                    }
+                    runLen += 1
+                }
+                flushLineRun()
+                context.stroke(
+                    line,
+                    with: gradient,
+                    style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+                )
+                for dot in lonelyDots {
+                    context.fill(Path(ellipseIn: CGRect(x: dot.x - 1.8, y: dot.y - 1.8, width: 3.6, height: 3.6)), with: gradient)
                 }
 
                 // Y-axis labels
-                let hiLabel = context.resolve(Text(formatter.temperature(safeHi)).font(.system(size: 9)).monospacedDigit().styled(.secondary))
-                let loLabel = context.resolve(Text(formatter.temperature(lo)).font(.system(size: 9)).monospacedDigit().styled(.secondary))
                 context.draw(hiLabel, at: CGPoint(x: axisLabelW - 4, y: padTop), anchor: .topTrailing)
                 context.draw(loLabel, at: CGPoint(x: axisLabelW - 4, y: plotBottom), anchor: .bottomTrailing)
 
@@ -570,14 +616,16 @@ private struct DayPrecipitationSplitView: View {
                 }
                 .lineLimit(1)
 
-                if medianMm >= 0.05 {
+                if medianMm.isFinite && medianMm >= 0.05 {
                     Canvas { context, size in
                         let fullRect = CGRect(origin: .zero, size: size)
                         context.fill(Path(roundedRect: fullRect, cornerRadius: size.height / 2), with: .color(Color.primary.opacity(0.08)))
                         let gap: CGFloat = (day.hasRain && day.hasSnow) ? 2 : 0
                         let usable = max(size.width - gap, 0)
-                        let rainW = usable * CGFloat(day.rainShare)
-                        let snowW = usable * CGFloat(day.snowShare)
+                        let safeRain = day.rainShare.isFinite ? min(max(day.rainShare, 0), 1) : 0
+                        let safeSnow = day.snowShare.isFinite ? min(max(day.snowShare, 0), 1) : 0
+                        let rainW = usable * CGFloat(safeRain)
+                        let snowW = usable * CGFloat(safeSnow)
 
                         context.clip(to: Path(roundedRect: fullRect, cornerRadius: size.height / 2))
                         if rainW > 0.5 {

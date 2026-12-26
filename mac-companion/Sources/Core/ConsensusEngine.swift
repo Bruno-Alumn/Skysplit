@@ -359,11 +359,16 @@ enum OutdoorPreset: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    static func fromWireId(_ id: String?) -> OutdoorPreset {
-        guard let normalized = id?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() else {
-            return .general
+    static func fromWireIdStrict(_ id: String?) -> OutdoorPreset? {
+        guard let normalized = id?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+              !normalized.isEmpty else {
+            return nil
         }
-        return OutdoorPreset(rawValue: normalized) ?? .general
+        return OutdoorPreset(rawValue: normalized)
+    }
+
+    static func fromWireId(_ id: String?) -> OutdoorPreset {
+        fromWireIdStrict(id) ?? .general
     }
 }
 

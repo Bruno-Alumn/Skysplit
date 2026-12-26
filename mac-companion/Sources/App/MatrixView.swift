@@ -60,7 +60,8 @@ struct MatrixData: Equatable {
     let scheme: ColorScheme
 
     static let labelWidth: CGFloat = 76
-    static let cellWidth: CGFloat = 32
+    /// Wide enough for extreme 4-char readings (`−40`, `122`, `150`, `7.87`) without clipping.
+    static let cellWidth: CGFloat = 36
     static let headerHeight: CGFloat = 30
     /// Sets the consensus apart from the models.
     static let consensusGap: CGFloat = 5
@@ -309,7 +310,7 @@ struct MatrixCanvas: View, Equatable {
             width: MatrixData.cellWidth - 3,
             height: data.rowHeight - 3
         )
-        guard let value else {
+        guard let value, value.isFinite else {
             let missing = Text("·").font(.system(size: 11)).styled(.secondary.opacity(0.6))
             context.draw(missing, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
             return
@@ -320,18 +321,23 @@ struct MatrixCanvas: View, Equatable {
             with: .color(Theme.cellColor(metric: data.metric, value: value, scheme: data.scheme))
         )
 
-        let showsArrow = data.metric == .wind && direction != nil
-        // Dry hours fade away, so that rain stands out.
-        let isFaint = data.metric == .rain && value < 0.05
+        let validDirection = direction.flatMap { $0.isFinite ? $0 : nil }
+        let showsArrow = data.metric == .wind && validDirection != nil
+        // Dry hours fade away, so that rain stands out (consistent with compact display precision).
+        let isFaint: Bool = {
+            guard data.metric == .rain else { return false }
+            let converted = data.formatter.precipitation.convert(max(value, 0))
+            return data.formatter.precipitation == .inches ? converted < 0.005 : converted < 0.05
+        }()
         let text = Text(data.formatter.compact(value, metric: data.metric))
             .font(.system(size: showsArrow ? 9.5 : 10.5, weight: isConsensus ? .semibold : .regular))
             .monospacedDigit()
             .styled(isFaint ? .secondary.opacity(0.55) : .primary)
         context.draw(text, at: CGPoint(x: rect.midX, y: showsArrow ? rect.maxY - 8 : rect.midY), anchor: .center)
 
-        if showsArrow, let direction {
+        if showsArrow, let validDirection {
             context.fill(
-                Self.arrow(from: direction, center: CGPoint(x: rect.midX, y: rect.minY + 7.5)),
+                Self.arrow(from: validDirection, center: CGPoint(x: rect.midX, y: rect.minY + 7.5)),
                 with: .color(.primary.opacity(isConsensus ? 0.95 : 0.72))
             )
         }

@@ -52,14 +52,17 @@ struct Preferences {
         self.defaults = defaults
     }
 
-    /// Favorite cities, in the order they were added.
+    /// Favorite cities, in the order they were added (corrupt/invalid entries self-heal on read).
     var cities: [City] {
         get {
-            guard let data = defaults.data(forKey: Key.cities) else { return [] }
-            return (try? JSONDecoder().decode([City].self, from: data)) ?? []
+            guard let data = defaults.data(forKey: Key.cities),
+                  let decoded = try? JSONDecoder().decode([City].self, from: data) else { return [] }
+            let clean = Array(City.deduplicatedSavedCities(decoded).prefix(SyncBundle.maxCities))
+            return clean
         }
         nonmutating set {
-            defaults.set(try? JSONEncoder().encode(newValue), forKey: Key.cities)
+            let clean = Array(City.deduplicatedSavedCities(newValue).prefix(SyncBundle.maxCities))
+            defaults.set(try? JSONEncoder().encode(clean), forKey: Key.cities)
         }
     }
 
@@ -76,7 +79,12 @@ struct Preferences {
 
     /// Where the Mac was last found, to have something to show right away.
     var locatedCity: City? {
-        get { defaults.data(forKey: Key.locatedCity).flatMap { try? JSONDecoder().decode(City.self, from: $0) } }
+        get {
+            guard let city = defaults.data(forKey: Key.locatedCity).flatMap({ try? JSONDecoder().decode(City.self, from: $0) }),
+                  city.hasValidCoordinates,
+                  !city.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return city
+        }
         nonmutating set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.locatedCity) }
     }
 
@@ -203,28 +211,36 @@ struct Preferences {
 
     var alertSettings: AlertSettings {
         get {
-            AlertSettings(
+            let rawRain = (defaults.object(forKey: Key.alertRainThresholdMm) as? Double) ?? 3.0
+            let safeRain = rawRain.isFinite ? min(max(rawRain, 0.5), 25.0) : 3.0
+            let rawSpread = (defaults.object(forKey: Key.alertTempSpreadC) as? Double) ?? 5.0
+            let safeSpread = rawSpread.isFinite ? min(max(rawSpread, 1.5), 15.0) : 5.0
+            let rawStart = (defaults.object(forKey: Key.quietHoursStartHour) as? Int) ?? 22
+            let rawEnd = (defaults.object(forKey: Key.quietHoursEndHour) as? Int) ?? 7
+            return AlertSettings(
                 divergenceAlertsEnabled: defaults.object(forKey: Key.divergenceAlertsEnabled) as? Bool ?? false,
                 divergenceStrictMode: defaults.object(forKey: Key.divergenceStrictMode) as? Bool ?? false,
                 rainStartingAlertsEnabled: defaults.object(forKey: Key.rainStartingAlertsEnabled) as? Bool ?? true,
                 severeWeatherAlertsEnabled: defaults.object(forKey: Key.severeWeatherAlertsEnabled) as? Bool ?? true,
-                rainThresholdMm: (defaults.object(forKey: Key.alertRainThresholdMm) as? Double) ?? 3.0,
-                tempSpreadThresholdC: (defaults.object(forKey: Key.alertTempSpreadC) as? Double) ?? 5.0,
+                rainThresholdMm: safeRain,
+                tempSpreadThresholdC: safeSpread,
                 quietHoursEnabled: defaults.object(forKey: Key.quietHoursEnabled) as? Bool ?? true,
-                quietHoursStartHour: (defaults.object(forKey: Key.quietHoursStartHour) as? Int) ?? 22,
-                quietHoursEndHour: (defaults.object(forKey: Key.quietHoursEndHour) as? Int) ?? 7
+                quietHoursStartHour: ((rawStart % 24) + 24) % 24,
+                quietHoursEndHour: ((rawEnd % 24) + 24) % 24
             )
         }
         nonmutating set {
+            let safeRain = newValue.rainThresholdMm.isFinite ? min(max(newValue.rainThresholdMm, 0.5), 25.0) : 3.0
+            let safeSpread = newValue.tempSpreadThresholdC.isFinite ? min(max(newValue.tempSpreadThresholdC, 1.5), 15.0) : 5.0
             defaults.set(newValue.divergenceAlertsEnabled, forKey: Key.divergenceAlertsEnabled)
             defaults.set(newValue.divergenceStrictMode, forKey: Key.divergenceStrictMode)
             defaults.set(newValue.rainStartingAlertsEnabled, forKey: Key.rainStartingAlertsEnabled)
             defaults.set(newValue.severeWeatherAlertsEnabled, forKey: Key.severeWeatherAlertsEnabled)
-            defaults.set(newValue.rainThresholdMm, forKey: Key.alertRainThresholdMm)
-            defaults.set(newValue.tempSpreadThresholdC, forKey: Key.alertTempSpreadC)
+            defaults.set(safeRain, forKey: Key.alertRainThresholdMm)
+            defaults.set(safeSpread, forKey: Key.alertTempSpreadC)
             defaults.set(newValue.quietHoursEnabled, forKey: Key.quietHoursEnabled)
-            defaults.set(newValue.quietHoursStartHour, forKey: Key.quietHoursStartHour)
-            defaults.set(newValue.quietHoursEndHour, forKey: Key.quietHoursEndHour)
+            defaults.set(((newValue.quietHoursStartHour % 24) + 24) % 24, forKey: Key.quietHoursStartHour)
+            defaults.set(((newValue.quietHoursEndHour % 24) + 24) % 24, forKey: Key.quietHoursEndHour)
         }
     }
 
@@ -294,19 +310,52 @@ struct Preferences {
         nonmutating set { defaults.set(try? JSONEncoder().encode(newValue), forKey: Key.syncRecord) }
     }
 
-    /// Names and addresses of devices the user added by hand.
+    /// Names and addresses of devices the user added by hand (normalized, deduplicated, bounded).
     var syncManualPeers: [String] {
-        get { defaults.stringArray(forKey: Key.syncManualPeers) ?? [] }
-        nonmutating set { defaults.set(newValue, forKey: Key.syncManualPeers) }
+        get {
+            let raw = defaults.stringArray(forKey: Key.syncManualPeers) ?? []
+            var seen: Set<String> = []
+            var clean: [String] = []
+            for entry in raw {
+                let norm = SyncPeerList.normalized(entry)
+                guard !norm.isEmpty, seen.insert(norm).inserted else { continue }
+                clean.append(norm)
+                if clean.count >= SyncPeerList.maxManualPeers { break }
+            }
+            return clean
+        }
+        nonmutating set {
+            var seen: Set<String> = []
+            var clean: [String] = []
+            for entry in newValue {
+                let norm = SyncPeerList.normalized(entry)
+                guard !norm.isEmpty, seen.insert(norm).inserted else { continue }
+                clean.append(norm)
+                if clean.count >= SyncPeerList.maxManualPeers { break }
+            }
+            defaults.set(clean, forKey: Key.syncManualPeers)
+        }
     }
 
     /// When each peer was last synced with, by the id of the peer.
     var syncLastSynced: [String: Date] {
         get {
-            ((defaults.dictionary(forKey: Key.syncLastSynced) as? [String: Double]) ?? [:])
-                .mapValues(Date.init(timeIntervalSince1970:))
+            var result: [String: Date] = [:]
+            for (key, value) in (defaults.dictionary(forKey: Key.syncLastSynced) as? [String: Double]) ?? [:] {
+                guard !key.isEmpty, value.isFinite, value > 0 else { continue }
+                result[key] = Date(timeIntervalSince1970: value)
+            }
+            return result
         }
-        nonmutating set { defaults.set(newValue.mapValues(\.timeIntervalSince1970), forKey: Key.syncLastSynced) }
+        nonmutating set {
+            var encoded: [String: Double] = [:]
+            for (key, date) in newValue {
+                let ts = date.timeIntervalSince1970
+                guard !key.isEmpty, ts.isFinite, ts > 0 else { continue }
+                encoded[key] = ts
+            }
+            defaults.set(encoded, forKey: Key.syncLastSynced)
+        }
     }
 
     /// What the Mac says about the units it has no setting for.

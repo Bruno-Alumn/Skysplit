@@ -545,20 +545,28 @@ private struct AccuracyTrendCard: View {
                     for modelTrend in trend.series {
                         let color = WeatherModel.named(modelTrend.modelID)?.color(scheme) ?? .secondary
                         var path = Path()
+                        var isDrawing = false
+                        var validCount = 0
                         var lastPoint: CGPoint?
-                        for (idx, pt) in modelTrend.points.enumerated() {
+                        for pt in modelTrend.points {
+                            guard pt.score.isFinite else {
+                                isDrawing = false
+                                continue
+                            }
                             let x = padX + CGFloat(pt.day - firstDay) / CGFloat(spanDays) * w
                             let normY = min(max((pt.score - bounds.min) / scoreSpan, 0), 1)
                             let y = padY + (1 - CGFloat(normY)) * h
                             let point = CGPoint(x: x, y: y)
-                            if idx == 0 {
+                            if !isDrawing {
                                 path.move(to: point)
+                                isDrawing = true
                             } else {
                                 path.addLine(to: point)
                             }
+                            validCount += 1
                             lastPoint = point
                         }
-                        if modelTrend.points.count >= 2 {
+                        if validCount >= 2 {
                             context.stroke(
                                 path,
                                 with: .color(color),
@@ -584,11 +592,12 @@ private struct AccuracyTrendCard: View {
                     let dotColor = catalog?.color(scheme) ?? .secondary
                     HStack(spacing: 4) {
                         Circle().fill(dotColor).frame(width: 6, height: 6)
-                        Text("\(catalog?.shortName ?? item.modelID) \(Int(item.latestScore.rounded()))")
+                        let scoreStr = item.latestScore.isFinite ? "\(Int(item.latestScore.rounded()))" : "–"
+                        Text("\(catalog?.shortName ?? item.modelID) \(scoreStr)")
                             .font(.system(size: 10, weight: .medium))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
-                        if let delta = item.deltaPoints, abs(delta) >= 0.5 {
+                        if let delta = item.deltaPoints, delta.isFinite, abs(delta) >= 0.5 {
                             let rounded = Int(abs(delta).rounded())
                             Text(delta > 0 ? "+\(rounded)" : "−\(rounded)")
                                 .font(.system(size: 9.5, weight: .semibold))

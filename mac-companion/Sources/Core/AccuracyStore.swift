@@ -5,6 +5,8 @@ import Foundation
 struct AccuracyStore: Sendable {
     /// Maximum number of per-place accuracy files retained on disk (least recently modified evicted first).
     static let maxStoredPlaces = 64
+    /// Single-file size ceiling (4 MB) preventing OOM when reading a corrupted accuracy history file.
+    static let maxSingleFileBytes = 4 * 1024 * 1024
 
     /// Nil keeps nothing: for tests and snapshots.
     let directory: URL?
@@ -26,13 +28,64 @@ struct AccuracyStore: Sendable {
     }
 
     func read(_ key: String) -> AccuracyHistory {
-        guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return AccuracyHistory() }
-        guard let decoded = try? JSONDecoder().decode(AccuracyHistory.self, from: data) else {
-            // Corrupt file: remove so it doesn't linger on disk.
+        guard let file = file(for: key) else { return AccuracyHistory() }
+        if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+           size > Self.maxSingleFileBytes {
             try? FileManager.default.removeItem(at: file)
             return AccuracyHistory()
         }
-        return decoded
+        guard let data = try? Data(contentsOf: file) else { return AccuracyHistory() }
+        guard data.count <= Self.maxSingleFileBytes,
+              let decoded = try? JSONDecoder().decode(AccuracyHistory.self, from: data) else {
+            // Corrupt or oversized file: remove so it doesn't linger on disk.
+            try? FileManager.default.removeItem(at: file)
+            return AccuracyHistory()
+        }
+        return Self.sanitize(decoded)
+    }
+
+    /// Drops corrupt/non-finite entries and enforces collection caps on decoded accuracy histories.
+    static func sanitize(_ history: AccuracyHistory) -> AccuracyHistory {
+        var cleanPending: [ForecastSnapshot] = []
+        cleanPending.reserveCapacity(min(history.pending.count, AccuracyEngine.maxPendingSnapshots))
+        for snap in history.pending {
+            guard !snap.modelID.isEmpty,
+                  snap.leadHours > 0,
+                  snap.targetTime.timeIntervalSince1970.isFinite,
+                  snap.rainStart.timeIntervalSince1970.isFinite else { continue }
+            var copy = snap
+            copy.rainHours = min(max(snap.rainHours, 1), 24)
+            if let t = copy.temperature, !t.isFinite { copy.temperature = nil }
+            if let w = copy.windSpeed, (!w.isFinite || w < 0) { copy.windSpeed = nil }
+            if let p = copy.precipitation, (!p.isFinite || p < 0) { copy.precipitation = nil }
+            cleanPending.append(copy)
+            if cleanPending.count >= AccuracyEngine.maxPendingSnapshots { break }
+        }
+
+        var cleanBuckets: [AccuracyBucket] = []
+        cleanBuckets.reserveCapacity(min(history.buckets.count, AccuracyEngine.maxBuckets))
+        for bucket in history.buckets {
+            guard !bucket.modelID.isEmpty,
+                  bucket.leadHours > 0,
+                  bucket.sampleCount >= 0,
+                  bucket.temperatureCount >= 0,
+                  bucket.windCount >= 0,
+                  bucket.rainCount >= 0,
+                  bucket.rainHits >= 0,
+                  bucket.relativeCount >= 0,
+                  bucket.rainFalseAlarms >= 0,
+                  bucket.temperatureErrorSum.isFinite,
+                  bucket.windErrorSum.isFinite,
+                  bucket.relativeScoreSum.isFinite,
+                  bucket.temperatureBiasSum.isFinite,
+                  bucket.windBiasSum.isFinite,
+                  bucket.temperatureRelativeSum.isFinite,
+                  bucket.rainRelativeSum.isFinite,
+                  bucket.windRelativeSum.isFinite else { continue }
+            cleanBuckets.append(bucket)
+            if cleanBuckets.count >= AccuracyEngine.maxBuckets { break }
+        }
+        return AccuracyHistory(pending: cleanPending, buckets: cleanBuckets)
     }
 
     /// When there is no space left, the history is still in memory.

@@ -10,15 +10,16 @@ struct ChartScale: Equatable, Sendable {
     var ticks: [Double] {
         guard step > 0, step.isFinite, lower.isFinite, upper.isFinite, upper >= lower else { return [] }
         let estimatedCount = (upper - lower) / step
-        guard estimatedCount.isFinite, estimatedCount <= 64 else { return [lower, upper] }
-        return Array(stride(from: lower, through: upper + step / 1000, by: step))
+        guard estimatedCount.isFinite, estimatedCount <= 64 else { return [Self.cleanZero(lower), Self.cleanZero(upper)] }
+        return Array(stride(from: lower, through: upper + step / 1000, by: step)).map(Self.cleanZero)
     }
 
-    /// Enough to tell two ticks apart.
+    /// Enough to tell two ticks apart (0 for integer steps, 1 for tenths like 0.5/2.5, 2 for hundredths).
     var decimals: Int {
-        if step < 0.1 - 1e-9 { return 2 }
-        if step < 1 - 1e-9 { return 1 }
-        return 0
+        guard step.isFinite, step > 0 else { return 0 }
+        if abs(step - step.rounded()) < 1e-9 { return 0 }
+        if abs(step * 10 - (step * 10).rounded()) < 1e-9 { return 1 }
+        return 2
     }
 
     /// - Parameter values: in the displayed unit.
@@ -47,10 +48,28 @@ struct ChartScale: Equatable, Sendable {
             high = max(high, minSpan)
         }
 
-        let step = Self.roundStep((high - low) / 4)
+        var step = Self.roundStep((high - low) / 4)
+        var lower = Self.cleanZero((low / step).rounded(.down) * step)
+        var upper = Self.cleanZero((high / step).rounded(.up) * step)
+
+        // Refine oversized 5×10^k steps (e.g. -40..50°C or 0..100 mm) to 2.5×10^k (25, 250...)
+        // when the initial bounds would leave only 2–3 ticks across a wide extreme range.
+        let initialTickCount = Int(((upper - lower) / step).rounded()) + 1
+        if initialTickCount <= 3, step >= 10 {
+            let half = step / 2
+            let halfLower = Self.cleanZero((low / half).rounded(.down) * half)
+            let halfUpper = Self.cleanZero((high / half).rounded(.up) * half)
+            let halfCount = Int(((halfUpper - halfLower) / half).rounded()) + 1
+            if (4...6).contains(halfCount) {
+                step = half
+                lower = halfLower
+                upper = halfUpper
+            }
+        }
+
         self.step = step
-        lower = (low / step).rounded(.down) * step
-        upper = (high / step).rounded(.up) * step
+        self.lower = lower
+        self.upper = upper
     }
 
     /// 1, 2 or 5 times a power of ten.
@@ -60,5 +79,9 @@ struct ChartScale: Equatable, Sendable {
         let normalized = raw / magnitude
         let rounded: Double = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10
         return rounded * magnitude
+    }
+
+    private static func cleanZero(_ value: Double) -> Double {
+        abs(value) < 1e-12 ? 0.0 : value
     }
 }

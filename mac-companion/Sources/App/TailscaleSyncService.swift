@@ -366,7 +366,8 @@ final class TailscaleSyncService: ObservableObject {
     private func take(_ remote: SyncBundle, now: Int64, withKeys: Bool, peerLabel: String? = nil) -> SyncBundle {
         let merged = SyncBundle.merge(
             local: outgoingBundle(now: now, withKeys: withKeys),
-            remote: withKeys ? remote : remote.withoutAPIKeys()
+            remote: withKeys ? remote : remote.withoutAPIKeys(),
+            now: now
         )
         var record = record
         let outcome = SyncReconciler.incorporate(
@@ -496,7 +497,7 @@ final class TailscaleSyncService: ObservableObject {
         let normalized = SyncPeerList.normalized(host)
         guard !normalized.isEmpty else { return }
         var manual = preferences.syncManualPeers
-        if !manual.contains(normalized) {
+        if !manual.contains(normalized), manual.count < SyncPeerList.maxManualPeers {
             manual.append(normalized)
             preferences.syncManualPeers = manual
         }
@@ -528,7 +529,7 @@ final class TailscaleSyncService: ObservableObject {
     func addPeer(_ entry: String) {
         let host = SyncPeerList.normalized(entry)
         var manual = preferences.syncManualPeers
-        guard !host.isEmpty, !manual.contains(host) else { return }
+        guard !host.isEmpty, !manual.contains(host), manual.count < SyncPeerList.maxManualPeers else { return }
         manual.append(host)
         preferences.syncManualPeers = manual
         rebuildPeers()
@@ -804,6 +805,8 @@ final class TailscaleSyncService: ObservableObject {
     /// A few words for the row of the peer.
     private static func describe(_ error: Error) -> String {
         switch error {
+        case is CancellationError:
+            return "Cancelled"
         case SyncTransportError.timedOut:
             return "No answer"
         case SyncTransportError.unreachable:
@@ -812,6 +815,8 @@ final class TailscaleSyncService: ObservableObject {
             return "Refused: passphrase or clock"
         case SyncTransportError.frameTooLarge:
             return "Payload too large"
+        case SyncCryptoError.unsupportedVersion:
+            return "Update Skysplit to sync"
         case SyncCryptoError.authenticationFailed, SyncCryptoError.malformedFrame:
             return "Other passphrase"
         case SyncCryptoError.clockSkew:

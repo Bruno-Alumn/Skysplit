@@ -554,6 +554,8 @@ enum RunTests {
         await pass2HardeningTests()
         print("Pass 3 Hardening & Parity")
         pass3HardeningTests()
+        print("Pass 4 Hardening, Sync & Extreme-Data Craft")
+        await pass4HardeningTests()
 
         print("")
         if failures.isEmpty {
@@ -4210,11 +4212,12 @@ enum RunTests {
 
         test("the devices of the tailnet are read from what Tailscale answers") {
             let peers = TailscaleNetwork.peers(fromStatusJSON: Data(statusJSON.utf8))
-            // Phones first. All Android phones call themselves "localhost": their MagicDNS name is used.
-            expectEqual(peers.map(\.name), ["brunos-s24-ultra", "oppo-find-n5", "nas", "studio"])
-            expectEqual(peers.map(\.address), ["100.64.0.7", "100.101.102.103", "100.70.1.1", "100.80.2.2"])
-            expectEqual(peers.map(\.isOnline), [false, true, true, false])
-            expectEqual(peers.map(\.isAndroid), [true, true, false, false])
+            // Phones first (preferring IPv4, falling back to Tailscale IPv6). All Android phones call themselves
+            // "localhost": their MagicDNS name is used.
+            expectEqual(peers.map(\.name), ["brunos-s24-ultra", "oppo-find-n5", "apple-tv", "nas", "studio"])
+            expectEqual(peers.map(\.address), ["100.64.0.7", "100.101.102.103", "fd7a:115c:a1e0::4", "100.70.1.1", "100.80.2.2"])
+            expectEqual(peers.map(\.isOnline), [false, true, true, true, false])
+            expectEqual(peers.map(\.isAndroid), [true, true, false, false, false])
             expectEqual(TailscaleNetwork.peers(fromStatusJSON: Data("{}".utf8)), [])
             expectEqual(TailscaleNetwork.peers(fromStatusJSON: Data("Tailscale is stopped.".utf8)), [])
         }
@@ -7088,6 +7091,542 @@ enum RunTests {
                 formatter: UnitFormatter(temperature: .fahrenheit, wind: .mph)
             )
             expect(descF.contains("New York") && descF.contains("68°") && descF.contains("degrees Fahrenheit"))
+        }
+    }
+
+    // MARK: Pass 4 Hardening, Sync & Extreme-Data Craft
+
+    static func pass4HardeningTests() async {
+        test("SyncUnits pressure wire parity, backward omission & forward unknown-key/enum resilience") {
+            expectEqual(PressureUnit.hpa.wireCode, "hpa")
+            expectEqual(PressureUnit.inHg.wireCode, "inhg")
+            expectEqual(PressureUnit.mmHg.wireCode, "mmhg")
+            expectEqual(SyncUnitName.pressureUnit("hpa"), .hpa)
+            expectEqual(SyncUnitName.pressureUnit("  hPa "), .hpa)
+            expectEqual(SyncUnitName.pressureUnit("mb"), .hpa)
+            expectEqual(SyncUnitName.pressureUnit("mbar"), .hpa)
+            expectEqual(SyncUnitName.pressureUnit("inhg"), .inHg)
+            expectEqual(SyncUnitName.pressureUnit("in_hg"), .inHg)
+            expectEqual(SyncUnitName.pressureUnit("in hg"), .inHg)
+            expectEqual(SyncUnitName.pressureUnit("mmhg"), .mmHg)
+            expectEqual(SyncUnitName.pressureUnit("mm_hg"), .mmHg)
+            expectEqual(SyncUnitName.pressureUnit("mm hg"), .mmHg)
+            expectEqual(SyncUnitName.pressureUnit("torr"), .mmHg)
+            expectEqual(SyncUnitName.pressureUnit("psi"), nil)
+            expectEqual(SyncUnitName.pressureUnit(""), nil)
+
+            // Outgoing modern bundle emits all 5 unit fields including pressure
+            var record = SyncRecord()
+            var local = SyncLocalSettings(
+                cities: [syncLisbon],
+                disabledModelIDs: [],
+                temperatureUnit: .celsius,
+                windUnit: .kmh,
+                precipitationUnit: .mm,
+                pressureUnit: .hpa,
+                clockFormat: .h24,
+                alertSettings: AlertSettings(),
+                weightConsensusByAccuracy: false,
+                showAirQuality: true,
+                aqiScale: .european,
+                outdoorPreset: .cycling,
+                customOutdoorThresholds: CustomOutdoorThresholds(),
+                radarCityPins: true
+            )
+            let initial = SyncReconciler.outgoing(record: &record, local: local, apiKeys: nil, now: syncNow)
+            expectEqual(initial.units?.pressure, "hpa")
+            expectEqual(initial.units?.precipitation, "mm")
+            expectEqual(initial.units?.clock24h, true)
+            expect(!SyncReconciler.hasLocalChanges(local, since: record))
+
+            // Changing pressureUnit alone marks local changes and stamps updatedAt
+            local.pressureUnit = .inHg
+            expect(SyncReconciler.hasLocalChanges(local, since: record))
+            let updated = SyncReconciler.outgoing(record: &record, local: local, apiKeys: nil, now: syncNow + 1000)
+            expectEqual(updated.units?.pressure, "inhg")
+            expectEqual(updated.units?.updatedAt, syncNow + 1000)
+
+            // Older peer omitting pressure, precipitation, and clock24h preserves local Mac units
+            let legacyPeerJSON = """
+            {"schemaVersion": 1, "units": {"updatedAt": \(syncNow + 5000), "temperature": "F", "speed": "mph"}}
+            """
+            let legacyBundle = try JSONDecoder().decode(SyncBundle.self, from: Data(legacyPeerJSON.utf8))
+            expectEqual(legacyBundle.units?.pressure, nil)
+            expectEqual(legacyBundle.units?.precipitation, nil)
+            expectEqual(legacyBundle.units?.clock24h, nil)
+            let mergedLegacy = SyncBundle.merge(local: updated, remote: legacyBundle, now: syncNow + 5000)
+            let legacyOut = SyncReconciler.incorporate(mergedLegacy, record: &record, local: local)
+            expectEqual(legacyOut.settings.temperatureUnit, .fahrenheit)
+            expectEqual(legacyOut.settings.windUnit, .mph)
+            expectEqual(legacyOut.settings.precipitationUnit, .mm)
+            expectEqual(legacyOut.settings.pressureUnit, .inHg)
+            expectEqual(legacyOut.settings.clockFormat, .h24)
+
+            // Future peer with unknown JSON keys & unknown enum strings preserves local prefs without wiping
+            let futurePeerJSON = """
+            {
+              "schemaVersion": 1,
+              "futureSection": {"foo": 123},
+              "units": {
+                "updatedAt": \(syncNow + 9000),
+                "temperature": "KELVIN",
+                "speed": "mach",
+                "precipitation": "furlongs",
+                "pressure": "bar",
+                "clock24h": false,
+                "futureUnit": "lux"
+              },
+              "preferences": {
+                "updatedAt": \(syncNow + 9000),
+                "outdoorPreset": "FUTURE_SKIING",
+                "radarWindOverlay": true,
+                "radarSpeed": 2,
+                "divergenceAlerts": true,
+                "divergenceStrict": false,
+                "aqiScale": "MARS_AQI",
+                "customOutdoorDaylightMode": "TWILIGHT",
+                "unknownPrefKey": [1, 2, 3]
+              }
+            }
+            """
+            let futureBundle = try JSONDecoder().decode(SyncBundle.self, from: Data(futurePeerJSON.utf8))
+            expect(futureBundle.hasSupportedSchemaVersion)
+            let futureOut = SyncReconciler.incorporate(futureBundle, record: &record, local: legacyOut.settings)
+            expectEqual(futureOut.settings.temperatureUnit, .fahrenheit)
+            expectEqual(futureOut.settings.windUnit, .mph)
+            expectEqual(futureOut.settings.precipitationUnit, .mm)
+            expectEqual(futureOut.settings.pressureUnit, .inHg)
+            expectEqual(futureOut.settings.clockFormat, .h12)
+            expectEqual(futureOut.settings.outdoorPreset, .cycling)
+            expectEqual(futureOut.settings.aqiScale, .european)
+            expectEqual(futureOut.settings.customOutdoorThresholds?.daylightMode, .daylight)
+        }
+
+        test("unsupported future major schemaVersion, Int64.min replay overflow guard, FIFO eviction & frame limits") {
+            let v2JSON = #"{"schemaVersion": 2, "units": {"updatedAt": 100, "temperature": "C", "speed": "km/h"}}"#
+            let v2 = try JSONDecoder().decode(SyncBundle.self, from: Data(v2JSON.utf8))
+            expectEqual(v2.schemaVersion, 2)
+            expect(!v2.hasSupportedSchemaVersion)
+
+            let v0 = try JSONDecoder().decode(SyncBundle.self, from: Data(#"{"schemaVersion": 0}"#.utf8))
+            expect(!v0.hasSupportedSchemaVersion)
+
+            let vBadType = try JSONDecoder().decode(SyncBundle.self, from: Data(#"{"schemaVersion": "2"}"#.utf8))
+            expect(!vBadType.hasSupportedSchemaVersion)
+
+            let session = try SyncSession(passphrase: "test-pass", deviceName: "Mac")
+            let v2Env = SyncEnvelope(ts: syncNow, from: "FuturePhone", type: SyncEnvelope.exchange, bundle: v2)
+            let v2Frame = try session.seal(v2Env)
+            do {
+                _ = try session.open(v2Frame)
+                expect(false, "expected unsupportedVersion for schemaVersion 2")
+            } catch let err as SyncCryptoError {
+                expectEqual(err, .unsupportedVersion)
+            }
+
+            // Overflow-safe replay guard on Int64.min / Int64.max (must return clockSkew, never trap!)
+            var guardObj = SyncReplayGuard(maxRemembered: 2)
+            let minEnv = SyncEnvelope(id: "id-min", ts: Int64.min, from: "Peer", type: SyncEnvelope.ping)
+            let maxEnv = SyncEnvelope(id: "id-max", ts: Int64.max, from: "Peer", type: SyncEnvelope.ping)
+            expect(!SyncReplayGuard.isWithinClockSkew(Int64.min, now: syncNow))
+            expect(!SyncReplayGuard.isWithinClockSkew(Int64.max, now: syncNow))
+            do {
+                try guardObj.admit(minEnv, now: syncNow)
+                expect(false, "expected clockSkew for Int64.min")
+            } catch let err as SyncCryptoError {
+                expectEqual(err, .clockSkew)
+            }
+            do {
+                try guardObj.admit(maxEnv, now: syncNow)
+                expect(false, "expected clockSkew for Int64.max")
+            } catch let err as SyncCryptoError {
+                expectEqual(err, .clockSkew)
+            }
+
+            // FIFO eviction: an attacker sending an earlier timestamp later must NOT evict a newer-admitted ID first
+            let e1 = SyncEnvelope(id: "first", ts: syncNow + 500_000, from: "Peer", type: SyncEnvelope.ping)
+            let e2 = SyncEnvelope(id: "second", ts: syncNow - 500_000, from: "Peer", type: SyncEnvelope.ping)
+            let e3 = SyncEnvelope(id: "third", ts: syncNow, from: "Peer", type: SyncEnvelope.ping)
+            try guardObj.admit(e1, now: syncNow)
+            try guardObj.admit(e2, now: syncNow)
+            try guardObj.admit(e3, now: syncNow) // Must evict "first" (oldest admitted), NOT "second" (lowest ts)!
+            do {
+                try guardObj.admit(e2, now: syncNow)
+                expect(false, "expected e2 to remain in replay guard under FIFO eviction")
+            } catch let err as SyncCryptoError {
+                expectEqual(err, .replayed)
+            }
+
+            // Overflow-safe stamp on Int64.max
+            expectEqual(SyncReconciler.stamp(syncNow, after: Int64.max), Int64.max)
+
+            // Truncated & oversized frames rejected cleanly
+            expectEqual(SyncTransport.splitBoundedLine(Data(repeating: UInt8(ascii: "A"), count: SyncTransport.maxFrameBytes + 5)), .tooLarge)
+            let exactLimit = Data(repeating: UInt8(ascii: "A"), count: SyncTransport.maxFrameBytes) + Data("\r\n".utf8)
+            if case let .line(line, _) = SyncTransport.splitBoundedLine(exactLimit) {
+                expectEqual(line.count, SyncTransport.maxFrameBytes)
+            } else {
+                expect(false, "exact maxFrameBytes + CRLF should be accepted")
+            }
+        }
+
+        test("clock-skew conflict resolution, invalid-city guard, antimeridian/diacritic dedup & collection caps") {
+            let localCity = SyncCity(name: "Lisbon", country: "Portugal", latitude: 38.72, longitude: -9.14, timeZone: "Europe/Lisbon", forecastSource: "openmeteo")
+            let remoteCity = SyncCity(name: "Madrid", country: "Spain", latitude: 40.42, longitude: -3.70, timeZone: "Europe/Madrid", forecastSource: "aemet")
+
+            let localValid = SyncBundle(
+                cities: SyncCities(updatedAt: syncNow - 5000, items: [localCity]),
+                units: SyncUnits(updatedAt: syncNow - 5000, temperature: "C", speed: "km/h", precipitation: "mm", clock24h: true, pressure: "hpa"),
+                apiKeys: SyncAPIKeys(updatedAt: syncNow - 5000, keys: ["aemet": "local-key"])
+            )
+
+            // 1. Far-future remote clock (year 2099 / Int64.max) CANNOT overwrite valid local data
+            let farFutureRemote = SyncBundle(
+                cities: SyncCities(updatedAt: Int64.max, items: [remoteCity]),
+                units: SyncUnits(updatedAt: syncNow + 86_400_000 * 365, temperature: "F", speed: "mph", precipitation: "in", clock24h: false, pressure: "inhg"),
+                apiKeys: SyncAPIKeys(updatedAt: Int64.max, keys: ["aemet": "poison-key"])
+            )
+            let shielded = SyncBundle.merge(local: localValid, remote: farFutureRemote, now: syncNow)
+            expectEqual(shielded.cities, localValid.cities)
+            expectEqual(shielded.units, localValid.units)
+            expectEqual(shielded.apiKeys, localValid.apiKeys)
+
+            // 2. Far-future remote filling an EMPTY local section is adopted BUT its updatedAt is clamped to `now`
+            let adoptedFromEmpty = SyncBundle.merge(local: SyncBundle(), remote: farFutureRemote, now: syncNow)
+            expectEqual(adoptedFromEmpty.cities?.updatedAt, syncNow)
+            expectEqual(adoptedFromEmpty.units?.updatedAt, syncNow)
+            expectEqual(adoptedFromEmpty.apiKeys?.updatedAt, syncNow)
+
+            // 3. Epoch-0 / negative remote updatedAt cannot beat valid local
+            let zeroRemote = SyncBundle(
+                cities: SyncCities(updatedAt: -500, items: [remoteCity]),
+                units: SyncUnits(updatedAt: 0, temperature: "F", speed: "mph", precipitation: "in", clock24h: false, pressure: "inhg")
+            )
+            let keptLocal = SyncBundle.merge(local: localValid, remote: zeroRemote, now: syncNow)
+            expectEqual(keptLocal.cities, localValid.cities)
+            expectEqual(keptLocal.units, localValid.units)
+
+            // 4. Remote containing only invalid cities (lat: 999 / NaN / blank) NEVER wipes valid local cities
+            let invalidCitiesRemote = SyncBundle(
+                cities: SyncCities(updatedAt: syncNow, items: [
+                    SyncCity(name: "Broken", country: "", latitude: 999, longitude: 0, timeZone: "", forecastSource: ""),
+                    SyncCity(name: "NaNCity", country: "", latitude: .nan, longitude: 10, timeZone: "", forecastSource: ""),
+                    SyncCity(name: "   ", country: "", latitude: 10, longitude: 10, timeZone: "", forecastSource: ""),
+                ])
+            )
+            let mergedInvalid = SyncBundle.merge(local: localValid, remote: invalidCitiesRemote, now: syncNow)
+            expectEqual(mergedInvalid.cities?.items, [localCity])
+
+            // 5. Antimeridian (±179.998°), diacritic (Zürich vs Zurich), and close-coordinate (0.004°) dedup
+            let dupRemoteCities = [
+                SyncCity(name: "Taveuni East", country: "Fiji", latitude: -16.8, longitude: 179.998, timeZone: "Pacific/Fiji", forecastSource: "openmeteo"),
+                SyncCity(name: "Taveuni West", country: "Fiji", latitude: -16.8, longitude: -179.998, timeZone: "Pacific/Fiji", forecastSource: "openmeteo"),
+                SyncCity(name: "Zürich", country: "Switzerland", latitude: 47.3769, longitude: 8.5417, timeZone: "Europe/Zurich", forecastSource: "openmeteo"),
+                SyncCity(name: "Zurich", country: "Switzerland", latitude: 47.40, longitude: 8.56, timeZone: "Europe/Zurich", forecastSource: "openmeteo"),
+                SyncCity(name: "Porto A", country: "Portugal", latitude: 41.150, longitude: -8.610, timeZone: "Europe/Lisbon", forecastSource: "openmeteo"),
+                SyncCity(name: "Porto B", country: "Portugal", latitude: 41.154, longitude: -8.612, timeZone: "Europe/Lisbon", forecastSource: "openmeteo"),
+            ]
+            let dedupedLocal = SyncReconciler.localCities(dupRemoteCities, known: [])
+            expectEqual(dedupedLocal.map(\.name), ["Taveuni East", "Zürich", "Porto A"])
+
+            // 6. Collection caps: 80 cities -> 50, 50 API keys -> 32, 50 compare models -> 32
+            let manyCities = (0..<80).map { i in
+                SyncCity(name: "City\(i)", country: "XX", latitude: -60.0 + Double(i), longitude: Double(i) * 2.0 - 80.0, timeZone: "UTC", forecastSource: "openmeteo")
+            }
+            expectEqual(SyncReconciler.localCities(manyCities, known: []).count, SyncBundle.maxCities)
+            expectEqual(SyncCities(updatedAt: syncNow, items: manyCities).sanitized().items.count, SyncBundle.maxCities)
+
+            var manyKeys: [String: String] = [:]
+            for i in 0..<50 { manyKeys["k\(i)"] = "val\(i)" }
+            expectEqual(SyncAPIKeys(updatedAt: syncNow, keys: manyKeys).sanitized().keys.count, SyncBundle.maxAPIKeys)
+
+            let manyModels = (0..<50).map { "model_\($0)" }
+            expectEqual(SyncCompareModels(updatedAt: syncNow, selectedIds: manyModels).sanitized().selectedIds.count, SyncBundle.maxCompareModels)
+
+            // 7. Non-finite NaN/Inf SyncPreferences thresholds safely fall back and never poison AlertSettings
+            var prefsRecord = SyncRecord()
+            let nanPrefs = SyncBundle(preferences: SyncPreferences(
+                updatedAt: syncNow,
+                outdoorPreset: "CUSTOM",
+                radarWindOverlay: false,
+                radarSpeed: 1,
+                divergenceAlerts: true,
+                divergenceStrict: false,
+                alertRainThresholdMm: .nan,
+                alertTempSpreadC: .infinity,
+                quietHoursEnabled: true,
+                quietHoursStartHour: -3,
+                quietHoursEndHour: 29,
+                customOutdoorMaxWindKmh: .nan,
+                customOutdoorMaxCloudPct: .infinity,
+                customOutdoorMinTempC: -.infinity,
+                customOutdoorMaxTempC: .nan
+            ))
+            let baseLocal = SyncLocalSettings(
+                cities: [syncLisbon],
+                disabledModelIDs: [],
+                temperatureUnit: .celsius,
+                windUnit: .kmh,
+                alertSettings: AlertSettings(),
+                weightConsensusByAccuracy: false,
+                outdoorPreset: .general,
+                customOutdoorThresholds: CustomOutdoorThresholds()
+            )
+            let nanOutcome = SyncReconciler.incorporate(nanPrefs, record: &prefsRecord, local: baseLocal)
+            expectEqual(nanOutcome.settings.alertSettings?.rainThresholdMm, 3.0)
+            expectEqual(nanOutcome.settings.alertSettings?.tempSpreadThresholdC, 5.0)
+            expectEqual(nanOutcome.settings.alertSettings?.quietHoursStartHour, 21)
+            expectEqual(nanOutcome.settings.alertSettings?.quietHoursEndHour, 5)
+            expect(nanOutcome.settings.customOutdoorThresholds?.maxWindKmh.isFinite == true)
+        }
+
+        test("peer host normalization, IPv6 tailnet peer discovery & verified tailnet IP key policy") {
+            expectEqual(SyncPeerList.normalized("  https://100.88.14.2:47835/sync?x=1 "), "100.88.14.2")
+            expectEqual(SyncPeerList.normalized("[fd7a:115c:a1e0::1]:47835"), "fd7a:115c:a1e0::1")
+            expectEqual(SyncPeerList.normalized("[fd7a:115c:a1e0::1%utun4]"), "fd7a:115c:a1e0::1")
+            expectEqual(SyncPeerList.normalized("::ffff:100.64.1.2"), "100.64.1.2")
+            expectEqual(SyncPeerList.normalized("Phone.Tail123.TS.NET."), "phone.tail123.ts.net")
+            expectEqual(SyncPeerList.normalized("bad host with spaces"), "")
+            expectEqual(SyncPeerList.normalized("user@100.88.14.2"), "")
+            expectEqual(SyncPeerList.normalized("bad\nhost"), "")
+            expectEqual(SyncPeerList.normalized(String(repeating: "a", count: 256)), "")
+
+            // IPv6-only Tailscale peer discovered by TailscaleNetwork.peers(fromStatusJSON:)
+            let statusJSON = """
+            {
+              "Peer": {
+                "v6only": {
+                  "HostName": "localhost",
+                  "DNSName": "pixel-v6.tail123.ts.net.",
+                  "OS": "android",
+                  "Online": true,
+                  "TailscaleIPs": ["fd7a:115c:a1e0::42"]
+                },
+                "dual": {
+                  "HostName": "localhost",
+                  "DNSName": "find-n5.tail123.ts.net.",
+                  "OS": "android",
+                  "Online": true,
+                  "TailscaleIPs": ["100.88.14.2", "fd7a:115c:a1e0::99"]
+                }
+              }
+            }
+            """
+            let peers = TailscaleNetwork.peers(fromStatusJSON: Data(statusJSON.utf8))
+            expectEqual(peers.map(\.name), ["find-n5", "pixel-v6"])
+            expectEqual(peers.map(\.address), ["100.88.14.2", "fd7a:115c:a1e0::42"])
+
+            // Verified tailnet IP gating for blank-passphrase API key sharing
+            expect(SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "100.88.14.2", isTailscaleUp: true))
+            expect(SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "fd7a:115c:a1e0::42", isTailscaleUp: true))
+            expect(!SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "find-n5.tail123.ts.net", isTailscaleUp: true))
+            expect(!SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "192.168.1.50", isTailscaleUp: true))
+            expect(!SyncKeyPolicy.allowsKeys(isOn: true, hasPassphrase: false, host: "100.88.14.2", isTailscaleUp: false))
+        }
+
+        await asyncTest("corrupt-state self-healing recovery across Preferences, FileSecretStore, ForecastCache & AccuracyStore") {
+            // 1. Preferences corrupt cities, alerts, peers & timestamps
+            let mem = MemoryDefaults()
+            let prefs = Preferences(defaults: mem)
+            let dirtyCities: [City] = [
+                City(id: 1, name: "Valid", region: nil, country: "PT", countryCode: "PT", latitude: 38.7, longitude: -9.1, timeZoneID: "Europe/Lisbon"),
+                City(id: 2, name: " ", region: nil, country: nil, countryCode: nil, latitude: 10, longitude: 10, timeZoneID: nil),
+                City(id: 3, name: "OutOfRange", region: nil, country: nil, countryCode: nil, latitude: 95, longitude: 0, timeZoneID: nil),
+            ]
+            mem.set(try JSONEncoder().encode(dirtyCities), forKey: "cities")
+            expectEqual(prefs.cities.map(\.name), ["Valid"])
+
+            mem.set(Double.nan, forKey: "alertRainThresholdMm")
+            mem.set(Double.infinity, forKey: "alertTempSpreadC")
+            mem.set(-5, forKey: "quietHoursStartHour")
+            mem.set(30, forKey: "quietHoursEndHour")
+            let healedAlerts = prefs.alertSettings
+            expectEqual(healedAlerts.rainThresholdMm, 3.0)
+            expectEqual(healedAlerts.tempSpreadThresholdC, 5.0)
+            expectEqual(healedAlerts.quietHoursStartHour, 19)
+            expectEqual(healedAlerts.quietHoursEndHour, 6)
+
+            let manyPeers = (0..<50).map { "100.64.0.\($0 + 1):47835" }
+            prefs.syncManualPeers = manyPeers + ["bad host"]
+            expectEqual(prefs.syncManualPeers.count, SyncPeerList.maxManualPeers)
+            expectEqual(prefs.syncManualPeers.first, "100.64.0.1")
+
+            mem.set(["ok": noon.timeIntervalSince1970, "nan": Double.nan, "zero": 0.0, "": 100.0], forKey: "syncLastSynced")
+            expectEqual(Array(prefs.syncLastSynced.keys), ["ok"])
+
+            // 2. FileSecretStore recovers from corrupt & oversized files without triggering Keychain prompt loop
+            final class CallCounter: @unchecked Sendable {
+                private let lock = NSLock()
+                private var _count = 0
+                var count: Int { lock.lock(); defer { lock.unlock() }; return _count }
+                func increment() { lock.lock(); _count += 1; lock.unlock() }
+            }
+            let dir = temporaryDirectory("p4-corrupt")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let secretFile = dir.appendingPathComponent("sync-secrets.json")
+            try Data("{not-valid-json".utf8).write(to: secretFile)
+            let legacyCounter = CallCounter()
+            let secretStore = FileSecretStore(file: secretFile) { _ in
+                legacyCounter.increment()
+                return .found("should-not-prompt")
+            }
+            expectEqual(secretStore.apiKeys, [:])
+            expectEqual(legacyCounter.count, 0)
+            expect(secretStore.setSecret("fresh-pass", for: SyncSecretAccount.passphrase))
+            expectEqual(FileSecretStore(file: secretFile).secret(for: SyncSecretAccount.passphrase), "fresh-pass")
+
+            let giantSecretFile = dir.appendingPathComponent("giant-secrets.json")
+            try Data(repeating: UInt8(ascii: "x"), count: FileSecretStore.maxFileBytes + 1024).write(to: giantSecretFile)
+            let giantStore = FileSecretStore(file: giantSecretFile) { _ in
+                legacyCounter.increment()
+                return .missing
+            }
+            expectEqual(giantStore.apiKeys, [:])
+            expectEqual(legacyCounter.count, 0)
+
+            // 3. ForecastCache deletes & recovers from corrupt and oversized files
+            let cacheDir = dir.appendingPathComponent("cache")
+            let fCache = ForecastCache(directory: cacheDir)
+            let key = ForecastCache.key(modelID: "ecmwf_ifs025", latitude: 38.72, longitude: -9.14)
+            let oversizedCacheFile = cacheDir.appendingPathComponent("\(key).json")
+            try Data(repeating: UInt8(ascii: " "), count: ForecastCache.maxSingleFileBytes + 128).write(to: oversizedCacheFile)
+            let loadedOversized = await fCache.forecast(for: key, now: noon)
+            expectEqual(loadedOversized, nil)
+            expect(!FileManager.default.fileExists(atPath: oversizedCacheFile.path))
+
+            // 4. AccuracyStore deletes oversized files and sanitizes NaN/negative fields
+            let accDir = dir.appendingPathComponent("accuracy")
+            try FileManager.default.createDirectory(at: accDir, withIntermediateDirectories: true)
+            let accStore = AccuracyStore(directory: accDir)
+            let accKey = AccuracyStore.key(latitude: 38.7, longitude: -9.1)
+            let giantAcc = accDir.appendingPathComponent("accuracy_\(accKey).json")
+            try Data(repeating: UInt8(ascii: "z"), count: AccuracyStore.maxSingleFileBytes + 128).write(to: giantAcc)
+            let readGiant = accStore.read(accKey)
+            expect(readGiant.pending.isEmpty && readGiant.buckets.isEmpty)
+            expect(!FileManager.default.fileExists(atPath: giantAcc.path))
+
+            let dirtyHistory = AccuracyHistory(
+                pending: [
+                    ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: noon, temperature: .nan, windSpeed: -5, precipitation: 1.2, rainHours: 99),
+                    ForecastSnapshot(modelID: "", leadHours: 6, targetTime: noon, temperature: 10),
+                    ForecastSnapshot(modelID: "gfs_seamless", leadHours: 0, targetTime: noon, temperature: 10),
+                ],
+                buckets: [
+                    AccuracyBucket(modelID: "ecmwf_ifs025", day: 20000, leadHours: 6, sampleCount: 3, temperatureCount: 3, temperatureErrorSum: 2.1),
+                    AccuracyBucket(modelID: "gfs_seamless", day: 20000, leadHours: 6, sampleCount: 3, temperatureCount: 3, temperatureErrorSum: .nan),
+                    AccuracyBucket(modelID: "icon_seamless", day: 20000, leadHours: 6, sampleCount: -1),
+                ]
+            )
+            let sanitizedHistory = AccuracyStore.sanitize(dirtyHistory)
+            expectEqual(sanitizedHistory.pending.count, 1)
+            expectEqual(sanitizedHistory.pending[0].temperature, nil)
+            expectEqual(sanitizedHistory.pending[0].windSpeed, nil)
+            expectEqual(sanitizedHistory.pending[0].precipitation, 1.2)
+            expectEqual(sanitizedHistory.pending[0].rainHours, 24)
+            expectEqual(sanitizedHistory.buckets.count, 1)
+            expectEqual(sanitizedHistory.buckets[0].modelID, "ecmwf_ifs025")
+        }
+
+        test("extreme weather scales (-40°C..+50°C, 150+ km/h, 0..200 mm / 0..8 in), single-model, missing hours & Radar NaN safety") {
+            // Extreme temperature spans: -40°C..+50°C and -40°F..+122°F
+            let extremeC = ChartScale(values: [-40.0, 50.0], metric: .temperature)
+            expectEqual(extremeC.ticks, [-50, -25, 0, 25, 50])
+            expectEqual(extremeC.decimals, 0)
+            expect(extremeC.ticks.allSatisfy { !($0 == 0 && $0.sign == .minus) })
+
+            let extremeF = ChartScale(values: [-40.0, 122.0], metric: .temperature)
+            expectEqual(extremeF.ticks, [-50, 0, 50, 100, 150])
+            expectEqual(extremeF.decimals, 0)
+
+            // Hurricane winds (150+ km/h) and deluge rain (200 mm / 7.87 in) vs dry (0 mm / 0.00 in)
+            let hurricane = ChartScale(values: [12, 165], metric: .wind)
+            expectEqual(hurricane.ticks, [0, 50, 100, 150, 200])
+            expectEqual(hurricane.decimals, 0)
+
+            let delugeMm = ChartScale(values: [0, 200], metric: .rain)
+            expectEqual(delugeMm.ticks, [0, 50, 100, 150, 200])
+
+            let delugeIn = ChartScale(values: [0, 200 / 25.4], metric: .rain, minSpan: 0.1)
+            expectEqual(delugeIn.ticks, [0, 2, 4, 6, 8])
+
+            let dryIn = ChartScale(values: [0, 0], metric: .rain, minSpan: 0.1)
+            expectEqual(dryIn.lower, 0)
+            expect(dryIn.upper >= 0.1 - 1e-9)
+            expectEqual(dryIn.decimals, 2)
+
+            // All-NaN & 1-point series
+            let allNaN = ChartScale(values: [.nan, .infinity, -.infinity], metric: .temperature)
+            expect(allNaN.lower.isFinite && allNaN.upper.isFinite && allNaN.ticks.count >= 2)
+
+            // ShareCardSnapshot: extreme values, interior missing/NaN hours, single-model fallback, and 1-hour timeline
+            let extremeGrid = TimeGrid(start: noon, size: 5)
+            let m1Samples: [HourlySample?] = [
+                sample(-40.0, wind: 45.0, gusts: 58.0, rain: 0.0, clouds: 10),
+                nil, // interior missing hour
+                sample(Double.nan, wind: Double.infinity, rain: Double.nan, clouds: 50), // non-finite hour
+                sample(50.0, wind: 52.0, gusts: 65.0, rain: 200.0, clouds: 100),
+                sample(25.0, wind: 20.0, rain: 12.0, clouds: 40),
+            ]
+            let m2Samples: [HourlySample?] = [
+                sample(-38.0, wind: 42.0, gusts: 55.0, rain: 0.0, clouds: 15),
+                nil,
+                nil,
+                sample(48.0, wind: 49.0, gusts: 62.0, rain: 185.0, clouds: 95),
+                nil, // single-model at hour 4
+            ]
+            let comp2 = Comparison(
+                grid: extremeGrid,
+                modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [WeatherModel.ecmwf.id: m1Samples, WeatherModel.gfs.id: m2Samples]
+            )
+            let snapTemp = ShareCardSnapshot.build(
+                city: syncLisbon,
+                comparison: comp2,
+                summary: ConsensusSummary(comparison: comp2, isDaylight: true),
+                metric: .temperature,
+                formatter: UnitFormatter(temperature: .fahrenheit, wind: .kmh, precipitation: .inches, pressure: .inHg),
+                timeLabels: TimeLabels(timeZone: utc, uses24Hours: false)
+            )
+            expectEqual(snapTemp.hourCount, 5)
+            expectEqual(snapTemp.envelopeCount, [2, 0, 0, 2, 1])
+            expectEqual(snapTemp.envelopeMedian[1], nil)
+            expectEqual(snapTemp.envelopeMedian[2], nil)
+            expect(snapTemp.envelopeMedian.compactMap { $0 }.allSatisfy(\.isFinite))
+            expect(snapTemp.heroTempText.contains("−") || snapTemp.heroTempText.contains("°"))
+
+            // Single-model 1-hour timeline fallback
+            let oneHourGrid = TimeGrid(start: noon, size: 1)
+            let singleComp = Comparison(
+                grid: oneHourGrid,
+                modelIDs: [WeatherModel.ecmwf.id],
+                samples: [WeatherModel.ecmwf.id: [sample(-40.0, wind: 46.0, rain: 200.0, clouds: 80)]]
+            )
+            let singleSnap = ShareCardSnapshot.build(
+                city: syncLisbon,
+                comparison: singleComp,
+                summary: ConsensusSummary(comparison: singleComp, isDaylight: true),
+                metric: .rain,
+                formatter: UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .inches),
+                timeLabels: TimeLabels(timeZone: utc, uses24Hours: true)
+            )
+            expectEqual(singleSnap.hourCount, 1)
+            expectEqual(singleSnap.envelopeCount, [1])
+            expectEqual(singleSnap.axisTicks.count, 1)
+            expectEqual(singleSnap.spreadDetailText, nil)
+
+            // RadarMap NaN / extreme safety (must never trap on NaN->Int!)
+            expect(WindStream(direction: .nan, speed: 20).isCalm)
+            expect(WindStream(direction: .infinity, speed: 20).isCalm)
+            expectEqual(WindStream.compassPoint(.nan), "N")
+            expectEqual(WindStream.compassPoint(.infinity), "N")
+            expectEqual(WindStream.compassPoint(-.infinity), "N")
+
+            let nanCamera = RadarCamera(center: WorldPoint(x: .nan, y: 0.5), zoom: 7)
+            expectEqual(nanCamera.visibleTiles(tileZoom: 5, width: 300, height: 300, tileSize: 256), [])
+            let goodCamera = RadarCamera(center: WorldPoint(latitude: 38.7, longitude: -9.1), zoom: 7)
+            expectEqual(goodCamera.panned(byX: .nan, y: 10, tileSize: 256), goodCamera)
+            expectEqual(goodCamera.zoomed(to: .nan, tileSize: 256), goodCamera)
         }
     }
 }

@@ -257,7 +257,8 @@ final class SyncListener: @unchecked Sendable {
             }
             let remoteHost = SyncTransport.host(of: connection.currentPath?.remoteEndpoint ?? connection.endpoint)
             Task { [weak self] in
-                guard let reply = await handler(line, remoteHost) else {
+                guard let reply = await handler(line, remoteHost),
+                      reply.utf8.count <= SyncTransport.maxFrameBytes else {
                     connection.cancel()
                     return
                 }
@@ -317,6 +318,7 @@ enum SyncClient {
         timeout: TimeInterval = defaultTimeout,
         frameForConnectedHost: @escaping @Sendable (String?) throws -> String
     ) async throws -> ExchangeResponse {
+        try Task.checkCancellation()
         let connection = NWConnection(to: endpoint, using: SyncTransport.tcpParameters(connectionTimeout: timeout))
         let queue = DispatchQueue(label: "io.github.brunoalumn.skysplit.sync.client")
         let outcome = SyncOutcome<ExchangeResponse>()

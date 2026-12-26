@@ -181,7 +181,7 @@ private struct RainStrip: View, Equatable {
     /// Dry hours are gray, and hours without data are empty with an outline, so that a gap is not mistaken for dry
     /// weather.
     static func drawCell(_ context: inout GraphicsContext, amount: Double?, rect: CGRect, scheme: ColorScheme) {
-        guard let amount else {
+        guard let amount, amount.isFinite else {
             let outline = Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 2)
             context.stroke(outline, with: .color(.secondary.opacity(0.6)), style: StrokeStyle(lineWidth: 0.75, dash: [2, 1.5]))
             return
@@ -301,15 +301,17 @@ private struct PrecipitationTotalsBar: View {
             }
             .lineLimit(1)
 
-            if totals.medianTotalMm >= 0.05 {
+            if totals.medianTotalMm.isFinite && totals.medianTotalMm >= 0.05 {
                 Canvas { context, size in
                     let fullRect = CGRect(origin: .zero, size: size)
                     context.fill(Path(roundedRect: fullRect, cornerRadius: size.height / 2), with: .color(Color.primary.opacity(0.08)))
 
                     let gap: CGFloat = (totals.hasRain && totals.hasSnow) ? 2 : 0
                     let usable = max(size.width - gap, 0)
-                    let rainW = usable * CGFloat(totals.rainShare)
-                    let snowW = usable * CGFloat(totals.snowShare)
+                    let safeRain = totals.rainShare.isFinite ? min(max(totals.rainShare, 0), 1) : 0
+                    let safeSnow = totals.snowShare.isFinite ? min(max(totals.snowShare, 0), 1) : 0
+                    let rainW = usable * CGFloat(safeRain)
+                    let snowW = usable * CGFloat(safeSnow)
 
                     context.clip(to: Path(roundedRect: fullRect, cornerRadius: size.height / 2))
 

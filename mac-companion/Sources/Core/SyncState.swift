@@ -10,6 +10,7 @@ struct SyncLocalSettings: Equatable, Sendable {
     var temperatureUnit: TemperatureUnit
     var windUnit: WindUnit
     var precipitationUnit: PrecipitationUnit? = nil
+    var pressureUnit: PressureUnit? = nil
     var clockFormat: ClockFormat? = nil
     var alertSettings: AlertSettings? = nil
     var weightConsensusByAccuracy: Bool? = nil
@@ -99,6 +100,7 @@ enum SyncReconciler {
             of: local.temperatureUnit,
             local.windUnit,
             precipitation: local.precipitationUnit,
+            pressure: local.pressureUnit,
             clockFormat: local.clockFormat
         )
         if let section = bundle.units {
@@ -107,8 +109,9 @@ enum SyncReconciler {
                     updatedAt: stamp(now, after: section.updatedAt),
                     temperature: SyncUnitName.temperature(local.temperatureUnit),
                     speed: SyncUnitName.speed(local.windUnit),
-                    precipitation: local.precipitationUnit.map(SyncUnitName.precipitation) ?? section.precipitation,
-                    clock24h: local.clockFormat?.resolved24Hours() ?? section.clock24h
+                    precipitation: local.precipitationUnit.map(SyncUnitName.precipitation) ?? section.precipitation ?? defaults.precipitation,
+                    clock24h: local.clockFormat?.resolved24Hours() ?? section.clock24h ?? defaults.clock24h,
+                    pressure: local.pressureUnit.map(SyncUnitName.pressure) ?? section.pressure
                 )
             }
         } else {
@@ -117,7 +120,8 @@ enum SyncReconciler {
                 temperature: SyncUnitName.temperature(local.temperatureUnit),
                 speed: SyncUnitName.speed(local.windUnit),
                 precipitation: local.precipitationUnit.map(SyncUnitName.precipitation) ?? defaults.precipitation,
-                clock24h: local.clockFormat?.resolved24Hours() ?? defaults.clock24h
+                clock24h: local.clockFormat?.resolved24Hours() ?? defaults.clock24h,
+                pressure: local.pressureUnit.map(SyncUnitName.pressure)
             )
         }
         record.unitFingerprint = unitFingerprint
@@ -197,8 +201,10 @@ enum SyncReconciler {
     }
 
     /// A change made here is always more recent than what it replaces, even if a clock is wrong somewhere.
+    /// Overflow-safe when `previous == Int64.max`.
     static func stamp(_ now: Int64, after previous: Int64) -> Int64 {
-        max(now, previous + 1)
+        let next = previous < Int64.max ? previous + 1 : Int64.max
+        return max(now, next)
     }
 
     // MARK: Incoming
@@ -231,22 +237,33 @@ enum SyncReconciler {
         if let units = merged.units, units != record.bundle.units {
             settings.temperatureUnit = SyncUnitName.temperatureUnit(units.temperature) ?? local.temperatureUnit
             settings.windUnit = SyncUnitName.windUnit(units.speed) ?? local.windUnit
-            if local.precipitationUnit != nil, let syncedPrecip = SyncUnitName.precipitationUnit(units.precipitation) {
+            if local.precipitationUnit != nil,
+               let rawPrecip = units.precipitation,
+               let syncedPrecip = SyncUnitName.precipitationUnit(rawPrecip) {
                 settings.precipitationUnit = syncedPrecip
             }
-            if local.clockFormat != nil {
-                settings.clockFormat = units.clock24h ? .h24 : .h12
+            if local.pressureUnit != nil,
+               let rawPressure = units.pressure,
+               let syncedPressure = SyncUnitName.pressureUnit(rawPressure) {
+                settings.pressureUnit = syncedPressure
+            }
+            if local.clockFormat != nil, let syncedClock24h = units.clock24h {
+                settings.clockFormat = syncedClock24h ? .h24 : .h12
             }
         }
         if let prefs = merged.preferences, prefs != record.bundle.preferences,
            local.alertSettings != nil, local.weightConsensusByAccuracy != nil {
+            let rawRain = prefs.effectiveAlertRainThresholdMm
+            let safeRain = rawRain.isFinite ? min(max(rawRain, 0.5), 25.0) : 3.0
+            let rawSpread = prefs.effectiveAlertTempSpreadC
+            let safeSpread = rawSpread.isFinite ? min(max(rawSpread, 1.5), 15.0) : 5.0
             settings.alertSettings = AlertSettings(
                 divergenceAlertsEnabled: prefs.divergenceAlerts,
                 divergenceStrictMode: prefs.divergenceStrict,
                 rainStartingAlertsEnabled: prefs.effectiveRainStartingAlerts,
                 severeWeatherAlertsEnabled: prefs.effectiveSevereWeatherAlerts,
-                rainThresholdMm: min(max(prefs.effectiveAlertRainThresholdMm, 0.5), 25.0),
-                tempSpreadThresholdC: min(max(prefs.effectiveAlertTempSpreadC, 1.5), 15.0),
+                rainThresholdMm: safeRain,
+                tempSpreadThresholdC: safeSpread,
                 quietHoursEnabled: prefs.effectiveQuietHoursEnabled,
                 quietHoursStartHour: ((prefs.effectiveQuietHoursStartHour % 24) + 24) % 24,
                 quietHoursEndHour: ((prefs.effectiveQuietHoursEndHour % 24) + 24) % 24
@@ -258,8 +275,8 @@ enum SyncReconciler {
             if local.aqiScale != nil, let syncedScale = prefs.resolvedAQIScale {
                 settings.aqiScale = syncedScale
             }
-            if local.outdoorPreset != nil {
-                settings.outdoorPreset = prefs.resolvedOutdoorPreset
+            if local.outdoorPreset != nil, let syncedPreset = prefs.resolvedOutdoorPresetStrict {
+                settings.outdoorPreset = syncedPreset
             }
             if let currentCustom = local.customOutdoorThresholds {
                 settings.customOutdoorThresholds = prefs.resolvedCustomOutdoorThresholds(fallback: currentCustom)
@@ -280,12 +297,7 @@ enum SyncReconciler {
 
         var apiKeys: [String: String]?
         if let section = merged.apiKeys {
-            var sanitized: [String: String] = [:]
-            for (name, rawValue) in section.keys {
-                if let clean = SyncAPIKeys.cleaned(rawValue), !clean.isEmpty {
-                    sanitized[name] = clean
-                }
-            }
+            let sanitized = section.sanitized().keys
             let isNewer = section.updatedAt > record.apiKeysUpdatedAt
             let fillsEmptyOnTie = section.updatedAt == record.apiKeysUpdatedAt
                 && existingAPIKeys?.isEmpty == true
@@ -309,6 +321,7 @@ enum SyncReconciler {
             of: settings.temperatureUnit,
             settings.windUnit,
             precipitation: settings.precipitationUnit,
+            pressure: settings.pressureUnit,
             clockFormat: settings.clockFormat
         )
         if let alerts = settings.alertSettings, let weightByAcc = settings.weightConsensusByAccuracy {
@@ -346,6 +359,7 @@ enum SyncReconciler {
                 of: settings.temperatureUnit,
                 settings.windUnit,
                 precipitation: settings.precipitationUnit,
+                pressure: settings.pressureUnit,
                 clockFormat: settings.clockFormat
             )
             || prefsChanged
@@ -387,14 +401,18 @@ enum SyncReconciler {
         of temperature: TemperatureUnit,
         _ wind: WindUnit,
         precipitation: PrecipitationUnit? = nil,
+        pressure: PressureUnit? = nil,
         clockFormat: ClockFormat? = nil
     ) -> String {
         let base = temperature.rawValue + "|" + wind.rawValue
-        if precipitation == nil && clockFormat == nil {
+        if precipitation == nil && pressure == nil && clockFormat == nil {
             return base
         }
         let precipPart = precipitation?.rawValue ?? ""
         let clockPart = clockFormat.map { $0.resolved24Hours() ? "24h" : "12h" } ?? ""
+        if let pressure {
+            return "\(base)|\(precipPart)|\(clockPart)|\(pressure.rawValue)"
+        }
         return "\(base)|\(precipPart)|\(clockPart)"
     }
 
@@ -432,20 +450,24 @@ enum SyncReconciler {
     static func localCities(_ items: [SyncCity], known: [City]) -> [City] {
         var cities: [City] = []
         for item in items {
-            guard item.latitude.isFinite, item.longitude.isFinite,
-                  abs(item.latitude) <= 90, abs(item.longitude) <= 180,
-                  !item.name.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
-            let city = known.first { isSamePlace(item, $0) } ?? City(
+            guard item.isValid else { continue }
+            let trimmedName = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedCountry = item.country.trimmingCharacters(in: .whitespacesAndNewlines)
+            let candidate = City(
                 id: syntheticID(latitude: item.latitude, longitude: item.longitude),
-                name: item.name,
+                name: trimmedName,
                 region: nil,
-                country: item.country.isEmpty ? nil : item.country,
+                country: trimmedCountry.isEmpty ? nil : trimmedCountry,
                 countryCode: nil,
                 latitude: item.latitude,
                 longitude: item.longitude,
                 timeZoneID: TimeZone(identifier: item.timeZone) == nil ? nil : item.timeZone
             )
-            if !cities.contains(where: { $0.id == city.id }) { cities.append(city) }
+            let city = known.first { isSamePlace(item, $0) || $0.matchesSavedCity(candidate) } ?? candidate
+            if !cities.contains(where: { $0.id == city.id || isSamePlace(item, $0) || $0.matchesSavedCity(city) }) {
+                cities.append(city)
+                if cities.count >= SyncBundle.maxCities { break }
+            }
         }
         return cities.isEmpty ? known : cities
     }
@@ -571,6 +593,8 @@ struct SyncPeer: Identifiable, Equatable, Sendable {
 }
 
 enum SyncPeerList {
+    static let maxManualPeers = 32
+    static let maxHostLength = 255
     /// - Parameters:
     ///   - tailscale: every other device of the tailnet. Phones are listed by themselves, as that is where
     ///     Skysplit runs. Computers and servers are only listed when the user names them.
@@ -628,8 +652,65 @@ enum SyncPeerList {
     }
 
     static func normalized(_ entry: String) -> String {
-        var host = entry.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var host = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else { return "" }
+        // Strip optional http(s):// scheme if a user pasted a URL.
+        let lower = host.lowercased()
+        if lower.hasPrefix("http://") {
+            host = String(host.dropFirst(7))
+        } else if lower.hasPrefix("https://") {
+            host = String(host.dropFirst(8))
+        }
+        // Strip path, query, or fragment.
+        if let cut = host.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+            host = String(host[..<cut])
+        }
+        // Reject whitespace, control characters, credentials, or backslashes.
+        guard !host.isEmpty,
+              !host.unicodeScalars.contains(where: {
+                  CharacterSet.whitespacesAndNewlines.contains($0)
+                      || CharacterSet.controlCharacters.contains($0)
+                      || $0 == "@" || $0 == "\\"
+              })
+        else { return "" }
+
+        // Handle bracketed IPv6 literals such as [fd7a:115c:a1e0::1]:47835 or [fd7a:115c:a1e0::1%utun4].
+        if host.hasPrefix("[") {
+            guard let close = host.firstIndex(of: "]") else { return "" }
+            let afterBracket = host[host.index(after: close)...]
+            if !afterBracket.isEmpty {
+                if afterBracket.hasPrefix(":") {
+                    let portPart = afterBracket.dropFirst()
+                    guard !portPart.isEmpty, portPart.allSatisfy(\.isNumber) else { return "" }
+                } else if !afterBracket.hasPrefix("%") {
+                    return ""
+                }
+            }
+            host = String(host[host.index(after: host.startIndex)..<close])
+        } else {
+            // Strip single trailing :port for IPv4/hostnames (never split raw IPv6 addresses with >=2 colons).
+            let colonCount = host.reduce(0) { $0 + ($1 == ":" ? 1 : 0) }
+            if colonCount == 1, let colon = host.lastIndex(of: ":") {
+                let portPart = host[host.index(after: colon)...]
+                guard !portPart.isEmpty, portPart.allSatisfy(\.isNumber) else { return "" }
+                host = String(host[..<colon])
+            }
+        }
+
+        // Strip interface scope (%utun4).
+        if let scope = host.firstIndex(of: "%") {
+            host = String(host[..<scope])
+        }
+        host = host.lowercased()
+        // Normalize IPv4-mapped IPv6 (::ffff:100.88.14.2 -> 100.88.14.2).
+        if host.hasPrefix("::ffff:") {
+            let v4 = String(host.dropFirst(7))
+            if TailscaleNetwork.ipv4Bytes(v4) != nil {
+                host = v4
+            }
+        }
         while host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty, host.count <= maxHostLength else { return "" }
         return host
     }
 

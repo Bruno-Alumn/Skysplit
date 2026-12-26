@@ -59,7 +59,8 @@ private struct RadarMap: View {
                     scheme: scheme,
                     displayScale: displayScale,
                     wind: wind?.stream,
-                    useImperialDistance: store.windUnit == .mph,
+                    windSpeedMs: wind?.speed ?? 0,
+                    useImperialDistance: store.windUnit == .mph || store.precipitationUnit == .inches,
                     currentFrame: displayedFrame,
                     outgoingFrame: outgoingFrame,
                     crossfade: crossfade
@@ -246,6 +247,7 @@ private struct RadarCanvas: View, Animatable {
     let scheme: ColorScheme
     let displayScale: CGFloat
     let wind: WindStream?
+    let windSpeedMs: Double
     let useImperialDistance: Bool
     let currentFrame: Int
     let outgoingFrame: Int?
@@ -317,7 +319,7 @@ private struct RadarCanvas: View, Animatable {
                     drawStormTrack(&context, track, from: pin, location: location)
                 }
                 if let wind {
-                    drawWind(&context, wind, from: pin)
+                    drawWind(&context, wind, speedMs: windSpeedMs, from: pin, in: size)
                 }
                 drawPin(&context, at: pin)
             }
@@ -361,11 +363,13 @@ private struct RadarCanvas: View, Animatable {
     }
 
     private func drawStormTrack(_ context: inout GraphicsContext, _ track: StormTrack, from pin: CGPoint, location: WorldPoint) {
+        guard track.bearingToDegrees.isFinite, track.speedMs.isFinite, track.speedMs >= 0 else { return }
         let angle = track.bearingToDegrees * .pi / 180
         let dx = sin(angle)
         let dy = -cos(angle)
         let mpp = radar.camera.metersPerPoint(latitude: location.latitude, tileSize: radar.tileSize)
-        let projected60Min = mpp > 0 ? (track.speedMs * 3600) / mpp : 0
+        guard mpp.isFinite, mpp > 0 else { return }
+        let projected60Min = (track.speedMs * 3600) / mpp
         let length = min(max(projected60Min, 36), 108)
         let startOffset = 12.0
         let start = CGPoint(x: pin.x + dx * startOffset, y: pin.y + dy * startOffset)
@@ -422,10 +426,16 @@ private struct RadarCanvas: View, Animatable {
         context.fill(circle(4.5), with: .color(Theme.brandStart))
     }
 
-    /// An arrow that leaves the city the way the wind goes. Compact enough not to obscure nearby place names.
-    private func drawWind(_ context: inout GraphicsContext, _ wind: WindStream, from pin: CGPoint) {
+    /// An arrow that leaves the city the way the wind goes, scaled smoothly up to hurricane speeds (`55 m/s`)
+    /// and bounded to viewport size so it never obscures nearby place names.
+    private func drawWind(_ context: inout GraphicsContext, _ wind: WindStream, speedMs: Double, from pin: CGPoint, in size: CGSize) {
+        guard wind.x.isFinite, wind.y.isFinite else { return }
+        let safeSpeed = speedMs.isFinite ? min(max(speedMs, 0), 55.0) : 0
+        let t = (safeSpeed / 55.0).squareRoot()
+        let maxLen = max(min(size.width, size.height) * 0.22, 30)
+        let reach = min(28 + 20 * t, maxLen)
         let start = CGPoint(x: pin.x + wind.x * 11, y: pin.y + wind.y * 11)
-        let end = CGPoint(x: pin.x + wind.x * 38, y: pin.y + wind.y * 38)
+        let end = CGPoint(x: pin.x + wind.x * (11 + reach), y: pin.y + wind.y * (11 + reach))
         // Two short lines on each side of the direction, at the end.
         func barb(_ side: Double) -> CGPoint {
             let angle = atan2(wind.y, wind.x) + .pi + side * 0.48
@@ -661,7 +671,7 @@ private struct StormTrackBadge: View {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(Theme.warning(scheme))
-                    .rotationEffect(.degrees(track.bearingToDegrees))
+                    .rotationEffect(.degrees(track.bearingToDegrees.isFinite ? track.bearingToDegrees : 0))
                 Text("Cells → \(track.compassDirection) · \(speed)")
                     .foregroundStyle(.primary)
             }
@@ -683,7 +693,7 @@ private struct WindBadge: View {
                 // The arrow points where the wind goes.
                 Image(systemName: "location.north.fill")
                     .font(.system(size: 9, weight: .bold))
-                    .rotationEffect(.degrees(direction + 180))
+                    .rotationEffect(.degrees(direction.isFinite ? direction + 180 : 0))
                 Text("\(speed) \(WindStream.compassPoint(direction))")
             }
         }

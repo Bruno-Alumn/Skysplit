@@ -17,6 +17,8 @@ enum LegacySecret: Equatable, Sendable {
 /// time, and macOS then asks for the password of the user again. A file has no such ties.
 final class FileSecretStore: SyncSecretStore, @unchecked Sendable {
     static let fileName = "sync-secrets.json"
+    /// Hard file-size cap (128 KB) preventing OOM when reading a corrupted secrets file.
+    static let maxFileBytes = 128 * 1024
 
     /// `~/Library/Application Support/SkysplitBar/sync-secrets.json`
     static var defaultFile: URL {
@@ -86,10 +88,25 @@ final class FileSecretStore: SyncSecretStore, @unchecked Sendable {
     private func load() -> Contents {
         if let loaded { return loaded }
         var contents = Contents()
-        if let data = try? Data(contentsOf: file) {
+        var recoveredCorruptFile = false
+        if FileManager.default.fileExists(atPath: file.path) {
             // A file that was restored or copied may have lost its permissions.
             chmod(file.path, 0o600)
-            contents = (try? JSONDecoder().decode(Contents.self, from: data)) ?? Contents()
+            let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if size > Self.maxFileBytes {
+                recoveredCorruptFile = true
+            } else if let data = try? Data(contentsOf: file) {
+                if let decoded = try? JSONDecoder().decode(Contents.self, from: data) {
+                    contents = decoded
+                } else {
+                    recoveredCorruptFile = true
+                }
+            }
+            if recoveredCorruptFile {
+                // Corrupt or oversized secrets file: heal cleanly without triggering a surprise Keychain loop.
+                contents.importedFromKeychain = true
+                write(contents)
+            }
         }
         if let legacy, contents.importedFromKeychain != true, contents.apiKeys?[SyncAPIKeys.aemet] == nil {
             takeLegacySecrets(into: &contents, from: legacy)

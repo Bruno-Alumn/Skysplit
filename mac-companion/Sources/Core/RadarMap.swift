@@ -90,7 +90,9 @@ struct RadarCamera: Equatable, Sendable {
 
     /// Moves the map, as if it was dragged by these numbers of points.
     func panned(byX dx: Double, y dy: Double, tileSize: Double) -> RadarCamera {
+        guard dx.isFinite, dy.isFinite, tileSize.isFinite, tileSize > 0 else { return self }
         let worldSize = worldSize(tileSize)
+        guard worldSize.isFinite, worldSize > 0 else { return self }
         return RadarCamera(
             center: WorldPoint(
                 x: positiveRemainder(center.x - dx / worldSize, 1),
@@ -122,6 +124,7 @@ struct RadarCamera: Equatable, Sendable {
     }
 
     func zoomed(to zoom: Double, focusX: Double = 0, focusY: Double = 0, tileSize: Double) -> RadarCamera {
+        guard zoom.isFinite, focusX.isFinite, focusY.isFinite, tileSize.isFinite, tileSize > 0 else { return self }
         let newZoom = min(max(zoom, Self.minZoom), Self.maxZoom)
         // The scale really applied, once limited.
         let scale = pow(2, newZoom - self.zoom)
@@ -131,7 +134,8 @@ struct RadarCamera: Equatable, Sendable {
 
     /// Tiles needed to fill a map of `width` × `height` points, the closest to the center first.
     func visibleTiles(tileZoom: Int, width: Double, height: Double, tileSize: Double) -> [VisibleTile] {
-        guard width.isFinite, height.isFinite, tileSize.isFinite,
+        guard center.x.isFinite, center.y.isFinite, zoom.isFinite,
+              width.isFinite, height.isFinite, tileSize.isFinite,
               width > 0, height > 0, tileSize > 0, tileZoom >= 0, tileZoom <= 22 else { return [] }
         let count = 1 << tileZoom
         let size = worldSize(tileSize) / Double(count)
@@ -227,8 +231,12 @@ struct RadarTimeline: Equatable, Sendable {
 
     /// Minutes relative to the latest observed scan: negative for past, 0 for Now, positive for forecast.
     func offsetInMinutes(_ index: Int) -> Int {
+        guard !frames.isEmpty else { return 0 }
         let clamped = min(max(index, 0), latestIndex)
-        return Int((frames[clamped].time.timeIntervalSince(frames[latestPastIndex].time) / 60).rounded())
+        let deltaMinutes = frames[clamped].time.timeIntervalSince(frames[latestPastIndex].time) / 60
+        guard deltaMinutes.isFinite else { return 0 }
+        let bounded = min(max(deltaMinutes, -525_600), 525_600)
+        return Int(bounded.rounded())
     }
 
     /// Human-readable relative timestamp label ("Now", "40 min ago", "1h 30m ago", "+20 min").
@@ -439,6 +447,12 @@ struct WindStream: Equatable, Sendable {
     ///   - direction: where the wind comes from, in degrees.
     ///   - speed: in m/s.
     init(direction: Double, speed: Double) {
+        guard direction.isFinite, speed.isFinite else {
+            x = 0
+            y = 0
+            isCalm = true
+            return
+        }
         let angle = (direction + 180) * .pi / 180
         x = sin(angle)
         y = -cos(angle)
@@ -447,6 +461,7 @@ struct WindStream: Equatable, Sendable {
 
     /// "NW" when the wind comes from the north-west.
     static func compassPoint(_ direction: Double) -> String {
+        guard direction.isFinite else { return "N" }
         let points = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
         return points[Int((positiveRemainder(direction, 360) / 45).rounded()) % points.count]
     }

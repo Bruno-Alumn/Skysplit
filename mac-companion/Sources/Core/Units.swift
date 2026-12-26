@@ -122,6 +122,14 @@ enum PressureUnit: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    var wireCode: String {
+        switch self {
+        case .hpa: return "hpa"
+        case .inHg: return "inhg"
+        case .mmHg: return "mmhg"
+        }
+    }
+
     var spokenName: String {
         switch self {
         case .hpa: return "hectopascals"

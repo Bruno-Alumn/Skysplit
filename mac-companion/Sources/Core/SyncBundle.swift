@@ -7,6 +7,13 @@ import Foundation
 /// the most recent one wins as a whole. Same JSON as Skysplit for Android.
 struct SyncBundle: Codable, Equatable, Sendable {
     static let currentSchemaVersion = 1
+    static let maxCities = 50
+    static let maxCompareModels = 32
+    static let maxAPIKeys = 32
+
+    static func isSupportedSchemaVersion(_ version: Int) -> Bool {
+        version >= 1 && version <= currentSchemaVersion
+    }
 
     var schemaVersion = SyncBundle.currentSchemaVersion
     var cities: SyncCities?
@@ -16,13 +23,19 @@ struct SyncBundle: Codable, Equatable, Sendable {
     /// Only there when both sides chose to sync private API keys.
     var apiKeys: SyncAPIKeys?
 
+    var hasSupportedSchemaVersion: Bool {
+        Self.isSupportedSchemaVersion(schemaVersion)
+    }
+
     init(
+        schemaVersion: Int = SyncBundle.currentSchemaVersion,
         cities: SyncCities? = nil,
         compareModels: SyncCompareModels? = nil,
         units: SyncUnits? = nil,
         preferences: SyncPreferences? = nil,
         apiKeys: SyncAPIKeys? = nil
     ) {
+        self.schemaVersion = schemaVersion
         self.cities = cities
         self.compareModels = compareModels
         self.units = units
@@ -31,9 +44,15 @@ struct SyncBundle: Codable, Equatable, Sendable {
     }
 
     /// A section that can't be read is left out, and the others are still used.
+    /// Explicit unsupported `schemaVersion` values (e.g. future major v2 or <= 0) are preserved so callers
+    /// reject them cleanly with `SyncCryptoError.unsupportedVersion`.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = (try? container.decodeIfPresent(Int.self, forKey: .schemaVersion)) ?? Self.currentSchemaVersion
+        if container.contains(.schemaVersion) {
+            schemaVersion = (try? container.decode(Int.self, forKey: .schemaVersion)) ?? 0
+        } else {
+            schemaVersion = Self.currentSchemaVersion
+        }
         cities = try? container.decodeIfPresent(SyncCities.self, forKey: .cities)
         compareModels = try? container.decodeIfPresent(SyncCompareModels.self, forKey: .compareModels)
         units = try? container.decodeIfPresent(SyncUnits.self, forKey: .units)
@@ -45,17 +64,61 @@ struct SyncBundle: Codable, Equatable, Sendable {
     ///
     /// A section replaces ours when it was changed later, and only then: when both were changed at the same time,
     /// each device keeps its own. Cities and keys can't be found again easily, so nothing never replaces
-    /// something: a device without a city, or without a key, doesn't remove ours, even if that is its latest
-    /// state. And something replaces nothing when neither was changed after the other.
+    /// something: a device without a valid city, or without a valid key, doesn't remove ours, even if that is its
+    /// latest state. And something replaces nothing when neither was changed after the other.
+    ///
+    /// When `now` is provided, remote timestamps far in the future (`> now + 15 min`) cannot overwrite valid local
+    /// sections and are clamped to `now` if filling an empty/default local section; epoch-0 / negative timestamps
+    /// are treated as `0`.
     ///
     /// Merging the same bundle twice changes nothing.
-    static func merge(local: SyncBundle, remote: SyncBundle) -> SyncBundle {
-        SyncBundle(
-            cities: newest(local.cities, remote.cities, \.updatedAt) { $0.items.isEmpty },
-            compareModels: newest(local.compareModels, remote.compareModels, \.updatedAt) { _ in false },
-            units: newest(local.units, remote.units, \.updatedAt) { _ in false },
-            preferences: newest(local.preferences, remote.preferences, \.updatedAt) { _ in false },
-            apiKeys: newest(local.apiKeys, remote.apiKeys, \.updatedAt) { $0.keys.isEmpty }
+    static func merge(local: SyncBundle, remote: SyncBundle, now: Int64? = nil) -> SyncBundle {
+        let mergedCities = newest(
+            local.cities,
+            remote.cities?.sanitized(),
+            updatedAt: \.updatedAt,
+            withUpdatedAt: { var copy = $0; copy.updatedAt = $1; return copy },
+            now: now,
+            hasNothingToLose: { !$0.items.contains(where: \.isValid) }
+        )
+        let mergedModels = newest(
+            local.compareModels,
+            remote.compareModels?.sanitized(),
+            updatedAt: \.updatedAt,
+            withUpdatedAt: { var copy = $0; copy.updatedAt = $1; return copy },
+            now: now,
+            hasNothingToLose: { _ in false }
+        )
+        let mergedUnits = newest(
+            local.units,
+            remote.units,
+            updatedAt: \.updatedAt,
+            withUpdatedAt: { var copy = $0; copy.updatedAt = $1; return copy },
+            now: now,
+            hasNothingToLose: { _ in false }
+        )
+        let mergedPreferences = newest(
+            local.preferences,
+            remote.preferences,
+            updatedAt: \.updatedAt,
+            withUpdatedAt: { var copy = $0; copy.updatedAt = $1; return copy },
+            now: now,
+            hasNothingToLose: { _ in false }
+        )
+        let mergedAPIKeys = newest(
+            local.apiKeys,
+            remote.apiKeys?.sanitized(),
+            updatedAt: \.updatedAt,
+            withUpdatedAt: { var copy = $0; copy.updatedAt = $1; return copy },
+            now: now,
+            hasNothingToLose: { !$0.hasAnyValidKey }
+        )
+        return SyncBundle(
+            cities: mergedCities,
+            compareModels: mergedModels,
+            units: mergedUnits,
+            preferences: mergedPreferences,
+            apiKeys: mergedAPIKeys
         )
     }
 
@@ -63,18 +126,49 @@ struct SyncBundle: Codable, Equatable, Sendable {
     private static func newest<Section>(
         _ local: Section?,
         _ remote: Section?,
-        _ updatedAt: KeyPath<Section, Int64>,
+        updatedAt: KeyPath<Section, Int64>,
+        withUpdatedAt: (Section, Int64) -> Section,
+        now: Int64?,
         hasNothingToLose: (Section) -> Bool
     ) -> Section? {
-        guard let local else { return remote }
+        func normalizedRemote(_ section: Section) -> (section: Section, effectiveTime: Int64, isFarFuture: Bool) {
+            let raw = section[keyPath: updatedAt]
+            let clampedLow = max(raw, 0)
+            guard let now else { return (section, clampedLow, false) }
+            let maxAllowed = now <= Int64.max - SyncReplayGuard.maxClockSkew
+                ? now + SyncReplayGuard.maxClockSkew
+                : Int64.max
+            if clampedLow > maxAllowed {
+                return (withUpdatedAt(section, max(now, 0)), max(now, 0), true)
+            }
+            if raw < 0 {
+                return (withUpdatedAt(section, 0), 0, false)
+            }
+            return (section, clampedLow, false)
+        }
+
+        guard let local else {
+            guard let remote else { return nil }
+            return normalizedRemote(remote).section
+        }
         guard let remote else { return local }
-        let localTime = local[keyPath: updatedAt]
-        let remoteTime = remote[keyPath: updatedAt]
+
+        let localTime = max(local[keyPath: updatedAt], 0)
+        let (safeRemote, remoteTime, remoteIsFarFuture) = normalizedRemote(remote)
+
+        // A peer with a wildly future clock (> now + 15 min) cannot overwrite valid local data.
+        if remoteIsFarFuture {
+            if (localTime <= 0 || hasNothingToLose(local)) && !hasNothingToLose(safeRemote) {
+                return safeRemote
+            }
+            return local
+        }
+
         if remoteTime > localTime {
-            return !hasNothingToLose(remote) || hasNothingToLose(local) ? remote : local
+            return !hasNothingToLose(safeRemote) || hasNothingToLose(local) ? safeRemote : local
         }
         if remoteTime == localTime {
-            return hasNothingToLose(local) && !hasNothingToLose(remote) ? remote : local
+            return hasNothingToLose(local) && !hasNothingToLose(safeRemote) ? safeRemote : local
         }
         return local
     }
@@ -103,6 +197,19 @@ struct SyncCities: Codable, Equatable, Sendable {
         updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
         items = (try container.decodeIfPresent([SyncCity].self, forKey: .items)) ?? []
     }
+
+    /// Drops invalid coordinates/blank names, deduplicates antimeridian/diacritic matches, and caps to `SyncBundle.maxCities`.
+    func sanitized() -> SyncCities {
+        var kept: [SyncCity] = []
+        kept.reserveCapacity(min(items.count, SyncBundle.maxCities))
+        for item in items where item.isValid {
+            if !kept.contains(where: { $0.matches(item) }) {
+                kept.append(item)
+                if kept.count >= SyncBundle.maxCities { break }
+            }
+        }
+        return SyncCities(updatedAt: updatedAt, items: kept)
+    }
 }
 
 struct SyncCity: Codable, Equatable, Sendable {
@@ -114,6 +221,32 @@ struct SyncCity: Codable, Equatable, Sendable {
     var timeZone: String
     /// The weather source of the city on Android, such as "openmeteo". The Mac keeps it as it is.
     var forecastSource: String
+
+    var isValid: Bool {
+        latitude.isFinite && longitude.isFinite
+            && abs(latitude) <= 90 && abs(longitude) <= 180
+            && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func matches(_ other: SyncCity) -> Bool {
+        guard isValid, other.isValid else { return false }
+        let dLat = abs(latitude - other.latitude)
+        let rawDLon = abs(longitude - other.longitude)
+        let dLon = min(rawDLon, 360.0 - rawDLon)
+        if dLat <= SyncReconciler.sameCityTolerance && dLon <= SyncReconciler.sameCityTolerance {
+            return true
+        }
+        // Diacritic-folded name + compatible country within ~15 km (e.g. Zurich / Zürich).
+        let nameA = City.normalizedText(name)
+        let nameB = City.normalizedText(other.name)
+        guard !nameA.isEmpty, nameA == nameB else { return false }
+        let countryA = City.normalizedText(country)
+        let countryB = City.normalizedText(other.country)
+        guard countryA.isEmpty || countryB.isEmpty || countryA == countryB else { return false }
+        let a = City(id: 0, name: name, region: nil, country: country, countryCode: nil, latitude: latitude, longitude: longitude, timeZoneID: nil)
+        let b = City(id: 1, name: other.name, region: nil, country: other.country, countryCode: nil, latitude: other.latitude, longitude: other.longitude, timeZoneID: nil)
+        return a.distance(to: b) < 15_000.0
+    }
 
     init(name: String, country: String, latitude: Double, longitude: Double, timeZone: String, forecastSource: String) {
         self.name = name
@@ -150,6 +283,18 @@ struct SyncCompareModels: Codable, Equatable, Sendable {
         updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
         selectedIds = (try container.decodeIfPresent([String].self, forKey: .selectedIds)) ?? []
     }
+
+    func sanitized() -> SyncCompareModels {
+        var seen: Set<String> = []
+        var kept: [String] = []
+        for raw in selectedIds {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            kept.append(trimmed)
+            if kept.count >= SyncBundle.maxCompareModels { break }
+        }
+        return SyncCompareModels(updatedAt: updatedAt, selectedIds: kept)
+    }
 }
 
 struct SyncUnits: Codable, Equatable, Sendable {
@@ -158,25 +303,40 @@ struct SyncUnits: Codable, Equatable, Sendable {
     var temperature: String
     /// "km/h", "mph", "kt" or "m/s".
     var speed: String
-    /// "mm" or "in". The Mac always shows millimeters, and keeps what phones chose.
-    var precipitation: String
-    var clock24h: Bool
+    /// "mm" or "in". Nil when omitted by an older peer (preserves local unit).
+    var precipitation: String?
+    /// True for 24h, false for 12h. Nil when omitted by an older peer (preserves local clock format).
+    var clock24h: Bool?
+    /// "hpa", "inhg", or "mmhg". Nil when omitted by an older peer (preserves local pressure unit).
+    var pressure: String?
 
-    init(updatedAt: Int64, temperature: String, speed: String, precipitation: String, clock24h: Bool) {
+    var effectivePrecipitation: String { precipitation ?? "mm" }
+    var effectiveClock24h: Bool { clock24h ?? true }
+
+    init(
+        updatedAt: Int64,
+        temperature: String,
+        speed: String,
+        precipitation: String? = "mm",
+        clock24h: Bool? = true,
+        pressure: String? = nil
+    ) {
         self.updatedAt = updatedAt
         self.temperature = temperature
         self.speed = speed
         self.precipitation = precipitation
         self.clock24h = clock24h
+        self.pressure = pressure
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
-        temperature = (try? container.decodeIfPresent(String.self, forKey: .temperature)) ?? "C"
-        speed = (try? container.decodeIfPresent(String.self, forKey: .speed)) ?? "km/h"
-        precipitation = (try? container.decodeIfPresent(String.self, forKey: .precipitation)) ?? "mm"
-        clock24h = (try? container.decodeIfPresent(Bool.self, forKey: .clock24h)) ?? true
+        temperature = (try? container.decodeIfPresent(String.self, forKey: .temperature)) ?? ""
+        speed = (try? container.decodeIfPresent(String.self, forKey: .speed)) ?? ""
+        precipitation = try? container.decodeIfPresent(String.self, forKey: .precipitation)
+        clock24h = try? container.decodeIfPresent(Bool.self, forKey: .clock24h)
+        pressure = try? container.decodeIfPresent(String.self, forKey: .pressure)
     }
 }
 
@@ -209,8 +369,12 @@ struct SyncPreferences: Codable, Equatable, Sendable {
 
     var effectiveRainStartingAlerts: Bool { rainStartingAlerts ?? true }
     var effectiveSevereWeatherAlerts: Bool { severeWeatherAlerts ?? true }
-    var effectiveAlertRainThresholdMm: Double { alertRainThresholdMm ?? 3.0 }
-    var effectiveAlertTempSpreadC: Double { alertTempSpreadC ?? 5.0 }
+    var effectiveAlertRainThresholdMm: Double {
+        alertRainThresholdMm.flatMap { $0.isFinite ? $0 : nil } ?? 3.0
+    }
+    var effectiveAlertTempSpreadC: Double {
+        alertTempSpreadC.flatMap { $0.isFinite ? $0 : nil } ?? 5.0
+    }
     var effectiveQuietHoursEnabled: Bool { quietHoursEnabled ?? true }
     var effectiveQuietHoursStartHour: Int { quietHoursStartHour ?? 22 }
     var effectiveQuietHoursEndHour: Int { quietHoursEndHour ?? 7 }
@@ -218,22 +382,35 @@ struct SyncPreferences: Codable, Equatable, Sendable {
     var effectiveShowAirQuality: Bool { showAirQuality ?? true }
     var resolvedAQIScale: AQIScale? { AQIScale.fromWireCode(aqiScale) }
     var resolvedOutdoorPreset: OutdoorPreset { OutdoorPreset.fromWireId(outdoorPreset) }
+    var resolvedOutdoorPresetStrict: OutdoorPreset? { OutdoorPreset.fromWireIdStrict(outdoorPreset) }
     var effectiveRadarCityPins: Bool { radarCityPins ?? true }
 
     func resolvedCustomOutdoorThresholds(fallback: CustomOutdoorThresholds = CustomOutdoorThresholds()) -> CustomOutdoorThresholds {
-        if customOutdoorMaxWindKmh == nil,
-           customOutdoorMaxCloudPct == nil,
-           customOutdoorMinTempC == nil,
-           customOutdoorMaxTempC == nil,
-           customOutdoorDaylightMode == nil {
+        let safeWind = customOutdoorMaxWindKmh.flatMap { $0.isFinite ? $0 : nil }
+        let safeCloud = customOutdoorMaxCloudPct.flatMap { $0.isFinite ? $0 : nil }
+        let safeMin = customOutdoorMinTempC.flatMap { $0.isFinite ? $0 : nil }
+        let safeMax = customOutdoorMaxTempC.flatMap { $0.isFinite ? $0 : nil }
+        let safeMode: OutdoorDaylightMode? = customOutdoorDaylightMode.flatMap { raw in
+            switch raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+            case "DAY": return .daylight
+            case "NIGHT": return .night
+            case "ANY": return .any
+            default: return nil
+            }
+        }
+        if safeWind == nil,
+           safeCloud == nil,
+           safeMin == nil,
+           safeMax == nil,
+           safeMode == nil {
             return fallback
         }
         return CustomOutdoorThresholds(
-            maxWindKmh: customOutdoorMaxWindKmh ?? fallback.maxWindKmh,
-            maxCloudPct: customOutdoorMaxCloudPct ?? fallback.maxCloudPct,
-            minTempC: customOutdoorMinTempC ?? fallback.minTempC,
-            maxTempC: customOutdoorMaxTempC ?? fallback.maxTempC,
-            daylightMode: customOutdoorDaylightMode.map(OutdoorDaylightMode.fromWireCode) ?? fallback.daylightMode
+            maxWindKmh: safeWind ?? fallback.maxWindKmh,
+            maxCloudPct: safeCloud ?? fallback.maxCloudPct,
+            minTempC: safeMin ?? fallback.minTempC,
+            maxTempC: safeMax ?? fallback.maxTempC,
+            daylightMode: safeMode ?? fallback.daylightMode
         ).normalized()
     }
 
@@ -339,6 +516,27 @@ struct SyncAPIKeys: Codable, Equatable, Sendable, CustomStringConvertible, Custo
     var updatedAt: Int64
     var keys: [String: String]
 
+    var hasAnyValidKey: Bool {
+        keys.contains { name, raw in
+            !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && Self.cleaned(raw).map { !$0.isEmpty } == true
+        }
+    }
+
+    func sanitized() -> SyncAPIKeys {
+        var cleanMap: [String: String] = [:]
+        for name in keys.keys.sorted() {
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty,
+                  let raw = keys[name],
+                  let clean = Self.cleaned(raw),
+                  !clean.isEmpty else { continue }
+            cleanMap[trimmedName] = clean
+            if cleanMap.count >= SyncBundle.maxAPIKeys { break }
+        }
+        return SyncAPIKeys(updatedAt: updatedAt, keys: cleanMap)
+    }
+
     init(updatedAt: Int64, keys: [String: String]) {
         self.updatedAt = updatedAt
         self.keys = keys
@@ -424,6 +622,19 @@ enum SyncUnitName {
         switch name.trimmingCharacters(in: .whitespaces).lowercased() {
         case "mm", "millimeters", "millimetres": return .mm
         case "in", "inch", "inches": return .inches
+        default: return nil
+        }
+    }
+
+    static func pressure(_ unit: PressureUnit) -> String {
+        unit.wireCode
+    }
+
+    static func pressureUnit(_ name: String) -> PressureUnit? {
+        switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "hpa", "mb", "mbar", "hectopascals": return .hpa
+        case "inhg", "in_hg", "in hg", "in.hg": return .inHg
+        case "mmhg", "mm_hg", "mm hg", "torr": return .mmHg
         default: return nil
         }
     }
@@ -514,6 +725,11 @@ enum TailscaleNetwork {
         addresses.first(where: isTailscaleAddress)
     }
 
+    /// Prefers Tailscale IPv4 (`100.64.0.0/10`), falling back to Tailscale IPv6 (`fd7a:115c:a1e0::/48`).
+    static func tailscaleIP(among addresses: [String]) -> String? {
+        tailscaleAddress(among: addresses) ?? addresses.first(where: isTailscaleIPv6)
+    }
+
     /// The IPv4 addresses of the network interfaces that are up.
     static func interfaceAddresses() -> [String] {
         interfaceAddresses(family: AF_INET)
@@ -571,7 +787,7 @@ enum TailscaleNetwork {
         }
         guard let status = try? JSONDecoder().decode(Status.self, from: data) else { return [] }
         let peers: [TailscalePeer] = (status.Peer ?? [:]).values.compactMap { node in
-            guard let address = tailscaleAddress(among: node.TailscaleIPs ?? []) else { return nil }
+            guard let address = tailscaleIP(among: node.TailscaleIPs ?? []) else { return nil }
             // Android phones all call themselves "localhost": the MagicDNS name is the one that tells them apart.
             let label = node.DNSName?.split(separator: ".").first.map(String.init) ?? ""
             let name = label.isEmpty ? (node.HostName ?? address) : label

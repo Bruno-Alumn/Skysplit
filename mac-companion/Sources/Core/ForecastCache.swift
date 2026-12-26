@@ -16,6 +16,8 @@ actor ForecastCache {
     static let maxMemorySideCaches = 24
     static let maxDiskFiles = 200
     static let maxDiskBytes: Int64 = 25 * 1024 * 1024
+    /// Single-file size ceiling (4 MB) preventing OOM when reading a corrupted cache file.
+    static let maxSingleFileBytes = 4 * 1024 * 1024
 
     private var memory: [String: ModelForecast] = [:]
     private var airQualityMemory: [String: AirQualityForecast] = [:]
@@ -162,6 +164,10 @@ actor ForecastCache {
                 try? FileManager.default.removeItem(at: file)
                 continue
             }
+            if let fileSize = vals?.fileSize, fileSize > Self.maxSingleFileBytes {
+                try? FileManager.default.removeItem(at: file)
+                continue
+            }
             guard let data = try? Data(contentsOf: file) else {
                 try? FileManager.default.removeItem(at: file)
                 continue
@@ -199,8 +205,23 @@ actor ForecastCache {
         directory?.appendingPathComponent(key).appendingPathExtension("json")
     }
 
+    private func readBoundedData(from file: URL) -> Data? {
+        if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+           size > Self.maxSingleFileBytes {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        guard let data = try? Data(contentsOf: file), data.count <= Self.maxSingleFileBytes else {
+            if FileManager.default.fileExists(atPath: file.path) {
+                try? FileManager.default.removeItem(at: file)
+            }
+            return nil
+        }
+        return data
+    }
+
     private func readFromDisk(_ key: String) -> ModelForecast? {
-        guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return nil }
+        guard let file = file(for: key), let data = readBoundedData(from: file) else { return nil }
         guard let decoded = try? JSONDecoder().decode(ModelForecast.self, from: data) else {
             try? FileManager.default.removeItem(at: file)
             return nil
@@ -209,7 +230,7 @@ actor ForecastCache {
     }
 
     private func readAirQualityFromDisk(_ key: String) -> AirQualityForecast? {
-        guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return nil }
+        guard let file = file(for: key), let data = readBoundedData(from: file) else { return nil }
         guard let decoded = try? JSONDecoder().decode(AirQualityForecast.self, from: data) else {
             try? FileManager.default.removeItem(at: file)
             return nil
@@ -218,7 +239,7 @@ actor ForecastCache {
     }
 
     private func readWarningsFromDisk(_ key: String) -> OfficialWarningsCache? {
-        guard let file = file(for: key), let data = try? Data(contentsOf: file) else { return nil }
+        guard let file = file(for: key), let data = readBoundedData(from: file) else { return nil }
         guard let decoded = try? JSONDecoder().decode(OfficialWarningsCache.self, from: data) else {
             try? FileManager.default.removeItem(at: file)
             return nil

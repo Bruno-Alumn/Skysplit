@@ -1048,6 +1048,7 @@ final class WeatherStore: ObservableObject {
             temperatureUnit: temperatureUnit,
             windUnit: windUnit,
             precipitationUnit: precipitationUnit,
+            pressureUnit: pressureUnit,
             clockFormat: clockFormat,
             alertSettings: alertSettings,
             weightConsensusByAccuracy: weightConsensusByAccuracy,
@@ -1065,6 +1066,9 @@ final class WeatherStore: ObservableObject {
         if windUnit != settings.windUnit { windUnit = settings.windUnit }
         if let syncedPrecip = settings.precipitationUnit, syncedPrecip != precipitationUnit {
             precipitationUnit = syncedPrecip
+        }
+        if let syncedPressure = settings.pressureUnit, syncedPressure != pressureUnit {
+            pressureUnit = syncedPressure
         }
         if let syncedClock = settings.clockFormat, syncedClock != clockFormat {
             clockFormat = syncedClock

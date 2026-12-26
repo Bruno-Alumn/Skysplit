@@ -35,6 +35,8 @@ struct ShareCardSnapshot: Equatable, Sendable {
     let envelopeMin: [Double?]
     let envelopeMedian: [Double?]
     let envelopeMax: [Double?]
+    /// Number of contributing models per hour (spread band requires >= 2).
+    let envelopeCount: [Int]
     let gustsMedian: [Double?]
     let modelSeries: [ShareCardSeries]
     let axisTicks: [ShareCardAxisTick]
@@ -60,33 +62,48 @@ struct ShareCardSnapshot: Equatable, Sendable {
         var envMin: [Double?] = []
         var envMed: [Double?] = []
         var envMax: [Double?] = []
+        var envCount: [Int] = []
         var gustsMed: [Double?] = []
         envMin.reserveCapacity(hourCount)
         envMed.reserveCapacity(hourCount)
         envMax.reserveCapacity(hourCount)
+        envCount.reserveCapacity(hourCount)
         gustsMed.reserveCapacity(hourCount)
 
         for i in 0..<hourCount {
             let c = comparison.consensus[i]
-            if let env = c[metric] {
+            if let env = c[metric], env.min.isFinite, env.median.isFinite, env.max.isFinite {
                 let lo = formatter.convert(env.min, metric: metric)
                 let md = formatter.convert(env.median, metric: metric)
                 let hi = formatter.convert(env.max, metric: metric)
-                envMin.append(lo)
-                envMed.append(md)
-                envMax.append(hi)
-                allValues.append(lo)
-                allValues.append(hi)
+                if lo.isFinite && md.isFinite && hi.isFinite {
+                    envMin.append(lo)
+                    envMed.append(md)
+                    envMax.append(hi)
+                    envCount.append(env.count)
+                    allValues.append(lo)
+                    allValues.append(hi)
+                } else {
+                    envMin.append(nil)
+                    envMed.append(nil)
+                    envMax.append(nil)
+                    envCount.append(0)
+                }
             } else {
                 envMin.append(nil)
                 envMed.append(nil)
                 envMax.append(nil)
+                envCount.append(0)
             }
 
-            if metric == .wind, let g = c.windGusts {
+            if metric == .wind, let g = c.windGusts, g.median.isFinite {
                 let convertedGust = formatter.convert(g.median, metric: .wind)
-                gustsMed.append(convertedGust)
-                allValues.append(convertedGust)
+                if convertedGust.isFinite {
+                    gustsMed.append(convertedGust)
+                    allValues.append(convertedGust)
+                } else {
+                    gustsMed.append(nil)
+                }
             } else {
                 gustsMed.append(nil)
             }
@@ -95,8 +112,9 @@ struct ShareCardSnapshot: Equatable, Sendable {
         let series: [ShareCardSeries] = models.map { model in
             let samples = comparison.samples[model.id] ?? []
             let values: [Double?] = (0..<hourCount).map { i in
-                guard i < samples.count, let raw = samples[i]?[metric] else { return nil }
-                return formatter.convert(raw, metric: metric)
+                guard i < samples.count, let raw = samples[i]?[metric], raw.isFinite else { return nil }
+                let converted = formatter.convert(raw, metric: metric)
+                return converted.isFinite ? converted : nil
             }
             return ShareCardSeries(model: model, values: values)
         }
@@ -154,6 +172,7 @@ struct ShareCardSnapshot: Equatable, Sendable {
             envelopeMin: envMin,
             envelopeMedian: envMed,
             envelopeMax: envMax,
+            envelopeCount: envCount,
             gustsMedian: gustsMed,
             modelSeries: series,
             axisTicks: axisTicks,
@@ -177,8 +196,13 @@ struct ShareCardSnapshot: Equatable, Sendable {
         timeLabels: TimeLabels,
         selectedDayTitle: String?
     ) -> [ShareCardAxisTick] {
+        guard grid.size > 0 else { return [] }
         let last = grid.size - 1
-        guard last > 0 else { return [] }
+        if last == 0 {
+            let date = grid.time(at: 0)
+            let label = selectedDayTitle == nil ? "Now" : timeLabels.time(date)
+            return [ShareCardAxisTick(fraction: 0.5, label: label)]
+        }
         let stepCount = last >= 36 ? 4 : 3
         var indices: [Int] = []
         for s in 0...stepCount {

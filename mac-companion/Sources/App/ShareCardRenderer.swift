@@ -331,9 +331,13 @@ enum ShareCardRenderer {
         isDark: Bool
     ) {
         let count = snapshot.hourCount
-        guard count >= 2 else { return }
+        guard count >= 1 else { return }
 
-        let yAxisWidth: CGFloat = 76
+        let tickFont = NSFont.monospacedDigitSystemFont(ofSize: 22, weight: .regular)
+        let maxTickWidth = snapshot.scale.ticks
+            .map { measureText(UnitFormatter.fixed($0, snapshot.scale.decimals), font: tickFont).width }
+            .max() ?? 48
+        let yAxisWidth: CGFloat = max(76, ceil(maxTickWidth) + 24)
         let bottomAxisHeight: CGFloat = 46
         let topPad: CGFloat = 18
         let plot = CGRect(
@@ -350,15 +354,16 @@ enum ShareCardRenderer {
         let lastIdx = max(count - 1, 1)
 
         func xFor(_ i: Int) -> CGFloat {
-            plot.minX + plot.width * CGFloat(i) / CGFloat(lastIdx)
+            guard count > 1 else { return plot.midX }
+            return plot.minX + plot.width * CGFloat(i) / CGFloat(lastIdx)
         }
         func yFor(_ value: Double) -> CGFloat {
-            let norm = min(max((value - lower) / span, 0), 1)
-            return plot.maxY - plot.height * CGFloat(norm)
+            let safe = value.isFinite ? value : lower
+            let norm = min(max((safe - lower) / span, 0), 1)
+            return min(max(plot.maxY - plot.height * CGFloat(norm), plot.minY), plot.maxY)
         }
 
         // Gridlines first (before NSAttributedString.draw changes graphics state), then Y-axis labels
-        let tickFont = NSFont.monospacedDigitSystemFont(ofSize: 22, weight: .regular)
         cg.setStrokeColor(palette.hairline.cgColor)
         cg.setLineWidth(2)
         for tick in snapshot.scale.ticks {
@@ -386,64 +391,85 @@ enum ShareCardRenderer {
             let barHalfW = min(max(stepPx * 0.28, 3), 10)
             let rainBarThreshold = snapshot.precipitationUnit == .inches ? 0.002 : 0.05
             for i in 0..<count {
-                guard let val = snapshot.envelopeMedian[i], val.isFinite, val >= rainBarThreshold else { continue }
+                guard i < snapshot.envelopeMedian.count,
+                      let val = snapshot.envelopeMedian[i], val.isFinite, val >= rainBarThreshold else { continue }
                 let topY = yFor(val)
-                let barHeight = max(plot.maxY - topY, 4)
+                let barHeight = min(max(plot.maxY - topY, 4), plot.height)
                 let cx = xFor(i)
+                let barLeft = max(plot.minX, cx - barHalfW)
+                let barWidth = min(barHalfW * 2, plot.maxX - barLeft)
+                guard barWidth > 0 else { continue }
                 let barRect = CGRect(
-                    x: max(plot.minX, cx - barHalfW),
+                    x: barLeft,
                     y: plot.maxY - barHeight,
-                    width: min(barHalfW * 2, plot.maxX - max(plot.minX, cx - barHalfW)),
+                    width: barWidth,
                     height: barHeight
                 )
-                let path = CGPath(roundedRect: barRect, cornerWidth: barHalfW, cornerHeight: barHalfW, transform: nil)
+                let corner = min(barHalfW, barHeight / 2)
+                let path = CGPath(roundedRect: barRect, cornerWidth: corner, cornerHeight: corner, transform: nil)
                 cg.addPath(path)
                 cg.fillPath()
             }
         }
 
-        // Multi-model spread band polygon
-        var upperPoints: [CGPoint] = []
-        var lowerPoints: [CGPoint] = []
-        for i in 0..<count {
-            if let hi = snapshot.envelopeMax[i], let lo = snapshot.envelopeMin[i] {
-                upperPoints.append(CGPoint(x: xFor(i), y: yFor(hi)))
-                lowerPoints.append(CGPoint(x: xFor(i), y: yFor(lo)))
+        // Multi-model spread band polygons (segmented cleanly across gaps and suppressed when count < 2)
+        var upperRun: [CGPoint] = []
+        var lowerRun: [CGPoint] = []
+        func flushBandRun() {
+            defer {
+                upperRun = []
+                lowerRun = []
             }
-        }
-        if upperPoints.count >= 2 {
+            guard upperRun.count >= 2 else { return }
             cg.beginPath()
-            cg.move(to: upperPoints[0])
-            for pt in upperPoints.dropFirst() { cg.addLine(to: pt) }
-            for pt in lowerPoints.reversed() { cg.addLine(to: pt) }
+            cg.move(to: upperRun[0])
+            for pt in upperRun.dropFirst() { cg.addLine(to: pt) }
+            for pt in lowerRun.reversed() { cg.addLine(to: pt) }
             cg.closePath()
             cg.setFillColor(palette.bandFill.cgColor)
             cg.fillPath()
         }
+        for i in 0..<count {
+            let modelCount = i < snapshot.envelopeCount.count ? snapshot.envelopeCount[i] : 0
+            if modelCount >= 2,
+               i < snapshot.envelopeMax.count, i < snapshot.envelopeMin.count,
+               let hi = snapshot.envelopeMax[i], let lo = snapshot.envelopeMin[i],
+               hi.isFinite, lo.isFinite {
+                upperRun.append(CGPoint(x: xFor(i), y: yFor(hi)))
+                lowerRun.append(CGPoint(x: xFor(i), y: yFor(lo)))
+            } else {
+                flushBandRun()
+            }
+        }
+        flushBandRun()
 
         // Per-model curves
         cg.setLineCap(.round)
         cg.setLineJoin(.round)
         cg.setLineWidth(4)
         for series in snapshot.modelSeries {
-            cg.setStrokeColor(palette.modelColor(series.model, isDark: isDark).cgColor)
-            strokeSeries(in: cg, values: series.values, xFor: xFor, yFor: yFor)
+            let modelColor = palette.modelColor(series.model, isDark: isDark).cgColor
+            cg.setStrokeColor(modelColor)
+            cg.setFillColor(modelColor)
+            strokeSeries(in: cg, values: series.values, lineWidth: 4, xFor: xFor, yFor: yFor)
         }
 
         // Dashed consensus wind gusts ceiling when plotting Wind
-        if snapshot.metric == .wind && snapshot.gustsMedian.contains(where: { $0 != nil }) {
+        if snapshot.metric == .wind && snapshot.gustsMedian.contains(where: { $0?.isFinite == true }) {
             cg.saveGState()
             cg.setStrokeColor(palette.gustStroke.cgColor)
+            cg.setFillColor(palette.gustStroke.cgColor)
             cg.setLineWidth(3.5)
             cg.setLineDash(phase: 0, lengths: [10, 8])
-            strokeSeries(in: cg, values: snapshot.gustsMedian, xFor: xFor, yFor: yFor)
+            strokeSeries(in: cg, values: snapshot.gustsMedian, lineWidth: 3.5, xFor: xFor, yFor: yFor)
             cg.restoreGState()
         }
 
         // Bold consensus median line
         cg.setStrokeColor(palette.ink.cgColor)
+        cg.setFillColor(palette.ink.cgColor)
         cg.setLineWidth(6.5)
-        strokeSeries(in: cg, values: snapshot.envelopeMedian, xFor: xFor, yFor: yFor)
+        strokeSeries(in: cg, values: snapshot.envelopeMedian, lineWidth: 6.5, xFor: xFor, yFor: yFor)
 
         // X-axis time ticks
         let axisY = plot.maxY + 14
@@ -472,31 +498,35 @@ enum ShareCardRenderer {
     private static func strokeSeries(
         in cg: CGContext,
         values: [Double?],
+        lineWidth: CGFloat,
         xFor: (Int) -> CGFloat,
         yFor: (Double) -> CGFloat
     ) {
-        var drawing = false
-        cg.beginPath()
+        var runPoints: [CGPoint] = []
+        func flush() {
+            defer { runPoints = [] }
+            guard !runPoints.isEmpty else { return }
+            if runPoints.count == 1 {
+                let pt = runPoints[0]
+                let r = max(lineWidth * 0.75, 3.0)
+                cg.fillEllipse(in: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2))
+            } else {
+                cg.beginPath()
+                cg.move(to: runPoints[0])
+                for pt in runPoints.dropFirst() {
+                    cg.addLine(to: pt)
+                }
+                cg.strokePath()
+            }
+        }
         for (i, val) in values.enumerated() {
             guard let val, val.isFinite else {
-                if drawing {
-                    cg.strokePath()
-                    cg.beginPath()
-                    drawing = false
-                }
+                flush()
                 continue
             }
-            let pt = CGPoint(x: xFor(i), y: yFor(val))
-            if !drawing {
-                cg.move(to: pt)
-                drawing = true
-            } else {
-                cg.addLine(to: pt)
-            }
+            runPoints.append(CGPoint(x: xFor(i), y: yFor(val)))
         }
-        if drawing {
-            cg.strokePath()
-        }
+        flush()
     }
 
     private static func drawHairline(in cg: CGContext, y: CGFloat, left: CGFloat, right: CGFloat, color: NSColor) {

@@ -311,8 +311,9 @@ struct ChartData: Equatable {
         values.reserveCapacity(models.count * comparison.grid.size + comparison.grid.size)
         for model in models {
             for hour in comparison.grid.indices {
-                if let raw = comparison.sample(model.id, at: hour)?[metric] {
-                    values.append(formatter.convert(raw, metric: metric))
+                if let raw = comparison.sample(model.id, at: hour)?[metric], raw.isFinite {
+                    let converted = formatter.convert(raw, metric: metric)
+                    if converted.isFinite { values.append(converted) }
                 }
             }
         }
@@ -324,18 +325,23 @@ struct ChartData: Equatable {
             gustsMs.reserveCapacity(comparison.grid.size)
             for hour in comparison.grid.indices {
                 let c = comparison.consensus[hour]
-                if let gEnv = c.windGusts {
+                if let gEnv = c.windGusts, gEnv.median.isFinite {
                     let gVal = formatter.convert(gEnv.median, metric: .wind)
-                    let gMax = formatter.convert(gEnv.max, metric: .wind)
-                    gusts.append(gVal)
-                    gustsMs.append(gEnv.median)
-                    values.append(gVal)
-                    if gMax <= gVal * 1.35 {
-                        values.append(gMax)
-                    }
-                    let sustainedMs = c[.wind]?.median ?? 0
-                    if gEnv.median > sustainedMs + 0.5 {
-                        foundGusts = true
+                    let gMax = gEnv.max.isFinite ? formatter.convert(gEnv.max, metric: .wind) : gVal
+                    if gVal.isFinite {
+                        gusts.append(gVal)
+                        gustsMs.append(gEnv.median)
+                        values.append(gVal)
+                        if gMax.isFinite, gMax <= gVal * 1.35 {
+                            values.append(gMax)
+                        }
+                        let sustainedMs = c[.wind]?.median ?? 0
+                        if gEnv.median > sustainedMs + 0.5 {
+                            foundGusts = true
+                        }
+                    } else {
+                        gusts.append(nil)
+                        gustsMs.append(nil)
                     }
                 } else {
                     gusts.append(nil)
@@ -353,17 +359,20 @@ struct ChartData: Equatable {
     var hours: Int { comparison.grid.size }
 
     func value(of model: WeatherModel, at hour: Int) -> Double? {
-        comparison.sample(model.id, at: hour)?[metric].map { formatter.convert($0, metric: metric) }
+        guard let raw = comparison.sample(model.id, at: hour)?[metric], raw.isFinite else { return nil }
+        let converted = formatter.convert(raw, metric: metric)
+        return converted.isFinite ? converted : nil
     }
 
     func envelope(at hour: Int) -> (median: Double, min: Double, max: Double, count: Int)? {
-        guard let envelope = comparison.consensus[hour][metric] else { return nil }
-        return (
-            formatter.convert(envelope.median, metric: metric),
-            formatter.convert(envelope.min, metric: metric),
-            formatter.convert(envelope.max, metric: metric),
-            envelope.count
-        )
+        guard comparison.consensus.indices.contains(hour),
+              let envelope = comparison.consensus[hour][metric],
+              envelope.median.isFinite, envelope.min.isFinite, envelope.max.isFinite else { return nil }
+        let med = formatter.convert(envelope.median, metric: metric)
+        let lo = formatter.convert(envelope.min, metric: metric)
+        let hi = formatter.convert(envelope.max, metric: metric)
+        guard med.isFinite, lo.isFinite, hi.isFinite else { return nil }
+        return (med, lo, hi, envelope.count)
     }
 }
 
@@ -373,26 +382,40 @@ struct ChartGeometry {
     let hours: Int
     let scale: ChartScale
 
+    /// Computes left axis inset from the widest formatted tick label so extreme labels
+    /// (`−40`, `122`, `200`, `8.00`, `0.05`) never clip on the left edge.
+    static func leftInset(for scale: ChartScale) -> CGFloat {
+        let maxChars = scale.ticks
+            .map { UnitFormatter.fixed($0, scale.decimals).count }
+            .max() ?? 2
+        return max(34, ceil(CGFloat(maxChars) * 6.5 + 12))
+    }
+
     init(size: CGSize, hours: Int, scale: ChartScale) {
-        plot = CGRect(x: 34, y: 8, width: max(size.width - 42, 1), height: max(size.height - 28, 1))
+        let left = Self.leftInset(for: scale)
+        plot = CGRect(x: left, y: 8, width: max(size.width - left - 8, 1), height: max(size.height - 28, 1))
         self.hours = hours
         self.scale = scale
     }
 
     func x(_ hour: Double) -> CGFloat {
-        plot.minX + plot.width * hour / Double(max(hours - 1, 1))
+        guard hours > 1 else { return plot.midX }
+        return plot.minX + plot.width * hour / Double(hours - 1)
     }
 
     func y(_ value: Double) -> CGFloat {
         let span = max(scale.upper - scale.lower, 1e-6)
         let safeValue = value.isFinite ? value : scale.lower
         let raw = plot.maxY - plot.height * (safeValue - scale.lower) / span
-        return raw.isFinite ? raw : plot.maxY
+        guard raw.isFinite else { return plot.maxY }
+        return min(max(raw, plot.minY), plot.maxY)
     }
 
     func hour(at x: CGFloat) -> Int {
-        let position = (x - plot.minX) / plot.width * Double(max(hours - 1, 1))
-        return min(max(Int(position.rounded()), 0), max(hours - 1, 0))
+        guard hours > 1 else { return 0 }
+        let position = (x - plot.minX) / plot.width * Double(hours - 1)
+        guard position.isFinite else { return 0 }
+        return min(max(Int(position.rounded()), 0), hours - 1)
     }
 }
 
@@ -575,7 +598,7 @@ struct ChartCanvas: View, Equatable {
             context.draw(resolved, at: CGPoint(x: minX, y: labelY), anchor: .leading)
         }
 
-        let hours = (0..<max(data.hours, 1)).map { hour in
+        let hours = (0..<data.hours).map { hour in
             (index: hour, x: geometry.x(Double(hour)), time: data.comparison.grid.time(at: hour))
         }
         let step = data.hours <= 26 ? 3 : 6
@@ -635,7 +658,7 @@ struct ChartCanvas: View, Equatable {
         flush()
     }
 
-    /// A line that is interrupted where values are missing.
+    /// A line that is interrupted where values are missing or non-finite.
     private func stroke(
         _ values: [Double?],
         _ context: inout GraphicsContext,
@@ -645,21 +668,40 @@ struct ChartCanvas: View, Equatable {
     ) {
         var path = Path()
         var isDrawing = false
+        var runLength = 0
+        var runStartPoint: CGPoint?
+
+        func flushLonelyDot() {
+            if runLength == 1, let pt = runStartPoint {
+                let r = max(style.lineWidth * 0.85, 1.8)
+                context.fill(
+                    Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
+                    with: .color(color)
+                )
+            }
+            runLength = 0
+            runStartPoint = nil
+        }
+
         for (hour, value) in values.enumerated() {
-            guard let value else {
+            guard let value, value.isFinite else {
+                flushLonelyDot()
                 isDrawing = false
                 continue
             }
             let point = CGPoint(x: geometry.x(Double(hour)), y: geometry.y(value))
             if isDrawing {
                 path.addLine(to: point)
+                runLength += 1
             } else {
                 path.move(to: point)
-                // A lonely hour would be invisible otherwise.
                 path.addLine(to: point)
                 isDrawing = true
+                runLength = 1
+                runStartPoint = point
             }
         }
+        flushLonelyDot()
         context.stroke(path, with: .color(color), style: style)
     }
 }
@@ -669,14 +711,14 @@ struct ChartScrubLayer: View {
     @ObservedObject var scrubber: Scrubber
     let data: ChartData
 
-    private static let tooltipWidth: CGFloat = 186
+    private static let tooltipWidth: CGFloat = 196
 
     var body: some View {
         GeometryReader { proxy in
             let geometry = ChartGeometry(size: proxy.size, hours: data.hours, scale: data.scale)
             ZStack(alignment: .topLeading) {
                 Color.clear
-                if let hour = scrubber.hour, hour < data.hours {
+                if let hour = scrubber.hour, hour >= 0, hour < data.hours {
                     Canvas { context, _ in
                         drawMarkers(&context, geometry, hour: hour)
                     }
@@ -687,6 +729,10 @@ struct ChartScrubLayer: View {
             }
             .contentShape(Rectangle())
             .onContinuousHover { phase in
+                guard data.hours > 0 else {
+                    hover(nil)
+                    return
+                }
                 switch phase {
                 case let .active(location): hover(geometry.hour(at: location.x))
                 case .ended: hover(nil)
@@ -694,9 +740,15 @@ struct ChartScrubLayer: View {
             }
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { hover(geometry.hour(at: $0.location.x)) }
+                    .onChanged { value in
+                        guard data.hours > 0 else { return }
+                        hover(geometry.hour(at: value.location.x))
+                    }
                     // A click keeps the hour selected after the pointer has left. A second click releases it.
-                    .onEnded { scrubber.togglePin(geometry.hour(at: $0.location.x)) }
+                    .onEnded { value in
+                        guard data.hours > 0 else { return }
+                        scrubber.togglePin(geometry.hour(at: value.location.x))
+                    }
             )
         }
     }

@@ -57,6 +57,8 @@ struct HeroCard: View {
                         .font(.system(size: 48, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                         .contentTransition(reduceMotion ? .identity : .numericText())
                         .padding(.vertical, -4)
                     if let temperature = summary.temperature, temperature.count >= 2 {

@@ -1076,13 +1076,14 @@ private struct UVScaleBarCanvas: View {
                 )
             )
 
-            let frac = CGFloat(min(max(uv / 11.0, 0), 1))
+            let safeUV = uv.isFinite ? uv : 0
+            let frac = CGFloat(min(max(safeUV / 11.0, 0), 1))
             let dotX = min(max(size.width * frac, 4), max(size.width - 4, 4))
             let cy = size.height / 2
             let halo = Path(ellipseIn: CGRect(x: dotX - 4, y: cy - 4, width: 8, height: 8))
             context.fill(halo, with: .color(Theme.canvasHalo(scheme)))
             let dot = Path(ellipseIn: CGRect(x: dotX - 2.6, y: cy - 2.6, width: 5.2, height: 5.2))
-            let dotColor: Color = uv < 3 ? .primary : (uv < 6 ? mod : (uv < 8 ? high : extreme))
+            let dotColor: Color = safeUV < 3 ? .primary : (safeUV < 6 ? mod : (safeUV < 8 ? high : extreme))
             context.fill(dot, with: .color(dotColor))
         }
     }
@@ -1116,7 +1117,8 @@ private struct AQIScaleBarCanvas: View {
                 )
             )
 
-            let clamped = CGFloat(min(max(fraction, 0), 1))
+            let safeFrac = fraction.isFinite ? fraction : 0
+            let clamped = CGFloat(min(max(safeFrac, 0), 1))
             let dotX = min(max(size.width * clamped, 4), max(size.width - 4, 4))
             let cy = size.height / 2
             let halo = Path(ellipseIn: CGRect(x: dotX - 4, y: cy - 4, width: 8, height: 8))
@@ -1142,12 +1144,22 @@ private struct BarometricPressureChartView: View {
         scheme == .dark ? Color(hex: 0x5BD4DF) : Color(hex: 0x147D8B)
     }
 
+    private static func axisLabelWidth(paddedMin: Double, paddedMax: Double, formatter: UnitFormatter) -> CGFloat {
+        let maxChars = max(
+            formatter.pressure(paddedMax, includeUnit: false).count,
+            formatter.pressure(paddedMin, includeUnit: false).count
+        )
+        // 8.5pt monospaced digits (~5.5pt/char) + 6pt gap to plot, minimum 34pt (fits "29.92" inHg & "1013" hPa cleanly).
+        return max(34, ceil(CGFloat(maxChars) * 6.0 + 8))
+    }
+
     var body: some View {
-        let points = history.points
-        if points.count >= 2 {
+        let points = history.points.filter { $0.medianHpa.isFinite && $0.minHpa.isFinite && $0.maxHpa.isFinite }
+        if points.count >= 2, history.minHpa.isFinite, history.maxHpa.isFinite {
             let rawSpan = max(history.maxHpa - history.minHpa, 4.0)
             let paddedMin = floor(history.minHpa - rawSpan * 0.12)
             let paddedMax = ceil(history.maxHpa + rawSpan * 0.14)
+            let axisW = Self.axisLabelWidth(paddedMin: paddedMin, paddedMax: paddedMax, formatter: formatter)
             let minText = formatter.pressure(history.minHpa, includeUnit: false)
             let maxText = formatter.pressure(history.maxHpa, includeUnit: true)
             let rangeText = "\(minText)–\(maxText)"
@@ -1198,26 +1210,45 @@ private struct BarometricPressureChartView: View {
                         }
                         return 0
                     }()
+                    let firstHour = points.first?.hourIndex ?? 0
+                    let lastHour = max(points.last?.hourIndex ?? (points.count - 1), firstHour + 1)
 
                     Canvas { context, size in
                         drawPressureCurve(
                             &context,
                             size: size,
                             points: points,
+                            axisLabelW: axisW,
                             paddedMin: paddedMin,
                             paddedMax: paddedMax,
                             activeIdx: activeIdx
                         )
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { location in
-                        let axisW: CGFloat = 32
-                        let padRight: CGFloat = 4
-                        let plotW = max(proxy.size.width - axisW - padRight, 1)
-                        let frac = min(max((location.x - axisW) / plotW, 0), 1)
-                        let idx = min(max(Int((frac * CGFloat(points.count - 1)).rounded()), 0), points.count - 1)
-                        onSelectHour(points[idx].hourIndex)
-                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                let padRight: CGFloat = 4
+                                let plotW = max(proxy.size.width - axisW - padRight, 1)
+                                let frac = min(max((value.location.x - axisW) / plotW, 0), 1)
+                                let targetHour = Double(firstHour) + Double(frac) * Double(lastHour - firstHour)
+                                if let nearest = points.min(by: { abs(Double($0.hourIndex) - targetHour) < abs(Double($1.hourIndex) - targetHour) }) {
+                                    if scrubber.hovered != nearest.hourIndex {
+                                        scrubber.hovered = nearest.hourIndex
+                                    }
+                                }
+                            }
+                            .onEnded { value in
+                                scrubber.hovered = nil
+                                let padRight: CGFloat = 4
+                                let plotW = max(proxy.size.width - axisW - padRight, 1)
+                                let frac = min(max((value.location.x - axisW) / plotW, 0), 1)
+                                let targetHour = Double(firstHour) + Double(frac) * Double(lastHour - firstHour)
+                                if let nearest = points.min(by: { abs(Double($0.hourIndex) - targetHour) < abs(Double($1.hourIndex) - targetHour) }) {
+                                    onSelectHour(nearest.hourIndex)
+                                }
+                            }
+                    )
                 }
                 .frame(height: 80)
                 .accessibilityElement(children: .ignore)
@@ -1273,13 +1304,13 @@ private struct BarometricPressureChartView: View {
         _ context: inout GraphicsContext,
         size: CGSize,
         points: [PressureHistoryPoint],
+        axisLabelW: CGFloat,
         paddedMin: Double,
         paddedMax: Double,
         activeIdx: Int
     ) {
         guard size.width > 24, size.height > 24, points.count >= 2 else { return }
 
-        let axisLabelW: CGFloat = 32
         let padRight: CGFloat = 4
         let padTop: CGFloat = 7
         let axisBottomH: CGFloat = 13
@@ -1290,13 +1321,28 @@ private struct BarometricPressureChartView: View {
 
         let span = max(paddedMax - paddedMin, 2.0)
         let n = points.count
-        let stepX = plotW / CGFloat(max(n - 1, 1))
+        let firstHour = points[0].hourIndex
+        let hourSpan = max(points[n - 1].hourIndex - firstHour, 1)
 
-        func xFor(_ idx: Int) -> CGFloat { plotLeft + CGFloat(idx) * stepX }
+        func xFor(_ idx: Int) -> CGFloat {
+            plotLeft + plotW * CGFloat(points[idx].hourIndex - firstHour) / CGFloat(hourSpan)
+        }
         func yFor(_ hpa: Double) -> CGFloat {
-            let frac = CGFloat(min(max((hpa - paddedMin) / span, 0), 1))
+            let safe = hpa.isFinite ? hpa : paddedMin
+            let frac = CGFloat(min(max((safe - paddedMin) / span, 0), 1))
             return plotBottom - frac * plotH
         }
+
+        // Partition into contiguous hourly runs so missing interior hours break paths cleanly instead of bridging.
+        var runs: [Range<Int>] = []
+        var runStart = 0
+        for i in 1..<n {
+            if points[i].hourIndex - points[i - 1].hourIndex > 1 {
+                runs.append(runStart..<i)
+                runStart = i
+            }
+        }
+        runs.append(runStart..<n)
 
         // Subtle top & bottom hairlines
         var borders = Path()
@@ -1317,49 +1363,55 @@ private struct BarometricPressureChartView: View {
             context.draw(refText, at: CGPoint(x: size.width - padRight, y: max(refY - 2, padTop + 8)), anchor: .bottomTrailing)
         }
 
-        // Multi-model pressure spread band
+        // Multi-model pressure spread band (broken cleanly across missing hours)
         if history.hasEnvelopeSpread {
-            var band = Path()
-            for (i, pt) in points.enumerated() {
-                let p = CGPoint(x: xFor(i), y: yFor(pt.maxHpa))
-                if i == 0 { band.move(to: p) } else { band.addLine(to: p) }
-            }
-            for i in stride(from: n - 1, through: 0, by: -1) {
-                band.addLine(to: CGPoint(x: xFor(i), y: yFor(points[i].minHpa)))
-            }
-            band.closeSubpath()
-            context.fill(band, with: .color(lineColor.opacity(scheme == .dark ? 0.16 : 0.12)))
-        }
-
-        // Consensus curve + subtle fill
-        var line = Path()
-        var fill = Path()
-        for (i, pt) in points.enumerated() {
-            let p = CGPoint(x: xFor(i), y: yFor(pt.medianHpa))
-            if i == 0 {
-                line.move(to: p)
-                fill.move(to: CGPoint(x: p.x, y: plotBottom))
-                fill.addLine(to: p)
-            } else {
-                line.addLine(to: p)
-                fill.addLine(to: p)
+            for run in runs where run.count >= 2 {
+                var band = Path()
+                for i in run {
+                    let p = CGPoint(x: xFor(i), y: yFor(points[i].maxHpa))
+                    if i == run.lowerBound { band.move(to: p) } else { band.addLine(to: p) }
+                }
+                for i in run.reversed() {
+                    band.addLine(to: CGPoint(x: xFor(i), y: yFor(points[i].minHpa)))
+                }
+                band.closeSubpath()
+                context.fill(band, with: .color(lineColor.opacity(scheme == .dark ? 0.16 : 0.12)))
             }
         }
-        fill.addLine(to: CGPoint(x: xFor(n - 1), y: plotBottom))
-        fill.closeSubpath()
 
-        context.fill(
-            fill,
-            with: .linearGradient(
-                Gradient(colors: [
-                    lineColor.opacity(scheme == .dark ? 0.20 : 0.14),
-                    lineColor.opacity(0.01),
-                ]),
-                startPoint: CGPoint(x: 0, y: padTop),
-                endPoint: CGPoint(x: 0, y: plotBottom)
-            )
+        // Consensus curve + subtle fill (broken cleanly across missing hours)
+        let fillGradient = GraphicsContext.Shading.linearGradient(
+            Gradient(colors: [
+                lineColor.opacity(scheme == .dark ? 0.20 : 0.14),
+                lineColor.opacity(0.01),
+            ]),
+            startPoint: CGPoint(x: 0, y: padTop),
+            endPoint: CGPoint(x: 0, y: plotBottom)
         )
-        context.stroke(line, with: .color(lineColor), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        for run in runs {
+            if run.count == 1 {
+                let p = CGPoint(x: xFor(run.lowerBound), y: yFor(points[run.lowerBound].medianHpa))
+                context.fill(Path(ellipseIn: CGRect(x: p.x - 1.8, y: p.y - 1.8, width: 3.6, height: 3.6)), with: .color(lineColor))
+                continue
+            }
+            var line = Path()
+            var fill = Path()
+            for i in run {
+                let p = CGPoint(x: xFor(i), y: yFor(points[i].medianHpa))
+                if i == run.lowerBound {
+                    line.move(to: p)
+                    fill.move(to: CGPoint(x: p.x, y: plotBottom))
+                    fill.addLine(to: p)
+                } else {
+                    line.addLine(to: p)
+                    fill.addLine(to: p)
+                }
+            }
+            fill.addLine(to: CGPoint(x: xFor(run.upperBound - 1), y: plotBottom))
+            fill.closeSubpath()
+            context.fill(fill, with: fillGradient)
+            context.stroke(line, with: .color(lineColor), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        }
 
         // Rapid-drop storm-front markers
         for marker in history.frontMarkers {
