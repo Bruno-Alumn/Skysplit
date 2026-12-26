@@ -15,6 +15,7 @@ import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
@@ -45,6 +46,7 @@ import io.github.brunoalumn.skysplit.core.model.ModelFreshnessEntry
 import io.github.brunoalumn.skysplit.core.model.ModelFreshnessStatus
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.StormTrackInfo
 import io.github.brunoalumn.skysplit.core.model.TempUnit
@@ -54,6 +56,8 @@ import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.data.location.LocationProvider
 import io.github.brunoalumn.skysplit.data.network.AemetClient
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
+import io.github.brunoalumn.skysplit.data.network.ForecastEndpoints
+import io.github.brunoalumn.skysplit.data.network.HttpStatusException
 import io.github.brunoalumn.skysplit.data.network.RadarPreloadPolicy
 import io.github.brunoalumn.skysplit.data.network.TileCache
 import io.github.brunoalumn.skysplit.data.network.TileDiskStore
@@ -79,8 +83,113 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Pure deep-link request parsed from widget or notification launch intents.
+ */
+data class DeepLinkRequest(
+    val cityId: String? = null,
+    val targetTab: SkysplitTab? = null,
+    val source: String? = null,
+)
+
+internal object DeepLinkParser {
+    fun parse(
+        cityId: String?,
+        targetTab: String?,
+        source: String? = null,
+    ): DeepLinkRequest? {
+        val cleanCityId = cityId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanTab = targetTab?.trim()?.uppercase(Locale.ROOT)?.let { name ->
+            SkysplitTab.entries.firstOrNull { it.name == name }
+        }
+        val cleanSource = source?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanCityId == null && cleanTab == null) return null
+        return DeepLinkRequest(
+            cityId = cleanCityId,
+            targetTab = cleanTab,
+            source = cleanSource,
+        )
+    }
+}
+
+/**
+ * Pure generation guard for monotonic city-search sequencing so slower earlier network responses
+ * can NEVER overwrite a newer search query or a cleared/dismissed search state.
+ */
+internal class SearchGenerationGuard {
+    private val generation = AtomicLong(0L)
+
+    fun next(): Long = generation.incrementAndGet()
+
+    fun invalidate(): Long = generation.incrementAndGet()
+
+    fun isCurrent(token: Long): Boolean = generation.get() == token
+}
+
+/**
+ * Pure helper persisting and restoring ephemeral UI navigation/selection state via [SavedStateHandle]
+ * so process death and activity recreation keep the user's active tab, metric, day/hour scrub,
+ * matrix step, accuracy metric, open sheet, and search query intact.
+ */
+internal object UiStateRestoration {
+    const val KEY_ACTIVE_TAB = "ui_active_tab"
+    const val KEY_SELECTED_METRIC = "ui_selected_metric"
+    const val KEY_SELECTED_DAY_INDEX = "ui_selected_day_index"
+    const val KEY_SELECTED_HOUR_INDEX = "ui_selected_hour_index"
+    const val KEY_MATRIX_STEP_HOURS = "ui_matrix_step_hours"
+    const val KEY_SELECTED_ACCURACY_METRIC = "ui_selected_accuracy_metric"
+    const val KEY_ACTIVE_SHEET = "ui_active_sheet"
+    const val KEY_CITY_SEARCH_QUERY = "ui_city_search_query"
+
+    fun restore(handle: SavedStateHandle): SkysplitUiState {
+        val tab = handle.get<String>(KEY_ACTIVE_TAB)?.let { name ->
+            SkysplitTab.entries.firstOrNull { it.name == name }
+        } ?: SkysplitTab.MODELS
+        val metric = handle.get<String>(KEY_SELECTED_METRIC)?.let { name ->
+            MetricKind.entries.firstOrNull { it.name == name }
+        } ?: MetricKind.TEMP
+        val dayIndex = (handle.get<Int>(KEY_SELECTED_DAY_INDEX) ?: 0).coerceAtLeast(0)
+        val hourIndex = handle.get<Int>(KEY_SELECTED_HOUR_INDEX)?.takeIf { it >= 0 }
+        val stepHours = (handle.get<Int>(KEY_MATRIX_STEP_HOURS) ?: 3).coerceIn(1, 6)
+        val accMetric = handle.get<String>(KEY_SELECTED_ACCURACY_METRIC)?.let { name ->
+            AccuracyMetric.entries.firstOrNull { it.name == name }
+        } ?: AccuracyMetric.OVERALL
+        val sheet = handle.get<String>(KEY_ACTIVE_SHEET)?.let { name ->
+            ActiveSheet.entries.firstOrNull { it.name == name }
+        } ?: ActiveSheet.NONE
+        val searchQuery = if (sheet == ActiveSheet.CITY) {
+            handle.get<String>(KEY_CITY_SEARCH_QUERY).orEmpty()
+        } else {
+            ""
+        }
+        return SkysplitUiState(
+            activeTab = tab,
+            selectedMetric = metric,
+            selectedDayIndex = dayIndex,
+            selectedHourIndex = hourIndex,
+            matrixStepHours = stepHours,
+            selectedAccuracyMetric = accMetric,
+            activeSheet = sheet,
+            citySearchQuery = searchQuery,
+        )
+    }
+
+    fun save(handle: SavedStateHandle, state: SkysplitUiState) {
+        handle[KEY_ACTIVE_TAB] = state.activeTab.name
+        handle[KEY_SELECTED_METRIC] = state.selectedMetric.name
+        handle[KEY_SELECTED_DAY_INDEX] = state.selectedDayIndex
+        handle[KEY_SELECTED_HOUR_INDEX] = state.selectedHourIndex ?: -1
+        handle[KEY_MATRIX_STEP_HOURS] = state.matrixStepHours
+        handle[KEY_SELECTED_ACCURACY_METRIC] = state.selectedAccuracyMetric.name
+        handle[KEY_ACTIVE_SHEET] = state.activeSheet.name
+        handle[KEY_CITY_SEARCH_QUERY] = if (state.activeSheet == ActiveSheet.CITY) state.citySearchQuery else ""
+    }
+}
 
 /**
  * Pure generation guard for city-scoped async operations.
@@ -110,7 +219,10 @@ internal class CitySwitchGuard {
  * - On-demand Radar: fetches RainViewer manifest only when Radar tab is opened or explicitly refreshed.
  * - Battery-efficient location, Tailscale Sync, WorkManager, and GitHub OTA updater wiring.
  */
-class SkysplitViewModel(application: Application) : AndroidViewModel(application), SkysplitActions {
+class SkysplitViewModel(
+    application: Application,
+    private val savedStateHandle: SavedStateHandle,
+) : AndroidViewModel(application), SkysplitActions {
 
     private val appContext = application.applicationContext
     private val appStore = AppStore(appContext)
@@ -126,7 +238,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         onAemetKeyChanged = ::onAemetKeyChanged,
     )
 
-    private val _uiState = MutableStateFlow(SkysplitUiState())
+    private val _uiState = MutableStateFlow(UiStateRestoration.restore(savedStateHandle))
     val uiState: StateFlow<SkysplitUiState> = _uiState.asStateFlow()
 
     /** Exposed for [io.github.brunoalumn.skysplit.MainActivity]. */
@@ -137,10 +249,12 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     private var radarManifestFetchedAtMillis: Long = 0L
     private var officialWarningsFetchedAtMillis: Long? = null
     private var lastStormTrackKey: String? = null
+    private var pendingDeepLink: DeepLinkRequest? = null
     @Volatile
     private var cachedAemetApiKey: String = ""
 
     private val citySwitchGuard = CitySwitchGuard()
+    private val searchGenerationGuard = SearchGenerationGuard()
     private var citySwitchJob: Job? = null
     private var forecastRefreshJob: Job? = null
     private var missingModelsJob: Job? = null
@@ -196,7 +310,8 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             val syncSecrets = appStore.readSyncSecrets()
             cachedAemetApiKey = syncSecrets.aemetApiKey.trim()
             val nowMillis = System.currentTimeMillis()
-            val initialCity = resolveInitialCity(persisted)
+            val deepLink = pendingDeepLink
+            val initialCity = resolveInitialCity(persisted, deepLinkCityId = deepLink?.cityId)
             val initialGen = citySwitchGuard.advance(initialCity.id)
 
             // Parallel disk reads cut cold-start hydration latency in half when cache + accuracy both exist.
@@ -313,8 +428,38 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 appStore.pruneCacheFiles(retainedCityIds = retainedIds, nowMillis = nowMillis)
             }
 
+            // If a deep link launched the app on cold start, apply its target tab & dismiss sheets once hydrated.
+            val pending = pendingDeepLink
+            if (pending != null) {
+                pendingDeepLink = null
+                if (pending.cityId != null && _uiState.value.activeCity?.id != pending.cityId) {
+                    applyDeepLink(pending)
+                } else {
+                    if (_uiState.value.activeSheet != ActiveSheet.NONE) {
+                        dismissSheet()
+                    }
+                    pending.targetTab?.let(::selectTab)
+                }
+            } else {
+                // Restore side effects for state preserved across process death (Radar manifest, City search, Diagnostics).
+                val restoredState = _uiState.value
+                if (restoredState.activeTab == SkysplitTab.RADAR &&
+                    restoredState.radarState.frames.isEmpty() &&
+                    !restoredState.radarState.isLoading
+                ) {
+                    refreshRadar()
+                }
+                if (restoredState.activeSheet == ActiveSheet.CITY &&
+                    ForecastEndpoints.sanitizeGeocodingQuery(restoredState.citySearchQuery).length >= 2
+                ) {
+                    launchCitySearch(restoredState.citySearchQuery, immediate = true)
+                } else if (restoredState.activeSheet == ActiveSheet.SETTINGS) {
+                    refreshCacheDiagnostics()
+                }
+            }
+
             // If user uses current location and already granted permission, check fast-path location.
-            if (persisted.isUsingCurrentLocation && locationProvider.hasLocationPermission()) {
+            if (persisted.isUsingCurrentLocation && _uiState.value.isUsingCurrentLocation && locationProvider.hasLocationPermission()) {
                 resolveAndApplyCurrentLocation(dismissSheet = false)
             }
 
@@ -337,7 +482,13 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun resolveInitialCity(persisted: PersistedAppState): City {
+    private fun resolveInitialCity(persisted: PersistedAppState, deepLinkCityId: String? = null): City {
+        if (!deepLinkCityId.isNullOrBlank()) {
+            if (persisted.currentLocationCity?.id == deepLinkCityId) {
+                return persisted.currentLocationCity
+            }
+            persisted.savedCities.firstOrNull { it.id == deepLinkCityId }?.let { return it }
+        }
         if (persisted.isUsingCurrentLocation && persisted.currentLocationCity != null) {
             return persisted.currentLocationCity
         }
@@ -348,6 +499,42 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         return persisted.savedCities.firstOrNull()
             ?: persisted.currentLocationCity
             ?: LocationProvider.defaultCityForTimeZone()
+    }
+
+    /**
+     * Handles a deep-link launch or `onNewIntent` from a home-screen widget or weather notification.
+     * Queues until cold-start hydration completes, and never re-fires across configuration changes.
+     */
+    fun handleDeepLink(request: DeepLinkRequest) {
+        if (!_uiState.value.isHydrated) {
+            pendingDeepLink = request
+            return
+        }
+        applyDeepLink(request)
+    }
+
+    private fun applyDeepLink(request: DeepLinkRequest) {
+        if (_uiState.value.activeSheet != ActiveSheet.NONE) {
+            dismissSheet()
+        }
+        val targetCityId = request.cityId
+        if (!targetCityId.isNullOrBlank()) {
+            val state = _uiState.value
+            if (state.activeCity?.id != targetCityId) {
+                val matched = when {
+                    state.currentLocationCity?.id == targetCityId -> state.currentLocationCity
+                    else -> state.savedCities.firstOrNull { it.id == targetCityId }
+                }
+                if (matched != null) {
+                    selectCity(matched)
+                }
+            }
+        }
+        request.targetTab?.let(::selectTab)
+    }
+
+    private fun persistNavState() {
+        UiStateRestoration.save(savedStateHandle, _uiState.value)
     }
 
     // MARK: - Navigation & Sheets
@@ -376,6 +563,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 ),
             )
         }
+        persistNavState()
         if (tab == SkysplitTab.RADAR) {
             refreshCityGlancesFromCache()
             val radar = _uiState.value.radarState
@@ -388,6 +576,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
 
     override fun openSheet(sheet: ActiveSheet) {
         _uiState.update { it.copy(activeSheet = sheet) }
+        persistNavState()
         if (sheet == ActiveSheet.CITY) {
             refreshCityGlancesFromCache()
         } else if (sheet == ActiveSheet.SETTINGS) {
@@ -396,15 +585,18 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun dismissSheet() {
+        searchGenerationGuard.invalidate()
+        citySearchJob?.cancel()
         _uiState.update {
             it.copy(
                 activeSheet = ActiveSheet.NONE,
                 citySearchQuery = "",
                 citySearchResults = emptyList(),
                 isSearchingCities = false,
+                citySearchError = null,
             )
         }
-        citySearchJob?.cancel()
+        persistNavState()
     }
 
     // MARK: - Forecast & Comparison
@@ -420,14 +612,18 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun selectDay(dayIndex: Int) {
+        val clamped = dayIndex.coerceAtLeast(0)
         val current = _uiState.value
-        if (current.selectedDayIndex == dayIndex && current.selectedHourIndex == null) return
-        _uiState.update { it.copy(selectedDayIndex = dayIndex, selectedHourIndex = null) }
+        if (current.selectedDayIndex == clamped && current.selectedHourIndex == null) return
+        _uiState.update { it.copy(selectedDayIndex = clamped, selectedHourIndex = null) }
+        persistNavState()
     }
 
     override fun selectHour(hourIndex: Int?) {
-        if (_uiState.value.selectedHourIndex == hourIndex) return
-        _uiState.update { it.copy(selectedHourIndex = hourIndex) }
+        val sanitized = hourIndex?.takeIf { it >= 0 }
+        if (_uiState.value.selectedHourIndex == sanitized) return
+        _uiState.update { it.copy(selectedHourIndex = sanitized) }
+        persistNavState()
     }
 
     override fun selectMetric(metric: MetricKind) {
@@ -441,12 +637,14 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 comparisonData = updatedComparison,
             )
         }
+        persistNavState()
     }
 
     override fun setMatrixStepHours(stepHours: Int) {
         val clamped = stepHours.coerceIn(1, 6)
         if (_uiState.value.matrixStepHours == clamped) return
         _uiState.update { it.copy(matrixStepHours = clamped) }
+        persistNavState()
     }
 
     override fun selectOutdoorPreset(preset: OutdoorPreset) {
@@ -512,18 +710,26 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     // MARK: - Cities & Location
 
     override fun selectCity(city: City) {
+        if (!ForecastClient.isValidCoordinate(city.latitude, city.longitude)) return
         val gen = beginCitySwitch(cityId = city.id, cancelLocation = !city.isCurrentLocation)
+        searchGenerationGuard.invalidate()
+        citySearchJob?.cancel()
         _uiState.update {
             it.copy(
                 activeCity = city,
                 isUsingCurrentLocation = city.isCurrentLocation,
                 activeSheet = ActiveSheet.NONE,
+                citySearchQuery = "",
+                citySearchResults = emptyList(),
+                isSearchingCities = false,
+                citySearchError = null,
                 selectedDayIndex = 0,
                 selectedHourIndex = null,
                 isRefreshing = false,
                 errorMessage = null,
             )
         }
+        persistNavState()
         citySwitchJob = viewModelScope.launch {
             appStore.updateSettings { persisted ->
                 persisted.copy(
@@ -554,39 +760,43 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun addCity(city: City) {
+        if (!ForecastClient.isValidCoordinate(city.latitude, city.longitude)) return
         val cleanCity = city.copy(isCurrentLocation = false)
-        val gen = beginCitySwitch(cityId = cleanCity.id, cancelLocation = true)
+        val (mergedSaved, resolvedCity) = mergeCityIntoSavedList(_uiState.value.savedCities, cleanCity)
+        val gen = beginCitySwitch(cityId = resolvedCity.id, cancelLocation = true)
+        searchGenerationGuard.invalidate()
+        citySearchJob?.cancel()
         _uiState.update { state ->
-            val updated = (state.savedCities + cleanCity).distinctBy { it.id }
             state.copy(
-                savedCities = updated,
-                activeCity = cleanCity,
+                savedCities = mergedSaved,
+                activeCity = resolvedCity,
                 isUsingCurrentLocation = false,
                 activeSheet = ActiveSheet.NONE,
                 citySearchQuery = "",
                 citySearchResults = emptyList(),
                 isSearchingCities = false,
+                citySearchError = null,
                 selectedDayIndex = 0,
                 selectedHourIndex = null,
                 isRefreshing = false,
                 errorMessage = null,
             )
         }
-        citySearchJob?.cancel()
+        persistNavState()
         citySwitchJob = viewModelScope.launch {
             val persisted = appStore.updateSettings { state ->
-                val updated = (state.savedCities + cleanCity).distinctBy { it.id }
+                val (updatedList, persistedTarget) = mergeCityIntoSavedList(state.savedCities, cleanCity)
                 state.copy(
-                    savedCities = updated,
-                    activeCityId = cleanCity.id,
+                    savedCities = updatedList,
+                    activeCityId = persistedTarget.id,
                     isUsingCurrentLocation = false,
                 )
             }
-            if (!isCurrentCityGeneration(gen, cleanCity.id)) return@launch
-            updateBackgroundSchedule(persisted.savedCities, cleanCity, persisted.settings)
+            if (!isCurrentCityGeneration(gen, resolvedCity.id)) return@launch
+            updateBackgroundSchedule(persisted.savedCities, resolvedCity, persisted.settings)
             ConsensusWidgetProvider.requestUpdate(appContext)
             syncManager.scheduleAutoSync()
-            switchCityAndLoad(cleanCity, gen)
+            switchCityAndLoad(resolvedCity, gen)
         }
     }
 
@@ -644,23 +854,65 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun updateCitySearchQuery(query: String) {
-        _uiState.update { it.copy(citySearchQuery = query) }
+        launchCitySearch(query = query, immediate = false)
+    }
+
+    override fun retryCitySearch() {
+        val currentQuery = _uiState.value.citySearchQuery
+        if (ForecastEndpoints.sanitizeGeocodingQuery(currentQuery).length < 2) return
+        launchCitySearch(query = currentQuery, immediate = true)
+    }
+
+    private fun launchCitySearch(query: String, immediate: Boolean) {
+        val token = searchGenerationGuard.next()
         citySearchJob?.cancel()
-        val trimmed = query.trim()
-        if (trimmed.length < 2) {
-            _uiState.update { it.copy(citySearchResults = emptyList(), isSearchingCities = false) }
+        val sanitized = ForecastEndpoints.sanitizeGeocodingQuery(query)
+        if (sanitized.length < 2) {
+            _uiState.update {
+                it.copy(
+                    citySearchQuery = query,
+                    citySearchResults = emptyList(),
+                    isSearchingCities = false,
+                    citySearchError = null,
+                )
+            }
+            persistNavState()
             return
         }
-        _uiState.update { it.copy(isSearchingCities = true) }
+        _uiState.update {
+            it.copy(
+                citySearchQuery = query,
+                isSearchingCities = true,
+                citySearchError = null,
+            )
+        }
+        persistNavState()
         citySearchJob = viewModelScope.launch {
-            delay(CITY_SEARCH_DEBOUNCE_MILLIS)
+            if (!immediate) {
+                delay(CITY_SEARCH_DEBOUNCE_MILLIS)
+            }
+            if (!searchGenerationGuard.isCurrent(token)) return@launch
             try {
-                val results = forecastClient.searchCities(trimmed)
-                _uiState.update { it.copy(citySearchResults = results, isSearchingCities = false) }
+                val results = forecastClient.searchCities(sanitized)
+                if (!searchGenerationGuard.isCurrent(token)) return@launch
+                _uiState.update {
+                    it.copy(
+                        citySearchResults = results,
+                        isSearchingCities = false,
+                        citySearchError = null,
+                    )
+                }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Exception) {
-                _uiState.update { it.copy(citySearchResults = emptyList(), isSearchingCities = false) }
+            } catch (e: Exception) {
+                if (!searchGenerationGuard.isCurrent(token)) return@launch
+                _uiState.update {
+                    it.copy(
+                        citySearchResults = emptyList(),
+                        isSearchingCities = false,
+                        citySearchError = classifyCitySearchError(e),
+                    )
+                }
             }
         }
     }
@@ -868,6 +1120,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 accuracySummary = summary,
             )
         }
+        persistNavState()
     }
 
     override fun verifyAccuracyNow() {
@@ -998,8 +1251,13 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         syncManager.scheduleAutoSync()
     }
 
+    override fun setPressureUnit(unit: PressureUnit) {
+        updateSettingsState { it.copy(pressureUnit = unit) }
+    }
+
     override fun setClockFormat(format: ClockFormat) {
         updateSettingsState { it.copy(clockFormat = format) }
+        recomputeFromMemory()
         syncManager.scheduleAutoSync()
     }
 
@@ -1829,12 +2087,26 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             modelWeights = weights,
             customOutdoorThresholds = settings.customOutdoorThresholds,
         )
+        val use24h = Formatters.uses24HourClock(
+            clockFormat = settings.clockFormat,
+            locale = Locale.getDefault(),
+            systemIs24Hour = DateFormat.is24HourFormat(appContext),
+        )
+        val resolvedClock = if (use24h) ClockFormat.H24 else ClockFormat.H12
+        val timeZone = ForecastAligner.resolveTimeZone(city.timeZoneId)
+        val clockAwareRainTimeline = ConsensusEngine.buildRainTimeline(
+            hourly = base.hourly,
+            models = base.models,
+            timeZone = timeZone,
+            clockFormat = resolvedClock,
+        )
+        val clockAwareHeadline = buildClockAwareSummaryHeadline(base, resolvedClock)
         val metric = _uiState.value.selectedMetric
-        return if (metric == MetricKind.TEMP) {
-            base
-        } else {
-            base.copy(biggestSplit = ConsensusEngine.biggestSplit(base, metric))
-        }
+        return base.copy(
+            rainTimeline = clockAwareRainTimeline,
+            summaryHeadline = clockAwareHeadline,
+            biggestSplit = if (metric == MetricKind.TEMP) base.biggestSplit else ConsensusEngine.biggestSplit(base, metric),
+        )
     }
 
     private fun summarizeAccuracy(
@@ -2055,7 +2327,14 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             val bitmap = createBitmap(width, height)
             val canvas = Canvas(bitmap)
 
-            val isDark = settings.themeMode == ThemeMode.DARK
+            val isDark = when (settings.themeMode) {
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+                ThemeMode.SYSTEM -> {
+                    (appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                        Configuration.UI_MODE_NIGHT_YES
+                }
+            }
             val bgColor = if (isDark) 0xFF000000.toInt() else 0xFFFAFAF8.toInt()
             val cardColor = if (isDark) 0xFF111317.toInt() else 0xFFFFFFFF.toInt()
             val inkColor = if (isDark) 0xFFF5F6F8.toInt() else 0xFF111317.toInt()
@@ -2157,6 +2436,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             y += 56f
 
             val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val rowStep = if (comparison.models.size > 6) 58f else 68f
             for (model in comparison.models) {
                 val pt = current?.modelValues?.get(model)
                 dotPaint.color = (if (isDark) model.darkColorArgb else model.lightColorArgb).toInt()
@@ -2171,7 +2451,7 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
                 val metricsText = "$mTemp   $mWind   $mRain"
                 val metricsWidth = bodyPaint.measureText(metricsText)
                 canvas.drawText(metricsText, width - padX - metricsWidth, y, bodyPaint)
-                y += 68f
+                y += rowStep
                 if (y > height - 160f) break
             }
 
@@ -2231,7 +2511,106 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
         private const val SHARE_FILE_MAX_AGE_MILLIS: Long = 24L * 3_600_000L
         private const val MAX_RETAINED_SHARE_FILES: Int = 5
 
-        internal fun buildShareSummaryText(comparison: ComparisonData, settings: AppSettings): String {
+        internal fun mergeCityIntoSavedList(
+            savedCities: List<City>,
+            candidate: City,
+        ): Pair<List<City>, City> {
+            val existingIndex = savedCities.indexOfFirst { Formatters.isSameCity(it, candidate) }
+            if (existingIndex < 0) {
+                return (savedCities + candidate) to candidate
+            }
+            val existing = savedCities[existingIndex]
+            val enriched = existing.copy(
+                region = existing.region.ifBlank { candidate.region },
+                country = existing.country.ifBlank { candidate.country },
+                countryCode = existing.countryCode.ifBlank { candidate.countryCode },
+                timeZoneId = if (existing.timeZoneId == "UTC" && candidate.timeZoneId != "UTC") {
+                    candidate.timeZoneId
+                } else {
+                    existing.timeZoneId
+                },
+            )
+            if (enriched == existing) return savedCities to existing
+            val updated = savedCities.toMutableList()
+            updated[existingIndex] = enriched
+            return updated to enriched
+        }
+
+        internal fun classifyCitySearchError(error: Throwable): String = when (error) {
+            is HttpStatusException -> when (error.code) {
+                429 -> "Too many city searches. Wait a moment and retry."
+                in 500..599 -> "City search service is temporarily unavailable."
+                else -> "Could not search cities (HTTP ${error.code})."
+            }
+            is SocketTimeoutException -> "City search timed out. Check your connection and retry."
+            is IOException -> "Offline or unable to reach city search. Check your connection."
+            else -> "Unable to search cities right now. Please retry."
+        }
+
+        internal fun buildClockAwareSummaryHeadline(
+            comparison: ComparisonData,
+            clockFormat: ClockFormat,
+            locale: Locale = Locale.getDefault(),
+        ): String {
+            val hourly = comparison.hourly
+            val models = comparison.models
+            val current = hourly.firstOrNull() ?: return "No forecast data"
+            if (models.size < 2) {
+                return if (models.size == 1) "Single model (${models[0].shortName})" else "No forecast data"
+            }
+            val lookahead = minOf(hourly.size, ConsensusEngine.SUMMARY_RAIN_OUTLOOK_HOURS)
+            var rainModels = 0
+            var totalRainReporting = 0
+            val firstRainHours = ArrayList<Int>(models.size)
+
+            for (model in models) {
+                var hasRainData = false
+                var firstRain = -1
+                for (h in 0 until lookahead) {
+                    val amt = hourly[h].modelValues[model]?.effectiveRainMm ?: continue
+                    hasRainData = true
+                    if (firstRain < 0 && ConsensusEngine.isRain(amt)) {
+                        firstRain = h
+                    }
+                }
+                if (hasRainData) {
+                    totalRainReporting++
+                    if (firstRain >= 0) {
+                        rainModels++
+                        firstRainHours.add(firstRain)
+                    }
+                }
+            }
+
+            if (totalRainReporting > 0 && rainModels > 0 && rainModels * 2 >= totalRainReporting) {
+                firstRainHours.sort()
+                val medianStartHour = firstRainHours[(firstRainHours.size - 1) / 2]
+                return if (medianStartHour == 0) {
+                    "$rainModels/$totalRainReporting models see rain now"
+                } else {
+                    val timeZone = ForecastAligner.resolveTimeZone(comparison.city.timeZoneId)
+                    val timeText = Formatters.formatClockTime(
+                        epochMillis = hourly[medianStartHour].epochMillis,
+                        timeZone = timeZone,
+                        clockFormat = clockFormat,
+                        locale = locale,
+                    )
+                    "$rainModels/$totalRainReporting models see rain from $timeText"
+                }
+            }
+
+            return when (current.agreement) {
+                AgreementLevel.HIGH -> "Models agree"
+                AgreementLevel.MEDIUM -> "Moderate model spread"
+                AgreementLevel.LOW -> "Models disagree"
+            }
+        }
+
+        internal fun buildShareSummaryText(
+            comparison: ComparisonData,
+            settings: AppSettings,
+            systemIs24Hour: Boolean? = null,
+        ): String {
             val current = comparison.current
             val temp = current?.temperatureC?.median?.let {
                 Formatters.formatTemperature(it, settings.tempUnit, includeUnitSymbol = true)
@@ -2242,13 +2621,23 @@ class SkysplitViewModel(application: Application) : AndroidViewModel(application
             val wind = current?.windSpeedMs?.median?.let {
                 Formatters.formatWind(it, current.windDirectionDeg, settings.windUnit)
             }
+            val resolvedClock = if (Formatters.uses24HourClock(settings.clockFormat, Locale.getDefault(), systemIs24Hour)) {
+                ClockFormat.H24
+            } else {
+                ClockFormat.H12
+            }
+            val headline = if (comparison.hourly.isNotEmpty() && comparison.models.size >= 2) {
+                buildClockAwareSummaryHeadline(comparison, resolvedClock)
+            } else {
+                comparison.summaryHeadline
+            }
             return buildString {
                 append("Skysplit · ${comparison.city.name}\n")
                 append("$temp")
                 if (spread.isNotBlank()) append(" ($spread)")
                 if (!wind.isNullOrBlank()) append(" · Wind $wind")
                 append("\n")
-                append(comparison.summaryHeadline)
+                append(headline)
             }
         }
     }

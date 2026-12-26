@@ -4,6 +4,7 @@ import io.github.brunoalumn.skysplit.core.engine.Formatters.isNonZeroUnicodeDigi
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -142,5 +143,55 @@ class FormattersTest {
         assertEquals(2, disambiguated.size)
         assertFalse(disambiguated[0].detail.contains("NaN"))
         assertFalse(disambiguated[1].detail.contains("Infinity"))
+    }
+
+    @Test
+    fun `pressure unit conversions and formatting respect hPa inHg and mmHg`() {
+        assertEquals(1013.25, PressureUnit.HPA.convert(1013.25), 1e-6)
+        assertEquals(29.921255, PressureUnit.INHG.convert(1013.25), 1e-4)
+        assertEquals(760.0, PressureUnit.MMHG.convert(1013.25), 0.05)
+
+        assertEquals("1013 hPa", Formatters.formatPressure(1013.25, PressureUnit.HPA, locale = Locale.US))
+        assertEquals("29.92 inHg", Formatters.formatPressure(1013.25, PressureUnit.INHG, locale = Locale.US))
+        assertEquals("760 mmHg", Formatters.formatPressure(1013.25, PressureUnit.MMHG, locale = Locale.US))
+        assertEquals("-- inHg", Formatters.formatPressure(Double.NaN, PressureUnit.INHG, locale = Locale.US))
+
+        assertEquals("+2.4", Formatters.formatPressureDelta(2.4, PressureUnit.HPA, locale = Locale.US))
+        assertEquals("−0.12 inHg", Formatters.formatPressureDelta(-4.0, PressureUnit.INHG, includeUnit = true, locale = Locale.US))
+        assertEquals("−3.0 mmHg", Formatters.formatPressureDelta(-4.0, PressureUnit.MMHG, includeUnit = true, locale = Locale.US))
+        assertEquals("0.00", Formatters.formatPressureDelta(-0.001, PressureUnit.INHG, locale = Locale.US))
+        assertEquals("-- hPa", Formatters.formatPressureDelta(Double.POSITIVE_INFINITY, PressureUnit.HPA, includeUnit = true, locale = Locale.US))
+    }
+
+    @Test
+    fun `diacritic folding, saved city deduplication, antimeridian distance, and coordKey normalization`() {
+        assertEquals("sao paulo", Formatters.foldForComparison("  São   Paulo "))
+        assertEquals("malaga", Formatters.foldForComparison("Ma\u0301laga"))
+        assertEquals("zurich", Formatters.foldForComparison("Zürich"))
+        assertEquals("東京", Formatters.foldForComparison("東京"))
+        assertEquals("القاهرة", Formatters.foldForComparison("القاهرة"))
+
+        val malagaAscii = City(id = "om:1", name = "Malaga", region = "Andalusia", country = "Spain", countryCode = "ES", latitude = 36.72, longitude = -4.42)
+        val malagaAccented = City(id = "om:2", name = "Málaga", region = "Andalucía", country = "Spain", countryCode = "ES", latitude = 36.721, longitude = -4.421)
+        val malagaSync = City(id = "sync:36.7200,-4.4200", name = "Malaga", country = "Spain", latitude = 36.72, longitude = -4.42)
+        assertTrue(Formatters.isSameCity(malagaAscii, malagaAccented))
+        assertTrue(Formatters.isSameCity(malagaAscii, malagaSync))
+
+        // Diacritic near-duplicates collapse in disambiguateCities
+        val zurich1 = City(id = "om:10", name = "Zurich", region = "Zurich", country = "Switzerland", latitude = 47.3769, longitude = 8.5417)
+        val zurich2 = City(id = "om:11", name = "Zürich", region = "Zürich", country = "Switzerland", latitude = 47.3770, longitude = 8.5420)
+        assertEquals(1, listOf(zurich1, zurich2).disambiguated().size)
+
+        // Antimeridian proximity (~2.2 km across ±180° longitude at equator)
+        val westSide = City(id = "a", name = "Taveuni", country = "Fiji", latitude = -16.8, longitude = 179.99)
+        val eastSide = City(id = "b", name = "Taveuni", country = "Fiji", latitude = -16.8, longitude = -179.99)
+        assertTrue(Formatters.distanceMeters(westSide.latitude, westSide.longitude, eastSide.latitude, eastSide.longitude) < 3_000.0)
+        assertTrue(Formatters.isSameCity(westSide, eastSide))
+
+        // Negative zero normalization & out-of-range coordinate safety in City.coordKey
+        val negZeroCity = City(id = "nz", name = "Null Island", latitude = -0.001, longitude = -0.001)
+        assertEquals("0.00,0.00", negZeroCity.coordKey)
+        val invalidLatCity = City(id = "bad", name = "Bad", latitude = 95.0, longitude = 0.0)
+        assertEquals("0.00,0.00", invalidLatCity.coordKey)
     }
 }

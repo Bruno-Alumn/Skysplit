@@ -48,6 +48,7 @@ import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
+import kotlin.math.roundToInt
 
 /**
  * Ergonomic hero & pinned scrub readout positioned ALWAYS ABOVE the multi-model chart so your
@@ -317,15 +318,15 @@ private fun PinnedScrubReadout(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = timeLabel,
@@ -340,7 +341,7 @@ private fun PinnedScrubReadout(
             if (showClearChip) {
                 Row(
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .background(colors.wash)
                         .clickable(role = Role.Button, onClick = onClear)
@@ -391,14 +392,14 @@ private fun PinnedScrubReadout(
                         "Weighted · Median ${formatMetricValue(envelope.unweightedMedian, metric, settings)}"
                     }
                     metric == MetricKind.WIND -> {
-                        val dirPart = hour.windDirectionDeg?.let { deg ->
-                            "From ${compassDirection(deg)} (${deg.toInt()}°)"
+                        val dirPart = hour.windDirectionDeg?.takeIf { it.isFinite() }?.let { deg ->
+                            "From ${compassDirection(deg)} (${deg.roundToInt()}°)"
                         }
                         val gustPart = hour.windGustsMs?.let { gEnv ->
                             val gMed = formatMetricValue(gEnv.median, MetricKind.WIND, settings)
-                            if (gEnv.count >= 2 && (gEnv.max - gEnv.min) >= 2.0) {
-                                val gMin = convertWind(gEnv.min, settings.windUnit).toInt()
-                                val gMax = convertWind(gEnv.max, settings.windUnit).toInt()
+                            if (gEnv.count >= 2 && (gEnv.max - gEnv.min) >= 2.0 && gEnv.min.isFinite() && gEnv.max.isFinite()) {
+                                val gMin = convertWind(gEnv.min, settings.windUnit).roundToInt()
+                                val gMax = convertWind(gEnv.max, settings.windUnit).roundToInt()
                                 "Gusts $gMed ($gMin–$gMax)"
                             } else {
                                 "Gusts $gMed"
@@ -477,7 +478,7 @@ private fun FocusedModelDeltaStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clip(CircleShape)
             .background(modelColor.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
             .border(0.75.dp, modelColor.copy(alpha = if (colors.isDark) 0.42f else 0.28f), CircleShape)
@@ -554,7 +555,7 @@ private fun ModelValuesStrip(
 
                 Row(
                     modifier = Modifier
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .background(bgColor)
                         .border(0.75.dp, borderColor, CircleShape)
@@ -567,7 +568,7 @@ private fun ModelValuesStrip(
                                 else append(". Tap to compare against consensus")
                             }
                         }
-                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {

@@ -1,6 +1,10 @@
 package io.github.brunoalumn.skysplit.ui.models
 
 import androidx.compose.runtime.Immutable
+import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
+import io.github.brunoalumn.skysplit.core.engine.Formatters
+import io.github.brunoalumn.skysplit.core.engine.convert
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
@@ -9,6 +13,7 @@ import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
 import io.github.brunoalumn.skysplit.core.model.MetricEnvelope
 import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import java.text.SimpleDateFormat
@@ -110,7 +115,9 @@ internal fun unitLabel(metric: MetricKind, settings: AppSettings): String = when
 }
 
 internal fun formatTemperature(celsius: Double, unit: TempUnit, decimals: Int = 0): String {
+    if (!celsius.isFinite()) return "--°"
     val converted = convertTemperature(celsius, unit)
+    if (!converted.isFinite()) return "--°"
     val safe = if (abs(converted) < 0.05) 0.0 else converted
     return if (decimals <= 0) {
         "${safe.roundToInt()}°"
@@ -125,7 +132,16 @@ internal fun formatMetricValue(
     settings: AppSettings,
     compact: Boolean = false,
 ): String {
+    if (!siValue.isFinite()) {
+        return when (metric) {
+            MetricKind.TEMP -> "--°"
+            MetricKind.WIND -> if (compact) "--" else "-- ${settings.windUnit.symbol}"
+            MetricKind.RAIN -> if (compact) "--" else "-- ${settings.precipUnit.symbol}"
+            MetricKind.CLOUDS, MetricKind.HUMIDITY -> if (compact) "--" else "--%"
+        }
+    }
     val v = convertMetric(siValue, metric, settings)
+    if (!v.isFinite()) return "--"
     val locale = Locale.getDefault()
     return when (metric) {
         MetricKind.TEMP -> {
@@ -133,18 +149,20 @@ internal fun formatMetricValue(
             if (compact) "${safe.roundToInt()}°" else String.format(locale, "%.1f°", safe)
         }
         MetricKind.WIND -> {
-            val rounded = v.roundToInt()
+            val rounded = v.coerceAtLeast(0.0).roundToInt()
             if (compact) "$rounded" else "$rounded ${settings.windUnit.symbol}"
         }
         MetricKind.RAIN -> {
-            if (siValue < 0.05) {
+            val safeSi = siValue.coerceAtLeast(0.0)
+            val safeV = v.coerceAtLeast(0.0)
+            if (safeSi < 0.05) {
                 if (compact) "0" else "0 ${settings.precipUnit.symbol}"
             } else if (settings.precipUnit == PrecipUnit.INCHES) {
-                val pattern = if (v < 0.1) "%.2f" else "%.1f"
-                val num = String.format(locale, pattern, v)
+                val pattern = if (safeV < 0.1) "%.2f" else "%.1f"
+                val num = String.format(locale, pattern, safeV)
                 if (compact) num else "$num in"
             } else {
-                val num = if (v >= 10.0) "${v.roundToInt()}" else String.format(locale, "%.1f", v)
+                val num = if (safeV >= 10.0) "${safeV.roundToInt()}" else String.format(locale, "%.1f", safeV)
                 if (compact) num else "$num mm"
             }
         }
@@ -160,7 +178,9 @@ internal fun formatSpread(
     metric: MetricKind,
     settings: AppSettings,
 ): String {
+    if (!siSpread.isFinite()) return "--"
     val d = abs(convertMetricDelta(siSpread, metric, settings))
+    if (!d.isFinite()) return "--"
     val locale = Locale.getDefault()
     return when (metric) {
         MetricKind.TEMP -> String.format(locale, "%.1f°", d)
@@ -179,7 +199,9 @@ internal fun formatHalfSpread(
     metric: MetricKind,
     settings: AppSettings,
 ): String {
+    if (!envelope.spread.isFinite()) return "±--"
     val half = abs(convertMetricDelta(envelope.spread / 2.0, metric, settings))
+    if (!half.isFinite()) return "±--"
     val locale = Locale.getDefault()
     return when (metric) {
         MetricKind.TEMP -> String.format(locale, "±%.1f°", half)
@@ -194,6 +216,7 @@ internal fun formatHalfSpread(
 }
 
 internal fun compassDirection(degrees: Double): String {
+    if (!degrees.isFinite()) return ""
     val normalized = ((degrees % 360.0) + 360.0) % 360.0
     val index = ((normalized + 22.5) / 45.0).toInt() % 8
     return when (index) {
@@ -352,12 +375,82 @@ internal fun formatTimeRange(
     use24Hour: Boolean,
 ): String {
     val startText = formatDayAndTime(startMillis, timeZoneId, use24Hour)
-    val endText = if (isSameLocalDay(startMillis, endMillis, timeZoneId)) {
-        formatClockTime(endMillis, timeZoneId, use24Hour)
+    val startClock = formatClockTime(startMillis, timeZoneId, use24Hour)
+    val endClock = formatClockTime(endMillis, timeZoneId, use24Hour)
+    val sameDay = if (endMillis <= startMillis) {
+        true
     } else {
-        formatDayAndTime(endMillis, timeZoneId, use24Hour)
+        // Treat exact 00:00 end as concluding start's local calendar day unless it spans a full day.
+        isSameLocalDay(startMillis, endMillis - 1L, timeZoneId) && startClock != endClock
     }
-    return "$startText–$endText"
+    return if (sameDay) {
+        "$startText–$endClock"
+    } else {
+        "$startText – ${formatDayAndTime(endMillis, timeZoneId, use24Hour)}"
+    }
+}
+
+/** Formats the comparison summary headline honoring [use24Hour] even if built with default 24h. */
+internal fun formatComparisonHeadline(
+    comparison: ComparisonData,
+    use24Hour: Boolean,
+): String {
+    val hourly = comparison.hourly
+    val models = comparison.models
+    val current = hourly.firstOrNull() ?: return comparison.summaryHeadline
+    if (models.size < 2) return comparison.summaryHeadline
+
+    val lookahead = minOf(hourly.size, ConsensusEngine.SUMMARY_RAIN_OUTLOOK_HOURS)
+    var rainModels = 0
+    var totalRainReporting = 0
+    val firstRainHours = ArrayList<Int>(models.size)
+
+    for (model in models) {
+        var hasRainData = false
+        var firstRain = -1
+        for (h in 0 until lookahead) {
+            val amt = hourly[h].modelValues[model]?.effectiveRainMm ?: continue
+            hasRainData = true
+            if (firstRain < 0 && ConsensusEngine.isRain(amt)) {
+                firstRain = h
+            }
+        }
+        if (hasRainData) {
+            totalRainReporting++
+            if (firstRain >= 0) {
+                rainModels++
+                firstRainHours.add(firstRain)
+            }
+        }
+    }
+
+    if (totalRainReporting > 0 && rainModels > 0 && rainModels * 2 >= totalRainReporting) {
+        firstRainHours.sort()
+        val medianStartHour = firstRainHours[(firstRainHours.size - 1) / 2]
+        return if (medianStartHour == 0) {
+            "$rainModels/$totalRainReporting models see rain now"
+        } else {
+            val timeText = formatClockTime(hourly[medianStartHour].epochMillis, comparison.city.timeZoneId, use24Hour)
+            "$rainModels/$totalRainReporting models see rain from $timeText"
+        }
+    }
+    return comparison.summaryHeadline
+}
+
+/** Formats the 24-hour rain timeline headline honoring [use24Hour]. */
+internal fun formatRainTimelineHeadline(
+    comparison: ComparisonData,
+    use24Hour: Boolean,
+): String {
+    val timeline = comparison.rainTimeline ?: return ""
+    val clockFormat = if (use24Hour) ClockFormat.H24 else ClockFormat.H12
+    val tz = ForecastAligner.resolveTimeZone(comparison.city.timeZoneId)
+    return ConsensusEngine.buildRainTimeline(
+        hourly = comparison.hourly,
+        models = comparison.models,
+        timeZone = tz,
+        clockFormat = clockFormat,
+    )?.headline ?: timeline.headline
 }
 
 internal fun formatRelativeAge(lastUpdatedMillis: Long, nowMillis: Long): String {
@@ -377,7 +470,9 @@ internal fun formatSignedDelta(
     metric: MetricKind,
     settings: AppSettings,
 ): String {
+    if (!siDelta.isFinite()) return "--"
     val d = convertMetricDelta(siDelta, metric, settings)
+    if (!d.isFinite()) return "--"
     val locale = Locale.getDefault()
     val signThreshold = when (metric) {
         MetricKind.TEMP -> 0.05
@@ -402,19 +497,25 @@ internal fun formatSignedDelta(
     }
 }
 
-internal fun formatPressureHpa(pressureHpa: Double): String {
-    return "${pressureHpa.roundToInt()} hPa"
-}
+internal fun formatPressureHpa(pressureHpa: Double): String =
+    formatPressure(pressureHpa, PressureUnit.HPA, includeUnit = true)
 
-internal fun formatPressureDelta(deltaHpa: Double): String {
-    val locale = Locale.getDefault()
-    val mag = abs(deltaHpa)
-    val prefix = when {
-        deltaHpa >= 0.05 -> "+"
-        deltaHpa <= -0.05 -> "\u2212"
-        else -> ""
-    }
-    return "$prefix${String.format(locale, "%.1f", if (mag < 0.05) 0.0 else mag)}"
+internal fun formatPressure(
+    pressureHpa: Double,
+    unit: PressureUnit = PressureUnit.HPA,
+    includeUnit: Boolean = true,
+): String = Formatters.formatPressure(pressureHpa, unit, includeUnit = includeUnit)
+
+internal fun formatPressureDelta(
+    deltaHpa: Double,
+    unit: PressureUnit = PressureUnit.HPA,
+    includeUnit: Boolean = false,
+): String = Formatters.formatPressureDelta(deltaHpa, unit, includeUnit = includeUnit)
+
+internal fun standardPressureReferenceLabel(unit: PressureUnit): String = when (unit) {
+    PressureUnit.HPA -> "1013"
+    PressureUnit.INHG -> Formatters.formatNumber(unit.convert(1013.25), 2)
+    PressureUnit.MMHG -> Formatters.formatNumber(unit.convert(1013.25), 0)
 }
 
 internal fun formatDurationMinutes(totalMinutes: Int): String {
@@ -429,6 +530,7 @@ internal fun formatDurationMinutes(totalMinutes: Int): String {
 }
 
 internal fun dewPointComfortLabel(dewPointC: Double): String = when {
+    !dewPointC.isFinite() -> ""
     dewPointC < 10.0 -> "Dry"
     dewPointC < 16.0 -> "Comfortable"
     dewPointC < 21.0 -> "Humid"
@@ -436,6 +538,7 @@ internal fun dewPointComfortLabel(dewPointC: Double): String = when {
 }
 
 internal fun uvCategoryLabel(uv: Double): String = when {
+    !uv.isFinite() -> ""
     uv < 3.0 -> "Low"
     uv < 6.0 -> "Moderate"
     uv < 8.0 -> "High"
@@ -444,6 +547,7 @@ internal fun uvCategoryLabel(uv: Double): String = when {
 }
 
 internal fun formatUvValue(uv: Double): String {
+    if (!uv.isFinite()) return "--"
     val safe = uv.coerceAtLeast(0.0)
     return if (safe < 0.05) {
         "0"

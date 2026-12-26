@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -63,6 +64,7 @@ import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
@@ -73,26 +75,40 @@ import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-private class ChartScale(
+internal class ChartScale(
     val lower: Double,
     val upper: Double,
     val ticks: List<Double>,
     val decimals: Int,
 )
 
-private fun computeChartScale(values: List<Double>, metric: MetricKind): ChartScale {
-    if (values.isEmpty()) {
-        return ChartScale(0.0, 10.0, listOf(0.0, 5.0, 10.0), 0)
+internal fun computeChartScale(
+    values: List<Double>,
+    metric: MetricKind,
+    precipUnit: PrecipUnit = PrecipUnit.MM,
+): ChartScale {
+    val finite = values.filter { it.isFinite() }
+    if (finite.isEmpty()) {
+        return when (metric) {
+            MetricKind.CLOUDS, MetricKind.HUMIDITY -> ChartScale(0.0, 100.0, listOf(0.0, 25.0, 50.0, 75.0, 100.0), 0)
+            MetricKind.RAIN -> if (precipUnit == PrecipUnit.INCHES) {
+                ChartScale(0.0, 0.1, listOf(0.0, 0.05, 0.1), 2)
+            } else {
+                ChartScale(0.0, 2.0, listOf(0.0, 1.0, 2.0), 0)
+            }
+            else -> ChartScale(0.0, 10.0, listOf(0.0, 5.0, 10.0), 0)
+        }
     }
-    var lo = values.min()
-    var hi = values.max()
+    var lo = finite.min()
+    var hi = finite.max()
     when (metric) {
         MetricKind.CLOUDS, MetricKind.HUMIDITY -> {
             return ChartScale(0.0, 100.0, listOf(0.0, 25.0, 50.0, 75.0, 100.0), 0)
         }
         MetricKind.RAIN -> {
             lo = 0.0
-            hi = maxOf(hi * 1.15, 1.0)
+            val minCeiling = if (precipUnit == PrecipUnit.INCHES) 0.1 else 1.0
+            hi = maxOf(hi * 1.15, minCeiling)
         }
         MetricKind.WIND -> {
             lo = 0.0
@@ -125,8 +141,12 @@ private fun computeChartScale(values: List<Double>, metric: MetricKind): ChartSc
         cur += step
         guard++
     }
-    val decimals = if (step < 1.0) 1 else 0
-    return ChartScale(niceLo, niceHi.coerceAtLeast(niceLo + 0.1), ticks, decimals)
+    val decimals = when {
+        step < 0.095 -> 2
+        step < 0.95 -> 1
+        else -> 0
+    }
+    return ChartScale(niceLo, niceHi.coerceAtLeast(niceLo + 0.01), ticks, decimals)
 }
 
 private class PrecomputedChartData(
@@ -236,7 +256,7 @@ private fun buildPrecomputedChart(
         maxRainMm = maxRain,
         daylight = daylight,
         epochMillis = epochs,
-        scale = computeChartScale(allValues, metric),
+        scale = computeChartScale(allValues, metric, settings.precipUnit),
     )
 }
 
@@ -250,17 +270,17 @@ fun SelectedDayBanner(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    Row(
+    FlowRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.weight(1f),
         ) {
             Box(
                 modifier = Modifier
@@ -279,7 +299,7 @@ fun SelectedDayBanner(
 
         Row(
             modifier = Modifier
-                .heightIn(min = 44.dp)
+                .heightIn(min = 48.dp)
                 .clip(CircleShape)
                 .background(colors.wash)
                 .clickable(role = Role.Button, onClick = onBackTo48h)
@@ -382,10 +402,10 @@ fun MultiModelChart(
     // Pre-measure Y-tick TextLayoutResults outside Canvas draw loop (zero per-frame text measurement).
     val measuredYTicks = remember(axisStyle, density, chartData.scale, locale) {
         chartData.scale.ticks.map { tick ->
-            val formatted = if (chartData.scale.decimals == 0) {
-                "${tick.roundToInt()}"
-            } else {
-                String.format(locale, "%.1f", tick)
+            val formatted = when (chartData.scale.decimals) {
+                0 -> "${tick.roundToInt()}"
+                1 -> String.format(locale, "%.1f", tick)
+                else -> String.format(locale, "%.2f", tick)
             }
             tick to textMeasurer.measure(formatted, axisStyle)
         }
@@ -553,9 +573,9 @@ fun MultiModelChart(
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
             val n = chartData.count
-            if (n == 0) return@Canvas
+            if (n == 0 || size.width <= 1f || size.height <= 1f) return@Canvas
 
-            val plotLeft = yAxisWidthPx
+            val plotLeft = yAxisWidthPx.coerceAtMost(size.width * 0.45f)
             val plotTop = topPadPx
             val plotRight = (size.width - rightPadPx).coerceAtLeast(plotLeft + 1f)
             val plotBottom = (size.height - bottomPadPx).coerceAtLeast(plotTop + 1f)
@@ -1077,11 +1097,12 @@ fun ChartThumbControls(
 
         HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
-        // Quick Models filter + Share actions (48dp touch targets)
-        Row(
+        // Quick Models filter + Share actions (48dp touch targets; wraps cleanly at 2x font)
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
                 modifier = Modifier

@@ -5,10 +5,12 @@ import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import java.text.DateFormat
 import java.text.DateFormatSymbols
+import java.text.Normalizer
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -50,6 +52,16 @@ fun PrecipUnit.convert(millimeters: Double): Double = when (this) {
     PrecipUnit.INCHES -> millimeters / 25.4
 }
 
+/** Converts atmospheric pressure in hPa to [PressureUnit]. */
+fun PressureUnit.convert(hpa: Double): Double = when (this) {
+    PressureUnit.HPA -> hpa
+    PressureUnit.INHG -> hpa * 0.029529983071445
+    PressureUnit.MMHG -> hpa * 0.75006157584566
+}
+
+/** Converts a pressure delta in hPa to [PressureUnit]. */
+fun PressureUnit.convertDelta(deltaHpa: Double): Double = convert(deltaHpa)
+
 /**
  * A city paired with its disambiguated secondary line (subtitle, plus rounded coordinates
  * only when another distinct city in the same list shares the exact same name and subtitle).
@@ -84,6 +96,9 @@ object Formatters {
     private const val POP_ISOLATE = '\u2069'
     private const val EARTH_RADIUS_METERS = 6_371_000.0
     private const val DUPLICATE_CITY_DISTANCE_METERS = 15_000.0
+    private const val SAME_LOCATION_PROXIMITY_METERS = 1_500.0
+    private val COMBINING_MARKS_REGEX = Regex("\\p{Mn}+")
+    private val MULTI_SPACE_REGEX = Regex("\\s+")
 
     private val COMPASS_8 = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
     private val COMPASS_16 = arrayOf(
@@ -268,6 +283,41 @@ object Formatters {
         return "${formatNumber(percent, 0, locale)}%"
     }
 
+    /** Formats atmospheric pressure in hPa using [unit], e.g. `"1013 hPa"`, `"29.92 inHg"`, `"760 mmHg"`. */
+    fun formatPressure(
+        hpa: Double,
+        unit: PressureUnit = PressureUnit.HPA,
+        includeUnit: Boolean = true,
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        if (!hpa.isFinite()) return if (includeUnit) "-- ${unit.symbol}" else "--"
+        val converted = unit.convert(hpa)
+        val decimals = if (unit == PressureUnit.INHG) 2 else 0
+        val number = formatNumber(converted, decimals, locale)
+        return if (includeUnit) "$number ${unit.symbol}" else number
+    }
+
+    /** Formats a signed barometric pressure delta in hPa using [unit], e.g. `"+2.4"`, `"−0.12 inHg"`. */
+    fun formatPressureDelta(
+        deltaHpa: Double,
+        unit: PressureUnit = PressureUnit.HPA,
+        includeUnit: Boolean = false,
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        if (!deltaHpa.isFinite()) return if (includeUnit) "-- ${unit.symbol}" else "--"
+        val converted = unit.convertDelta(deltaHpa)
+        if (!converted.isFinite()) return if (includeUnit) "-- ${unit.symbol}" else "--"
+        val decimals = if (unit == PressureUnit.INHG) 2 else 1
+        val threshold = if (unit == PressureUnit.INHG) 0.005 else 0.05
+        val absNumber = formatNumber(abs(converted), decimals, locale)
+        val signed = when {
+            converted >= threshold -> "+$absNumber"
+            converted <= -threshold -> "$MINUS_SIGN$absNumber"
+            else -> formatNumber(0.0, decimals, locale)
+        }
+        return if (includeUnit) "$signed ${unit.symbol}" else signed
+    }
+
     /** Formats any [MetricKind] value according to [settings]. */
     fun formatMetricValue(
         valueSi: Double,
@@ -447,21 +497,55 @@ object Formatters {
         return "${formatNumber(days.toDouble(), 0, locale)} d ago"
     }
 
-    // MARK: - City disambiguation
+    // MARK: - City disambiguation & deduplication
 
     /**
-     * Deduplicates near-identical geocoding results (same name & subtitle within 15 km)
-     * and appends rounded coordinates when two distinct places still share the exact same label.
+     * Canonical diacritic-folded, whitespace-collapsed, root-lowercased form for matching
+     * city names across accents and scripts (e.g. `Málaga` == `Malaga`, `Zürich` == `Zurich`).
+     */
+    fun foldForComparison(text: String): String {
+        if (text.isBlank()) return ""
+        val decomposed = Normalizer.normalize(text.trim(), Normalizer.Form.NFD)
+        val stripped = COMBINING_MARKS_REGEX.replace(decomposed, "")
+        return MULTI_SPACE_REGEX.replace(stripped, " ").trim().lowercase(Locale.ROOT)
+    }
+
+    /**
+     * Returns true when [a] and [b] refer to the same physical city:
+     * - identical canonical [City.id], OR
+     * - valid coordinates within 1.5 km (handles localized spellings / sync vs geocoding IDs), OR
+     * - identical diacritic-folded name within 15 km (and compatible country code when present).
+     */
+    fun isSameCity(a: City, b: City): Boolean {
+        if (a.id.isNotBlank() && a.id == b.id) return true
+        val validCoords = isValidCoordinates(a.latitude, a.longitude) && isValidCoordinates(b.latitude, b.longitude)
+        if (!validCoords) return false
+        val dist = distanceMeters(a.latitude, a.longitude, b.latitude, b.longitude)
+        if (dist < SAME_LOCATION_PROXIMITY_METERS) return true
+        val sameName = foldForComparison(a.name) == foldForComparison(b.name)
+        if (!sameName) return false
+        val sameCountry = a.countryCode.isBlank() || b.countryCode.isBlank() ||
+            a.countryCode.equals(b.countryCode, ignoreCase = true)
+        return sameCountry && dist < DUPLICATE_CITY_DISTANCE_METERS
+    }
+
+    /**
+     * Deduplicates near-identical geocoding results (same ID or diacritic-folded name & subtitle
+     * within 15 km) and appends rounded coordinates when two distinct places still share the same label.
      */
     fun disambiguateCities(cities: List<City>): List<DisambiguatedCity> {
         if (cities.isEmpty()) return emptyList()
         val unique = ArrayList<City>(cities.size)
         for (city in cities) {
+            val foldedName = foldForComparison(city.name)
+            val foldedSubtitle = foldForComparison(city.subtitle)
             val isDuplicate = unique.any { existing ->
-                existing.name.equals(city.name, ignoreCase = true) &&
-                    existing.subtitle.equals(city.subtitle, ignoreCase = true) &&
-                    distanceMeters(existing.latitude, existing.longitude, city.latitude, city.longitude) <
-                    DUPLICATE_CITY_DISTANCE_METERS
+                (existing.id.isNotBlank() && existing.id == city.id) || (
+                    foldForComparison(existing.name) == foldedName &&
+                        foldForComparison(existing.subtitle) == foldedSubtitle &&
+                        distanceMeters(existing.latitude, existing.longitude, city.latitude, city.longitude) <
+                        DUPLICATE_CITY_DISTANCE_METERS
+                    )
             }
             if (!isDuplicate) unique.add(city)
         }
@@ -489,12 +573,18 @@ object Formatters {
         }
     }
 
+    internal fun isValidCoordinates(latitude: Double, longitude: Double): Boolean =
+        latitude.isFinite() && longitude.isFinite() &&
+            latitude in -90.0..90.0 && longitude in -180.0..180.0
+
     internal fun distanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-        if (!lat1.isFinite() || !lon1.isFinite() || !lat2.isFinite() || !lon2.isFinite()) {
+        if (!isValidCoordinates(lat1, lon1) || !isValidCoordinates(lat2, lon2)) {
             return Double.POSITIVE_INFINITY
         }
         val dLat = Math.toRadians(lat2 - lat1)
-        val dLon = Math.toRadians(lon2 - lon1)
+        val rawDLon = lon2 - lon1
+        val wrappedDLon = ((rawDLon + 540.0) % 360.0) - 180.0
+        val dLon = Math.toRadians(wrappedDLon)
         val rLat1 = Math.toRadians(lat1)
         val rLat2 = Math.toRadians(lat2)
         val sinLat = sin(dLat / 2.0)
@@ -504,14 +594,16 @@ object Formatters {
     }
 
     private fun disambiguationKey(city: City): String {
-        return "${city.name.lowercase(Locale.ROOT)}|${city.subtitle.lowercase(Locale.ROOT)}"
+        return "${foldForComparison(city.name)}|${foldForComparison(city.subtitle)}"
     }
 
     private fun formatCoordinates(latitude: Double, longitude: Double): String {
-        if (!latitude.isFinite() || !longitude.isFinite()) return ""
-        val latDir = if (latitude >= 0.0) "N" else "S"
-        val lonDir = if (longitude >= 0.0) "E" else "W"
-        return String.format(Locale.US, "%.1f°%s %.1f°%s", abs(latitude), latDir, abs(longitude), lonDir)
+        if (!isValidCoordinates(latitude, longitude)) return ""
+        val safeLat = if (abs(latitude) < 0.05) 0.0 else latitude
+        val safeLon = if (abs(longitude) < 0.05) 0.0 else longitude
+        val latDir = if (safeLat >= 0.0) "N" else "S"
+        val lonDir = if (safeLon >= 0.0) "E" else "W"
+        return String.format(Locale.US, "%.1f°%s %.1f°%s", abs(safeLat), latDir, abs(safeLon), lonDir)
     }
 
     private fun formatTwoDigits(value: Int, locale: Locale): String {

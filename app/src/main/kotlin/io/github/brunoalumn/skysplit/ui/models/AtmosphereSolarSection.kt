@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -36,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,6 +86,7 @@ import io.github.brunoalumn.skysplit.core.model.PollenLevel
 import io.github.brunoalumn.skysplit.core.model.PressureHistory48h
 import io.github.brunoalumn.skysplit.core.model.PressureTrend
 import io.github.brunoalumn.skysplit.core.model.PressureTrendDirection
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.SolarDay
 import io.github.brunoalumn.skysplit.core.model.SolarLightPhase
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
@@ -160,7 +163,7 @@ fun AtmosphereSolarSection(
     val pressureHistory = remember(comparison.hourly) {
         ConsensusEngine.pressureHistory48h(comparison.hourly)
     }
-    var showPressureChart by remember(comparison.city.id) { mutableStateOf(false) }
+    var showPressureChart by rememberSaveable(comparison.city.id) { mutableStateOf(false) }
 
     // Resolve UV from models first; fall back to astronomical clear-sky + cloud attenuation if no model supplies UV.
     val modelUv = hour.uvIndex
@@ -247,72 +250,127 @@ fun AtmosphereSolarSection(
 
         HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
-        // 2x2 Minimalist Atmosphere Grid (Feels Like, Dew Point, Pressure + 3h Trend, UV Index)
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Row 1: Feels Like | Dew Point
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
-            ) {
-                FeelsLikeCell(
-                    feelsLikeC = feelsLikeC,
-                    actualTempC = actualTempC,
-                    settings = settings,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp, top = 4.dp, bottom = 10.dp),
-                )
-
-                VerticalHairline(colors.hairline)
-
-                DewPointCell(
-                    dewPointC = dewPointC,
-                    humidityPct = hour.humidityPct?.median,
-                    settings = settings,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 12.dp, top = 4.dp, bottom = 10.dp),
-                )
+        // 2x2 Minimalist Atmosphere Grid — automatically stacks to 1 column on narrow screens or >= 1.5x font scale
+        val density = LocalDensity.current
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val useStackedGrid = maxWidth < 340.dp || density.fontScale >= 1.5f
+            val peakUvTime = todayPeakUv?.second?.takeIf { todayPeakUv.first >= 1.0 }?.let {
+                formatClockTime(it, tzId, use24Hour)
             }
+            if (useStackedGrid) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    FeelsLikeCell(
+                        feelsLikeC = feelsLikeC,
+                        actualTempC = actualTempC,
+                        settings = settings,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    DewPointCell(
+                        dewPointC = dewPointC,
+                        humidityPct = hour.humidityPct?.median,
+                        settings = settings,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    PressureCell(
+                        pressureHpa = pressureHpa,
+                        trend = pressureTrend,
+                        pressureUnit = settings.pressureUnit,
+                        canToggleChart = pressureHistory != null,
+                        isChartExpanded = showPressureChart && pressureHistory != null,
+                        hasRapidDrop = pressureHistory?.hasRapidDrop == true,
+                        onToggleChart = {
+                            if (pressureHistory != null) {
+                                showPressureChart = !showPressureChart
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    UvIndexCell(
+                        uvIndex = resolvedUv,
+                        peakUvToday = todayPeakUv?.first,
+                        peakUvTimeLabel = peakUvTime,
+                        isEstimated = uvIsEstimated,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 2.dp),
+                    )
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Row 1: Feels Like | Dew Point
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                    ) {
+                        FeelsLikeCell(
+                            feelsLikeC = feelsLikeC,
+                            actualTempC = actualTempC,
+                            settings = settings,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp, top = 4.dp, bottom = 10.dp),
+                        )
 
-            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                        VerticalHairline(colors.hairline)
 
-            // Row 2: Surface Pressure + 3h Trend (tap to toggle 48h curve) | UV Index + Scale Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
-            ) {
-                PressureCell(
-                    pressureHpa = pressureHpa,
-                    trend = pressureTrend,
-                    canToggleChart = pressureHistory != null,
-                    isChartExpanded = showPressureChart && pressureHistory != null,
-                    hasRapidDrop = pressureHistory?.hasRapidDrop == true,
-                    onToggleChart = {
-                        if (pressureHistory != null) {
-                            showPressureChart = !showPressureChart
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp, top = 10.dp, bottom = 2.dp),
-                )
+                        DewPointCell(
+                            dewPointC = dewPointC,
+                            humidityPct = hour.humidityPct?.median,
+                            settings = settings,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 12.dp, top = 4.dp, bottom = 10.dp),
+                        )
+                    }
 
-                VerticalHairline(colors.hairline)
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
-                UvIndexCell(
-                    uvIndex = resolvedUv,
-                    peakUvToday = todayPeakUv?.first,
-                    peakUvTimeLabel = todayPeakUv?.second?.takeIf { (todayPeakUv.first) >= 1.0 }?.let {
-                        formatClockTime(it, tzId, use24Hour)
-                    },
-                    isEstimated = uvIsEstimated,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
-                )
+                    // Row 2: Surface Pressure + 3h Trend (tap to toggle 48h curve) | UV Index + Scale Bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                    ) {
+                        PressureCell(
+                            pressureHpa = pressureHpa,
+                            trend = pressureTrend,
+                            pressureUnit = settings.pressureUnit,
+                            canToggleChart = pressureHistory != null,
+                            isChartExpanded = showPressureChart && pressureHistory != null,
+                            hasRapidDrop = pressureHistory?.hasRapidDrop == true,
+                            onToggleChart = {
+                                if (pressureHistory != null) {
+                                    showPressureChart = !showPressureChart
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp, top = 10.dp, bottom = 2.dp),
+                        )
+
+                        VerticalHairline(colors.hairline)
+
+                        UvIndexCell(
+                            uvIndex = resolvedUv,
+                            peakUvToday = todayPeakUv?.first,
+                            peakUvTimeLabel = peakUvTime,
+                            isEstimated = uvIsEstimated,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -326,6 +384,7 @@ fun AtmosphereSolarSection(
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                     BarometricPressureChartBlock(
                         history = pressureHistory,
+                        pressureUnit = settings.pressureUnit,
                         activeGlobalHourIndex = activeGlobalHourIndex,
                         timeZoneId = tzId,
                         use24Hour = use24Hour,
@@ -381,9 +440,9 @@ private fun SolarDaylightArcBlock(
     val nightDotColor = colors.softInk
 
     val sunriseText = solarDay.sunriseMillis?.let { formatClockTime(it, timeZoneId, use24Hour) }
-        ?: if (solarDay.isPolarDay) "00:00" else "–"
+        ?: if (solarDay.isPolarDay) "All day" else "–"
     val sunsetText = solarDay.sunsetMillis?.let { formatClockTime(it, timeZoneId, use24Hour) }
-        ?: if (solarDay.isPolarDay) "24:00" else "–"
+        ?: if (solarDay.isPolarDay) "All day" else "–"
 
     val daylightHeadline = when {
         solarDay.isPolarDay -> "Midnight sun"
@@ -695,11 +754,11 @@ private fun SolarDaylightArcBlock(
                 },
         )
 
-        // Sunrise · Daylight · Sunset footer
-        Row(
+        // Sunrise · Daylight · Sunset footer (wraps gracefully at 2x font / narrow cover screens)
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(horizontalAlignment = Alignment.Start) {
                 Text(
@@ -747,17 +806,17 @@ private fun SolarDaylightArcBlock(
             }
         }
 
-        // Compact Golden / Blue Hour + Offline Moon Phase strip
-        Row(
+        // Compact Golden / Blue Hour + Offline Moon Phase strip (wraps cleanly at 2x font)
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             // Left: Golden & Blue Hour times
             Column(
-                modifier = Modifier.weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (goldenText != null) {
@@ -795,8 +854,6 @@ private fun SolarDaylightArcBlock(
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.width(10.dp))
 
             // Right: Geometric Moon Phase glyph + name + illumination %
             Row(
@@ -982,6 +1039,7 @@ private fun DewPointDotGauge(
 private fun PressureCell(
     pressureHpa: Double?,
     trend: PressureTrend?,
+    pressureUnit: PressureUnit,
     canToggleChart: Boolean,
     isChartExpanded: Boolean,
     hasRapidDrop: Boolean,
@@ -989,9 +1047,9 @@ private fun PressureCell(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    val valueText = pressureHpa?.let(::formatPressureHpa) ?: "–"
+    val valueText = pressureHpa?.let { formatPressure(it, pressureUnit) } ?: "–"
     val subtitle = if (trend != null) {
-        "${trend.direction.label} · ${formatPressureDelta(trend.deltaHpa)} / 3h"
+        "${trend.direction.label} · ${formatPressureDelta(trend.deltaHpa, pressureUnit)} / 3h"
     } else {
         "Sea-level pressure"
     }
@@ -1003,6 +1061,7 @@ private fun PressureCell(
 
     val cellModifier = if (canToggleChart) {
         modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(
                 role = Role.Button,
@@ -1027,10 +1086,11 @@ private fun PressureCell(
         modifier = cellModifier,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = stringResource(R.string.surface_pressure).uppercase(),
@@ -1108,6 +1168,7 @@ private fun PressureCell(
 @Composable
 private fun BarometricPressureChartBlock(
     history: PressureHistory48h,
+    pressureUnit: PressureUnit,
     activeGlobalHourIndex: Int?,
     timeZoneId: String,
     use24Hour: Boolean,
@@ -1134,14 +1195,14 @@ private fun BarometricPressureChartBlock(
         kotlin.math.ceil(history.maxHpa + rawSpan * 0.14)
     }
 
-    val topYLabel = remember(paddedMax, labelStyle, density) {
-        textMeasurer.measure("${paddedMax.roundToInt()}", labelStyle)
+    val topYLabel = remember(paddedMax, pressureUnit, labelStyle, density) {
+        textMeasurer.measure(formatPressure(paddedMax, pressureUnit, includeUnit = false), labelStyle)
     }
-    val bottomYLabel = remember(paddedMin, labelStyle, density) {
-        textMeasurer.measure("${paddedMin.roundToInt()}", labelStyle)
+    val bottomYLabel = remember(paddedMin, pressureUnit, labelStyle, density) {
+        textMeasurer.measure(formatPressure(paddedMin, pressureUnit, includeUnit = false), labelStyle)
     }
-    val stdRefLabel = remember(refStyle, density) {
-        textMeasurer.measure("1013", refStyle)
+    val stdRefLabel = remember(pressureUnit, refStyle, density) {
+        textMeasurer.measure(standardPressureReferenceLabel(pressureUnit), refStyle)
     }
 
     val tickIndices = remember(points.size) {
@@ -1180,20 +1241,26 @@ private fun BarometricPressureChartBlock(
             points.indexOfFirst { it.hourIndex == target }.takeIf { it >= 0 }
         } ?: 0
     }
-    val activeStateDesc = remember(points, activeIdx, timeZoneId, use24Hour) {
+    val activeStateDesc = remember(points, activeIdx, pressureUnit, timeZoneId, use24Hour) {
         val pt = points[activeIdx]
-        "${formatDayAndTime(pt.epochMillis, timeZoneId, use24Hour)}: ${formatPressureHpa(pt.medianHpa)}"
+        "${formatDayAndTime(pt.epochMillis, timeZoneId, use24Hour)}: ${formatPressure(pt.medianHpa, pressureUnit)}"
     }
 
-    val rangeText = "${history.minHpa.roundToInt()}–${history.maxHpa.roundToInt()} hPa"
-    val netText = "${formatPressureDelta(history.netChangeHpa)} hPa / 48 h"
-    val spoken = remember(history, timeZoneId, use24Hour) {
+    val rangeText = "${formatPressure(history.minHpa, pressureUnit, includeUnit = false)}–${formatPressure(history.maxHpa, pressureUnit)}"
+    val netText = "${formatPressureDelta(history.netChangeHpa, pressureUnit, includeUnit = true)} / 48 h"
+    val spoken = remember(history, pressureUnit, timeZoneId, use24Hour) {
         buildString {
-            append("48-hour sea-level barometric pressure curve ranging from ${history.minHpa.roundToInt()} to ${history.maxHpa.roundToInt()} hectopascals, net change $netText.")
+            append(
+                "48-hour sea-level barometric pressure curve ranging from " +
+                    "${formatPressure(history.minHpa, pressureUnit, includeUnit = false)} to " +
+                    "${formatPressure(history.maxHpa, pressureUnit)}, net change $netText.",
+            )
             if (history.frontMarkers.isNotEmpty()) {
                 append(" ")
                 history.frontMarkers.forEach { m ->
-                    append("${m.label} around ${formatDayAndTime(m.epochMillis, timeZoneId, use24Hour)}. ")
+                    val prefix = if (m.isSevere) "Storm front" else "Rapid drop"
+                    val dropStr = formatPressureDelta(m.dropHpa, pressureUnit, includeUnit = true)
+                    append("$prefix $dropStr in ${m.windowHours} hours around ${formatDayAndTime(m.epochMillis, timeZoneId, use24Hour)}. ")
                 }
             }
         }
@@ -1203,10 +1270,11 @@ private fun BarometricPressureChartBlock(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1443,9 +1511,11 @@ private fun BarometricPressureChartBlock(
                 history.frontMarkers.forEach { marker ->
                     val tint = if (marker.isSevere) colors.danger else colors.caution
                     val whenLabel = formatDayAndTime(marker.epochMillis, timeZoneId, use24Hour)
+                    val prefix = if (marker.isSevere) "Storm front" else "Rapid drop"
+                    val markerLabel = "$prefix · ${formatPressureDelta(marker.dropHpa, pressureUnit, includeUnit = true)} / ${marker.windowHours}h"
                     Row(
                         modifier = Modifier
-                            .heightIn(min = 38.dp)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(tint.copy(alpha = if (colors.isDark) 0.18f else 0.10f))
                             .border(0.75.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
@@ -1453,9 +1523,9 @@ private fun BarometricPressureChartBlock(
                                 onSelectHour?.invoke(marker.hourIndex)
                             }
                             .semantics(mergeDescendants = true) {
-                                contentDescription = "${marker.label} around $whenLabel. Tap to inspect hour."
+                                contentDescription = "$markerLabel around $whenLabel. Tap to inspect hour."
                             }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -1465,7 +1535,7 @@ private fun BarometricPressureChartBlock(
                             size = 11.dp,
                         )
                         Text(
-                            text = "${marker.label} · $whenLabel",
+                            text = "$markerLabel · $whenLabel",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = colors.ink,
                             maxLines = 1,
@@ -1727,7 +1797,7 @@ private fun AirQualityPollenBlock(
             if (canSwitchScale) {
                 Box(
                     modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 40.dp)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(CircleShape)
                         .clickable(
                             role = Role.Button,

@@ -49,6 +49,7 @@ import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.CityGlance
+import io.github.brunoalumn.skysplit.data.network.ForecastEndpoints
 import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.models.RainDropGlyph
 import io.github.brunoalumn.skysplit.ui.models.SearchGlyph
@@ -114,10 +115,13 @@ fun CitySheet(
     }
     val duplicateLabelKeys = remember(deduplicatedResults) {
         deduplicatedResults
-            .groupingBy { "${it.name.lowercase(Locale.ROOT)}|${it.subtitle.lowercase(Locale.ROOT)}" }
+            .groupingBy { "${Formatters.foldForComparison(it.name)}|${Formatters.foldForComparison(it.subtitle)}" }
             .eachCount()
             .filterValues { it > 1 }
             .keys
+    }
+    val sanitizedQuery = remember(state.citySearchQuery) {
+        ForecastEndpoints.sanitizeGeocodingQuery(state.citySearchQuery)
     }
 
     SkysplitBottomSheet(onDismiss = onDismiss) {
@@ -258,59 +262,123 @@ fun CitySheet(
             if (state.citySearchQuery.isNotBlank()) {
                 SheetSectionLabel(text = "Search results")
 
-                if (deduplicatedResults.isEmpty() && !state.isSearchingCities) {
-                    Text(
-                        text = "No matching cities for \"${state.citySearchQuery.trim()}\"",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.softInk,
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    )
-                } else {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        deduplicatedResults.forEachIndexed { index, city ->
-                            key(city.id) {
-                                if (index > 0) {
-                                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-                                }
-                                val labelKey = "${city.name.lowercase(Locale.ROOT)}|${city.subtitle.lowercase(Locale.ROOT)}"
-                                val showCoords = labelKey in duplicateLabelKeys || city.subtitle.isBlank()
-                                val detail = buildList {
-                                    if (city.subtitle.isNotBlank()) add(city.subtitle)
-                                    if (showCoords) add(formatRoundedCoords(city))
-                                }.joinToString(" · ")
+                when {
+                    sanitizedQuery.length < 2 -> {
+                        Text(
+                            text = "Type at least 2 characters to search",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.softInk,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
 
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .sizeIn(minHeight = 56.dp)
-                                        .clickable(role = Role.Button) { actions.addCity(city) }
-                                        .padding(vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = city.name,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.ink,
-                                        )
-                                        if (detail.isNotBlank()) {
-                                            Text(
-                                                text = detail,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.softInk,
-                                            )
+                    state.citySearchError != null && !state.isSearchingCities -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.wash)
+                                .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = state.citySearchError,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.danger,
+                            )
+                            MinimalOutlineButton(
+                                label = "Retry search",
+                                onClick = actions::retryCitySearch,
+                            )
+                        }
+                    }
+
+                    deduplicatedResults.isEmpty() && !state.isSearchingCities -> {
+                        Text(
+                            text = "No matching cities for \"$sanitizedQuery\"",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.softInk,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+
+                    else -> {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            deduplicatedResults.forEachIndexed { index, city ->
+                                key(city.id) {
+                                    if (index > 0) {
+                                        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                                    }
+                                    val labelKey = "${Formatters.foldForComparison(city.name)}|${Formatters.foldForComparison(city.subtitle)}"
+                                    val showCoords = labelKey in duplicateLabelKeys || city.subtitle.isBlank()
+                                    val detail = buildList {
+                                        if (city.subtitle.isNotBlank()) add(city.subtitle)
+                                        if (showCoords) {
+                                            val coords = formatRoundedCoords(city)
+                                            if (coords.isNotEmpty()) add(coords)
+                                        }
+                                    }.joinToString(" · ")
+                                    val existingSaved = state.savedCities.firstOrNull { Formatters.isSameCity(it, city) }
+                                    val isAlreadyActive = existingSaved != null &&
+                                        !state.isUsingCurrentLocation &&
+                                        state.activeCity?.id == existingSaved.id
+                                    val actionLabel = when {
+                                        isAlreadyActive -> "Active"
+                                        existingSaved != null -> "Saved"
+                                        else -> "Add"
+                                    }
+                                    val rowCd = buildString {
+                                        append(city.name)
+                                        if (detail.isNotBlank()) append(", $detail")
+                                        when {
+                                            isAlreadyActive -> append(". Already active.")
+                                            existingSaved != null -> append(". Already saved. Tap to select.")
+                                            else -> append(". Tap to add city.")
                                         }
                                     }
-                                    Text(
-                                        text = "Add",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.ink,
-                                        modifier = Modifier.padding(start = 12.dp),
-                                    )
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .sizeIn(minHeight = 56.dp)
+                                            .clickable(role = Role.Button) { actions.addCity(city) }
+                                            .semantics(mergeDescendants = true) {
+                                                contentDescription = rowCd
+                                                selected = isAlreadyActive
+                                            }
+                                            .padding(vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = city.name,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                                color = colors.ink,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (detail.isNotBlank()) {
+                                                Text(
+                                                    text = detail,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.softInk,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = actionLabel,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = if (existingSaved != null) colors.softInk else colors.ink,
+                                            modifier = Modifier.padding(start = 12.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -318,8 +386,31 @@ fun CitySheet(
                 }
             }
 
-            // Saved cities list
-            if (state.savedCities.isNotEmpty()) {
+            // Saved cities list or calm empty/onboarding prompt
+            if (state.savedCities.isEmpty() && state.citySearchQuery.isBlank()) {
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.wash)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                        .semantics(mergeDescendants = true) {}
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "No saved cities yet",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                    )
+                    Text(
+                        text = "Search above to add cities and compare models side by side. Swipe the city name in the top bar anytime to switch.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.softInk,
+                    )
+                }
+            } else if (state.savedCities.isNotEmpty()) {
                 if (state.citySearchQuery.isNotBlank()) {
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 }
@@ -381,7 +472,7 @@ fun CitySheet(
                                                 fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
                                             ),
                                             color = colors.ink,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         if (city.subtitle.isNotBlank()) {
@@ -389,7 +480,7 @@ fun CitySheet(
                                                 text = city.subtitle,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = colors.softInk,
-                                                maxLines = 1,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
@@ -514,22 +605,27 @@ private fun CityGlancePreview(
 }
 
 internal fun deduplicateSearchResults(results: List<City>): List<City> {
-    val seen = LinkedHashSet<String>()
-    return results.filter { city ->
-        val key = "${city.name.trim().lowercase(Locale.ROOT)}|${city.subtitle.trim().lowercase(Locale.ROOT)}|${city.coordKey}"
+    if (results.isEmpty()) return emptyList()
+    val disambiguated = Formatters.disambiguateCities(results).map { it.city }
+    val seen = LinkedHashSet<String>(disambiguated.size)
+    return disambiguated.filter { city ->
+        val key = "${Formatters.foldForComparison(city.name)}|${Formatters.foldForComparison(city.subtitle)}|${city.coordKey}"
         seen.add(key)
     }
 }
 
 private fun formatRoundedCoords(city: City): String {
-    val latDir = if (city.latitude >= 0) "N" else "S"
-    val lonDir = if (city.longitude >= 0) "E" else "W"
+    if (!Formatters.isValidCoordinates(city.latitude, city.longitude)) return ""
+    val safeLat = if (kotlin.math.abs(city.latitude) < 0.005) 0.0 else city.latitude
+    val safeLon = if (kotlin.math.abs(city.longitude) < 0.005) 0.0 else city.longitude
+    val latDir = if (safeLat >= 0.0) "N" else "S"
+    val lonDir = if (safeLon >= 0.0) "E" else "W"
     return String.format(
         Locale.US,
         "%.2f°%s, %.2f°%s",
-        kotlin.math.abs(city.latitude),
+        kotlin.math.abs(safeLat),
         latDir,
-        kotlin.math.abs(city.longitude),
+        kotlin.math.abs(safeLon),
         lonDir,
     )
 }

@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +54,7 @@ fun ModelsSheet(
 ) {
     val colors = LocalSkysplitColors.current
     val enabledModels = state.settings.enabledModels
-    var showMinimumNotice by remember { mutableStateOf(false) }
+    var showMinimumNotice by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(enabledModels.size) {
         if (enabledModels.size > 1) {

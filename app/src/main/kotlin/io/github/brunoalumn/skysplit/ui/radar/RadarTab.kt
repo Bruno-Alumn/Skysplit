@@ -43,12 +43,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -136,16 +138,25 @@ fun RadarTab(
     val cityGeo = remember(activeCity?.latitude, activeCity?.longitude) {
         activeCity?.let { GeoPoint(it.latitude, it.longitude) }
     }
-    var cameraCenter by remember { mutableStateOf(cityGeo ?: DefaultFallbackGeo) }
-    var cameraZoom by remember { mutableFloatStateOf(RadarMath.DEFAULT_ZOOM) }
-    val zoomAnim = remember { Animatable(RadarMath.DEFAULT_ZOOM) }
+    var cameraLat by rememberSaveable { mutableDoubleStateOf((cityGeo ?: DefaultFallbackGeo).latitude) }
+    var cameraLon by rememberSaveable { mutableDoubleStateOf((cityGeo ?: DefaultFallbackGeo).longitude) }
+    var cameraZoom by rememberSaveable { mutableFloatStateOf(RadarMath.DEFAULT_ZOOM) }
+    var lastCenteredCityId by rememberSaveable { mutableStateOf(activeCity?.id) }
+    val cameraCenter = GeoPoint(latitude = cameraLat, longitude = cameraLon)
+    fun setCameraCenter(point: GeoPoint) {
+        cameraLat = point.latitude
+        cameraLon = point.longitude
+    }
+    val zoomAnim = remember { Animatable(cameraZoom) }
     var zoomAnimJob by remember { mutableStateOf<Job?>(null) }
 
-    // Recenter when user selects a different city.
+    // Recenter ONLY when user switches to a different city (preserving pan/zoom across config changes).
     LaunchedEffect(activeCity?.id, activeCity?.latitude, activeCity?.longitude) {
-        if (cityGeo != null) {
+        val nextId = activeCity?.id
+        if (cityGeo != null && nextId != lastCenteredCityId) {
             zoomAnimJob?.cancel()
-            cameraCenter = cityGeo
+            setCameraCenter(cityGeo)
+            lastCenteredCityId = nextId
         }
     }
 
@@ -313,7 +324,7 @@ fun RadarTab(
                     focalOffsetFromCenterPxY = focalY,
                     tileDrawSizePx = tileDrawSizePx,
                 )
-                cameraCenter = newCenter
+                setCameraCenter(newCenter)
                 cameraZoom = newZoom.toFloat()
             }
         }
@@ -322,7 +333,8 @@ fun RadarTab(
     fun recenterOnCity() {
         zoomAnimJob?.cancel()
         cityGeo?.let { target ->
-            cameraCenter = target
+            setCameraCenter(target)
+            lastCenteredCityId = activeCity?.id
             if (cameraZoom < 6f) {
                 cameraZoom = RadarMath.DEFAULT_ZOOM
             }
@@ -359,7 +371,7 @@ fun RadarTab(
                         onRequestTiles = actions::requestRadarTiles,
                         onTransform = { nextCenter, nextZoom ->
                             zoomAnimJob?.cancel()
-                            cameraCenter = nextCenter
+                            setCameraCenter(nextCenter)
                             cameraZoom = nextZoom
                         },
                         onDoubleTapZoom = { fx, fy -> animateZoomBy(1.5f, fx, fy) },
@@ -521,7 +533,7 @@ fun RadarTab(
                     onRequestTiles = actions::requestRadarTiles,
                     onTransform = { nextCenter, nextZoom ->
                         zoomAnimJob?.cancel()
-                        cameraCenter = nextCenter
+                        setCameraCenter(nextCenter)
                         cameraZoom = nextZoom
                     },
                     onDoubleTapZoom = { fx, fy -> animateZoomBy(1.5f, fx, fy) },
@@ -938,55 +950,60 @@ private fun RadarCityPinsOverlay(
                     "Switch radar to $label"
                 }
                 val approxHalfWidthPx = with(density) { 46.dp.toPx() }
-                val approxHeightPx = with(density) { 28.dp.toPx() }
+                val approxHeightPx = with(density) { 48.dp.toPx() }
                 val offsetX = (pin.screenX - approxHalfWidthPx).roundToInt()
                     .coerceIn(4, (widthPx - approxHalfWidthPx * 2f).roundToInt().coerceAtLeast(4))
                 val offsetY = (pin.screenY - approxHeightPx / 2f).roundToInt()
                     .coerceIn(4, (heightPx - approxHeightPx).roundToInt().coerceAtLeast(4))
 
-                Row(
+                Box(
                     modifier = Modifier
                         .offset { IntOffset(offsetX, offsetY) }
-                        .heightIn(min = 36.dp)
-                        .clip(CircleShape)
-                        .background(pillBg)
-                        .border(1.dp, pillBorder, CircleShape)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .clickable(role = Role.Button, onClick = { onSelectCity(payload.city) })
-                        .semantics(mergeDescendants = true) { contentDescription = cd }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        .semantics(mergeDescendants = true) { contentDescription = cd },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(6.dp)
                             .clip(CircleShape)
-                            .background(
-                                payload.agreement?.let { colors.agreementColor(it) } ?: colors.softInk,
-                            ),
-                    )
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        color = colors.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 84.dp),
-                    )
-                    if (payload.tempText != null) {
+                            .background(pillBg)
+                            .border(1.dp, pillBorder, CircleShape)
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    payload.agreement?.let { colors.agreementColor(it) } ?: colors.softInk,
+                                ),
+                        )
                         Text(
-                            text = payload.tempText,
+                            text = label,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
                             ),
                             color = colors.ink,
                             maxLines = 1,
-                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 84.dp),
                         )
+                        if (payload.tempText != null) {
+                            Text(
+                                text = payload.tempText,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = colors.ink,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }
@@ -1298,7 +1315,7 @@ private fun RadarLegendAndAttributionRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    var showDbz by remember { mutableStateOf(false) }
+    var showDbz by rememberSaveable { mutableStateOf(false) }
     val unitLabel = if (showDbz) "dBZ" else RadarMath.precipRateUnitLabel(precipUnit)
 
     Column(
@@ -1309,7 +1326,7 @@ private fun RadarLegendAndAttributionRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 40.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(role = Role.Button) { showDbz = !showDbz }
                 .semantics(mergeDescendants = true) {

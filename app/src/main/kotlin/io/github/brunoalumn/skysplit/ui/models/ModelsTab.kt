@@ -42,6 +42,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,7 +99,12 @@ fun ModelsTab(
     }
 
     var isScrubbingActively by remember { mutableStateOf(false) }
-    var focusedModel by remember { mutableStateOf<WeatherModel?>(null) }
+    var focusedModel by rememberSaveable(
+        stateSaver = Saver<WeatherModel?, String>(
+            save = { it?.name.orEmpty() },
+            restore = { saved -> saved.takeIf { it.isNotEmpty() }?.let { n -> WeatherModel.entries.firstOrNull { it.name == n } } },
+        ),
+    ) { mutableStateOf<WeatherModel?>(null) }
 
     val comparison = state.comparisonData
     val activeFocusedModel = focusedModel?.takeIf { comparison != null && it in comparison.models }
@@ -565,7 +572,7 @@ private fun WideSplitModelsContent(
 ) {
     val colors = LocalSkysplitColors.current
     val hingeGap = posture.hingeBoundsDp
-        ?.let { (it.right - it.left).coerceAtLeast(16.dp) }
+        ?.let { (it.right - it.left).coerceIn(16.dp, 64.dp) }
         ?: 1.dp
     val leftWeight = posture.splitRatio.coerceIn(0.40f, 0.56f)
     val rightWeight = (1f - leftWeight).coerceAtLeast(0.40f)
@@ -784,7 +791,7 @@ private fun TabletopModelsContent(
     val topWeight = posture.splitRatio.coerceIn(0.36f, 0.56f)
     val bottomWeight = (1f - topWeight).coerceAtLeast(0.40f)
     val hingeGap = posture.hingeBoundsDp
-        ?.let { (it.bottom - it.top).coerceAtLeast(12.dp) }
+        ?.let { (it.bottom - it.top).coerceIn(12.dp, 64.dp) }
         ?: 1.dp
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -816,7 +823,11 @@ private fun TabletopModelsContent(
                 )
             }
 
-            Column(modifier = Modifier.weight(0.58f)) {
+            Column(
+                modifier = Modifier
+                    .weight(0.58f)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 if (state.selectedDayIndex > 0) {
                     val selectedDay = comparison.days.getOrNull(state.selectedDayIndex)
                     val label = selectedDay?.let {
@@ -1094,7 +1105,7 @@ private fun OfflineOrPartialBanner(
         Spacer(modifier = Modifier.width(10.dp))
         Box(
             modifier = Modifier
-                .heightIn(min = 44.dp)
+                .heightIn(min = 48.dp)
                 .widthIn(min = 48.dp)
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onRetry)

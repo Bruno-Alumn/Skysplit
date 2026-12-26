@@ -302,7 +302,7 @@ fun GlassNavBar(
         }
     }
 
-    val scaledHeight = BaseBarHeight * density.fontScale.coerceIn(1f, 1.35f)
+    val scaledHeight = BaseBarHeight * density.fontScale.coerceIn(1f, 1.55f)
     val edge = glassEdgeColor(colors, useLens)
 
     BoxWithConstraints(

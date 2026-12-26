@@ -68,14 +68,17 @@ fun RainTimelineSection(
     comparison: ComparisonData,
     activeGlobalHourIndex: Int?,
     use24Hour: Boolean,
-    precipUnit: PrecipUnit = PrecipUnit.MM,
     onSelectHour: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    precipUnit: PrecipUnit = PrecipUnit.MM,
 ) {
     val timeline = comparison.rainTimeline ?: return
     if (timeline.rows.isEmpty()) return
 
     val colors = LocalSkysplitColors.current
+    val resolvedHeadline = remember(comparison, use24Hour) {
+        formatRainTimelineHeadline(comparison, use24Hour)
+    }
 
     Column(
         modifier = modifier
@@ -83,10 +86,11 @@ fun RainTimelineSection(
             .padding(vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = stringResource(R.string.rain_timeline),
@@ -117,7 +121,7 @@ fun RainTimelineSection(
             ) {
                 RainDropGlyph(color = colors.softInk, filled = false, size = 13.dp)
                 Text(
-                    text = timeline.headline.ifBlank { "All ${timeline.rows.size} models dry for 24 h" },
+                    text = resolvedHeadline.ifBlank { "All ${timeline.rows.size} models dry for 24 h" },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.softInk,
                     maxLines = 2,
@@ -125,9 +129,9 @@ fun RainTimelineSection(
                 )
             }
         } else {
-            if (timeline.headline.isNotBlank()) {
+            if (resolvedHeadline.isNotBlank()) {
                 Text(
-                    text = timeline.headline,
+                    text = resolvedHeadline,
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = colors.ink,
                     maxLines = 2,
@@ -349,8 +353,8 @@ private fun RainStripsBlock(
     val textMeasurer = rememberTextMeasurer()
 
     val hourCount = timeline.hourCount.coerceAtLeast(1)
-    val labelColWidth = (74.dp * density.fontScale.coerceIn(1f, 1.3f))
-    val rowHeight = 22.dp
+    val labelColWidth = (74.dp * density.fontScale.coerceIn(1f, 1.35f))
+    val rowHeight = (22.dp * density.fontScale.coerceIn(1f, 1.55f))
     val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(4f, 3f), 0f) }
     val missingStroke = remember(density, dashEffect) {
         with(density) { Stroke(width = 0.8.dp.toPx(), pathEffect = dashEffect) }

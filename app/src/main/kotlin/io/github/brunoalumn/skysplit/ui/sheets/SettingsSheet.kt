@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +69,7 @@ import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.ModelFreshnessEntry
 import io.github.brunoalumn.skysplit.core.model.ModelFreshnessStatus
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.SyncPeer
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
@@ -88,16 +90,16 @@ fun SettingsSheet(
     val syncState = state.syncState
     val updateState = state.updateState
 
-    var notificationPermissionDenied by remember { mutableStateOf(false) }
+    var notificationPermissionDenied by rememberSaveable { mutableStateOf(false) }
     var showPassphrase by remember { mutableStateOf(false) }
-    var showPassphraseSection by remember { mutableStateOf(false) }
+    var showPassphraseSection by rememberSaveable { mutableStateOf(false) }
     var copiedNotice by remember { mutableStateOf(false) }
     var copiedAddressNotice by remember { mutableStateOf(false) }
-    var aemetKeyDraft by remember { mutableStateOf("") }
+    var aemetKeyDraft by rememberSaveable { mutableStateOf("") }
     var showAemetDraft by remember { mutableStateOf(false) }
     var aemetFeedback by remember { mutableStateOf<String?>(null) }
-    var peerHostDraft by remember { mutableStateOf("") }
-    var showDiagnostics by remember { mutableStateOf(false) }
+    var peerHostDraft by rememberSaveable { mutableStateOf("") }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(copiedNotice) {
         if (copiedNotice) {
@@ -258,6 +260,18 @@ fun SettingsSheet(
                         ),
                         selected = settings.precipUnit,
                         onSelect = actions::setPrecipUnit,
+                    )
+                }
+
+                UnitRowLabel(title = "Pressure") {
+                    MinimalSegmentedStrip(
+                        options = listOf(
+                            PressureUnit.HPA to "hPa",
+                            PressureUnit.INHG to "inHg",
+                            PressureUnit.MMHG to "mmHg",
+                        ),
+                        selected = settings.pressureUnit,
+                        onSelect = actions::setPressureUnit,
                     )
                 }
 
@@ -1194,11 +1208,12 @@ private fun CacheDiagnosticsSection(
                     value = "${diagnostics.accuracyCacheFiles} cities · ${formatBytesCompact(diagnostics.accuracyCacheBytes)}",
                 )
 
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     MinimalOutlineButton(
                         label = "Clear tile cache",
@@ -1243,10 +1258,11 @@ private fun ModelFreshnessRow(
         ModelFreshnessStatus.MISSING -> "Not cached"
     }
 
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1279,10 +1295,11 @@ private fun DiagnosticStatRow(
     value: String,
 ) {
     val colors = LocalSkysplitColors.current
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,

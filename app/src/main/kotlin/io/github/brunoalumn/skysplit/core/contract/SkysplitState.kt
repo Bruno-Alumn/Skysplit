@@ -19,6 +19,7 @@ import io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds
 import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.RadarState
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.SyncState
@@ -63,6 +64,7 @@ data class SkysplitUiState(
     val citySearchQuery: String = "",
     val citySearchResults: List<City> = emptyList(),
     val isSearchingCities: Boolean = false,
+    val citySearchError: String? = null,
 )
 
 /**
@@ -92,6 +94,7 @@ interface SkysplitActions {
     fun addCity(city: City)
     fun removeCity(city: City)
     fun updateCitySearchQuery(query: String)
+    fun retryCitySearch()
     fun onLocationPermissionResult(granted: Boolean)
 
     // Weather models
@@ -118,6 +121,7 @@ interface SkysplitActions {
     fun setTempUnit(unit: TempUnit)
     fun setWindUnit(unit: WindUnit)
     fun setPrecipUnit(unit: PrecipUnit)
+    fun setPressureUnit(unit: PressureUnit)
     fun setClockFormat(format: ClockFormat)
     fun setThemeMode(mode: ThemeMode)
     fun setDivergenceAlerts(enabled: Boolean)
@@ -176,6 +180,7 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun addCity(city: City) = Unit
     override fun removeCity(city: City) = Unit
     override fun updateCitySearchQuery(query: String) = Unit
+    override fun retryCitySearch() = Unit
     override fun onLocationPermissionResult(granted: Boolean) = Unit
     override fun toggleModel(model: WeatherModel) = Unit
     override fun resetModelsToDefault() = Unit
@@ -194,6 +199,7 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun setTempUnit(unit: TempUnit) = Unit
     override fun setWindUnit(unit: WindUnit) = Unit
     override fun setPrecipUnit(unit: PrecipUnit) = Unit
+    override fun setPressureUnit(unit: PressureUnit) = Unit
     override fun setClockFormat(format: ClockFormat) = Unit
     override fun setThemeMode(mode: ThemeMode) = Unit
     override fun setDivergenceAlerts(enabled: Boolean) = Unit

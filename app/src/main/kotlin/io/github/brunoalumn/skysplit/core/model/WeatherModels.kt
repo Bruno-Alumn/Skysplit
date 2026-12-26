@@ -282,8 +282,15 @@ data class City(
             .joinToString(", ")
 
     val coordKey: String
-        get() = if (latitude.isFinite() && longitude.isFinite()) {
-            String.format(Locale.US, "%.2f,%.2f", latitude, longitude)
+        get() = if (
+            latitude.isFinite() &&
+            longitude.isFinite() &&
+            latitude in -90.0..90.0 &&
+            longitude in -180.0..180.0
+        ) {
+            val safeLat = if (kotlin.math.abs(latitude) < 0.005) 0.0 else latitude
+            val safeLon = if (kotlin.math.abs(longitude) < 0.005) 0.0 else longitude
+            String.format(Locale.US, "%.2f,%.2f", safeLat, safeLon)
         } else {
             "0.00,0.00"
         }
@@ -954,6 +961,17 @@ enum class PrecipUnit(
 
 @Immutable
 @Serializable
+enum class PressureUnit(
+    val wireCode: String,
+    val symbol: String,
+) {
+    HPA("hPa", "hPa"),
+    INHG("inHg", "inHg"),
+    MMHG("mmHg", "mmHg"),
+}
+
+@Immutable
+@Serializable
 enum class ClockFormat(val label: String) {
     SYSTEM("System"),
     H24("24-hour"),
@@ -1120,6 +1138,7 @@ data class AppSettings(
     val tempUnit: TempUnit = TempUnit.CELSIUS,
     val windUnit: WindUnit = WindUnit.KMH,
     val precipUnit: PrecipUnit = PrecipUnit.MM,
+    val pressureUnit: PressureUnit = PressureUnit.HPA,
     val clockFormat: ClockFormat = ClockFormat.SYSTEM,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val outdoorPreset: OutdoorPreset = OutdoorPreset.GENERAL,

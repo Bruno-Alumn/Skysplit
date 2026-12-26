@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -173,10 +174,11 @@ fun HourlyMatrixSection(
     val unitStr = unitLabel(metric, settings)
 
     val fontScaleClamped = density.fontScale.coerceIn(1f, 1.45f)
+    val verticalFontScale = density.fontScale.coerceIn(1f, 1.65f)
     val labelWidth = 82.dp * fontScaleClamped
     val colWidth = 48.dp * fontScaleClamped
-    val headerHeight = 36.dp * fontScaleClamped
-    val rowHeight = (if (metric == MetricKind.WIND) 42.dp else 34.dp) * fontScaleClamped
+    val headerHeight = 36.dp * verticalFontScale
+    val rowHeight = (if (metric == MetricKind.WIND) 42.dp else 34.dp) * verticalFontScale
     val consensusGap = 6.dp
     val totalHeight = headerHeight + consensusGap + rowHeight * (models.size + 1)
     val colWidthPx = with(density) { colWidth.toPx() }
@@ -304,13 +306,14 @@ fun HourlyMatrixSection(
             .padding(vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Section header + 1 h / 3 h toggle
-        Row(
+        // Section header + 1 h / 3 h toggle (wraps cleanly at 2x font)
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column {
                 Text(
                     text = stringResource(R.string.hourly_matrix),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -339,7 +342,7 @@ fun HourlyMatrixSection(
                     val active = stepHours == step
                     Box(
                         modifier = Modifier
-                            .heightIn(min = 42.dp)
+                            .heightIn(min = 48.dp)
                             .clip(CircleShape)
                             .background(if (active) colors.paper else Color.Transparent)
                             .semantics { selected = active }

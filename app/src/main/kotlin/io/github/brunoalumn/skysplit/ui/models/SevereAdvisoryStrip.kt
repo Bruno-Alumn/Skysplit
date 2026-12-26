@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,7 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +56,7 @@ fun SevereAdvisoryStrip(
 ) {
     val primary = advisories.firstOrNull() ?: return
     val colors = LocalSkysplitColors.current
-    var expanded by remember(primary.id, advisories.size) { mutableStateOf(false) }
+    var expanded by rememberSaveable(primary.id, advisories.size) { mutableStateOf(false) }
 
     val accent: Color = when (primary.severity) {
         WeatherAdvisorySeverity.EXTREME -> colors.danger
@@ -104,17 +105,17 @@ fun SevereAdvisoryStrip(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = primary.title,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.ink,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
                     )
                     AdvisorySourceBadge(
                         text = if (primary.isOfficial) primary.source else stringResource(R.string.advisory_consensus_tag),
@@ -208,17 +209,17 @@ private fun AdvisoryDetailRow(
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (showHeader) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = advisory.title,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
                 )
                 AdvisorySourceBadge(
                     text = if (advisory.isOfficial) advisory.source else stringResource(R.string.advisory_consensus_tag),
@@ -243,10 +244,11 @@ private fun AdvisoryDetailRow(
             )
         }
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             val expiryLabel = advisory.expiresMillis?.let {
                 "${stringResource(R.string.advisory_until_prefix)} ${formatDayAndTime(it, timeZoneId, use24Hour)}"
@@ -260,14 +262,14 @@ private fun AdvisoryDetailRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             } else {
-                Spacer(modifier = Modifier.weight(1f))
+                Spacer(modifier = Modifier)
             }
 
             val peakIdx = advisory.peakHourIndex
             if (peakIdx != null) {
                 Box(
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button) { onJumpToHour(peakIdx) }
                         .padding(horizontal = 10.dp),

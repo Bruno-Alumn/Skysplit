@@ -718,20 +718,24 @@ private fun resolveBiasNote(
 }
 
 private fun formatTempDelta(deltaC: Double, unit: TempUnit): String {
+    if (!deltaC.isFinite()) return "--°"
     val value = when (unit) {
         TempUnit.CELSIUS -> deltaC
         TempUnit.FAHRENHEIT -> deltaC * 1.8
     }
+    if (!value.isFinite()) return "--°"
     return String.format(Locale.getDefault(), "%.1f°", value)
 }
 
 private fun formatWindDelta(deltaMs: Double, unit: WindUnit): String {
+    if (!deltaMs.isFinite()) return "-- ${unit.symbol}"
     val value = when (unit) {
         WindUnit.KMH -> deltaMs * 3.6
         WindUnit.MPH -> deltaMs * 2.23693629
         WindUnit.KNOTS -> deltaMs * 1.94384449
         WindUnit.MS -> deltaMs
     }
+    if (!value.isFinite()) return "-- ${unit.symbol}"
     return String.format(Locale.getDefault(), "%.1f %s", value, unit.symbol)
 }
 
@@ -872,10 +876,11 @@ private fun AccuracyTrendSparklineCard(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = "History trend",
@@ -1027,10 +1032,12 @@ private fun AccuracyTrendSparklineCard(
 }
 
 private fun formatTempValue(tempC: Double, unit: TempUnit): String {
+    if (!tempC.isFinite()) return "--°"
     val value = when (unit) {
         TempUnit.CELSIUS -> tempC
         TempUnit.FAHRENHEIT -> tempC * 1.8 + 32.0
     }
+    if (!value.isFinite()) return "--°"
     return String.format(Locale.getDefault(), "%.1f°", value)
 }
 

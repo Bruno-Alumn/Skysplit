@@ -18,6 +18,7 @@ import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.theme.DarkSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.LightSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.SkysplitColors
@@ -26,6 +27,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Offscreen editorial poster renderer for sharing a crisp Skysplit multi-model comparison PNG
@@ -70,6 +72,7 @@ object ShareCardRenderer {
         }
 
         withContext(Dispatchers.Main.immediate) {
+            val headline = formatComparisonHeadline(comparison, use24Hour)
             val clip = ClipData.newRawUri("Skysplit forecast", uri)
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "image/png"
@@ -77,7 +80,7 @@ object ShareCardRenderer {
                 clipData = clip
                 putExtra(
                     Intent.EXTRA_TEXT,
-                    "${comparison.city.name} · ${comparison.summaryHeadline.ifBlank { "Skysplit forecast" }}",
+                    "${comparison.city.name} · ${headline.ifBlank { "Skysplit forecast" }}",
                 )
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -126,11 +129,14 @@ object ShareCardRenderer {
             style = Paint.Style.STROKE
         }
 
-        // Header: City + Skysplit wordmark
-        inkPaint.textSize = 52f
-        canvas.drawText(comparison.city.name, pad, 118f, inkPaint)
-
+        // Header: City (ellipsized cleanly to never collide with wordmark) + Skysplit wordmark
         softPaint.textSize = 28f
+        val wordmarkWidth = softPaint.measureText("SKYSPLIT")
+        val maxCityWidth = (WIDTH - pad * 2f - wordmarkWidth - 32f).coerceAtLeast(160f)
+        inkPaint.textSize = 52f
+        val fittedCity = ellipsizeToWidth(comparison.city.name, inkPaint, maxCityWidth)
+        canvas.drawText(fittedCity, pad, 118f, inkPaint)
+
         val tzId = comparison.city.timeZoneId
         val updatedLabel = formatDayAndTime(comparison.lastUpdatedMillis, tzId, use24Hour)
         canvas.drawText(
@@ -169,27 +175,32 @@ object ShareCardRenderer {
             }
         }
 
-        // Multi-model chart panel
-        val chartRect = RectF(pad, 410f, WIDTH - pad, 860f)
+        // Multi-model chart panel (slightly tighter when 7+ models are shown so all rows fit cleanly)
+        val hasFourModelRows = comparison.models.size > 6
+        val chartBottom = if (hasFourModelRows) 836f else 860f
+        val chartRect = RectF(pad, 410f, WIDTH - pad, chartBottom)
         drawPosterChart(canvas, chartRect, comparison, metric, selectedDayIndex, settings, colors, baseTypeface)
 
-        canvas.drawLine(pad, 904f, WIDTH - pad, 904f, linePaint)
+        val dividerY = chartBottom + 36f
+        canvas.drawLine(pad, dividerY, WIDTH - pad, dividerY, linePaint)
 
-        // Active models snapshot grid
+        // Active models snapshot grid (renders all models, including 7th model AEMET)
         softPaint.textSize = 24f
-        canvas.drawText("MODELS COMPARED", pad, 954f, softPaint)
+        canvas.drawText("MODELS COMPARED", pad, dividerY + 46f, softPaint)
 
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         val colWidth = (WIDTH - pad * 2) / 2f
-        comparison.models.take(6).forEachIndexed { idx, model ->
+        val rowPitch = if (hasFourModelRows) 56f else 68f
+        val firstRowY = dividerY + 96f
+        comparison.models.take(8).forEachIndexed { idx, model ->
             val col = idx % 2
             val row = idx / 2
             val x = pad + col * colWidth
-            val y = 1010f + row * 68f
+            val y = firstRowY + row * rowPitch
             dotPaint.color = colors.modelColor(model).toArgb()
             canvas.drawCircle(x + 12f, y - 10f, 9f, dotPaint)
 
-            inkPaint.textSize = 30f
+            inkPaint.textSize = if (hasFourModelRows) 28f else 30f
             inkPaint.typeface = baseTypeface
             canvas.drawText(model.displayName, x + 36f, y, inkPaint)
 
@@ -201,15 +212,42 @@ object ShareCardRenderer {
             inkPaint.textAlign = Paint.Align.LEFT
         }
 
-        // Footer insights
-        canvas.drawLine(pad, 1214f, WIDTH - pad, 1214f, linePaint)
+        // Footer insights (clock-aware)
+        canvas.drawLine(pad, 1218f, WIDTH - pad, 1218f, linePaint)
         softPaint.textSize = 26f
-        val footer = comparison.summaryHeadline.ifBlank {
-            "${comparison.models.size} weather models · Open-Meteo & MET Norway"
+        val headline = formatComparisonHeadline(comparison, use24Hour)
+        val providersNote = if (WeatherModel.AEMET in comparison.models) {
+            "Open-Meteo, MET Norway & AEMET"
+        } else {
+            "Open-Meteo & MET Norway"
         }
-        canvas.drawText(footer.take(72), pad, 1272f, softPaint)
+        val footerRaw = headline.ifBlank {
+            "${comparison.models.size} weather models · $providersNote"
+        }
+        val fittedFooter = ellipsizeToWidth(footerRaw, softPaint, WIDTH - pad * 2f)
+        canvas.drawText(fittedFooter, pad, 1274f, softPaint)
 
         return bitmap
+    }
+
+    internal fun formatPosterTick(value: Double, decimals: Int, locale: Locale = Locale.getDefault()): String {
+        if (!value.isFinite()) return "--"
+        val safe = if (kotlin.math.abs(value) < 1e-6) 0.0 else value
+        return when (decimals) {
+            0 -> "${safe.roundToInt()}"
+            1 -> String.format(locale, "%.1f", safe)
+            else -> String.format(locale, "%.2f", safe)
+        }
+    }
+
+    private fun ellipsizeToWidth(text: String, paint: Paint, maxWidthPx: Float): String {
+        if (text.isEmpty() || paint.measureText(text) <= maxWidthPx) return text
+        val ellipsis = "…"
+        var end = text.length - 1
+        while (end > 1 && paint.measureText(text.substring(0, end) + ellipsis) > maxWidthPx) {
+            end--
+        }
+        return text.substring(0, end.coerceAtLeast(1)).trimEnd() + ellipsis
     }
 
     private fun drawPosterChart(
@@ -229,24 +267,23 @@ object ShareCardRenderer {
         val allValues = mutableListOf<Double>()
         for (h in hours) {
             h.envelopeFor(metric)?.let { env ->
-                allValues.add(convertMetric(env.min, metric, settings))
-                allValues.add(convertMetric(env.max, metric, settings))
+                val lo = convertMetric(env.min, metric, settings)
+                val hi = convertMetric(env.max, metric, settings)
+                if (lo.isFinite()) allValues.add(lo)
+                if (hi.isFinite()) allValues.add(hi)
             }
         }
         if (allValues.isEmpty()) return
-        var minV = allValues.min()
-        var maxV = allValues.max()
-        if (maxV - minV < 1.0) {
-            minV -= 1.0
-            maxV += 1.0
-        }
-        val span = (maxV - minV).coerceAtLeast(0.1)
-        val plot = RectF(rect.left + 72f, rect.top + 20f, rect.right, rect.bottom - 36f)
+        val scale = computeChartScale(allValues, metric, settings.precipUnit)
+        val minV = scale.lower
+        val maxV = scale.upper
+        val span = (maxV - minV).coerceAtLeast(0.01)
+        val plot = RectF(rect.left + 84f, rect.top + 20f, rect.right, rect.bottom - 36f)
 
         fun xFor(i: Int): Float = plot.left + plot.width() * i / (hours.size - 1).coerceAtLeast(1)
         fun yFor(v: Double): Float = plot.bottom - (plot.height() * ((v - minV) / span)).toFloat()
 
-        // Gridlines & Y labels
+        // Gridlines & unit-aware Y labels
         val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.hairline.toArgb()
             strokeWidth = 2f
@@ -257,11 +294,11 @@ object ShareCardRenderer {
             this.typeface = typeface
             textAlign = Paint.Align.RIGHT
         }
-        for (step in 0..3) {
-            val v = minV + span * step / 3.0
-            val y = yFor(v)
+        for (tick in scale.ticks) {
+            val y = yFor(tick)
+            if (y < plot.top - 4f || y > plot.bottom + 4f) continue
             canvas.drawLine(plot.left, y, plot.right, y, gridPaint)
-            canvas.drawText(String.format(Locale.getDefault(), "%.0f", v), plot.left - 16f, y + 8f, labelPaint)
+            canvas.drawText(formatPosterTick(tick, scale.decimals), plot.left - 16f, y + 8f, labelPaint)
         }
 
         // Spread band
@@ -269,8 +306,10 @@ object ShareCardRenderer {
         var started = false
         for (i in hours.indices) {
             val env = hours[i].envelopeFor(metric) ?: continue
+            val hi = convertMetric(env.max, metric, settings)
+            if (!hi.isFinite()) continue
             val px = xFor(i)
-            val py = yFor(convertMetric(env.max, metric, settings))
+            val py = yFor(hi)
             if (!started) {
                 bandPath.moveTo(px, py)
                 started = true
@@ -281,7 +320,9 @@ object ShareCardRenderer {
         if (started) {
             for (i in hours.indices.reversed()) {
                 val env = hours[i].envelopeFor(metric) ?: continue
-                bandPath.lineTo(xFor(i), yFor(convertMetric(env.min, metric, settings)))
+                val lo = convertMetric(env.min, metric, settings)
+                if (!lo.isFinite()) continue
+                bandPath.lineTo(xFor(i), yFor(lo))
             }
             bandPath.close()
             val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -305,12 +346,13 @@ object ShareCardRenderer {
             var drawing = false
             for (i in hours.indices) {
                 val raw = hours[i].modelValues[model]?.valueFor(metric)
-                if (raw == null) {
+                val converted = raw?.let { convertMetric(it, metric, settings) }?.takeIf { it.isFinite() }
+                if (converted == null) {
                     drawing = false
                     continue
                 }
                 val px = xFor(i)
-                val py = yFor(convertMetric(raw, metric, settings))
+                val py = yFor(converted)
                 if (!drawing) {
                     path.moveTo(px, py)
                     drawing = true
@@ -328,12 +370,13 @@ object ShareCardRenderer {
         var drawing = false
         for (i in hours.indices) {
             val env = hours[i].envelopeFor(metric)
-            if (env == null) {
+            val med = env?.median?.let { convertMetric(it, metric, settings) }?.takeIf { it.isFinite() }
+            if (med == null) {
                 drawing = false
                 continue
             }
             val px = xFor(i)
-            val py = yFor(convertMetric(env.median, metric, settings))
+            val py = yFor(med)
             if (!drawing) {
                 path.moveTo(px, py)
                 drawing = true

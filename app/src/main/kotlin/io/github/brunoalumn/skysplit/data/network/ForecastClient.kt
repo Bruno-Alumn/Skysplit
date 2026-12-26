@@ -36,6 +36,7 @@ import okhttp3.ResponseBody
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.text.Normalizer
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
@@ -211,16 +212,54 @@ class ForecastClient(
 
     /**
      * Searches cities via Open-Meteo Geocoding API and disambiguates near-duplicates.
+     * Normalizes Unicode (NFC), strips control/zero-width characters, handles `"City, Region/Country"`
+     * queries gracefully, and falls back to diacritic-folded ASCII if an accented query returns empty.
      */
     suspend fun searchCities(
         query: String,
         language: String = Locale.getDefault().language.ifBlank { "en" },
     ): List<City> = withContext(Dispatchers.IO) {
-        val trimmed = query.trim()
-        if (trimmed.length < 2) return@withContext emptyList()
-        val url = ForecastEndpoints.geocodingUrl(trimmed, language)
+        val sanitized = ForecastEndpoints.sanitizeGeocodingQuery(query)
+        if (sanitized.length < 2) return@withContext emptyList()
+
+        val direct = fetchGeocodingResults(sanitized, language)
+        if (direct.isNotEmpty()) return@withContext direct
+
+        // Handle "City, Country/Region" queries (Open-Meteo's name param expects a place name alone).
+        val commaIdx = sanitized.indexOf(',')
+        if (commaIdx > 0) {
+            val primary = sanitized.substring(0, commaIdx).trim()
+            val qualifier = sanitized.substring(commaIdx + 1).trim()
+            if (primary.length >= 2) {
+                val primaryResults = fetchGeocodingResults(primary, language)
+                if (primaryResults.isNotEmpty()) {
+                    val foldedQual = Formatters.foldForComparison(qualifier)
+                    if (foldedQual.isNotEmpty()) {
+                        val filtered = primaryResults.filter { city ->
+                            val hay = Formatters.foldForComparison(
+                                "${city.region} ${city.country} ${city.countryCode}",
+                            )
+                            foldedQual in hay
+                        }
+                        if (filtered.isNotEmpty()) return@withContext filtered
+                    }
+                    return@withContext primaryResults
+                }
+            }
+        }
+
+        // Diacritic-folded fallback when accented input returned zero hits.
+        val folded = Formatters.foldForComparison(sanitized)
+        if (folded.length >= 2 && folded != sanitized.lowercase(Locale.ROOT)) {
+            return@withContext fetchGeocodingResults(folded, language)
+        }
+        emptyList()
+    }
+
+    private suspend fun fetchGeocodingResults(query: String, language: String): List<City> {
+        val url = ForecastEndpoints.geocodingUrl(query, language)
         val body = executeGet(url, acceptHeader = "application/json")
-        ForecastParsers.parseOpenMeteoGeocoding(body)
+        return ForecastParsers.parseOpenMeteoGeocoding(body)
     }
 
     /**
@@ -518,11 +557,46 @@ object ForecastEndpoints {
             .toString()
     }
 
+    private const val MAX_GEOCODING_QUERY_LENGTH = 100
+
+    /**
+     * Normalizes a user-typed city search query: strips ISO control and zero-width characters,
+     * collapses internal whitespace, normalizes to Unicode NFC, and enforces a safe max length.
+     */
+    fun sanitizeGeocodingQuery(raw: String): String {
+        val cleaned = buildString(raw.length.coerceAtMost(MAX_GEOCODING_QUERY_LENGTH * 2)) {
+            var lastWasSpace = true
+            for (ch in raw) {
+                if (Character.isISOControl(ch) || ch == '\u200B' || ch == '\u200C' || ch == '\u200D' || ch == '\uFEFF') {
+                    if (!lastWasSpace && (ch == '\n' || ch == '\r' || ch == '\t')) {
+                        append(' ')
+                        lastWasSpace = true
+                    }
+                    continue
+                }
+                if (ch.isWhitespace() || Character.isSpaceChar(ch)) {
+                    if (!lastWasSpace) {
+                        append(' ')
+                        lastWasSpace = true
+                    }
+                } else {
+                    append(ch)
+                    lastWasSpace = false
+                }
+            }
+        }.trim()
+        if (cleaned.isEmpty()) return ""
+        val nfc = Normalizer.normalize(cleaned, Normalizer.Form.NFC)
+        return if (nfc.length <= MAX_GEOCODING_QUERY_LENGTH) nfc else nfc.take(MAX_GEOCODING_QUERY_LENGTH).trim()
+    }
+
     fun geocodingUrl(query: String, language: String = "en", count: Int = 12): String {
+        val cleanQuery = sanitizeGeocodingQuery(query)
+        val cleanLang = language.trim().lowercase(Locale.ROOT).takeIf { it.length in 2..8 } ?: "en"
         return OPEN_METEO_GEOCODING_URL.toHttpUrl().newBuilder()
-            .addQueryParameter("name", query)
-            .addQueryParameter("count", count.toString())
-            .addQueryParameter("language", language)
+            .addQueryParameter("name", cleanQuery)
+            .addQueryParameter("count", count.coerceIn(1, 20).toString())
+            .addQueryParameter("language", cleanLang)
             .addQueryParameter("format", "json")
             .build()
             .toString()
@@ -1064,22 +1138,38 @@ object ForecastParsers {
         }.getOrNull() ?: return emptyList()
         if (dto.error == true) return emptyList()
         val raw = dto.results.orEmpty().mapNotNull { place ->
-            val name = place.name.trim()
+            val name = Normalizer.normalize(place.name.trim(), Normalizer.Form.NFC)
             if (name.isEmpty() || !ForecastClient.isValidCoordinate(place.latitude, place.longitude)) {
                 return@mapNotNull null
             }
+            val safeLat = if (place.latitude == 0.0) 0.0 else place.latitude
+            val safeLon = if (place.longitude == 0.0) 0.0 else place.longitude
+            val cleanTz = place.timezone?.trim()?.takeIf { tz ->
+                tz.isNotEmpty() && isKnownTimeZoneId(tz)
+            } ?: "UTC"
+            val canonicalId = if (place.id > 0L) {
+                "om:${place.id}"
+            } else {
+                String.format(Locale.US, "om:%.4f,%.4f", safeLat, safeLon)
+            }
             City(
-                id = "om:${place.id}",
+                id = canonicalId,
                 name = name,
-                region = place.admin1.orEmpty().trim(),
-                country = place.country.orEmpty().trim(),
+                region = Normalizer.normalize(place.admin1.orEmpty().trim(), Normalizer.Form.NFC),
+                country = Normalizer.normalize(place.country.orEmpty().trim(), Normalizer.Form.NFC),
                 countryCode = place.countryCode.orEmpty().trim().uppercase(Locale.ROOT),
-                latitude = place.latitude,
-                longitude = place.longitude,
-                timeZoneId = place.timezone?.takeIf { it.isNotBlank() } ?: "UTC",
+                latitude = safeLat,
+                longitude = safeLon,
+                timeZoneId = cleanTz,
             )
         }
         return Formatters.disambiguateCities(raw).map { it.city }
+    }
+
+    private fun isKnownTimeZoneId(id: String): Boolean {
+        if (id.equals("UTC", ignoreCase = true) || id.equals("GMT", ignoreCase = true)) return true
+        val resolved = TimeZone.getTimeZone(id)
+        return resolved.id.equals(id, ignoreCase = true) || id.startsWith("GMT+", ignoreCase = true) || id.startsWith("GMT-", ignoreCase = true)
     }
 
     // MARK: - Open-Meteo Air Quality & Pollen

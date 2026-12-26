@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -46,6 +47,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -230,6 +232,8 @@ internal fun MinimalSwitch(
 
 /**
  * Compact minimalist segmented word strip with 1.dp hairlines and >= 48dp touch height.
+ * Automatically wraps 3+ options into a clean 2-column grid on narrow screens or large font scales
+ * (e.g. 2x accessibility scaling) so labels never clip or crush.
  */
 @Composable
 internal fun <T> MinimalSegmentedStrip(
@@ -240,41 +244,96 @@ internal fun <T> MinimalSegmentedStrip(
     enabled: Boolean = true,
 ) {
     val colors = LocalSkysplitColors.current
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .alpha(if (enabled) 1f else 0.45f)
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.wash)
-            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-            .padding(3.dp)
-            .selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        options.forEach { (value, label) ->
-            val isSelected = value == selected
-            Box(
+    val density = LocalDensity.current
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val minPerOption = 68.dp * density.fontScale.coerceIn(1f, 2f)
+        val useWrappedGrid = options.size >= 3 && (maxWidth / options.size) < minPerOption
+
+        if (useWrappedGrid) {
+            Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .sizeIn(minHeight = 48.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(if (isSelected) colors.ink else Color.Transparent)
-                    .semantics { this.selected = isSelected }
-                    .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) }
-                    .padding(horizontal = 6.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .alpha(if (enabled) 1f else 0.45f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.wash)
+                    .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                    .padding(3.dp)
+                    .selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-                    ),
-                    color = if (isSelected) colors.paper else colors.softInk,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                options.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        rowItems.forEach { (value, label) ->
+                            val isSelected = value == selected
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .sizeIn(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (isSelected) colors.ink else Color.Transparent)
+                                    .semantics { this.selected = isSelected }
+                                    .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                    ),
+                                    color = if (isSelected) colors.paper else colors.softInk,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (enabled) 1f else 0.45f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.wash)
+                    .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                    .padding(3.dp)
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                options.forEach { (value, label) ->
+                    val isSelected = value == selected
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .sizeIn(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (isSelected) colors.ink else Color.Transparent)
+                            .semantics { this.selected = isSelected }
+                            .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) }
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                            ),
+                            color = if (isSelected) colors.paper else colors.softInk,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }

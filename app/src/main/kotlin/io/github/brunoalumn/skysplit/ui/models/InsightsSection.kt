@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,14 +84,14 @@ fun InsightsSection(
     selectedGlobalHourIndex: Int?,
     onJumpToHour: (Int) -> Unit,
     onSelectOutdoorPreset: (OutdoorPreset) -> Unit,
-    onUpdateCustomOutdoorThresholds: (CustomOutdoorThresholds) -> Unit = {},
     modifier: Modifier = Modifier,
+    onUpdateCustomOutdoorThresholds: (CustomOutdoorThresholds) -> Unit = {},
 ) {
     val colors = LocalSkysplitColors.current
     val tzId = comparison.city.timeZoneId
     val split = comparison.biggestSplit
     val window = comparison.outdoorWindow
-    var isEditingCustom by remember { mutableStateOf(false) }
+    var isEditingCustom by rememberSaveable { mutableStateOf(false) }
 
     val splitHourIndex = remember(comparison.hourly, split) {
         split?.let { s ->
@@ -175,7 +176,7 @@ fun InsightsSection(
                     val active = preset == settings.outdoorPreset
                     Box(
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 48.dp)
                             .clip(CircleShape)
                             .background(if (active) colors.strongWash else colors.wash.copy(alpha = 0.55f))
                             .semantics { selected = active }
@@ -252,7 +253,7 @@ private fun CustomOutdoorThresholdsCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
+                .heightIn(min = 48.dp)
                 .clickable(role = Role.Button, onClick = onToggleExpanded)
                 .semantics(mergeDescendants = true) {
                     stateDescription = if (expanded) "Expanded" else "Collapsed"
@@ -373,7 +374,7 @@ private fun <T> ThresholdChipGroup(
                 val active = value == selected
                 Box(
                     modifier = Modifier
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .background(if (active) colors.ink else colors.paper)
                         .border(1.dp, if (active) colors.ink else colors.hairline, CircleShape)

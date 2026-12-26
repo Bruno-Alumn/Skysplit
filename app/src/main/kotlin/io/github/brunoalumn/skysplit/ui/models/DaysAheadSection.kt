@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,7 +98,7 @@ fun DaysAheadSection(
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
     val tzId = comparison.city.timeZoneId
-    var expandedDayIndex by remember(comparison.city.id) { mutableStateOf<Int?>(null) }
+    var expandedDayIndex by rememberSaveable(comparison.city.id) { mutableStateOf<Int?>(null) }
 
     val globalRange = remember(days) {
         val lo = days.mapNotNull { it.lowTempC?.min }.minOrNull()
@@ -111,10 +112,11 @@ fun DaysAheadSection(
             .padding(vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = stringResource(R.string.days_ahead),
@@ -414,15 +416,15 @@ private fun DayExpandedEnvelopePanel(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Header: Agreement summary + Focus chart pill
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f),
             ) {
                 Box(
                     modifier = Modifier
@@ -438,7 +440,7 @@ private fun DayExpandedEnvelopePanel(
                     text = summaryTitle,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                     color = colors.ink,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -571,7 +573,7 @@ private fun DailyEnvelopeSparkline(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(82.dp)
+            .height(82.dp * density.fontScale.coerceIn(1f, 1.3f))
             .semantics { contentDescription = spoken }
             .drawWithCache {
                 val w = size.width
@@ -783,10 +785,11 @@ private fun DayPrecipitationSplitBlock(
             },
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = "Precipitation (${day.rainyModelCount}/${day.totalModelCount} models)",
