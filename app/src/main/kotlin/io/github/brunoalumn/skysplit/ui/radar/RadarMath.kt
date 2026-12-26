@@ -99,6 +99,13 @@ data class PlacedRadarCityPin<T>(
     val payload: T,
 )
 
+data class RadarWindVectorVisuals(
+    val cycleSpeed: Float,
+    val travelPx: Float,
+    val baseStreakPx: Float,
+    val intensityFraction: Float,
+)
+
 object RadarMath {
     const val MIN_ZOOM: Float = 3f
     const val MAX_ZOOM: Float = 12f
@@ -115,6 +122,30 @@ object RadarMath {
 
     private const val OSM_TILE_HOST = "https://tile.openstreetmap.org"
     private val CARDINAL_DIRECTIONS = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+
+    private val radarDateFormatCache = object : ThreadLocal<HashMap<String, SimpleDateFormat>>() {
+        override fun initialValue(): HashMap<String, SimpleDateFormat> = HashMap(8)
+    }
+
+    private val radarDateScratch = object : ThreadLocal<Date>() {
+        override fun initialValue(): Date = Date()
+    }
+
+    private fun formatRadarClock(pattern: String, timeZoneId: String, epochMillis: Long): String {
+        val tzKey = timeZoneId.ifBlank { "UTC" }
+        val locale = Locale.getDefault()
+        val key = "$pattern|$tzKey|${locale.toLanguageTag()}"
+        val map = radarDateFormatCache.get()!!
+        val sdf = map.getOrPut(key) {
+            if (map.size >= 16) map.clear()
+            SimpleDateFormat(pattern, locale).apply {
+                timeZone = TimeZone.getTimeZone(tzKey)
+            }
+        }
+        val date = radarDateScratch.get()!!
+        date.time = epochMillis
+        return sdf.format(date)
+    }
 
     /** RainViewer Color Scheme 2 ("Universal Blue") stepped bands from 15 dBZ to 60 dBZ. */
     val UNIVERSAL_BLUE_BANDS: LongArray = longArrayOf(
@@ -284,12 +315,15 @@ object RadarMath {
         dragPxY: Float,
         tileDrawSizePx: Float,
     ): GeoPoint {
-        if (tileDrawSizePx <= 0f) return center
-        val n = 2.0.pow(zoom)
-        val current = latLonToWorldTile(center.latitude, center.longitude, zoom)
+        if (!tileDrawSizePx.isFinite() || tileDrawSizePx <= 0f || !dragPxX.isFinite() || !dragPxY.isFinite()) {
+            return center
+        }
+        val safeZoom = clampZoom(zoom)
+        val n = 2.0.pow(safeZoom)
+        val current = latLonToWorldTile(center.latitude, center.longitude, safeZoom)
         val nextX = current.x - dragPxX / tileDrawSizePx
         val nextY = (current.y - dragPxY / tileDrawSizePx).coerceIn(0.0, n)
-        return worldTileToLatLon(nextX, nextY, zoom)
+        return worldTileToLatLon(nextX, nextY, safeZoom)
     }
 
     /**
@@ -304,14 +338,20 @@ object RadarMath {
         focalOffsetFromCenterPxY: Float,
         tileDrawSizePx: Float,
     ): Pair<GeoPoint, Double> {
+        val safeCurrent = clampZoom(currentZoom)
         val clampedTarget = clampZoom(targetZoom)
-        if (tileDrawSizePx <= 0f || clampedTarget == currentZoom) {
+        if (!tileDrawSizePx.isFinite() ||
+            tileDrawSizePx <= 0f ||
+            !focalOffsetFromCenterPxX.isFinite() ||
+            !focalOffsetFromCenterPxY.isFinite() ||
+            clampedTarget == safeCurrent
+        ) {
             return center to clampedTarget
         }
-        val centerAtOld = latLonToWorldTile(center.latitude, center.longitude, currentZoom)
+        val centerAtOld = latLonToWorldTile(center.latitude, center.longitude, safeCurrent)
         val focalTileOldX = centerAtOld.x + focalOffsetFromCenterPxX / tileDrawSizePx
         val focalTileOldY = centerAtOld.y + focalOffsetFromCenterPxY / tileDrawSizePx
-        val focalGeo = worldTileToLatLon(focalTileOldX, focalTileOldY, currentZoom)
+        val focalGeo = worldTileToLatLon(focalTileOldX, focalTileOldY, safeCurrent)
 
         val focalAtNew = latLonToWorldTile(focalGeo.latitude, focalGeo.longitude, clampedTarget)
         val newCenterX = focalAtNew.x - focalOffsetFromCenterPxX / tileDrawSizePx
@@ -332,9 +372,13 @@ object RadarMath {
         viewportHeightPx: Float,
         tileDrawSizePx: Float,
     ): Pair<Float, Float> {
-        val n = 2.0.pow(zoom)
-        val centerTile = latLonToWorldTile(center.latitude, center.longitude, zoom)
-        val targetTile = latLonToWorldTile(point.latitude, point.longitude, zoom)
+        if (!viewportWidthPx.isFinite() || !viewportHeightPx.isFinite() || !tileDrawSizePx.isFinite() || tileDrawSizePx <= 0f) {
+            return 0f to 0f
+        }
+        val safeZoom = clampZoom(zoom)
+        val n = 2.0.pow(safeZoom)
+        val centerTile = latLonToWorldTile(center.latitude, center.longitude, safeZoom)
+        val targetTile = latLonToWorldTile(point.latitude, point.longitude, safeZoom)
 
         var dx = targetTile.x - centerTile.x
         if (dx > n / 2.0) dx -= n
@@ -359,7 +403,13 @@ object RadarMath {
         maxTileZoom: Int = MAX_ZOOM.toInt(),
         includePrefetchRing: Boolean = true,
     ): VisibleTileSet {
-        if (viewportWidthPx <= 0f || viewportHeightPx <= 0f || tileDrawSizePx <= 0f) {
+        if (!viewportWidthPx.isFinite() ||
+            !viewportHeightPx.isFinite() ||
+            !tileDrawSizePx.isFinite() ||
+            viewportWidthPx <= 0f ||
+            viewportHeightPx <= 0f ||
+            tileDrawSizePx <= 0f
+        ) {
             return VisibleTileSet(tileZoom = MIN_ZOOM.toInt(), visible = emptyList(), prefetch = emptyList())
         }
         val clampedZoom = clampZoom(zoom)
@@ -452,10 +502,7 @@ object RadarMath {
             abs(nowMillis - frameMillis) < MAX_LIVE_AGE_MILLIS
 
         val pattern = if (use24Hour) "HH:mm" else "h:mm a"
-        val formatter = SimpleDateFormat(pattern, Locale.getDefault()).apply {
-            timeZone = TimeZone.getTimeZone(timeZoneId.ifBlank { "UTC" })
-        }
-        val clockText = formatter.format(Date(frameMillis))
+        val clockText = formatRadarClock(pattern, timeZoneId, frameMillis)
 
         val relativeText = when {
             isLiveNow -> "Now"
@@ -515,6 +562,42 @@ object RadarMath {
     fun downwindBearingDegrees(fromDegrees: Double): Double =
         if (!fromDegrees.isFinite()) 0.0 else ((fromDegrees + 180.0) % 360.0 + 360.0) % 360.0
 
+    /**
+     * Computes bounded, smooth wind-flow streak geometry from light breeze (`0.2 m/s`) through
+     * hurricane/typhoon speeds (`55+ m/s` / `200+ km/h`) without overflowing or vanishing on any viewport.
+     */
+    fun computeWindVectorVisuals(
+        windSpeedMs: Double,
+        viewportMinPx: Float,
+        density: Float,
+    ): RadarWindVectorVisuals? {
+        if (!windSpeedMs.isFinite() ||
+            windSpeedMs <= 0.15 ||
+            !viewportMinPx.isFinite() ||
+            viewportMinPx <= 0f ||
+            !density.isFinite() ||
+            density <= 0f
+        ) {
+            return null
+        }
+        val clampedMs = windSpeedMs.coerceIn(0.15, 55.0)
+        // Smooth saturating curve: separates calm (2 m/s), gale (18 m/s), and hurricane (45+ m/s).
+        val norm = sqrt((clampedMs - 0.15) / (55.0 - 0.15)).coerceIn(0.0, 1.0).toFloat()
+        val cycleSpeed = (0.26f + norm * 0.89f).coerceIn(0.26f, 1.15f)
+        val maxTravel = minOf(viewportMinPx * 0.24f, 132f * density).coerceAtLeast(12f * density)
+        val minTravel = minOf(48f * density, maxTravel)
+        val travelPx = (viewportMinPx * (0.14f + 0.08f * norm)).coerceIn(minTravel, maxTravel)
+        val maxStreak = minOf(viewportMinPx * 0.26f, 64f * density).coerceAtLeast(10f * density)
+        val minStreak = minOf(18f * density, maxStreak)
+        val baseStreakPx = ((20f + 44f * norm) * density).coerceIn(minStreak, maxStreak)
+        return RadarWindVectorVisuals(
+            cycleSpeed = cycleSpeed,
+            travelPx = travelPx,
+            baseStreakPx = baseStreakPx,
+            intensityFraction = norm,
+        )
+    }
+
     private const val EARTH_CIRCUMFERENCE_METERS = 40_075_016.68557849
     private const val METERS_PER_KM = 1_000.0
     private const val METERS_PER_MILE = 1_609.344
@@ -543,7 +626,7 @@ object RadarMath {
         zoom: Double,
         tileDrawSizePx: Float,
     ): Double {
-        if (tileDrawSizePx <= 0f) return 0.0
+        if (!tileDrawSizePx.isFinite() || tileDrawSizePx <= 0f) return 0.0
         val latRad = Math.toRadians(clampLatitude(latitude))
         val worldPx = tileDrawSizePx.toDouble() * 2.0.pow(clampZoom(zoom))
         return (EARTH_CIRCUMFERENCE_METERS * cos(latRad)).coerceAtLeast(1.0) / worldPx
@@ -560,7 +643,7 @@ object RadarMath {
         density: Float,
         useImperial: Boolean,
     ): RadarRangeRings? {
-        if (tileDrawSizePx <= 0f || density <= 0f) return null
+        if (!tileDrawSizePx.isFinite() || !density.isFinite() || tileDrawSizePx <= 0f || density <= 0f) return null
         val mpp = metersPerPixel(latitude, zoom, tileDrawSizePx)
         if (mpp <= 0.0) return null
 

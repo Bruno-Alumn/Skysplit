@@ -250,7 +250,7 @@ private fun AdvisoryDetailRow(
             verticalArrangement = Arrangement.spacedBy(4.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            val expiryLabel = advisory.expiresMillis?.let {
+            val expiryLabel = advisory.expiresMillis?.takeIf { it > 0L }?.let {
                 "${stringResource(R.string.advisory_until_prefix)} ${formatDayAndTime(it, timeZoneId, use24Hour)}"
             }
             if (expiryLabel != null) {
@@ -265,7 +265,7 @@ private fun AdvisoryDetailRow(
                 Spacer(modifier = Modifier)
             }
 
-            val peakIdx = advisory.peakHourIndex
+            val peakIdx = advisory.peakHourIndex?.takeIf { it >= 0 }
             if (peakIdx != null) {
                 Box(
                     modifier = Modifier

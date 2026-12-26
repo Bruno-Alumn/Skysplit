@@ -217,7 +217,7 @@ private fun PrecipitationTotalsSplitBar(
             )
         }
 
-        if (totals.medianTotalMm >= 0.05) {
+        if (totals.medianTotalMm.isFinite() && totals.medianTotalMm >= 0.05) {
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -232,8 +232,10 @@ private fun PrecipitationTotalsSplitBar(
 
                 val gapPx = if (totals.hasRain && totals.hasSnow) 2.dp.toPx() else 0f
                 val usableW = (w - gapPx).coerceAtLeast(0f)
-                val rainW = usableW * totals.rainShare
-                val snowW = usableW * totals.snowShare
+                val rainShare = totals.rainShare.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+                val snowShare = totals.snowShare.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+                val rainW = usableW * rainShare
+                val snowW = usableW * snowShare
 
                 if (rainW > 0.5f) {
                     drawRect(
@@ -319,10 +321,12 @@ private fun PrecipitationTotalsSplitBar(
 }
 
 private fun formatAccumulationBare(mm: Double, unit: PrecipUnit): String {
+    if (!mm.isFinite()) return "--"
+    val safe = mm.coerceAtLeast(0.0)
     val locale = Locale.getDefault()
     return when (unit) {
-        PrecipUnit.MM -> if (mm >= 10.0) String.format(locale, "%.0f", mm) else String.format(locale, "%.1f", mm)
-        PrecipUnit.INCHES -> String.format(locale, "%.2f", mm / 25.4)
+        PrecipUnit.MM -> if (safe >= 10.0) String.format(locale, "%.0f", safe) else String.format(locale, "%.1f", safe)
+        PrecipUnit.INCHES -> String.format(locale, "%.2f", safe / 25.4)
     }
 }
 
@@ -330,11 +334,13 @@ private fun formatAccumulation(mm: Double, unit: PrecipUnit): String =
     "${formatAccumulationBare(mm, unit)} ${unit.symbol}"
 
 private fun formatSnowDepth(cm: Double, unit: PrecipUnit): String {
+    if (!cm.isFinite()) return "--"
+    val safe = cm.coerceAtLeast(0.0)
     val locale = Locale.getDefault()
     return when (unit) {
-        PrecipUnit.MM -> if (cm >= 10.0) String.format(locale, "%.0f cm", cm) else String.format(locale, "%.1f cm", cm)
+        PrecipUnit.MM -> if (safe >= 10.0) String.format(locale, "%.0f cm", safe) else String.format(locale, "%.1f cm", safe)
         PrecipUnit.INCHES -> {
-            val inches = cm / 2.54
+            val inches = safe / 2.54
             if (inches >= 10.0) String.format(locale, "%.0f in", inches) else String.format(locale, "%.1f in", inches)
         }
     }
@@ -395,14 +401,14 @@ private fun RainStripsBlock(
                 timeline.rows.forEach { row ->
                     key(row.model) {
                         val firstRainHour = remember(row.hourlyAmountsMm) {
-                            row.hourlyAmountsMm.indexOfFirst { it != null && it >= 0.095 }.takeIf { it >= 0 }
+                            row.hourlyAmountsMm.indexOfFirst { it != null && it.isFinite() && it >= 0.095 }.takeIf { it >= 0 }
                         }
                         val spokenRowSummary = remember(row, timeline.startMillis, timeZoneId, use24Hour) {
                             val wetHours = row.hourlyAmountsMm.indices.filter {
                                 val v = row.hourlyAmountsMm[it]
-                                v != null && v >= 0.095
+                                v != null && v.isFinite() && v >= 0.095
                             }
-                            val missingCount = row.hourlyAmountsMm.count { it == null }
+                            val missingCount = row.hourlyAmountsMm.count { it == null || !it.isFinite() }
                             buildString {
                                 append(row.model.displayName)
                                 append(": ")
@@ -472,20 +478,21 @@ private fun RainStripsBlock(
                             ) {
                                 val colW = size.width / hourCount
                                 val gapX = 1.dp.toPx()
-                                val dropMaxW = (colW - gapX * 2f).coerceAtLeast(2f)
                                 val maxH = (size.height - 4.dp.toPx()).coerceAtLeast(4f)
-                                val dryColor = colors.ink.copy(alpha = if (colors.isDark) 0.11f else 0.08f)
+                                val cellInnerW = (colW - gapX * 2f).coerceAtLeast(2f)
+                                val dropMaxW = minOf(cellInnerW, maxH * 1.4f).coerceAtLeast(2f)
+                                val dryColor = colors.ink.copy(alpha = if (colors.isDark) 0.14f else 0.09f)
 
                                 for (i in 0 until hourCount) {
                                     val mm = row.hourlyAmountsMm.getOrNull(i)
                                     val cellLeft = i * colW + gapX
-                                    val cx = cellLeft + dropMaxW / 2f
+                                    val cx = cellLeft + cellInnerW / 2f
 
-                                    if (mm == null) {
+                                    if (mm == null || !mm.isFinite()) {
                                         drawRoundRect(
                                             color = colors.strongLine.copy(alpha = 0.6f),
-                                            topLeft = Offset(cellLeft, 3.dp.toPx()),
-                                            size = Size(dropMaxW, size.height - 6.dp.toPx()),
+                                            topLeft = Offset(cx - dropMaxW / 2f, 3.dp.toPx()),
+                                            size = Size(dropMaxW, (size.height - 6.dp.toPx()).coerceAtLeast(2f)),
                                             cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
                                             style = missingStroke,
                                         )
@@ -494,15 +501,15 @@ private fun RainStripsBlock(
                                         val dryH = 2.dp.toPx()
                                         drawRoundRect(
                                             color = dryColor,
-                                            topLeft = Offset(cellLeft, size.height - dryH - 3.dp.toPx()),
+                                            topLeft = Offset(cx - dropMaxW / 2f, size.height - dryH - 3.dp.toPx()),
                                             size = Size(dropMaxW, dryH),
                                             cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
                                         )
                                     } else {
-                                        // Raindrop capsule scaling cleanly in height & opacity with mm/h
+                                        // Raindrop capsule scaling cleanly in height & opacity with mm/h (clamped for 200+ mm deluge)
                                         val intensity = sqrt((mm / 6.0).coerceIn(0.0, 1.0)).toFloat()
-                                        val dropH = (maxH * (0.28f + 0.72f * intensity)).coerceAtLeast(4.dp.toPx())
-                                        val dropW = (dropMaxW * (0.62f + 0.38f * intensity)).coerceAtLeast(2.5.dp.toPx())
+                                        val dropH = (maxH * (0.28f + 0.72f * intensity)).coerceIn(4.dp.toPx(), maxH)
+                                        val dropW = (dropMaxW * (0.62f + 0.38f * intensity)).coerceIn(2.5.dp.toPx(), dropMaxW)
                                         val alpha = (0.38f + 0.62f * intensity).coerceIn(0.35f, 1f)
                                         drawRoundRect(
                                             color = colors.rainColor.copy(alpha = alpha),

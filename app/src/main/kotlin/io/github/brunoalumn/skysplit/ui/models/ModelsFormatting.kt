@@ -155,15 +155,21 @@ internal fun formatMetricValue(
         MetricKind.RAIN -> {
             val safeSi = siValue.coerceAtLeast(0.0)
             val safeV = v.coerceAtLeast(0.0)
-            if (safeSi < 0.05) {
-                if (compact) "0" else "0 ${settings.precipUnit.symbol}"
-            } else if (settings.precipUnit == PrecipUnit.INCHES) {
-                val pattern = if (safeV < 0.1) "%.2f" else "%.1f"
-                val num = String.format(locale, pattern, safeV)
-                if (compact) num else "$num in"
+            if (settings.precipUnit == PrecipUnit.INCHES) {
+                if (safeV < 0.005) {
+                    if (compact) "0" else "0 in"
+                } else {
+                    val pattern = if (safeV < 0.1) "%.2f" else "%.1f"
+                    val num = String.format(locale, pattern, safeV)
+                    if (compact) num else "$num in"
+                }
             } else {
-                val num = if (safeV >= 10.0) "${safeV.roundToInt()}" else String.format(locale, "%.1f", safeV)
-                if (compact) num else "$num mm"
+                if (safeSi < 0.05) {
+                    if (compact) "0" else "0 mm"
+                } else {
+                    val num = if (safeV >= 10.0) "${safeV.roundToInt()}" else String.format(locale, "%.1f", safeV)
+                    if (compact) num else "$num mm"
+                }
             }
         }
         MetricKind.CLOUDS, MetricKind.HUMIDITY -> {

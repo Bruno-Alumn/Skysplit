@@ -367,5 +367,52 @@ class RadarMathTest {
         val clean = DoubleArray(24 * 24) { 1.0 }
         assertNull(RadarMath.estimateStormTrack(poisoned, clean, 24, 5_000.0, 1_200.0))
         assertNull(RadarMath.estimateStormTrack(clean, clean, 24, Double.NaN, 1_200.0))
+
+        // Non-finite viewport / drag / focal arguments stay safe without propagating NaN
+        val paris = GeoPoint(48.8566, 2.3522)
+        assertEquals(paris, RadarMath.panCenter(paris, 7.0, Float.NaN, 10f, 256f))
+        assertEquals(paris, RadarMath.zoomAroundFocalPoint(paris, 7.0, 8.0, Float.NaN, 0f, 256f).first)
+        assertTrue(RadarMath.computeVisibleTiles(paris, 7.0, Float.NaN, 800f, 256f).visible.isEmpty())
+        assertNull(RadarMath.computeRangeRings(48.85, 7.0, Float.NaN, 3f, false))
+    }
+
+    @Test
+    fun `computeWindVectorVisuals scales smoothly from breeze to hurricane and bounds to viewport`() {
+        assertNull(RadarMath.computeWindVectorVisuals(0.1, 1080f, 3f))
+        assertNull(RadarMath.computeWindVectorVisuals(Double.NaN, 1080f, 3f))
+        assertNull(RadarMath.computeWindVectorVisuals(10.0, 0f, 3f))
+
+        val breeze = RadarMath.computeWindVectorVisuals(3.0, 1080f, 3f)!!
+        val gale = RadarMath.computeWindVectorVisuals(20.0, 1080f, 3f)!!
+        val hurricane = RadarMath.computeWindVectorVisuals(45.0, 1080f, 3f)!!
+        val superTyphoon = RadarMath.computeWindVectorVisuals(80.0, 1080f, 3f)!!
+
+        assertTrue(breeze.cycleSpeed < gale.cycleSpeed)
+        assertTrue(gale.cycleSpeed < hurricane.cycleSpeed)
+        assertTrue(hurricane.cycleSpeed <= 1.15f)
+        assertTrue(superTyphoon.cycleSpeed <= 1.15f)
+        assertTrue(breeze.baseStreakPx < hurricane.baseStreakPx)
+        assertTrue(superTyphoon.baseStreakPx <= 64f * 3f + 0.01f)
+        assertTrue(superTyphoon.travelPx <= 132f * 3f + 0.01f)
+
+        // Small tabletop viewport clamps streak and travel strictly inside pane
+        val compact = RadarMath.computeWindVectorVisuals(50.0, 200f, 3f)!!
+        assertTrue(compact.baseStreakPx <= 200f * 0.26f + 0.01f)
+        assertTrue(compact.travelPx <= 200f * 0.24f + 0.01f)
+        assertTrue(compact.baseStreakPx >= 10f)
+    }
+
+    @Test
+    fun `formatRadarTimestamp supports repeated calls across timezones and 12h vs 24h cleanly`() {
+        val baseSec = 1_700_000_000L // 2023-11-14T22:13:20Z
+        val frames = listOf(
+            RadarFrame(epochSeconds = baseSec, path = "/p1", isForecast = false),
+        )
+        val utc24 = RadarMath.formatRadarTimestamp(frames, 0, baseSec * 1000L, "UTC", use24Hour = true)!!
+        val utc12 = RadarMath.formatRadarTimestamp(frames, 0, baseSec * 1000L, "UTC", use24Hour = false)!!
+        val tokyo24 = RadarMath.formatRadarTimestamp(frames, 0, baseSec * 1000L, "Asia/Tokyo", use24Hour = true)!!
+        assertEquals("22:13", utc24.clockText)
+        assertTrue(utc12.clockText.contains("10:13"))
+        assertEquals("07:13", tokyo24.clockText)
     }
 }

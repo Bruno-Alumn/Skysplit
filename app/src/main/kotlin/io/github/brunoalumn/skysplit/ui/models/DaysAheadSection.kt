@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -101,8 +102,8 @@ fun DaysAheadSection(
     var expandedDayIndex by rememberSaveable(comparison.city.id) { mutableStateOf<Int?>(null) }
 
     val globalRange = remember(days) {
-        val lo = days.mapNotNull { it.lowTempC?.min }.minOrNull()
-        val hi = days.mapNotNull { it.highTempC?.max }.maxOrNull()
+        val lo = days.mapNotNull { it.lowTempC?.min?.takeIf { v -> v.isFinite() } }.minOrNull()
+        val hi = days.mapNotNull { it.highTempC?.max?.takeIf { v -> v.isFinite() } }.maxOrNull()
         if (lo != null && hi != null) Pair(lo, maxOf(hi, lo + 1.0)) else null
     }
 
@@ -332,7 +333,7 @@ private fun DayOutlookRow(
             )
 
             Row(
-                modifier = Modifier.width(42.dp),
+                modifier = Modifier.widthIn(min = 42.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
@@ -347,6 +348,7 @@ private fun DayOutlookRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = if (hasRain) colors.rainColor else colors.softInk,
                         maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -357,7 +359,8 @@ private fun DayOutlookRow(
                 color = colors.softInk,
                 textAlign = TextAlign.End,
                 maxLines = 1,
-                modifier = Modifier.width(34.dp),
+                softWrap = false,
+                modifier = Modifier.widthIn(min = 40.dp),
             )
 
             ThermalRangeBar(
@@ -374,7 +377,8 @@ private fun DayOutlookRow(
                 color = colors.ink,
                 textAlign = TextAlign.Start,
                 maxLines = 1,
-                modifier = Modifier.width(34.dp),
+                softWrap = false,
+                modifier = Modifier.widthIn(min = 40.dp),
             )
 
             ChevronDisclosureGlyph(
@@ -518,14 +522,18 @@ private fun DailyEnvelopeSparkline(
     val textMeasurer = rememberTextMeasurer()
 
     val validTemps = remember(sparkline) {
-        val lo = sparkline.mapNotNull { it.tempMinC ?: it.tempMedianC }.minOrNull()
-        val hi = sparkline.mapNotNull { it.tempMaxC ?: it.tempMedianC }.maxOrNull()
+        val lo = sparkline.mapNotNull { (it.tempMinC ?: it.tempMedianC)?.takeIf { v -> v.isFinite() } }.minOrNull()
+        val hi = sparkline.mapNotNull { (it.tempMaxC ?: it.tempMedianC)?.takeIf { v -> v.isFinite() } }.maxOrNull()
         if (lo != null && hi != null) Pair(lo, maxOf(hi, lo + 1.5)) else null
     }
     if (validTemps == null) return
 
     val maxPrecip = remember(sparkline) {
-        sparkline.maxOfOrNull { maxOf(it.precipMedianMm, it.precipMaxMm * 0.5) } ?: 0.0
+        sparkline.maxOfOrNull { pt ->
+            val med = pt.precipMedianMm.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+            val mx = pt.precipMaxMm.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+            maxOf(med, mx * 0.5)
+        } ?: 0.0
     }
     val snowColor = if (colors.isDark) Color(0xFF9ACCF8) else Color(0xFF5D92C2)
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk)
@@ -644,70 +652,118 @@ private fun DailyEnvelopeSparkline(
                         for (i in 0 until n) {
                             val pt = sparkline[i]
                             val mm = pt.precipMedianMm
-                            if (mm < 0.08) continue
+                            if (!mm.isFinite() || mm < 0.08) continue
                             val intensity = sqrt((mm / maxOf(maxPrecip, 2.5)).coerceIn(0.0, 1.0)).toFloat()
-                            val bh = (maxBarH * (0.22f + 0.78f * intensity)).coerceAtLeast(3.dp.toPx())
+                            val bh = (maxBarH * (0.22f + 0.78f * intensity)).coerceIn(3.dp.toPx(), maxBarH)
                             val cx = xFor(i)
-                            val barColor = if (pt.snowFraction >= 0.5) snowColor else colors.rainColor
+                            val barColor = if (pt.snowFraction.isFinite() && pt.snowFraction >= 0.5) snowColor else colors.rainColor
                             drawRoundRect(
                                 color = barColor.copy(alpha = if (colors.isDark) 0.58f else 0.48f),
-                                topLeft = Offset((cx - barW / 2f).coerceIn(plotLeft, w - padRight - barW), plotBottom - bh),
+                                topLeft = Offset((cx - barW / 2f).coerceIn(plotLeft, (w - padRight - barW).coerceAtLeast(plotLeft)), plotBottom - bh),
                                 size = Size(barW, bh),
                                 cornerRadius = CornerRadius(barW / 2f, barW / 2f),
                             )
                         }
                     }
 
-                    // Multi-model min..max temperature spread envelope band (zero allocation)
-                    bandPath.reset()
-                    var validCount = 0
+                    fun hasGapBefore(i: Int): Boolean =
+                        i > 0 && isChartTimeGap(sparkline[i - 1].epochMillis, sparkline[i].epochMillis)
+
+                    // Multi-model min..max temperature spread envelope band (segmented across missing hours & time gaps)
+                    val bandFillColor = colors.ink.copy(alpha = if (colors.isDark) 0.14f else 0.10f)
+                    var bandStart = -1
+                    fun flushSparkBand(endExclusive: Int) {
+                        if (bandStart < 0 || endExclusive - bandStart < 2) {
+                            bandStart = -1
+                            return
+                        }
+                        bandPath.rewind()
+                        var moved = false
+                        for (k in bandStart until endExclusive) {
+                            val pt = sparkline[k]
+                            val hi = (pt.tempMaxC ?: pt.tempMedianC) ?: continue
+                            if (!hi.isFinite()) continue
+                            val x = xFor(k)
+                            val y = yFor(hi)
+                            if (!moved) {
+                                bandPath.moveTo(x, y)
+                                moved = true
+                            } else {
+                                bandPath.lineTo(x, y)
+                            }
+                        }
+                        if (moved) {
+                            for (k in (endExclusive - 1) downTo bandStart) {
+                                val pt = sparkline[k]
+                                val lo = (pt.tempMinC ?: pt.tempMedianC) ?: continue
+                                if (!lo.isFinite()) continue
+                                bandPath.lineTo(xFor(k), yFor(lo))
+                            }
+                            bandPath.close()
+                            drawPath(path = bandPath, color = bandFillColor)
+                        }
+                        bandStart = -1
+                    }
                     for (i in 0 until n) {
                         val pt = sparkline[i]
-                        val hi = pt.tempMaxC ?: pt.tempMedianC ?: continue
-                        val x = xFor(i)
-                        val y = yFor(hi)
-                        if (validCount == 0) {
-                            bandPath.moveTo(x, y)
+                        val hi = (pt.tempMaxC ?: pt.tempMedianC)?.takeIf { it.isFinite() }
+                        val lo = (pt.tempMinC ?: pt.tempMedianC)?.takeIf { it.isFinite() }
+                        if (hi != null && lo != null) {
+                            if (bandStart >= 0 && hasGapBefore(i)) {
+                                flushSparkBand(i)
+                            }
+                            if (bandStart < 0) bandStart = i
                         } else {
-                            bandPath.lineTo(x, y)
+                            flushSparkBand(i)
                         }
-                        validCount++
                     }
-                    if (validCount >= 2) {
-                        for (i in (n - 1) downTo 0) {
-                            val pt = sparkline[i]
-                            if (pt.tempMaxC == null && pt.tempMedianC == null) continue
-                            val lo = pt.tempMinC ?: pt.tempMedianC ?: continue
-                            bandPath.lineTo(xFor(i), yFor(lo))
-                        }
-                        bandPath.close()
-                        drawPath(
-                            path = bandPath,
-                            color = colors.ink.copy(alpha = if (colors.isDark) 0.14f else 0.10f),
-                        )
-                    }
+                    flushSparkBand(n)
 
-                    // Bold thermal-tinted consensus median curve
-                    medianPath.reset()
-                    var startedLine = false
+                    // Bold thermal-tinted consensus median curve (broken cleanly across missing hours & time gaps)
+                    medianPath.rewind()
+                    var runStart = -1
+                    var runLen = 0
+                    val isolatedDotR = 2.4.dp.toPx()
+                    fun finishMedianRun() {
+                        if (runLen == 1 && runStart >= 0) {
+                            val med = sparkline[runStart].tempMedianC
+                            if (med != null && med.isFinite()) {
+                                drawCircle(
+                                    color = colors.thermalColor(med),
+                                    radius = isolatedDotR,
+                                    center = Offset(xFor(runStart), yFor(med)),
+                                )
+                            }
+                        }
+                        runStart = -1
+                        runLen = 0
+                    }
                     for (i in 0 until n) {
-                        val med = sparkline[i].tempMedianC ?: continue
+                        val med = sparkline[i].tempMedianC?.takeIf { it.isFinite() }
+                        if (med == null) {
+                            finishMedianRun()
+                            continue
+                        }
+                        if (runLen > 0 && hasGapBefore(i)) {
+                            finishMedianRun()
+                        }
                         val x = xFor(i)
                         val y = yFor(med)
-                        if (!startedLine) {
+                        if (runLen == 0) {
                             medianPath.moveTo(x, y)
-                            startedLine = true
+                            runStart = i
+                            runLen = 1
                         } else {
                             medianPath.lineTo(x, y)
+                            runLen++
                         }
                     }
-                    if (startedLine) {
-                        drawPath(
-                            path = medianPath,
-                            brush = medianBrush,
-                            style = medianStroke,
-                        )
-                    }
+                    finishMedianRun()
+                    drawPath(
+                        path = medianPath,
+                        brush = medianBrush,
+                        style = medianStroke,
+                    )
 
                     // Y-axis max / min temperature labels
                     drawText(topLabel, topLeft = Offset(0f, padTop - topLabel.size.height * 0.25f))
@@ -819,8 +875,10 @@ private fun DayPrecipitationSplitBlock(
 
                 val gapPx = if (day.hasRain && day.hasSnow) 2.dp.toPx() else 0f
                 val usableW = (w - gapPx).coerceAtLeast(0f)
-                val rainW = usableW * day.rainShare
-                val snowW = usableW * day.snowShare
+                val rainShare = day.rainShare.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+                val snowShare = day.snowShare.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+                val rainW = usableW * rainShare
+                val snowW = usableW * snowShare
 
                 if (rainW > 0.5f) {
                     drawRect(color = colors.rainColor, topLeft = Offset.Zero, size = Size(rainW, h))
@@ -922,10 +980,12 @@ private fun DayModelPill(
 }
 
 private fun formatDayAccumBare(mm: Double, unit: PrecipUnit): String {
+    if (!mm.isFinite()) return "--"
+    val safe = mm.coerceAtLeast(0.0)
     val locale = Locale.getDefault()
     return when (unit) {
-        PrecipUnit.MM -> if (mm >= 10.0) String.format(locale, "%.0f", mm) else String.format(locale, "%.1f", mm)
-        PrecipUnit.INCHES -> String.format(locale, "%.2f", mm / 25.4)
+        PrecipUnit.MM -> if (safe >= 10.0) String.format(locale, "%.0f", safe) else String.format(locale, "%.1f", safe)
+        PrecipUnit.INCHES -> String.format(locale, "%.2f", safe / 25.4)
     }
 }
 
@@ -933,11 +993,13 @@ private fun formatDayAccum(mm: Double, unit: PrecipUnit): String =
     "${formatDayAccumBare(mm, unit)} ${unit.symbol}"
 
 private fun formatDaySnowDepth(cm: Double, unit: PrecipUnit): String {
+    if (!cm.isFinite()) return "--"
+    val safe = cm.coerceAtLeast(0.0)
     val locale = Locale.getDefault()
     return when (unit) {
-        PrecipUnit.MM -> if (cm >= 10.0) String.format(locale, "%.0f cm", cm) else String.format(locale, "%.1f cm", cm)
+        PrecipUnit.MM -> if (safe >= 10.0) String.format(locale, "%.0f cm", safe) else String.format(locale, "%.1f cm", safe)
         PrecipUnit.INCHES -> {
-            val inches = cm / 2.54
+            val inches = safe / 2.54
             if (inches >= 10.0) String.format(locale, "%.0f in", inches) else String.format(locale, "%.1f in", inches)
         }
     }
@@ -952,8 +1014,14 @@ private fun ThermalRangeBar(
     val colors = LocalSkysplitColors.current
     val lowEnv = day.lowTempC
     val highEnv = day.highTempC
-    val gradientColors = remember(lowEnv?.median, highEnv?.median, colors) {
-        if (lowEnv != null && highEnv != null) {
+    val finiteRange = lowEnv != null &&
+        highEnv != null &&
+        lowEnv.min.isFinite() &&
+        lowEnv.median.isFinite() &&
+        highEnv.median.isFinite() &&
+        highEnv.max.isFinite()
+    val gradientColors = remember(lowEnv?.median, highEnv?.median, finiteRange, colors) {
+        if (finiteRange) {
             listOf(colors.thermalColor(lowEnv.median), colors.thermalColor(highEnv.median))
         } else {
             null
@@ -968,7 +1036,7 @@ private fun ThermalRangeBar(
             val barH = 6.dp.toPx()
             val minBarW = 7.dp.toPx()
 
-            val cachedBar = if (globalRange != null && lowEnv != null && highEnv != null && gradientColors != null) {
+            val cachedBar = if (globalRange != null && finiteRange && gradientColors != null) {
                 val minT = globalRange.first
                 val span = (globalRange.second - minT).coerceAtLeast(0.5)
                 fun frac(c: Double): Float = ((c - minT) / span).toFloat().coerceIn(0f, 1f)

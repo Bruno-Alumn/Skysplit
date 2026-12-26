@@ -349,8 +349,7 @@ internal fun RadarMapCanvas(
 
                     while (true) {
                         val event = awaitPointerEvent()
-                        val pressedChanges = event.changes.filter { it.pressed }
-                        if (pressedChanges.isEmpty()) break
+                        if (event.changes.none { it.pressed }) break
 
                         val zoomFactor = event.calculateZoom()
                         val panDelta = event.calculatePan()
@@ -508,9 +507,9 @@ internal fun RadarMapCanvas(
             // 3a. Concentric city distance rings (hairline dashed circles with subtle north labels)
             if (rangeRings != null) {
                 val ringStrokeColor = if (colors.isDark) {
-                    Color.White.copy(alpha = 0.24f)
+                    Color.White.copy(alpha = 0.30f)
                 } else {
-                    Color(0xFF0D1014).copy(alpha = 0.22f)
+                    Color(0xFF0D1014).copy(alpha = 0.26f)
                 }
                 val ringHaloColor = if (colors.isDark) {
                     Color.Black.copy(alpha = 0.45f)
@@ -548,13 +547,20 @@ internal fun RadarMapCanvas(
 
             // 3b. Storm-direction motion vector (observed cell motion with 30m / 60m projected ticks)
             val stormTrack = radarState.stormTrack
-            if (radarState.showRangeRings && stormTrack != null) {
+            if (radarState.showRangeRings &&
+                stormTrack != null &&
+                stormTrack.bearingToDegrees.isFinite() &&
+                stormTrack.speedMs.isFinite() &&
+                stormTrack.speedMs >= 0.0
+            ) {
                 val bearingRad = stormTrack.bearingToDegrees * PI / 180.0
                 val dx = sin(bearingRad).toFloat()
                 val dy = (-cos(bearingRad)).toFloat()
                 val mpp = RadarMath.metersPerPixel(markerPoint.latitude, zoom.toDouble(), tileDrawSizePx)
                 val projected60MinPx = if (mpp > 0.0) ((stormTrack.speedMs * 3600.0) / mpp).toFloat() else 0f
-                val arrowLengthPx = projected60MinPx.coerceIn(44.dp.toPx(), 132.dp.toPx())
+                val maxArrowPx = minOf(132.dp.toPx(), minOf(size.width, size.height) * 0.38f).coerceAtLeast(36.dp.toPx())
+                val minArrowPx = minOf(44.dp.toPx(), maxArrowPx)
+                val arrowLengthPx = projected60MinPx.coerceIn(minArrowPx, maxArrowPx)
                 val startOffset = 14.dp.toPx()
                 val startPt = Offset(mx + dx * startOffset, my + dy * startOffset)
                 val endPt = Offset(mx + dx * (startOffset + arrowLengthPx), my + dy * (startOffset + arrowLengthPx))
@@ -597,7 +603,7 @@ internal fun RadarMapCanvas(
                     endPt.x + (cos(baseAngle + PI + 0.52) * headLen).toFloat(),
                     endPt.y + (sin(baseAngle + PI + 0.52) * headLen).toFloat(),
                 )
-                stormArrowPath.reset()
+                stormArrowPath.rewind()
                 stormArrowPath.moveTo(wing1.x, wing1.y)
                 stormArrowPath.lineTo(endPt.x, endPt.y)
                 stormArrowPath.lineTo(wing2.x, wing2.y)

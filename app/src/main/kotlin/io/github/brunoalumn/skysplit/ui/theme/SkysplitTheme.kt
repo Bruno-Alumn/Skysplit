@@ -98,21 +98,25 @@ val SkysplitColors.sheetSurface: Color
     get() = if (isDark) Color(0xFF0C0E11) else Color(0xFFFFFFFF)
 
 private val LightThermalStops = arrayOf(
+    ThermalStop(-30.0, 0x3D, 0x2C, 0x9E),
     ThermalStop(-10.0, 0x5B, 0x4B, 0xC4),
     ThermalStop(2.0, 0x2F, 0x7D, 0xE1),
     ThermalStop(11.0, 0x22, 0xA6, 0xB3),
     ThermalStop(18.0, 0xE0, 0xA2, 0x1B),
     ThermalStop(26.0, 0xEC, 0x6A, 0x2C),
     ThermalStop(35.0, 0xC9, 0x24, 0x3F),
+    ThermalStop(45.0, 0x99, 0x10, 0x44),
 )
 
 private val DarkThermalStops = arrayOf(
+    ThermalStop(-30.0, 0xA5, 0x94, 0xFF),
     ThermalStop(-10.0, 0x8E, 0x7D, 0xFF),
     ThermalStop(2.0, 0x4F, 0x9D, 0xFF),
     ThermalStop(11.0, 0x3C, 0xC6, 0xCF),
     ThermalStop(18.0, 0xF5, 0xBE, 0x41),
     ThermalStop(26.0, 0xFF, 0x81, 0x48),
     ThermalStop(35.0, 0xFF, 0x50, 0x68),
+    ThermalStop(45.0, 0xFF, 0x3B, 0x8D),
 )
 
 private data class ThermalStop(
@@ -124,50 +128,69 @@ private data class ThermalStop(
 
 /** Smooth multi-stop thermal scale for daily range bars and matrix temperature ticks. */
 fun SkysplitColors.thermalColor(celsius: Double, alpha: Float = 1f): Color {
+    val safeAlpha = if (alpha.isFinite()) alpha.coerceIn(0f, 1f) else 1f
+    if (!celsius.isFinite()) return softInk.copy(alpha = safeAlpha)
     val stops = if (isDark) DarkThermalStops else LightThermalStops
     if (celsius <= stops[0].celsius) {
         val s = stops[0]
-        return Color(s.r / 255f, s.g / 255f, s.b / 255f, alpha)
+        return Color(s.r / 255f, s.g / 255f, s.b / 255f, safeAlpha)
     }
     for (i in 1 until stops.size) {
         val hi = stops[i]
         if (celsius <= hi.celsius) {
             val lo = stops[i - 1]
-            val t = ((celsius - lo.celsius) / (hi.celsius - lo.celsius)).toFloat()
+            val t = ((celsius - lo.celsius) / (hi.celsius - lo.celsius)).toFloat().coerceIn(0f, 1f)
             return Color(
                 red = (lo.r + (hi.r - lo.r) * t) / 255f,
                 green = (lo.g + (hi.g - lo.g) * t) / 255f,
                 blue = (lo.b + (hi.b - lo.b) * t) / 255f,
-                alpha = alpha,
+                alpha = safeAlpha,
             )
         }
     }
     val last = stops[stops.lastIndex]
-    return Color(last.r / 255f, last.g / 255f, last.b / 255f, alpha)
+    return Color(last.r / 255f, last.g / 255f, last.b / 255f, safeAlpha)
 }
 
 /** Semantic underline/accent tint for a metric value in canonical SI units (°C, m/s, mm, %). */
-fun SkysplitColors.metricAccentColor(metric: MetricKind, siValue: Double): Color = when (metric) {
-    MetricKind.TEMP -> thermalColor(siValue, alpha = if (isDark) 0.92f else 0.88f)
-    MetricKind.WIND -> {
-        val intensity = (siValue / 18.0).coerceIn(0.18, 1.0).toFloat()
-        windColor.copy(alpha = intensity)
-    }
-    MetricKind.RAIN -> {
-        if (siValue < 0.05) {
-            Color.Transparent
-        } else {
-            val intensity = (0.35 + 0.65 * sqrt((siValue / 6.0).coerceIn(0.0, 1.0))).toFloat()
-            rainColor.copy(alpha = intensity)
+fun SkysplitColors.metricAccentColor(metric: MetricKind, siValue: Double): Color {
+    if (!siValue.isFinite()) return Color.Transparent
+    return when (metric) {
+        MetricKind.TEMP -> thermalColor(siValue, alpha = if (isDark) 0.92f else 0.88f)
+        MetricKind.WIND -> {
+            val safe = siValue.coerceAtLeast(0.0)
+            when {
+                safe >= 20.8 -> {
+                    val alpha = (0.75 + 0.25 * ((safe - 20.8) / 21.0).coerceIn(0.0, 1.0)).toFloat()
+                    danger.copy(alpha = alpha)
+                }
+                safe >= 13.9 -> {
+                    val alpha = (0.65 + 0.25 * ((safe - 13.9) / 6.9).coerceIn(0.0, 1.0)).toFloat()
+                    caution.copy(alpha = alpha)
+                }
+                else -> {
+                    val intensity = (safe / 13.9).coerceIn(0.18, 0.90).toFloat()
+                    windColor.copy(alpha = intensity)
+                }
+            }
         }
-    }
-    MetricKind.CLOUDS -> {
-        val intensity = (0.14 + 0.65 * (siValue / 100.0).coerceIn(0.0, 1.0)).toFloat()
-        softInk.copy(alpha = intensity)
-    }
-    MetricKind.HUMIDITY -> {
-        val intensity = (0.20 + 0.72 * (siValue / 100.0).coerceIn(0.0, 1.0)).toFloat()
-        humidityColor.copy(alpha = intensity)
+        MetricKind.RAIN -> {
+            val safe = siValue.coerceAtLeast(0.0)
+            if (safe < 0.05) {
+                Color.Transparent
+            } else {
+                val intensity = (0.35 + 0.65 * sqrt((safe / 6.0).coerceIn(0.0, 1.0))).toFloat()
+                rainColor.copy(alpha = intensity)
+            }
+        }
+        MetricKind.CLOUDS -> {
+            val intensity = (0.14 + 0.65 * (siValue / 100.0).coerceIn(0.0, 1.0)).toFloat()
+            softInk.copy(alpha = intensity)
+        }
+        MetricKind.HUMIDITY -> {
+            val intensity = (0.20 + 0.72 * (siValue / 100.0).coerceIn(0.0, 1.0)).toFloat()
+            humidityColor.copy(alpha = intensity)
+        }
     }
 }
 

@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -559,6 +560,7 @@ private fun SolarDaylightArcBlock(
                         var minElev = -12.0
                         var maxElev = 12.0
                         for (e in elevationSamples) {
+                            if (!e.isFinite()) continue
                             if (e < minElev) minElev = e
                             if (e > maxElev) maxElev = e
                         }
@@ -567,6 +569,7 @@ private fun SolarDaylightArcBlock(
 
                         fun xForFrac(frac: Double): Float = padX + plotW * frac.coerceIn(0.0, 1.0).toFloat()
                         fun yForElev(elev: Double): Float {
+                            if (!elev.isFinite()) return horizonY
                             return if (elev >= SolarCalculator.DAYLIGHT_HORIZON_DEG) {
                                 val t = ((elev - SolarCalculator.DAYLIGHT_HORIZON_DEG) / aboveSpan).coerceIn(0.0, 1.0).toFloat()
                                 horizonY - (horizonY - padTop) * t
@@ -588,9 +591,9 @@ private fun SolarDaylightArcBlock(
                         val denom = (n - 1).toDouble()
 
                         // Night curve (dashed muted line) + Daylight curve + warm daylight fill
-                        nightPath.reset()
-                        dayPath.reset()
-                        dayFillPath.reset()
+                        nightPath.rewind()
+                        dayPath.rewind()
+                        dayFillPath.rewind()
 
                         var inNight = false
                         var inDay = false
@@ -598,9 +601,14 @@ private fun SolarDaylightArcBlock(
                         var lastDayX = 0f
 
                         for (i in 0 until n) {
+                            val elev = elevationSamples[i]
+                            if (!elev.isFinite()) {
+                                inNight = false
+                                inDay = false
+                                continue
+                            }
                             val frac = i / denom
                             val x = xForFrac(frac)
-                            val elev = elevationSamples[i]
                             val y = yForElev(elev)
                             val isAbove = elev >= SolarCalculator.DAYLIGHT_HORIZON_DEG
 
@@ -673,13 +681,18 @@ private fun SolarDaylightArcBlock(
                         drawHorizonBand(solarDay.eveningGoldenRange, goldenColor.copy(alpha = if (colors.isDark) 0.85f else 0.75f), -bandThickness * 0.65f)
 
                         // Emphasize Golden Hour / Blue Hour curve segments softly
-                        goldenPath.reset()
-                        bluePath.reset()
+                        goldenPath.rewind()
+                        bluePath.rewind()
                         var inGolden = false
                         var inBlue = false
                         for (i in 0 until n) {
-                            val x = xForFrac(i / denom)
                             val elev = elevationSamples[i]
+                            if (!elev.isFinite()) {
+                                inGolden = false
+                                inBlue = false
+                                continue
+                            }
+                            val x = xForFrac(i / denom)
                             val y = yForElev(elev)
                             if (elev > SolarCalculator.DAYLIGHT_HORIZON_DEG && elev <= SolarCalculator.GOLDEN_HOUR_TOP_DEG) {
                                 if (!inGolden) { goldenPath.moveTo(x, y); inGolden = true } else goldenPath.lineTo(x, y)
@@ -893,8 +906,10 @@ private fun FeelsLikeCell(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    val valueText = feelsLikeC?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
-    val diffC = if (feelsLikeC != null && actualTempC != null) feelsLikeC - actualTempC else null
+    val safeFeels = feelsLikeC?.takeIf { it.isFinite() }
+    val safeActual = actualTempC?.takeIf { it.isFinite() }
+    val valueText = safeFeels?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
+    val diffC = if (safeFeels != null && safeActual != null) safeFeels - safeActual else null
     val subtitle = when {
         diffC == null -> "Apparent temperature"
         abs(convertTemperatureDelta(diffC, settings.tempUnit)) < 0.6 -> "Matches actual"
@@ -927,8 +942,8 @@ private fun FeelsLikeCell(
                 color = colors.ink,
                 maxLines = 1,
             )
-            if (feelsLikeC != null) {
-                val thermal = colors.thermalColor(feelsLikeC)
+            if (safeFeels != null) {
+                val thermal = colors.thermalColor(safeFeels)
                 Canvas(modifier = Modifier.size(width = 18.dp, height = 5.dp)) {
                     drawRoundRect(
                         color = thermal,
@@ -956,13 +971,15 @@ private fun DewPointCell(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    val valueText = dewPointC?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
-    val comfort = dewPointC?.let(::dewPointComfortLabel)
+    val safeDew = dewPointC?.takeIf { it.isFinite() }
+    val safeHumidity = humidityPct?.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0)
+    val valueText = safeDew?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
+    val comfort = safeDew?.let(::dewPointComfortLabel)?.takeIf { it.isNotEmpty() }
     val subtitle = buildString {
         if (comfort != null) append(comfort)
-        if (humidityPct != null) {
+        if (safeHumidity != null) {
             if (isNotEmpty()) append(" · ")
-            append("${humidityPct.roundToInt()}% RH")
+            append("${safeHumidity.roundToInt()}% RH")
         }
         if (isEmpty()) append("Moisture threshold")
     }
@@ -992,9 +1009,9 @@ private fun DewPointCell(
                 color = colors.ink,
                 maxLines = 1,
             )
-            if (dewPointC != null) {
+            if (safeDew != null) {
                 DewPointDotGauge(
-                    dewPointC = dewPointC,
+                    dewPointC = safeDew,
                     activeColor = colors.humidityColor,
                     trackColor = colors.hairline,
                 )
@@ -1179,20 +1196,30 @@ private fun BarometricPressureChartBlock(
     val textMeasurer = rememberTextMeasurer()
     val currentOnSelectHour by rememberUpdatedState(onSelectHour)
 
-    val points = history.points
+    val points = remember(history.points) {
+        history.points.filter { it.medianHpa.isFinite() }
+    }
     if (points.size < 2) return
 
     val lineColor = if (colors.isDark) Color(0xFF5BD4DF) else Color(0xFF147D8B)
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk)
     val refStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk.copy(alpha = 0.8f), fontSize = 9.sp)
 
-    val paddedMin = remember(history.minHpa, history.maxHpa) {
-        val rawSpan = (history.maxHpa - history.minHpa).coerceAtLeast(4.0)
-        kotlin.math.floor(history.minHpa - rawSpan * 0.12)
+    val safeMinHpa = remember(history.minHpa, points) {
+        if (history.minHpa.isFinite()) history.minHpa
+        else points.minOf { minOf(it.medianHpa, it.minHpa.takeIf { v -> v.isFinite() } ?: it.medianHpa) }
     }
-    val paddedMax = remember(history.minHpa, history.maxHpa) {
-        val rawSpan = (history.maxHpa - history.minHpa).coerceAtLeast(4.0)
-        kotlin.math.ceil(history.maxHpa + rawSpan * 0.14)
+    val safeMaxHpa = remember(history.maxHpa, points) {
+        if (history.maxHpa.isFinite()) history.maxHpa
+        else points.maxOf { maxOf(it.medianHpa, it.maxHpa.takeIf { v -> v.isFinite() } ?: it.medianHpa) }
+    }
+    val paddedMin = remember(safeMinHpa, safeMaxHpa) {
+        val rawSpan = (safeMaxHpa - safeMinHpa).coerceAtLeast(4.0)
+        kotlin.math.floor(safeMinHpa - rawSpan * 0.12)
+    }
+    val paddedMax = remember(safeMinHpa, safeMaxHpa) {
+        val rawSpan = (safeMaxHpa - safeMinHpa).coerceAtLeast(4.0)
+        kotlin.math.ceil(safeMaxHpa + rawSpan * 0.14)
     }
 
     val topYLabel = remember(paddedMax, pressureUnit, labelStyle, density) {
@@ -1204,6 +1231,13 @@ private fun BarometricPressureChartBlock(
     val stdRefLabel = remember(pressureUnit, refStyle, density) {
         textMeasurer.measure(standardPressureReferenceLabel(pressureUnit), refStyle)
     }
+    val axisLabelWidthPx = remember(topYLabel, bottomYLabel, density) {
+        maxOf(topYLabel.size.width, bottomYLabel.size.width) + with(density) { 8.dp.toPx() }
+    }
+    val padRightPx = with(density) { 6.dp.toPx() }
+    val currentPoints by rememberUpdatedState(points)
+    val currentAxisWidthPx by rememberUpdatedState(axisLabelWidthPx)
+    val currentPadRightPx by rememberUpdatedState(padRightPx)
 
     val tickIndices = remember(points.size) {
         val last = points.lastIndex
@@ -1317,17 +1351,39 @@ private fun BarometricPressureChartBlock(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(92.dp)
-                .pointerInput(points) {
-                    detectTapGestures { offset ->
-                        val cb = currentOnSelectHour ?: return@detectTapGestures
-                        val axisW = maxOf(topYLabel.size.width, bottomYLabel.size.width) + 8.dp.toPx()
-                        val padRight = 6.dp.toPx()
-                        val plotW = (size.width - axisW - padRight).coerceAtLeast(1f)
-                        val frac = ((offset.x - axisW) / plotW).coerceIn(0f, 1f)
-                        val idx = (frac * (points.size - 1)).roundToInt().coerceIn(0, points.lastIndex)
-                        cb(points[idx].hourIndex)
+                .height(92.dp * density.fontScale.coerceIn(1f, 1.3f))
+                .pointerInput(Unit) {
+                    fun selectAt(xPx: Float) {
+                        val cb = currentOnSelectHour ?: return
+                        val pts = currentPoints
+                        if (pts.isEmpty()) return
+                        val plotLeft = chartPlotLeftPx(currentAxisWidthPx, size.width.toFloat())
+                        val plotRight = (size.width - currentPadRightPx).coerceAtLeast(plotLeft + 1f)
+                        val idx = chartScrubIndexForX(xPx, plotLeft, plotRight, pts.size) ?: return
+                        cb(pts[idx].hourIndex)
                     }
+
+                    detectTapGestures { offset -> selectAt(offset.x) }
+                }
+                .pointerInput(Unit) {
+                    fun selectAt(xPx: Float) {
+                        val cb = currentOnSelectHour ?: return
+                        val pts = currentPoints
+                        if (pts.isEmpty()) return
+                        val plotLeft = chartPlotLeftPx(currentAxisWidthPx, size.width.toFloat())
+                        val plotRight = (size.width - currentPadRightPx).coerceAtLeast(plotLeft + 1f)
+                        val idx = chartScrubIndexForX(xPx, plotLeft, plotRight, pts.size) ?: return
+                        cb(pts[idx].hourIndex)
+                    }
+
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset -> selectAt(offset.x) },
+                        onHorizontalDrag = { change, _ ->
+                            if (currentOnSelectHour == null || currentPoints.isEmpty()) return@detectHorizontalDragGestures
+                            change.consume()
+                            selectAt(change.position.x)
+                        },
+                    )
                 }
                 .semantics {
                     contentDescription = spoken
@@ -1368,25 +1424,29 @@ private fun BarometricPressureChartBlock(
                     onDrawBehind {
                         if (w <= 20f || h <= 20f) return@onDrawBehind
 
-                        val axisLabelW = maxOf(topYLabel.size.width, bottomYLabel.size.width) + 8.dp.toPx()
-                        val padRight = 6.dp.toPx()
-                        val plotLeft = axisLabelW
-                        val plotW = (w - plotLeft - padRight).coerceAtLeast(10f)
+                        val plotLeft = chartPlotLeftPx(axisLabelWidthPx, w)
+                        val plotRight = (w - padRightPx).coerceAtLeast(plotLeft + 10f)
+                        val plotW = (plotRight - plotLeft).coerceAtLeast(10f)
                         val plotH = (plotBottom - padTop).coerceAtLeast(12f)
 
                         val span = (paddedMax - paddedMin).coerceAtLeast(2.0)
                         val n = points.size
-                        val stepX = plotW / (n - 1).coerceAtLeast(1).toFloat()
 
-                        fun xForIdx(i: Int): Float = plotLeft + i * stepX
+                        fun xForIdx(i: Int): Float = chartXForIndex(i, n, plotLeft, plotW)
                         fun yForHpa(hpa: Double): Float {
                             val frac = ((hpa - paddedMin) / span).toFloat().coerceIn(0f, 1f)
                             return plotBottom - frac * plotH
                         }
+                        fun hasPressureGapBefore(i: Int): Boolean {
+                            if (i <= 0) return false
+                            val prev = points[i - 1]
+                            val curr = points[i]
+                            return (curr.hourIndex - prev.hourIndex) > 1 || isChartTimeGap(prev.epochMillis, curr.epochMillis)
+                        }
 
                         // Top & bottom subtle hairlines
-                        drawLine(colors.hairline, Offset(plotLeft, padTop), Offset(w - padRight, padTop), 0.75.dp.toPx())
-                        drawLine(colors.hairline, Offset(plotLeft, plotBottom), Offset(w - padRight, plotBottom), 0.75.dp.toPx())
+                        drawLine(colors.hairline, Offset(plotLeft, padTop), Offset(plotRight, padTop), 0.75.dp.toPx())
+                        drawLine(colors.hairline, Offset(plotLeft, plotBottom), Offset(plotRight, plotBottom), 0.75.dp.toPx())
 
                         // Standard sea-level atmosphere 1013 hPa reference line when inside range
                         if (1013.25 in (paddedMin + 0.8)..(paddedMax - 0.8)) {
@@ -1394,55 +1454,96 @@ private fun BarometricPressureChartBlock(
                             drawLine(
                                 color = colors.strongLine.copy(alpha = 0.65f),
                                 start = Offset(plotLeft, refY),
-                                end = Offset(w - padRight, refY),
+                                end = Offset(plotRight, refY),
                                 strokeWidth = 0.9.dp.toPx(),
                                 pathEffect = dashEffect,
                             )
                             drawText(
                                 stdRefLabel,
-                                topLeft = Offset(w - padRight - stdRefLabel.size.width, (refY - stdRefLabel.size.height - 1.dp.toPx()).coerceAtLeast(padTop)),
+                                topLeft = Offset(plotRight - stdRefLabel.size.width, (refY - stdRefLabel.size.height - 1.dp.toPx()).coerceAtLeast(padTop)),
                             )
                         }
 
-                        // Multi-model pressure spread band
+                        // Multi-model pressure spread band (segmented cleanly across missing hours)
                         if (history.hasEnvelopeSpread) {
-                            bandPath.reset()
+                            val spreadFill = lineColor.copy(alpha = if (colors.isDark) 0.16f else 0.12f)
+                            var runStart = -1
+                            fun flushPressureBand(endExclusive: Int) {
+                                if (runStart < 0 || endExclusive - runStart < 2) {
+                                    runStart = -1
+                                    return
+                                }
+                                bandPath.rewind()
+                                bandPath.moveTo(xForIdx(runStart), yForHpa(points[runStart].maxHpa))
+                                for (k in (runStart + 1) until endExclusive) {
+                                    bandPath.lineTo(xForIdx(k), yForHpa(points[k].maxHpa))
+                                }
+                                for (k in (endExclusive - 1) downTo runStart) {
+                                    bandPath.lineTo(xForIdx(k), yForHpa(points[k].minHpa))
+                                }
+                                bandPath.close()
+                                drawPath(bandPath, color = spreadFill)
+                                runStart = -1
+                            }
                             for (i in 0 until n) {
-                                val x = xForIdx(i)
-                                val y = yForHpa(points[i].maxHpa)
-                                if (i == 0) bandPath.moveTo(x, y) else bandPath.lineTo(x, y)
+                                val pt = points[i]
+                                if (pt.minHpa.isFinite() && pt.maxHpa.isFinite()) {
+                                    if (runStart >= 0 && hasPressureGapBefore(i)) {
+                                        flushPressureBand(i)
+                                    }
+                                    if (runStart < 0) runStart = i
+                                } else {
+                                    flushPressureBand(i)
+                                }
                             }
-                            for (i in (n - 1) downTo 0) {
-                                bandPath.lineTo(xForIdx(i), yForHpa(points[i].minHpa))
-                            }
-                            bandPath.close()
-                            drawPath(bandPath, color = lineColor.copy(alpha = if (colors.isDark) 0.16f else 0.12f))
+                            flushPressureBand(n)
                         }
 
-                        // Consensus pressure line & soft gradient fill
-                        linePath.reset()
-                        fillPath.reset()
+                        // Consensus pressure line & soft gradient fill (segmented cleanly across missing hours)
+                        var segStart = -1
+                        val isolatedDotR = 2.6.dp.toPx()
+                        fun flushPressureSegment(endExclusive: Int) {
+                            if (segStart < 0) return
+                            val segLen = endExclusive - segStart
+                            if (segLen == 1) {
+                                drawCircle(
+                                    color = lineColor,
+                                    radius = isolatedDotR,
+                                    center = Offset(xForIdx(segStart), yForHpa(points[segStart].medianHpa)),
+                                )
+                            } else if (segLen >= 2) {
+                                linePath.rewind()
+                                fillPath.rewind()
+                                val firstX = xForIdx(segStart)
+                                val firstY = yForHpa(points[segStart].medianHpa)
+                                linePath.moveTo(firstX, firstY)
+                                fillPath.moveTo(firstX, plotBottom)
+                                fillPath.lineTo(firstX, firstY)
+                                for (k in (segStart + 1) until endExclusive) {
+                                    val x = xForIdx(k)
+                                    val y = yForHpa(points[k].medianHpa)
+                                    linePath.lineTo(x, y)
+                                    fillPath.lineTo(x, y)
+                                }
+                                fillPath.lineTo(xForIdx(endExclusive - 1), plotBottom)
+                                fillPath.close()
+                                drawPath(path = fillPath, brush = fillBrush)
+                                drawPath(path = linePath, color = lineColor, style = lineStroke)
+                            }
+                            segStart = -1
+                        }
                         for (i in 0 until n) {
-                            val x = xForIdx(i)
-                            val y = yForHpa(points[i].medianHpa)
-                            if (i == 0) {
-                                linePath.moveTo(x, y)
-                                fillPath.moveTo(x, plotBottom)
-                                fillPath.lineTo(x, y)
-                            } else {
-                                linePath.lineTo(x, y)
-                                fillPath.lineTo(x, y)
+                            if (segStart >= 0 && hasPressureGapBefore(i)) {
+                                flushPressureSegment(i)
                             }
+                            if (segStart < 0) segStart = i
                         }
-                        fillPath.lineTo(xForIdx(n - 1), plotBottom)
-                        fillPath.close()
-
-                        drawPath(path = fillPath, brush = fillBrush)
-                        drawPath(path = linePath, color = lineColor, style = lineStroke)
+                        flushPressureSegment(n)
 
                         // Rapid-drop storm-front vertical dashed markers & downward chevrons
                         for (mIdx in frontMarkerPositions.indices) {
                             val (idx, marker) = frontMarkerPositions[mIdx]
+                            if (!marker.pressureHpa.isFinite()) continue
                             val mx = xForIdx(idx)
                             val my = yForHpa(marker.pressureHpa)
                             val markerColor = if (marker.isSevere) colors.danger else colors.caution
@@ -1457,7 +1558,7 @@ private fun BarometricPressureChartBlock(
 
                             val triSize = 4.2.dp.toPx()
                             val triTop = padTop + 1.dp.toPx()
-                            trianglePath.reset()
+                            trianglePath.rewind()
                             trianglePath.moveTo(mx - triSize, triTop)
                             trianglePath.lineTo(mx + triSize, triTop)
                             trianglePath.lineTo(mx, triTop + triSize * 1.25f)
@@ -1480,9 +1581,13 @@ private fun BarometricPressureChartBlock(
                         drawCircle(color = colors.paper, radius = 4.8.dp.toPx(), center = Offset(ax, ay))
                         drawCircle(color = colors.ink, radius = 3.dp.toPx(), center = Offset(ax, ay))
 
-                        // Y-axis labels
-                        drawText(topYLabel, topLeft = Offset(0f, padTop - topYLabel.size.height * 0.25f))
-                        drawText(bottomYLabel, topLeft = Offset(0f, plotBottom - bottomYLabel.size.height * 0.75f))
+                        // Y-axis labels (guarded against vertical collision at large font scales)
+                        val topY = (padTop - topYLabel.size.height * 0.25f).coerceAtLeast(0f)
+                        val bottomY = (plotBottom - bottomYLabel.size.height * 0.75f).coerceAtMost((h - bottomYLabel.size.height).coerceAtLeast(0f))
+                        drawText(topYLabel, topLeft = Offset(0f, topY))
+                        if (bottomY >= topY + topYLabel.size.height + 2.dp.toPx()) {
+                            drawText(bottomYLabel, topLeft = Offset(0f, bottomY))
+                        }
 
                         // X-axis labels
                         val tickY = plotBottom + 3.dp.toPx()
@@ -1490,8 +1595,8 @@ private fun BarometricPressureChartBlock(
                         for ((idx, measured) in measuredTicks) {
                             val rawX = when (idx) {
                                 0 -> plotLeft
-                                n - 1 -> (w - padRight - measured.size.width).coerceAtLeast(plotLeft)
-                                else -> (xForIdx(idx) - measured.size.width / 2f).coerceIn(plotLeft, (w - padRight - measured.size.width).coerceAtLeast(plotLeft))
+                                n - 1 -> (plotRight - measured.size.width).coerceAtLeast(plotLeft)
+                                else -> (xForIdx(idx) - measured.size.width / 2f).coerceIn(plotLeft, (plotRight - measured.size.width).coerceAtLeast(plotLeft))
                             }
                             if (rawX >= lastRight + 6.dp.toPx()) {
                                 drawText(measured, topLeft = Offset(rawX, tickY))
@@ -1565,7 +1670,7 @@ fun PressureTrendArrowGlyph(
                 val strokePx = (w * 0.13f).coerceAtLeast(1.6f)
                 val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 onDrawBehind {
-                    path.reset()
+                    path.rewind()
                     when (direction) {
                         PressureTrendDirection.RISING -> {
                             drawLine(color, Offset(w * 0.18f, h * 0.78f), Offset(w * 0.80f, h * 0.22f), strokePx, StrokeCap.Round)
@@ -1699,12 +1804,13 @@ private fun UvScaleBar(
                     alpha = barAlpha,
                 )
 
-                val frac = (uvIndex / 11.0).coerceIn(0.0, 1.0).toFloat()
+                val safeUv = if (uvIndex.isFinite()) uvIndex.coerceAtLeast(0.0) else 0.0
+                val frac = (safeUv / 11.0).coerceIn(0.0, 1.0).toFloat()
                 val dotX = (w * frac).coerceIn(4.dp.toPx(), (w - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
                 val cy = h / 2f
                 drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = Offset(dotX, cy))
                 drawCircle(
-                    color = if (uvIndex >= 3.0) accentColor else markerColor,
+                    color = if (safeUv >= 3.0) accentColor else markerColor,
                     radius = 2.8.dp.toPx(),
                     center = Offset(dotX, cy),
                 )
@@ -1737,12 +1843,12 @@ private fun AirQualityPollenBlock(
     val locale = LocalLocale.current.platformLocale
 
     val detailLine = buildString {
-        point.pm25?.let {
-            append("PM2.5 ${String.format(locale, "%.1f", it)} µg/m³")
+        point.pm25?.takeIf { it.isFinite() }?.let {
+            append("PM2.5 ${String.format(locale, "%.1f", it.coerceAtLeast(0.0))} µg/m³")
         }
-        point.ozone?.let {
+        point.ozone?.takeIf { it.isFinite() }?.let {
             if (isNotEmpty()) append(" · ")
-            append("O₃ ${it.roundToInt()} µg/m³")
+            append("O₃ ${it.coerceAtLeast(0.0).roundToInt()} µg/m³")
         }
         if (pollen.isAvailable) {
             if (isNotEmpty()) append(" · ")
@@ -1752,9 +1858,9 @@ private fun AirQualityPollenBlock(
                 append("Pollen: None")
             }
         } else {
-            point.pm10?.let {
+            point.pm10?.takeIf { it.isFinite() }?.let {
                 if (isNotEmpty()) append(" · ")
-                append("PM10 ${it.roundToInt()} µg/m³")
+                append("PM10 ${it.coerceAtLeast(0.0).roundToInt()} µg/m³")
             }
         }
     }
@@ -1764,8 +1870,8 @@ private fun AirQualityPollenBlock(
         if (aqiValue != null) {
             append("$aqiValue, ${category.orEmpty()}, ${resolvedScale.displayName}. ")
         }
-        point.pm25?.let { append("PM 2.5 ${String.format(locale, "%.1f", it)} micrograms per cubic meter. ") }
-        point.ozone?.let { append("Ozone ${it.roundToInt()} micrograms per cubic meter. ") }
+        point.pm25?.takeIf { it.isFinite() }?.let { append("PM 2.5 ${String.format(locale, "%.1f", it.coerceAtLeast(0.0))} micrograms per cubic meter. ") }
+        point.ozone?.takeIf { it.isFinite() }?.let { append("Ozone ${it.coerceAtLeast(0.0).roundToInt()} micrograms per cubic meter. ") }
         if (pollen.isAvailable) {
             if (pollen.dominantType != null && pollen.level != PollenLevel.NONE) {
                 append("${pollen.dominantType} pollen ${pollen.level.label}.")

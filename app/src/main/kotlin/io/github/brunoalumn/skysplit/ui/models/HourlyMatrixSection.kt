@@ -63,7 +63,7 @@ import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.metricAccentColor
 import kotlin.math.floor
 
-private data class MatrixColumn(
+internal data class MatrixColumn(
     val localStartIndex: Int,
     val localEndIndex: Int,
     val primary: HourlyConsensus,
@@ -73,7 +73,7 @@ private data class MatrixColumn(
     val modelWindDirs: Map<WeatherModel, Double?>,
 )
 
-private fun buildMatrixColumns(
+internal fun buildMatrixColumns(
     window: HourlyWindow,
     models: List<WeatherModel>,
     metric: MetricKind,
@@ -91,14 +91,14 @@ private fun buildMatrixColumns(
             var sum = 0.0
             var any = false
             for (k in i..end) {
-                pts[k].precipitationMm?.median?.let {
-                    sum += it
+                pts[k].precipitationMm?.median?.takeIf { it.isFinite() }?.let {
+                    sum += it.coerceAtLeast(0.0)
                     any = true
                 }
             }
             if (any) sum else null
         } else {
-            primary.envelopeFor(metric)?.median
+            primary.envelopeFor(metric)?.median?.takeIf { it.isFinite() }
         }
 
         val mVals = HashMap<WeatherModel, Double?>(models.size)
@@ -108,16 +108,16 @@ private fun buildMatrixColumns(
                 var sum = 0.0
                 var any = false
                 for (k in i..end) {
-                    pts[k].modelValues[model]?.precipitationMm?.let {
-                        sum += it
+                    pts[k].modelValues[model]?.precipitationMm?.takeIf { it.isFinite() }?.let {
+                        sum += it.coerceAtLeast(0.0)
                         any = true
                     }
                 }
                 mVals[model] = if (any) sum else null
             } else {
-                mVals[model] = primary.modelValues[model]?.valueFor(metric)
+                mVals[model] = primary.modelValues[model]?.valueFor(metric)?.takeIf { it.isFinite() }
             }
-            mDirs[model] = primary.modelValues[model]?.windDirectionDeg
+            mDirs[model] = primary.modelValues[model]?.windDirectionDeg?.takeIf { it.isFinite() }
         }
 
         result.add(
@@ -126,7 +126,7 @@ private fun buildMatrixColumns(
                 localEndIndex = end,
                 primary = primary,
                 consensusValue = consensusVal,
-                consensusWindDir = primary.windDirectionDeg,
+                consensusWindDir = primary.windDirectionDeg?.takeIf { it.isFinite() },
                 modelValues = mVals,
                 modelWindDirs = mDirs,
             ),
@@ -176,12 +176,10 @@ fun HourlyMatrixSection(
     val fontScaleClamped = density.fontScale.coerceIn(1f, 1.45f)
     val verticalFontScale = density.fontScale.coerceIn(1f, 1.65f)
     val labelWidth = 82.dp * fontScaleClamped
-    val colWidth = 48.dp * fontScaleClamped
+    val baseColWidth = 48.dp * fontScaleClamped
     val headerHeight = 36.dp * verticalFontScale
-    val rowHeight = (if (metric == MetricKind.WIND) 42.dp else 34.dp) * verticalFontScale
+    val baseRowHeight = (if (metric == MetricKind.WIND) 42.dp else 34.dp) * verticalFontScale
     val consensusGap = 6.dp
-    val totalHeight = headerHeight + consensusGap + rowHeight * (models.size + 1)
-    val colWidthPx = with(density) { colWidth.toPx() }
 
     val selectedColIndex = remember(columns, activeLocalIndex) {
         if (activeLocalIndex == null) {
@@ -191,18 +189,6 @@ fun HourlyMatrixSection(
                 .takeIf { it >= 0 }
         }
     }
-
-    LaunchedEffect(selectedColIndex, colWidthPx) {
-        if (selectedColIndex != null && colWidthPx > 0f) {
-            val targetPx = (selectedColIndex * colWidthPx - colWidthPx).toInt().coerceAtLeast(0)
-            scrollState.animateScrollTo(targetPx.coerceAtMost(scrollState.maxValue))
-        }
-    }
-
-    val currentColumns by rememberUpdatedState(columns)
-    val currentColWidthPx by rememberUpdatedState(colWidthPx)
-    val currentActiveLocal by rememberUpdatedState(activeLocalIndex)
-    val currentOnSelect by rememberUpdatedState(onSelectLocalIndex)
 
     val dayStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, color = colors.ink)
     val hourStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk)
@@ -237,7 +223,7 @@ fun HourlyMatrixSection(
         mutedMap["·"] = dashMeasured
 
         fun buildCell(valueSi: Double?, windDir: Double?, isConsensus: Boolean): PrecomputedMatrixCell {
-            if (valueSi == null) {
+            if (valueSi == null || !valueSi.isFinite()) {
                 return PrecomputedMatrixCell(
                     measured = dashMeasured,
                     isMissing = true,
@@ -253,11 +239,12 @@ fun HourlyMatrixSection(
                 else -> modelMap.getOrPut(str) { textMeasurer.measure(str, modelValStyle) }
             }
             val accent = colors.metricAccentColor(metric, valueSi).takeIf { it.alpha > 0.02f }
+            val safeDir = windDir?.takeIf { it.isFinite() }
             return PrecomputedMatrixCell(
                 measured = measured,
                 isMissing = false,
                 accentColor = accent,
-                windDir = if (metric == MetricKind.WIND) windDir else null,
+                windDir = if (metric == MetricKind.WIND) safeDir else null,
             )
         }
 
@@ -288,6 +275,45 @@ fun HourlyMatrixSection(
             )
         }
     }
+
+    // Dynamically expand column width & row height when extreme values (-40°, 122°, 185, 7.87) or
+    // large font scales exceed the default cell box, guaranteeing zero text clipping or overlap.
+    val cellMetrics = remember(precomputedColumns, baseColWidth, baseRowHeight, metric, density) {
+        var maxW = 0
+        var maxH = 0
+        for (col in precomputedColumns) {
+            col.measuredDay?.let { if (it.size.width > maxW) maxW = it.size.width }
+            if (col.measuredHour.size.width > maxW) maxW = col.measuredHour.size.width
+            if (col.consensusCell.measured.size.width > maxW) maxW = col.consensusCell.measured.size.width
+            if (col.consensusCell.measured.size.height > maxH) maxH = col.consensusCell.measured.size.height
+            for (mc in col.modelCells) {
+                if (mc.measured.size.width > maxW) maxW = mc.measured.size.width
+                if (mc.measured.size.height > maxH) maxH = mc.measured.size.height
+            }
+        }
+        with(density) {
+            val minColPx = maxOf(baseColWidth.toPx(), maxW + 12.dp.toPx())
+            val overheadPx = if (metric == MetricKind.WIND) 22.dp.toPx() else 10.dp.toPx()
+            val minRowPx = maxOf(baseRowHeight.toPx(), maxH + overheadPx)
+            Pair(minColPx.toDp(), minRowPx.toDp())
+        }
+    }
+    val colWidth = cellMetrics.first
+    val rowHeight = cellMetrics.second
+    val totalHeight = headerHeight + consensusGap + rowHeight * (models.size + 1)
+    val colWidthPx = with(density) { colWidth.toPx() }
+
+    LaunchedEffect(selectedColIndex, colWidthPx) {
+        if (selectedColIndex != null && colWidthPx > 0f) {
+            val targetPx = (selectedColIndex * colWidthPx - colWidthPx).toInt().coerceAtLeast(0)
+            scrollState.animateScrollTo(targetPx.coerceAtMost(scrollState.maxValue))
+        }
+    }
+
+    val currentColumns by rememberUpdatedState(columns)
+    val currentColWidthPx by rememberUpdatedState(colWidthPx)
+    val currentActiveLocal by rememberUpdatedState(activeLocalIndex)
+    val currentOnSelect by rememberUpdatedState(onSelectLocalIndex)
 
     val matrixA11yDescription = remember(columns, metric, unitStr, models.size) {
         "Hourly ${metric.label.lowercase()} table in $unitStr across ${models.size} models and ${columns.size} time slots"
@@ -668,11 +694,11 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPrecomputedMatr
     }
 
     // Rotated wind arrow above value
-    if (windDir != null) {
+    if (windDir != null && windDir.isFinite()) {
         val arrowSize = 8.dp.toPx()
         val arrowCenterY = rowTop + 9.dp.toPx()
         rotate(degrees = (windDir + 180.0).toFloat(), pivot = Offset(cx, arrowCenterY)) {
-            arrowPath.reset()
+            arrowPath.rewind()
             arrowPath.moveTo(cx, arrowCenterY - arrowSize * 0.55f)
             arrowPath.lineTo(cx + arrowSize * 0.40f, arrowCenterY + arrowSize * 0.45f)
             arrowPath.lineTo(cx, arrowCenterY + arrowSize * 0.22f)

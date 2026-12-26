@@ -144,7 +144,11 @@ private fun IdleConsensusHero(
             )
             val weightedMedianTemp = current?.temperatureC?.takeIf { comparison.isAccuracyWeighted }
             val unweightedTemp = weightedMedianTemp?.unweightedMedian
-            if (weightedMedianTemp != null && unweightedTemp != null) {
+            if (weightedMedianTemp != null &&
+                unweightedTemp != null &&
+                weightedMedianTemp.median.isFinite() &&
+                unweightedTemp.isFinite()
+            ) {
                 val delta = weightedMedianTemp.median - unweightedTemp
                 val medianStr = formatTemperature(unweightedTemp, settings.tempUnit, 1)
                 val badgeText = if (kotlin.math.abs(delta) >= 0.05) {
@@ -384,7 +388,8 @@ private fun PinnedScrubReadout(
                         text = spreadText,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.softInk,
-                        maxLines = 1,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 val contextNote = when {
@@ -395,11 +400,11 @@ private fun PinnedScrubReadout(
                         val dirPart = hour.windDirectionDeg?.takeIf { it.isFinite() }?.let { deg ->
                             "From ${compassDirection(deg)} (${deg.roundToInt()}°)"
                         }
-                        val gustPart = hour.windGustsMs?.let { gEnv ->
+                        val gustPart = hour.windGustsMs?.takeIf { it.median.isFinite() }?.let { gEnv ->
                             val gMed = formatMetricValue(gEnv.median, MetricKind.WIND, settings)
                             if (gEnv.count >= 2 && (gEnv.max - gEnv.min) >= 2.0 && gEnv.min.isFinite() && gEnv.max.isFinite()) {
-                                val gMin = convertWind(gEnv.min, settings.windUnit).roundToInt()
-                                val gMax = convertWind(gEnv.max, settings.windUnit).roundToInt()
+                                val gMin = convertWind(gEnv.min, settings.windUnit).coerceAtLeast(0.0).roundToInt()
+                                val gMax = convertWind(gEnv.max, settings.windUnit).coerceAtLeast(0.0).roundToInt()
                                 "Gusts $gMed ($gMin–$gMax)"
                             } else {
                                 "Gusts $gMed"
@@ -423,7 +428,8 @@ private fun PinnedScrubReadout(
                         } else {
                             colors.softInk
                         },
-                        maxLines = 1,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -654,7 +660,10 @@ private fun compute12hRainOutlook(hourly: List<HourlyConsensus>): RainOutlook12h
 
     var rainyModels = 0
     for (model in reportingModels) {
-        val seesRain = slice.any { h -> (h.modelValues[model]?.effectiveRainMm ?: 0.0) >= 0.1 }
+        val seesRain = slice.any { h ->
+            val mm = h.modelValues[model]?.effectiveRainMm
+            mm != null && mm.isFinite() && mm >= 0.1
+        }
         if (seesRain) rainyModels++
     }
     val firstWetHour = slice.firstOrNull { h ->

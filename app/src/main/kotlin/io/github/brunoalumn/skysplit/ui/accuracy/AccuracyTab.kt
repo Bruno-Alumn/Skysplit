@@ -531,7 +531,7 @@ private fun AccuracyLeaderHighlight(
                 color = colors.ink,
             )
         }
-        val leadPts = leadMargin.roundToInt()
+        val leadPts = leadMargin.takeIf { it.isFinite() }?.roundToInt() ?: 0
         val subline = buildList {
             add("+$leadPts pts ahead")
             add("${leader.sampleCount} checks")
@@ -555,7 +555,7 @@ private fun AccuracyModelRow(
 ) {
     val colors = LocalSkysplitColors.current
     val modelColor = colors.modelColor(score.model)
-    val metricScore = score.scoreFor(selectedMetric)
+    val metricScore = score.scoreFor(selectedMetric)?.takeIf { it.isFinite() }
     val normalizedBar = ((metricScore ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
     val biasNote = resolveBiasNote(score, selectedMetric, settings)
 
@@ -624,17 +624,17 @@ private fun AccuracyModelRow(
         // Key quantitative metrics & check count (wraps cleanly up to 2x font scale)
         val metricPills = buildList {
             if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.TEMPERATURE) {
-                score.temperatureMaeC?.let { maeC ->
+                score.temperatureMaeC?.takeIf { it.isFinite() }?.let { maeC ->
                     add("Temp MAE ±${formatTempDelta(maeC, settings.tempUnit)}")
                 }
             }
             if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.RAIN) {
-                score.rainHitRatePct?.let { hitPct ->
-                    add("Rain ${hitPct.roundToInt()}% hits")
+                score.rainHitRatePct?.takeIf { it.isFinite() }?.let { hitPct ->
+                    add("Rain ${hitPct.coerceIn(0.0, 100.0).roundToInt()}% hits")
                 }
             }
             if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.WIND) {
-                score.windMaeMs?.let { maeMs ->
+                score.windMaeMs?.takeIf { it.isFinite() }?.let { maeMs ->
                     add("Wind ±${formatWindDelta(maeMs, settings.windUnit)}")
                 }
             }
@@ -665,7 +665,7 @@ private fun AccuracyModelRow(
         }
 
         // Optional lead-time breakdown (6h / 12h / 24h)
-        val validLeads = score.leadScores.filter { it.score != null && it.sampleCount > 0 }
+        val validLeads = score.leadScores.filter { it.score?.isFinite() == true && it.sampleCount > 0 }
         if (validLeads.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -693,7 +693,7 @@ private fun resolveBiasNote(
 
     if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.TEMPERATURE) {
         val biasC = score.temperatureBiasC
-        if (biasC != null && abs(biasC) >= 0.4) {
+        if (biasC != null && biasC.isFinite() && abs(biasC) >= 0.4) {
             val formatted = formatTempDelta(abs(biasC), settings.tempUnit)
             return if (biasC > 0) "Runs warm by $formatted" else "Runs cool by $formatted"
         }
@@ -701,14 +701,14 @@ private fun resolveBiasNote(
 
     if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.RAIN) {
         val hitPct = score.rainHitRatePct
-        if (hitPct != null && hitPct < 60.0) {
+        if (hitPct != null && hitPct.isFinite() && hitPct < 60.0) {
             return "Often misses rain"
         }
     }
 
     if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.WIND) {
         val windBias = score.windBiasMs
-        if (windBias != null && abs(windBias) >= 0.8) {
+        if (windBias != null && windBias.isFinite() && abs(windBias) >= 0.8) {
             val formatted = formatWindDelta(abs(windBias), settings.windUnit)
             return if (windBias > 0) "Overestimates wind by $formatted" else "Underestimates wind by $formatted"
         }
@@ -743,6 +743,10 @@ private val accuracyDateFormatCache = object : ThreadLocal<HashMap<String, Simpl
     override fun initialValue(): HashMap<String, SimpleDateFormat> = HashMap(8)
 }
 
+private val accuracyDateScratch = object : ThreadLocal<Date>() {
+    override fun initialValue(): Date = Date()
+}
+
 private fun cachedAccuracyDateFormat(pattern: String, timeZoneId: String): SimpleDateFormat {
     val tz = timeZoneId.ifBlank { "UTC" }
     val locale = Locale.getDefault()
@@ -756,13 +760,19 @@ private fun cachedAccuracyDateFormat(pattern: String, timeZoneId: String): Simpl
     }
 }
 
+private fun formatAccuracyDate(pattern: String, timeZoneId: String, epochMillis: Long): String {
+    val date = accuracyDateScratch.get()!!
+    date.time = epochMillis
+    return cachedAccuracyDateFormat(pattern, timeZoneId).format(date)
+}
+
 private fun formatShortTime(epochMillis: Long, timeZoneId: String, use24Hour: Boolean): String {
     val pattern = if (use24Hour) "HH:mm" else "h:mm a"
-    return cachedAccuracyDateFormat(pattern, timeZoneId).format(Date(epochMillis))
+    return formatAccuracyDate(pattern, timeZoneId, epochMillis)
 }
 
 private fun formatShortDate(epochMillis: Long, timeZoneId: String): String {
-    return cachedAccuracyDateFormat("MMM d", timeZoneId).format(Date(epochMillis))
+    return formatAccuracyDate("MMM d", timeZoneId, epochMillis)
 }
 
 @Composable
@@ -845,7 +855,9 @@ private fun AccuracyTrendSparklineCard(
     val lastDay = trend.days.last()
     val spanDays = (lastDay - firstDay).coerceAtLeast(1)
 
-    val allScores = remember(trend) { trend.series.flatMap { s -> s.points.map { it.score } } }
+    val allScores = remember(trend) {
+        trend.series.flatMap { s -> s.points.mapNotNull { pt -> pt.score.takeIf { it.isFinite() } } }
+    }
     val domainMin = remember(allScores) {
         val raw = (allScores.minOrNull() ?: 50.0) - 5.0
         (floor(raw / 5.0) * 5.0).coerceIn(0.0, 90.0)
@@ -861,7 +873,7 @@ private fun AccuracyTrendSparklineCard(
         val leader = trend.series.firstOrNull()
         buildString {
             append("${selectedMetric.label} accuracy trend from $startLabel to $endLabel across ${trend.days.size} verified days.")
-            if (leader != null) {
+            if (leader != null && leader.latestScore.isFinite()) {
                 append(" ${leader.model.displayName} is latest at ${leader.latestScore.roundToInt()} points.")
             }
         }
@@ -958,17 +970,40 @@ private fun AccuracyTrendSparklineCard(
                 for (idx in trend.series.indices) {
                     val modelTrend = trend.series[idx]
                     val lineColor = modelColors[idx]
-                    sparkPath.reset()
+                    sparkPath.rewind()
                     var lastOffset: Offset? = null
+                    var segRunLen = 0
+                    var segStartOffset: Offset? = null
+                    var hasPathSegment = false
                     for (ptIdx in modelTrend.points.indices) {
                         val pt = modelTrend.points[ptIdx]
-                        val x = padX + ((pt.utcDay - firstDay).toFloat() / spanDays.toFloat()) * w
+                        if (!pt.score.isFinite()) {
+                            if (segRunLen == 1 && segStartOffset != null) {
+                                drawCircle(color = lineColor, radius = dotRadius, center = segStartOffset)
+                            }
+                            segRunLen = 0
+                            segStartOffset = null
+                            continue
+                        }
+                        val x = padX + (((pt.utcDay - firstDay).toFloat() / spanDays.toFloat()).coerceIn(0f, 1f)) * w
                         val normY = ((pt.score - domainMin) / scoreSpan).toFloat().coerceIn(0f, 1f)
                         val y = padY + (1f - normY) * h
-                        if (ptIdx == 0) sparkPath.moveTo(x, y) else sparkPath.lineTo(x, y)
-                        lastOffset = Offset(x, y)
+                        val offset = Offset(x, y)
+                        if (segRunLen == 0) {
+                            sparkPath.moveTo(x, y)
+                            segStartOffset = offset
+                            segRunLen = 1
+                        } else {
+                            sparkPath.lineTo(x, y)
+                            segRunLen++
+                            hasPathSegment = true
+                        }
+                        lastOffset = offset
                     }
-                    if (modelTrend.points.size >= 2) {
+                    if (segRunLen == 1 && segStartOffset != null) {
+                        drawCircle(color = lineColor, radius = dotRadius, center = segStartOffset)
+                    }
+                    if (hasPathSegment) {
                         drawPath(
                             path = sparkPath,
                             color = lineColor,
@@ -991,7 +1026,7 @@ private fun AccuracyTrendSparklineCard(
             trend.series.forEach { series ->
                 key(series.model) {
                     val dotColor = colors.modelColor(series.model)
-                    val delta = series.deltaPoints
+                    val delta = series.deltaPoints?.takeIf { it.isFinite() }
                     val deltaText = when {
                         delta == null || abs(delta) < 0.5 -> null
                         delta > 0 -> "+${delta.roundToInt()}"
@@ -1002,6 +1037,7 @@ private fun AccuracyTrendSparklineCard(
                         delta > 0 -> colors.positive
                         else -> colors.caution
                     }
+                    val latestLabel = series.latestScore.takeIf { it.isFinite() }?.roundToInt()?.toString() ?: "—"
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1013,7 +1049,7 @@ private fun AccuracyTrendSparklineCard(
                                 .background(dotColor),
                         )
                         Text(
-                            text = "${series.model.shortName} ${series.latestScore.roundToInt()}",
+                            text = "${series.model.shortName} $latestLabel",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = colors.ink,
                         )
@@ -1043,5 +1079,5 @@ private fun formatTempValue(tempC: Double, unit: TempUnit): String {
 
 private fun formatUtcDay(utcDay: Int): String {
     val millis = utcDay.toLong() * ForecastAligner.DAY_MILLIS
-    return cachedAccuracyDateFormat("MMM d", "UTC").format(Date(millis))
+    return formatAccuracyDate("MMM d", "UTC", millis)
 }

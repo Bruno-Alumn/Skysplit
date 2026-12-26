@@ -1219,7 +1219,7 @@ private fun RadarScrubberControls(
                             for (i in 0 until frameCount) {
                                 if (hasForecast && i == latestPastIndex) continue
                                 val fx = size.width * (i.toFloat() / (frameCount - 1).toFloat())
-                                val isForecastFrame = radarState.frames[i].isForecast
+                                val isForecastFrame = radarState.frames.getOrNull(i)?.isForecast == true
                                 if (isForecastFrame) {
                                     drawCircle(
                                         color = if (i <= safeIndex) colors.paper else forecastActiveColor,

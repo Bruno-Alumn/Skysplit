@@ -108,13 +108,13 @@ internal fun RadarWindLayer(
         }
     }
 
-    val downwindBearingRad = Math.toRadians(RadarMath.downwindBearingDegrees(windDirectionDeg))
-    // Compass bearing: 0° = North (0, -1), 90° = East (+1, 0)
-    val dirX = sin(downwindBearingRad).toFloat()
-    val dirY = (-cos(downwindBearingRad)).toFloat()
-
-    // Calm visual flow speed scaled softly from real wind m/s (0.28..0.85 cycles/sec)
-    val cycleSpeed = (0.24 + (windSpeedMs.coerceIn(0.5, 22.0) / 22.0) * 0.56).toFloat()
+    val dirVector = remember(windDirectionDeg) {
+        val rad = Math.toRadians(RadarMath.downwindBearingDegrees(windDirectionDeg))
+        // Compass bearing: 0° = North (0, -1), 90° = East (+1, 0)
+        Pair(sin(rad).toFloat(), (-cos(rad)).toFloat())
+    }
+    val dirX = dirVector.first
+    val dirY = dirVector.second
 
     val strokeColor = if (colors.isDark) Color(0xFFF4F5F6) else Color(0xFF0D1014)
     val haloColor = if (colors.isDark) Color.Black else Color.White
@@ -122,17 +122,23 @@ internal fun RadarWindLayer(
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        if (w <= 0f || h <= 0f) return@Canvas
+        val visuals = RadarMath.computeWindVectorVisuals(
+            windSpeedMs = windSpeedMs,
+            viewportMinPx = minOf(w, h),
+            density = density,
+        ) ?: return@Canvas
 
-        val travelPx = (minOf(w, h) * 0.16f).coerceIn(56.dp.toPx(), 132.dp.toPx())
-        val baseStreakPx = (24.dp.toPx() + (windSpeedMs.coerceIn(0.0, 20.0).toFloat() * 1.4.dp.toPx()))
-        val mainStrokeWidth = 1.6.dp.toPx()
-        val haloStrokeWidth = 3.2.dp.toPx()
+        val travelPx = visuals.travelPx
+        val baseStreakPx = visuals.baseStreakPx
+        val cycleSpeed = visuals.cycleSpeed
+        val maxAlpha = (if (colors.isDark) 0.44f else 0.34f) + visuals.intensityFraction * 0.14f
+        val mainStrokeWidth = (1.6f + visuals.intensityFraction * 0.45f).dp.toPx()
+        val haloStrokeWidth = mainStrokeWidth * 2f
 
         for (seed in seeds) {
             val progress = (seed.phaseOffset + elapsedSeconds * cycleSpeed) % 1f
             val envelope = sin(progress * PI).toFloat().coerceIn(0f, 1f)
-            val alpha = envelope * (if (colors.isDark) 0.44f else 0.34f)
+            val alpha = (envelope * maxAlpha).coerceIn(0f, 0.72f)
             if (alpha <= 0.02f) continue
 
             val anchorX = seed.xFrac * w
@@ -141,7 +147,8 @@ internal fun RadarWindLayer(
 
             val headX = anchorX + dirX * shift
             val headY = anchorY + dirY * shift
-            val tailLength = baseStreakPx * seed.lengthFactor * (0.45f + 0.55f * envelope)
+            val tailLength = (baseStreakPx * seed.lengthFactor * (0.45f + 0.55f * envelope))
+                .coerceAtMost(minOf(w, h) * 0.30f)
             val tailX = headX - dirX * tailLength
             val tailY = headY - dirY * tailLength
 
@@ -149,7 +156,7 @@ internal fun RadarWindLayer(
             val end = Offset(headX, headY)
 
             drawLine(
-                color = haloColor.copy(alpha = alpha * 0.45f),
+                color = haloColor.copy(alpha = alpha * 0.48f),
                 start = start,
                 end = end,
                 strokeWidth = haloStrokeWidth,

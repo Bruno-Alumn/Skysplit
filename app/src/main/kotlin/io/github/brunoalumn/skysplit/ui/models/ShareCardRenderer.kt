@@ -22,6 +22,7 @@ import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.theme.DarkSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.LightSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.SkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -152,28 +153,54 @@ object ShareCardRenderer {
 
         canvas.drawLine(pad, 200f, WIDTH - pad, 200f, linePaint)
 
-        // Hero consensus number
+        // Hero consensus number (auto-fitted left) + right-aligned agreement column (never overflows right margin)
         val current = comparison.current
-        val currentTemp = current?.temperatureC?.median
-        inkPaint.textSize = 140f
-        val heroTemp = currentTemp?.let { formatTemperature(it, settings.tempUnit) } ?: "--°"
-        canvas.drawText(heroTemp, pad, 344f, inkPaint)
-
+        val rightEdge = WIDTH - pad
+        var rightColumnLeft = rightEdge
         if (current != null) {
             val agrColor = colors.agreementColor(current.agreement).toArgb()
             val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = agrColor }
-            canvas.drawCircle(WIDTH - pad - 240f, 278f, 10f, dotPaint)
 
             inkPaint.textSize = 32f
+            inkPaint.typeface = boldTypeface
             val agrText = "${agreementLabel(current.agreement)} agreement"
-            canvas.drawText(agrText, WIDTH - pad - 216f, 290f, inkPaint)
+            val agrWidth = inkPaint.measureText(agrText)
+            inkPaint.textAlign = Paint.Align.RIGHT
+            canvas.drawText(agrText, rightEdge, 290f, inkPaint)
+            inkPaint.textAlign = Paint.Align.LEFT
 
-            current.temperatureC?.takeIf { it.count >= 2 }?.let { env ->
-                softPaint.textSize = 28f
-                val spreadStr = "${formatHalfSpread(env, MetricKind.TEMP, settings)} across ${env.count} models"
-                canvas.drawText(spreadStr, WIDTH - pad - 240f, 336f, softPaint)
+            val dotCenterX = (rightEdge - agrWidth - 22f).coerceAtLeast(WIDTH * 0.48f)
+            canvas.drawCircle(dotCenterX, 279f, 10f, dotPaint)
+            rightColumnLeft = minOf(rightColumnLeft, dotCenterX - 18f)
+
+            val tempEnv = current.temperatureC
+            val spreadStr = when {
+                tempEnv != null && tempEnv.count >= 2 && tempEnv.spread.isFinite() ->
+                    "${formatHalfSpread(tempEnv, MetricKind.TEMP, settings)} across ${tempEnv.count} models"
+                comparison.models.size == 1 -> "Single model"
+                else -> null
+            }
+            if (spreadStr != null) {
+                softPaint.textSize = 26f
+                val maxSpreadW = (WIDTH * 0.52f)
+                val fittedSpread = ellipsizeToWidth(spreadStr, softPaint, maxSpreadW)
+                val spreadW = softPaint.measureText(fittedSpread)
+                softPaint.textAlign = Paint.Align.RIGHT
+                canvas.drawText(fittedSpread, rightEdge, 336f, softPaint)
+                softPaint.textAlign = Paint.Align.LEFT
+                rightColumnLeft = minOf(rightColumnLeft, rightEdge - spreadW)
             }
         }
+
+        val currentTemp = current?.temperatureC?.median?.takeIf { it.isFinite() }
+        val heroTemp = currentTemp?.let { formatTemperature(it, settings.tempUnit) } ?: "--°"
+        val maxHeroWidth = (rightColumnLeft - pad - 24f).coerceAtLeast(220f)
+        inkPaint.typeface = boldTypeface
+        inkPaint.textSize = 140f
+        while (inkPaint.textSize > 88f && inkPaint.measureText(heroTemp) > maxHeroWidth) {
+            inkPaint.textSize -= 6f
+        }
+        canvas.drawText(heroTemp, pad, 344f, inkPaint)
 
         // Multi-model chart panel (slightly tighter when 7+ models are shown so all rows fit cleanly)
         val hasFourModelRows = comparison.models.size > 6
@@ -200,16 +227,19 @@ object ShareCardRenderer {
             dotPaint.color = colors.modelColor(model).toArgb()
             canvas.drawCircle(x + 12f, y - 10f, 9f, dotPaint)
 
-            inkPaint.textSize = if (hasFourModelRows) 28f else 30f
-            inkPaint.typeface = baseTypeface
-            canvas.drawText(model.displayName, x + 36f, y, inkPaint)
-
             val valText = current?.modelValues?.get(model)?.valueFor(metric)
+                ?.takeIf { it.isFinite() }
                 ?.let { formatMetricValue(it, metric, settings) } ?: "–"
+            inkPaint.textSize = if (hasFourModelRows) 28f else 30f
             inkPaint.typeface = boldTypeface
+            val valWidth = inkPaint.measureText(valText)
             inkPaint.textAlign = Paint.Align.RIGHT
             canvas.drawText(valText, x + colWidth - 36f, y, inkPaint)
             inkPaint.textAlign = Paint.Align.LEFT
+
+            inkPaint.typeface = baseTypeface
+            val maxNameW = (colWidth - 72f - valWidth - 16f).coerceAtLeast(80f)
+            canvas.drawText(ellipsizeToWidth(model.displayName, inkPaint, maxNameW), x + 36f, y, inkPaint)
         }
 
         // Footer insights (clock-aware)
@@ -230,14 +260,91 @@ object ShareCardRenderer {
         return bitmap
     }
 
-    internal fun formatPosterTick(value: Double, decimals: Int, locale: Locale = Locale.getDefault()): String {
-        if (!value.isFinite()) return "--"
-        val safe = if (kotlin.math.abs(value) < 1e-6) 0.0 else value
-        return when (decimals) {
-            0 -> "${safe.roundToInt()}"
-            1 -> String.format(locale, "%.1f", safe)
-            else -> String.format(locale, "%.2f", safe)
+    internal fun formatPosterTick(value: Double, decimals: Int, locale: Locale = Locale.getDefault()): String =
+        formatChartTick(value, decimals, locale)
+
+    internal class PosterChartData(
+        val count: Int,
+        val epochMillis: LongArray,
+        val envMin: DoubleArray,
+        val envMax: DoubleArray,
+        val envValid: BooleanArray,
+        val consensusMedian: DoubleArray,
+        val modelSeries: List<DoubleArray>,
+        val rainOverlayMm: DoubleArray,
+        val maxRainMm: Double,
+        val scale: ChartScale,
+    )
+
+    internal fun buildPosterChartData(
+        comparison: ComparisonData,
+        metric: MetricKind,
+        selectedDayIndex: Int,
+        settings: AppSettings,
+    ): PosterChartData {
+        val window = hourlyWindowForSelection(comparison, selectedDayIndex)
+        val hours = window.points
+        val n = hours.size
+        val epochs = LongArray(n)
+        val eMin = DoubleArray(n) { Double.NaN }
+        val eMax = DoubleArray(n) { Double.NaN }
+        val eValid = BooleanArray(n)
+        val med = DoubleArray(n) { Double.NaN }
+        val rainMm = DoubleArray(n)
+        val modelSeries = List(comparison.models.size) { DoubleArray(n) { Double.NaN } }
+        val allValues = ArrayList<Double>(n * (comparison.models.size + 3))
+        var maxRain = 0.0
+
+        for (i in 0 until n) {
+            val h = hours[i]
+            epochs[i] = h.epochMillis
+            val r = h.precipitationMm?.median?.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+            rainMm[i] = r
+            if (r > maxRain) maxRain = r
+
+            h.envelopeFor(metric)?.let { env ->
+                val m = convertMetric(env.median, metric, settings)
+                val lo = convertMetric(env.min, metric, settings)
+                val hi = convertMetric(env.max, metric, settings)
+                if (m.isFinite()) {
+                    med[i] = m
+                    allValues.add(m)
+                }
+                if (lo.isFinite() && hi.isFinite()) {
+                    val safeLo = minOf(lo, hi)
+                    val safeHi = maxOf(lo, hi)
+                    eMin[i] = safeLo
+                    eMax[i] = safeHi
+                    eValid[i] = env.count >= 2
+                    allValues.add(safeLo)
+                    allValues.add(safeHi)
+                }
+            }
+
+            comparison.models.forEachIndexed { mIdx, model ->
+                val raw = h.modelValues[model]?.valueFor(metric)
+                if (raw != null && raw.isFinite()) {
+                    val c = convertMetric(raw, metric, settings)
+                    if (c.isFinite()) {
+                        modelSeries[mIdx][i] = c
+                        allValues.add(c)
+                    }
+                }
+            }
         }
+
+        return PosterChartData(
+            count = n,
+            epochMillis = epochs,
+            envMin = eMin,
+            envMax = eMax,
+            envValid = eValid,
+            consensusMedian = med,
+            modelSeries = modelSeries,
+            rainOverlayMm = rainMm,
+            maxRainMm = maxRain,
+            scale = computeChartScale(allValues, metric, settings.precipUnit),
+        )
     }
 
     private fun ellipsizeToWidth(text: String, paint: Paint, maxWidthPx: Float): String {
@@ -260,30 +367,15 @@ object ShareCardRenderer {
         colors: SkysplitColors,
         typeface: Typeface,
     ) {
-        val window = hourlyWindowForSelection(comparison, selectedDayIndex)
-        val hours = window.points
-        if (hours.size < 2) return
+        val data = buildPosterChartData(comparison, metric, selectedDayIndex, settings)
+        val n = data.count
+        if (n == 0) return
 
-        val allValues = mutableListOf<Double>()
-        for (h in hours) {
-            h.envelopeFor(metric)?.let { env ->
-                val lo = convertMetric(env.min, metric, settings)
-                val hi = convertMetric(env.max, metric, settings)
-                if (lo.isFinite()) allValues.add(lo)
-                if (hi.isFinite()) allValues.add(hi)
-            }
-        }
-        if (allValues.isEmpty()) return
-        val scale = computeChartScale(allValues, metric, settings.precipUnit)
+        val scale = data.scale
         val minV = scale.lower
         val maxV = scale.upper
         val span = (maxV - minV).coerceAtLeast(0.01)
-        val plot = RectF(rect.left + 84f, rect.top + 20f, rect.right, rect.bottom - 36f)
 
-        fun xFor(i: Int): Float = plot.left + plot.width() * i / (hours.size - 1).coerceAtLeast(1)
-        fun yFor(v: Double): Float = plot.bottom - (plot.height() * ((v - minV) / span)).toFloat()
-
-        // Gridlines & unit-aware Y labels
         val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.hairline.toArgb()
             strokeWidth = 2f
@@ -294,97 +386,153 @@ object ShareCardRenderer {
             this.typeface = typeface
             textAlign = Paint.Align.RIGHT
         }
-        for (tick in scale.ticks) {
-            val y = yFor(tick)
-            if (y < plot.top - 4f || y > plot.bottom + 4f) continue
-            canvas.drawLine(plot.left, y, plot.right, y, gridPaint)
-            canvas.drawText(formatPosterTick(tick, scale.decimals), plot.left - 16f, y + 8f, labelPaint)
+
+        // Dynamic left margin so wide labels (-40, 122, 200, 8.00) never clip or overlap the plot
+        val formattedTicks = scale.ticks.map { it to formatPosterTick(it, scale.decimals) }
+        val widestTick = formattedTicks.maxOfOrNull { labelPaint.measureText(it.second) } ?: 56f
+        val leftMargin = maxOf(84f, widestTick + 24f).coerceAtMost(rect.width() * 0.32f)
+        val plot = RectF(rect.left + leftMargin, rect.top + 20f, rect.right, rect.bottom - 36f)
+        if (plot.width() <= 1f || plot.height() <= 1f) return
+
+        fun xFor(i: Int): Float = chartXForIndex(i, n, plot.left, plot.width())
+        fun yFor(v: Double): Float {
+            val frac = ((v - minV) / span).toFloat()
+            return (plot.bottom - plot.height() * frac).coerceIn(plot.top, plot.bottom)
+        }
+        fun hasGapBefore(i: Int): Boolean =
+            i > 0 && isChartTimeGap(data.epochMillis[i - 1], data.epochMillis[i])
+
+        // Gridlines & unit-aware non-overlapping Y labels
+        var lastLabelBottom = Float.NEGATIVE_INFINITY
+        for (idx in formattedTicks.lastIndex downTo 0) {
+            val (tick, label) = formattedTicks[idx]
+            val rawY = plot.bottom - (plot.height() * ((tick - minV) / span)).toFloat()
+            if (rawY < plot.top - 4f || rawY > plot.bottom + 4f) continue
+            canvas.drawLine(plot.left, rawY, plot.right, rawY, gridPaint)
+            val labelTop = rawY - 12f
+            if (idx == formattedTicks.lastIndex || idx == 0 || labelTop >= lastLabelBottom + 6f) {
+                canvas.drawText(label, plot.left - 16f, rawY + 8f, labelPaint)
+                lastLabelBottom = rawY + 12f
+            }
         }
 
-        // Spread band
-        val bandPath = Path()
-        var started = false
-        for (i in hours.indices) {
-            val env = hours[i].envelopeFor(metric) ?: continue
-            val hi = convertMetric(env.max, metric, settings)
-            if (!hi.isFinite()) continue
-            val px = xFor(i)
-            val py = yFor(hi)
-            if (!started) {
-                bandPath.moveTo(px, py)
-                started = true
+        // Precipitation capsules (full-height for RAIN metric, subtle bottom overlay otherwise)
+        if (data.maxRainMm >= 0.05) {
+            val slotW = (plot.width() / n.coerceAtLeast(1)).coerceAtMost(24f)
+            val barW = (slotW * 0.56f).coerceIn(6f, 16f)
+            val cornerR = barW / 2f
+            val capsuleAlpha = if (metric == MetricKind.RAIN) {
+                if (colors.isDark) 0.36f else 0.26f
             } else {
-                bandPath.lineTo(px, py)
+                if (colors.isDark) 0.24f else 0.16f
             }
-        }
-        if (started) {
-            for (i in hours.indices.reversed()) {
-                val env = hours[i].envelopeFor(metric) ?: continue
-                val lo = convertMetric(env.min, metric, settings)
-                if (!lo.isFinite()) continue
-                bandPath.lineTo(xFor(i), yFor(lo))
-            }
-            bandPath.close()
-            val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = colors.ink.copy(alpha = if (colors.isDark) 0.12f else 0.08f).toArgb()
+            val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = colors.rainColor.copy(alpha = capsuleAlpha).toArgb()
                 style = Paint.Style.FILL
             }
-            canvas.drawPath(bandPath, bandPaint)
+            val maxOverlayH = plot.height() * 0.18f
+            val maxRainNorm = data.maxRainMm.coerceAtLeast(2.0)
+            val barRect = RectF()
+            for (i in 0 until n) {
+                val mm = data.rainOverlayMm[i]
+                if (!mm.isFinite() || mm < 0.05) continue
+                val cx = xFor(i)
+                val left = (cx - barW / 2f).coerceIn(plot.left, (plot.right - barW).coerceAtLeast(plot.left))
+                val topY = if (metric == MetricKind.RAIN) {
+                    yFor(convertMetric(mm, MetricKind.RAIN, settings))
+                } else {
+                    val hFrac = (mm / maxRainNorm).coerceIn(0.15, 1.0).toFloat()
+                    (plot.bottom - maxOverlayH * hFrac).coerceIn(plot.top, plot.bottom)
+                }
+                val h = (plot.bottom - topY).coerceIn(4f, plot.height())
+                barRect.set(left, plot.bottom - h, left + barW, plot.bottom)
+                canvas.drawRoundRect(barRect, cornerR, cornerR, barPaint)
+            }
         }
 
-        // Per-model curves
+        // Segmented spread band (only when >= 2 models contribute; never bridges across missing hours/time gaps)
+        val bandPath = Path()
+        val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.ink.copy(alpha = if (colors.isDark) 0.12f else 0.08f).toArgb()
+            style = Paint.Style.FILL
+        }
+        var bandStart = -1
+        fun flushPosterBand(endExclusive: Int) {
+            if (bandStart < 0 || endExclusive - bandStart < 2) {
+                bandStart = -1
+                return
+            }
+            bandPath.rewind()
+            bandPath.moveTo(xFor(bandStart), yFor(data.envMax[bandStart]))
+            for (k in (bandStart + 1) until endExclusive) {
+                bandPath.lineTo(xFor(k), yFor(data.envMax[k]))
+            }
+            for (k in (endExclusive - 1) downTo bandStart) {
+                bandPath.lineTo(xFor(k), yFor(data.envMin[k]))
+            }
+            bandPath.close()
+            canvas.drawPath(bandPath, bandPaint)
+            bandStart = -1
+        }
+        for (i in 0 until n) {
+            if (data.envValid[i] && data.envMin[i].isFinite() && data.envMax[i].isFinite()) {
+                if (bandStart >= 0 && hasGapBefore(i)) {
+                    flushPosterBand(i)
+                }
+                if (bandStart < 0) bandStart = i
+            } else {
+                flushPosterBand(i)
+            }
+        }
+        flushPosterBand(n)
+
+        // Segmented curve helper (breaks across missing/NaN/time gaps + renders dots for isolated points)
         val curvePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 4f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
         val path = Path()
-        for (model in comparison.models) {
-            curvePaint.color = colors.modelColor(model).toArgb()
-            path.reset()
-            var drawing = false
-            for (i in hours.indices) {
-                val raw = hours[i].modelValues[model]?.valueFor(metric)
-                val converted = raw?.let { convertMetric(it, metric, settings) }?.takeIf { it.isFinite() }
-                if (converted == null) {
-                    drawing = false
-                    continue
-                }
-                val px = xFor(i)
-                val py = yFor(converted)
-                if (!drawing) {
-                    path.moveTo(px, py)
-                    drawing = true
+
+        fun drawPosterSeries(series: DoubleArray, argb: Int, strokeWidth: Float, dotRadius: Float) {
+            curvePaint.color = argb
+            curvePaint.strokeWidth = strokeWidth
+            dotPaint.color = argb
+            path.rewind()
+            val runs = segmentChartSeries(series, data.epochMillis)
+            for (run in runs) {
+                if (run.first == run.last) {
+                    canvas.drawCircle(xFor(run.first), yFor(series[run.first]), dotRadius, dotPaint)
                 } else {
-                    path.lineTo(px, py)
+                    path.moveTo(xFor(run.first), yFor(series[run.first]))
+                    for (k in (run.first + 1)..run.last) {
+                        path.lineTo(xFor(k), yFor(series[k]))
+                    }
                 }
             }
             canvas.drawPath(path, curvePaint)
         }
 
-        // Consensus curve
-        curvePaint.color = colors.ink.toArgb()
-        curvePaint.strokeWidth = 6f
-        path.reset()
-        var drawing = false
-        for (i in hours.indices) {
-            val env = hours[i].envelopeFor(metric)
-            val med = env?.median?.let { convertMetric(it, metric, settings) }?.takeIf { it.isFinite() }
-            if (med == null) {
-                drawing = false
-                continue
-            }
-            val px = xFor(i)
-            val py = yFor(med)
-            if (!drawing) {
-                path.moveTo(px, py)
-                drawing = true
-            } else {
-                path.lineTo(px, py)
-            }
+        // Per-model curves
+        for (mIdx in comparison.models.indices) {
+            drawPosterSeries(
+                series = data.modelSeries[mIdx],
+                argb = colors.modelColor(comparison.models[mIdx]).toArgb(),
+                strokeWidth = 4f,
+                dotRadius = 5f,
+            )
         }
-        canvas.drawPath(path, curvePaint)
+
+        // Consensus curve
+        drawPosterSeries(
+            series = data.consensusMedian,
+            argb = colors.ink.toArgb(),
+            strokeWidth = 6f,
+            dotRadius = 7.5f,
+        )
     }
 
     private fun loadTypeface(context: Context): Typeface {
