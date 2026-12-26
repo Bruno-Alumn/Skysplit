@@ -211,7 +211,7 @@ enum AirQualityMetrics {
         guard let cityName else { return "Skysplit: pick a city" }
         guard let summary, let temperature = summary.temperature else { return "Skysplit: \(cityName)" }
 
-        var headlineParts = ["\(cityName): \(formatter.temperature(temperature.median)) from \(temperature.count) models"]
+        var headlineParts = ["\(cityName): \(formatter.temperature(temperature.median)) from \(UnitFormatter.plural(temperature.count, "model"))"]
         if let confidence = summary.confidence {
             headlineParts.append("\(confidence.label) agreement")
         }

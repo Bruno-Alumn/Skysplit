@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var updates: UpdateChecker?
     private var sync: TailscaleSyncService?
     private var controller: StatusController?
+    private var systemObservers: [NSObjectProtocol] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let options = SnapshotOptions(arguments: CommandLine.arguments) {
@@ -58,10 +59,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.updates = updates
         self.sync = sync
         self.controller = controller
+        installSystemObservers(store: store)
         installEditMenu()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        for observer in systemObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        systemObservers.removeAll()
         sync?.shutdown()
         store?.shutdown()
         updates?.shutdown()
@@ -69,6 +75,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sync = nil
         store = nil
         updates = nil
+    }
+
+    /// Observes system timezone and clock changes (travel, DST transitions, manual/NTP clock jumps)
+    /// without touching `StatusController.swift`.
+    private func installSystemObservers(store: WeatherStore) {
+        let tzObserver = NotificationCenter.default.addObserver(
+            forName: .NSSystemTimeZoneDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak store] _ in
+            Task { @MainActor [weak store] in
+                store?.handleTimeZoneDidChange()
+            }
+        }
+        let clockObserver = NotificationCenter.default.addObserver(
+            forName: .NSSystemClockDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak store] _ in
+            Task { @MainActor [weak store] in
+                store?.handleClockDidChange()
+            }
+        }
+        systemObservers = [tzObserver, clockObserver]
     }
 
     /// The app has no menu bar of its own, so this menu is never seen. It is what makes ⌘X, ⌘C, ⌘V, ⌘A and ⌘Z work

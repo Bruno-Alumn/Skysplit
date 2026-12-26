@@ -70,6 +70,7 @@ struct HeroCard: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(heroAccessibilityLabel)
+                .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 6) {
                     weatherIcon
@@ -140,7 +141,7 @@ struct HeroCard: View {
     /// "6 models · 9.8° to 12.4°"
     private func range(of temperature: Envelope) -> String {
         let formatter = store.formatter
-        return "\(temperature.count) models · \(formatter.temperature(temperature.min, decimals: 1))"
+        return "\(UnitFormatter.plural(temperature.count, "model")) · \(formatter.temperature(temperature.min, decimals: 1))"
             + " to \(formatter.temperature(temperature.max, decimals: 1))"
     }
 
@@ -149,7 +150,7 @@ struct HeroCard: View {
         guard let temp = summary.temperature else { return "\(header), no temperature data" }
         var parts = ["\(header), \(store.formatter.temperature(temp.median)) \(store.formatter.temperature.spokenName)"]
         if temp.count >= 2 {
-            parts.append("\(temp.count) models ranging from \(store.formatter.temperature(temp.min, decimals: 1)) to \(store.formatter.temperature(temp.max, decimals: 1))")
+            parts.append("\(UnitFormatter.plural(temp.count, "model")) ranging from \(store.formatter.temperature(temp.min, decimals: 1)) to \(store.formatter.temperature(temp.max, decimals: 1))")
         }
         return parts.joined(separator: ", ")
     }
@@ -466,13 +467,13 @@ private struct RainApproachingChip: View {
             parts.append("Radar")
         case .radarAndModels:
             if nowcast.totalModels > 0 {
-                parts.append("Radar & \(nowcast.rainyModels)/\(nowcast.totalModels) models")
+                parts.append("Radar & \(UnitFormatter.modelRatio(nowcast.rainyModels, of: nowcast.totalModels))")
             } else {
                 parts.append("Radar & models")
             }
         case .models:
             if nowcast.totalModels > 0 {
-                parts.append("\(nowcast.rainyModels)/\(nowcast.totalModels) models")
+                parts.append(UnitFormatter.modelRatio(nowcast.rainyModels, of: nowcast.totalModels))
             }
         }
         if nowcast.intensityTier != .light {
@@ -678,18 +679,11 @@ private struct CustomOutdoorThresholdsPanel: View {
     }
 
     private func windLabel(_ kmh: Double) -> String {
-        let converted: Double
-        switch store.windUnit {
-        case .kmh: converted = kmh
-        case .mph: converted = kmh * 0.621371
-        case .knots: converted = kmh * 0.539957
-        case .metersPerSecond: converted = kmh / 3.6
-        }
-        return "\(Int(converted.rounded())) \(store.windUnit.symbol)"
+        let converted = store.formatter.wind.convert(kmh / 3.6)
+        return "\(UnitFormatter.fixed(converted, 0)) \(store.windUnit.symbol)"
     }
 
     private func tempLimit(_ celsius: Double) -> String {
-        let val = store.temperatureUnit == .fahrenheit ? celsius * 1.8 + 32 : celsius
-        return "\(Int(val.rounded()))°"
+        store.formatter.temperature(celsius)
     }
 }

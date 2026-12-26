@@ -174,7 +174,7 @@ enum AccessibilityFormatting {
         guard let summary, let temp = summary.temperature else { return "Skysplit weather for \(cityName)" }
         var parts = ["Skysplit, \(cityName), \(formatter.temperature(temp.median)) \(formatter.temperature.spokenName)"]
         if summary.isRainExpected, let outlook = summary.rainOutlook {
-            parts.append("\(outlook.rainyModels) of \(outlook.totalModels) models see rain")
+            parts.append(UnitFormatter.modelsSeeRain(outlook.rainyModels, of: outlook.totalModels))
         } else if let confidence = summary.confidence {
             parts.append("\(formatter.halfSpread(temp)), \(confidence.label) agreement")
         }

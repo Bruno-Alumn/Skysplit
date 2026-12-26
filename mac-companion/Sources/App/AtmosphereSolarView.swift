@@ -79,6 +79,7 @@ struct AtmosphereSolarSection: View {
                         .font(.system(size: 9.5, weight: .semibold))
                         .tracking(0.8)
                         .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 6)
                     Text(contextLabel(isInspecting: isInspecting, hourDate: hourDate, solarDay: solarDay))
                         .font(.system(size: 10, weight: .medium))
@@ -321,6 +322,8 @@ struct AtmosphereSolarSection: View {
                 Text(value)
                     .font(.system(size: 16, weight: .semibold))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
                 if let trend {
                     PressureTrendArrowCanvas(direction: trend.direction, color: arrowColor)
                         .frame(width: 13, height: 13)
@@ -1187,6 +1190,7 @@ private struct BarometricPressureChartView: View {
                         .font(.system(size: 9, weight: .semibold))
                         .tracking(0.6)
                         .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
                     if history.hasRapidDrop {
                         Text("Storm front")
                             .font(.system(size: 8.5, weight: .semibold))

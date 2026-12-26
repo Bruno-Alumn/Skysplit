@@ -62,10 +62,15 @@ actor ForecastCache {
         }
         guard let forecast = airQualityMemory[key] else { return nil }
         let age = now.timeIntervalSince(forecast.fetchedAt)
-        return age >= 0 && age < maxAge ? forecast : nil
+        if age < 0 {
+            airQualityMemory.removeValue(forKey: key)
+            return nil
+        }
+        return age < maxAge ? forecast : nil
     }
 
     func storeAirQuality(_ forecast: AirQualityForecast, for key: String) {
+        guard !forecast.points.isEmpty, forecast.fetchedAt.timeIntervalSince1970.isFinite else { return }
         airQualityMemory[key] = forecast
         trimMemory(&airQualityMemory, limit: Self.maxMemorySideCaches) { $0.fetchedAt }
         guard let file = file(for: key), let data = try? JSONEncoder().encode(forecast) else { return }
@@ -92,17 +97,22 @@ actor ForecastCache {
         }
         guard let cached = warningsMemory[key] else { return nil }
         let age = now.timeIntervalSince(cached.fetchedAt)
-        return age >= 0 && age < maxAge ? cached : nil
+        if age < 0 {
+            warningsMemory.removeValue(forKey: key)
+            return nil
+        }
+        return age < maxAge ? cached : nil
     }
 
     func storeOfficialWarnings(_ cache: OfficialWarningsCache, for key: String) {
+        guard cache.fetchedAt.timeIntervalSince1970.isFinite else { return }
         warningsMemory[key] = cache
         trimMemory(&warningsMemory, limit: Self.maxMemorySideCaches) { $0.fetchedAt }
         guard let file = file(for: key), let data = try? JSONEncoder().encode(cache) else { return }
         try? data.write(to: file, options: .atomic)
     }
 
-    /// - Parameter maxAge: how old the forecast can be. A forecast fetched in the future is not trusted either.
+    /// - Parameter maxAge: how old the forecast can be. A forecast fetched in the future is evicted and not trusted.
     func forecast(for key: String, maxAge: TimeInterval = ForecastCache.freshFor, now: Date = Date()) -> ModelForecast? {
         if memory[key] == nil, let stored = readFromDisk(key) {
             memory[key] = stored
@@ -110,10 +120,17 @@ actor ForecastCache {
         }
         guard let forecast = memory[key] else { return nil }
         let age = now.timeIntervalSince(forecast.fetchedAt)
-        return age >= 0 && age < maxAge ? forecast : nil
+        if age < 0 {
+            memory.removeValue(forKey: key)
+            return nil
+        }
+        return age < maxAge ? forecast : nil
     }
 
     func store(_ forecast: ModelForecast, for key: String) {
+        guard !forecast.modelID.isEmpty, !forecast.points.isEmpty, forecast.fetchedAt.timeIntervalSince1970.isFinite else {
+            return
+        }
         memory[key] = forecast
         trimMemory(&memory, limit: Self.maxMemoryForecasts) { $0.fetchedAt }
         guard let file = file(for: key), let data = try? JSONEncoder().encode(forecast) else { return }
@@ -174,11 +191,26 @@ actor ForecastCache {
             }
             let fetchedAt: Date?
             if file.lastPathComponent.hasPrefix("aq_") {
-                fetchedAt = (try? JSONDecoder().decode(AirQualityForecast.self, from: data))?.fetchedAt
+                if let decoded = try? JSONDecoder().decode(AirQualityForecast.self, from: data),
+                   !decoded.points.isEmpty, decoded.fetchedAt.timeIntervalSince1970.isFinite {
+                    fetchedAt = decoded.fetchedAt
+                } else {
+                    fetchedAt = nil
+                }
             } else if file.lastPathComponent.hasPrefix("warn_") {
-                fetchedAt = (try? JSONDecoder().decode(OfficialWarningsCache.self, from: data))?.fetchedAt
+                if let decoded = try? JSONDecoder().decode(OfficialWarningsCache.self, from: data),
+                   decoded.fetchedAt.timeIntervalSince1970.isFinite {
+                    fetchedAt = decoded.fetchedAt
+                } else {
+                    fetchedAt = nil
+                }
             } else {
-                fetchedAt = (try? JSONDecoder().decode(ModelForecast.self, from: data))?.fetchedAt
+                if let decoded = try? JSONDecoder().decode(ModelForecast.self, from: data),
+                   !decoded.modelID.isEmpty, !decoded.points.isEmpty, decoded.fetchedAt.timeIntervalSince1970.isFinite {
+                    fetchedAt = decoded.fetchedAt
+                } else {
+                    fetchedAt = nil
+                }
             }
             guard let fetchedAt, !isExpired(fetchedAt) else {
                 try? FileManager.default.removeItem(at: file)
@@ -222,7 +254,8 @@ actor ForecastCache {
 
     private func readFromDisk(_ key: String) -> ModelForecast? {
         guard let file = file(for: key), let data = readBoundedData(from: file) else { return nil }
-        guard let decoded = try? JSONDecoder().decode(ModelForecast.self, from: data) else {
+        guard let decoded = try? JSONDecoder().decode(ModelForecast.self, from: data),
+              !decoded.modelID.isEmpty, !decoded.points.isEmpty, decoded.fetchedAt.timeIntervalSince1970.isFinite else {
             try? FileManager.default.removeItem(at: file)
             return nil
         }
@@ -231,7 +264,8 @@ actor ForecastCache {
 
     private func readAirQualityFromDisk(_ key: String) -> AirQualityForecast? {
         guard let file = file(for: key), let data = readBoundedData(from: file) else { return nil }
-        guard let decoded = try? JSONDecoder().decode(AirQualityForecast.self, from: data) else {
+        guard let decoded = try? JSONDecoder().decode(AirQualityForecast.self, from: data),
+              !decoded.points.isEmpty, decoded.fetchedAt.timeIntervalSince1970.isFinite else {
             try? FileManager.default.removeItem(at: file)
             return nil
         }
@@ -240,7 +274,8 @@ actor ForecastCache {
 
     private func readWarningsFromDisk(_ key: String) -> OfficialWarningsCache? {
         guard let file = file(for: key), let data = readBoundedData(from: file) else { return nil }
-        guard let decoded = try? JSONDecoder().decode(OfficialWarningsCache.self, from: data) else {
+        guard let decoded = try? JSONDecoder().decode(OfficialWarningsCache.self, from: data),
+              decoded.fetchedAt.timeIntervalSince1970.isFinite else {
             try? FileManager.default.removeItem(at: file)
             return nil
         }

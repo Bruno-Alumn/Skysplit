@@ -209,6 +209,8 @@ struct CitySearchView: View {
                     formatter: store.formatter,
                     uses24Hours: store.resolvedUses24Hours,
                     shortcutHint: nil,
+                    onMoveUp: nil,
+                    onMoveDown: nil,
                     onRemove: nil
                 ) {
                     pick(item.city)
@@ -237,7 +239,7 @@ struct CitySearchView: View {
             .padding(.vertical, 26)
             .padding(.horizontal, 24)
 
-            let localMatches = matchingSavedCities
+            let localMatches = City.disambiguatedSaved(matchingSavedCities)
             if !localMatches.isEmpty {
                 Text("Saved matches")
                     .textCase(.uppercase)
@@ -247,11 +249,13 @@ struct CitySearchView: View {
                     .padding(.horizontal, 8)
                     .padding(.top, 4)
                     .padding(.bottom, 4)
-                ForEach(Array(localMatches.enumerated()), id: \.element.id) { index, city in
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(Array(localMatches.enumerated()), id: \.element.city.id) { index, item in
+                    let city = item.city
                     let isSelected = city.id == store.city?.id && store.city?.isCurrentLocation != true
                     CityRow(
                         city: city,
-                        detail: city.subtitle,
+                        detail: item.detail,
                         isSelected: isSelected,
                         isSavedResult: false,
                         isHighlighted: highlightedIndex == index,
@@ -259,6 +263,8 @@ struct CitySearchView: View {
                         formatter: store.formatter,
                         uses24Hours: store.resolvedUses24Hours,
                         shortcutHint: nil,
+                        onMoveUp: nil,
+                        onMoveDown: nil,
                         onRemove: nil
                     ) {
                         pick(city)
@@ -300,6 +306,7 @@ struct CitySearchView: View {
                     Text("Compare weather models")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.primary)
+                        .accessibilityAddTraits(.isHeader)
                     Text("Skysplit compares leading forecast models side by side for any city — showing where they agree and where they split.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
@@ -323,11 +330,14 @@ struct CitySearchView: View {
                     .padding(.horizontal, 8)
                     .padding(.top, 8)
                     .padding(.bottom, 4)
-                ForEach(Array(store.cities.enumerated()), id: \.element.id) { index, city in
+                    .accessibilityAddTraits(.isHeader)
+                let savedItems = City.disambiguatedSaved(store.cities)
+                ForEach(Array(savedItems.enumerated()), id: \.element.city.id) { index, item in
+                    let city = item.city
                     let isSelected = city.id == store.city?.id && store.city?.isCurrentLocation != true
                     CityRow(
                         city: city,
-                        detail: city.subtitle,
+                        detail: item.detail,
                         isSelected: isSelected,
                         isSavedResult: false,
                         isHighlighted: highlightedIndex == index + 1,
@@ -335,7 +345,18 @@ struct CitySearchView: View {
                         formatter: store.formatter,
                         uses24Hours: store.resolvedUses24Hours,
                         shortcutHint: index < 9 ? "⌘\(index + 1)" : nil,
-                        onRemove: store.cities.count > 1 ? { store.remove(city) } : nil
+                        onMoveUp: index > 0 ? {
+                            store.moveSavedCity(from: index, to: index - 1)
+                        } : nil,
+                        onMoveDown: index + 1 < savedItems.count ? {
+                            store.moveSavedCity(from: index, to: index + 1)
+                        } : nil,
+                        onRemove: store.cities.count > 1 ? {
+                            store.remove(city)
+                            if let current = highlightedIndex, current >= navigableItems.count {
+                                highlightedIndex = navigableItems.isEmpty ? nil : navigableItems.count - 1
+                            }
+                        } : nil
                     ) {
                         pick(city)
                     }
@@ -534,6 +555,8 @@ private struct CityRow: View {
     let formatter: UnitFormatter
     let uses24Hours: Bool
     let shortcutHint: String?
+    let onMoveUp: (() -> Void)?
+    let onMoveDown: (() -> Void)?
     /// Nil when the city can't be removed.
     let onRemove: (() -> Void)?
     let onPick: () -> Void
@@ -591,7 +614,12 @@ private struct CityRow: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel(spokenLabel)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
-            .modifier(RemoveAccessibilityAction(cityName: city.name, onRemove: onRemove))
+            .modifier(CityRowAccessibilityActions(
+                cityName: city.name,
+                onMoveUp: onMoveUp,
+                onMoveDown: onMoveDown,
+                onRemove: onRemove
+            ))
 
             if let onRemove, isHovered {
                 Button(action: onRemove) {
@@ -631,6 +659,15 @@ private struct CityRow: View {
                 )
         )
         .contextMenu {
+            if let onMoveUp {
+                Button("Move Up", action: onMoveUp)
+            }
+            if let onMoveDown {
+                Button("Move Down", action: onMoveDown)
+            }
+            if (onMoveUp != nil || onMoveDown != nil) && onRemove != nil {
+                Divider()
+            }
             if let onRemove {
                 Button("Remove \(city.name)", role: .destructive, action: onRemove)
             }
@@ -656,13 +693,27 @@ private struct CityRow: View {
     }
 }
 
-private struct RemoveAccessibilityAction: ViewModifier {
+private struct CityRowAccessibilityActions: ViewModifier {
     let cityName: String
+    let onMoveUp: (() -> Void)?
+    let onMoveDown: (() -> Void)?
     let onRemove: (() -> Void)?
 
     func body(content: Content) -> some View {
-        if let onRemove {
-            content.accessibilityAction(named: Text("Remove \(cityName)"), onRemove)
+        content
+            .modifier(OptionalAccessibilityAction(label: "Move \(cityName) up", action: onMoveUp))
+            .modifier(OptionalAccessibilityAction(label: "Move \(cityName) down", action: onMoveDown))
+            .modifier(OptionalAccessibilityAction(label: "Remove \(cityName)", action: onRemove))
+    }
+}
+
+private struct OptionalAccessibilityAction: ViewModifier {
+    let label: String
+    let action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let action {
+            content.accessibilityAction(named: Text(label), action)
         } else {
             content
         }

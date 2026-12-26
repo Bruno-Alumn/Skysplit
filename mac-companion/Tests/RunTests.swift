@@ -558,6 +558,8 @@ enum RunTests {
         await pass4HardeningTests()
         print("Pass 5 Hardening, Parity, Security & Resilience")
         await pass5HardeningTests()
+        print("Pass 6 Hardening: Timezone/Clock, City/GPS Races, Geocoding & Plural/Unit Craft")
+        await pass6HardeningTests()
 
         print("")
         if failures.isEmpty {
@@ -8163,6 +8165,263 @@ enum RunTests {
                 now: noon
             )
             expectEqual(freshOnly.map(\.modelID), [WeatherModel.ecmwf.id])
+        }
+    }
+
+    // MARK: Pass 6 Hardening: Timezone/Clock, City/GPS Races, Geocoding & Plural/Unit Craft
+
+    static func pass6HardeningTests() async {
+        await asyncTest("ForecastCache rejects empty/invalid forecasts, cleans empty disk JSON, and evicts future-dated entries") {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("SkysplitTests-p6-cache-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let cache = ForecastCache(directory: dir)
+            let key = ForecastCache.key(modelID: WeatherModel.ecmwf.id, latitude: 38.7223, longitude: -9.1393)
+
+            // Empty points or empty modelID must not be stored
+            await cache.store(ModelForecast(modelID: WeatherModel.ecmwf.id, fetchedAt: noon, points: []), for: key)
+            await cache.store(ModelForecast(modelID: "", fetchedAt: noon, points: [ForecastPoint(time: noon, temperature: 18)]), for: key)
+            expectEqual(await cache.forecast(for: key, maxAge: .infinity, now: noon), nil)
+            let statsEmpty = await cache.diskStats()
+            expectEqual(statsEmpty.fileCount, 0)
+
+            // Empty AirQuality points must not be stored
+            let aqKey = ForecastCache.airQualityKey(latitude: 38.7223, longitude: -9.1393)
+            await cache.storeAirQuality(AirQualityForecast(fetchedAt: noon, points: []), for: aqKey)
+            expectEqual(await cache.airQuality(for: aqKey, maxAge: .infinity, now: noon), nil)
+
+            // Corrupt disk file containing valid JSON with empty points is deleted on read
+            let emptyForecastFile = dir.appendingPathComponent("\(key).json")
+            let emptyData = try JSONEncoder().encode(ModelForecast(modelID: WeatherModel.ecmwf.id, fetchedAt: noon, points: []))
+            try emptyData.write(to: emptyForecastFile)
+            expect(FileManager.default.fileExists(atPath: emptyForecastFile.path))
+            expectEqual(await cache.forecast(for: key, maxAge: .infinity, now: noon), nil)
+            expect(!FileManager.default.fileExists(atPath: emptyForecastFile.path))
+
+            // Valid forecast stored, then clock jumps backward (now < fetchedAt): evicted from memory and returns nil
+            let valid = ModelForecast(
+                modelID: WeatherModel.ecmwf.id,
+                fetchedAt: noon,
+                points: [ForecastPoint(time: noon, temperature: 19.5, windSpeed: 4.0, precipitation: 0.0, cloudCover: 20.0)]
+            )
+            await cache.store(valid, for: key)
+            expectEqual(await cache.forecast(for: key, maxAge: ForecastCache.freshFor, now: noon.addingTimeInterval(60)), valid)
+            expectEqual(await cache.forecast(for: key, maxAge: ForecastCache.freshFor, now: noon.addingTimeInterval(-600)), nil)
+
+            // removeAll removes empty-points JSON files and future-dated entries
+            let strayEmpty = dir.appendingPathComponent("gfs_seamless_0.0000_0.0000.json")
+            try emptyData.write(to: strayEmpty)
+            await cache.removeAll(olderThan: 24 * 3600, now: noon.addingTimeInterval(-600))
+            expect(!FileManager.default.fileExists(atPath: strayEmpty.path))
+            expectEqual(await cache.forecast(for: key, maxAge: .infinity, now: noon), nil)
+        }
+
+        test("AlertEngine tolerates minor backward NTP skew (-5 min), resets on large shift, and singularizes 1/1 model") {
+            let cooldown: TimeInterval = 2 * 3600
+            // Minor backward NTP jitter (-2 min, -5 min) stays inside active cooldown
+            expect(AlertEngine.isCooldownActive(sentAt: noon, now: noon.addingTimeInterval(-120), cooldown: cooldown))
+            expect(AlertEngine.isCooldownActive(sentAt: noon, now: noon.addingTimeInterval(-300), cooldown: cooldown))
+            // Large backward clock jump (-10 min) resets cooldown
+            expect(!AlertEngine.isCooldownActive(sentAt: noon, now: noon.addingTimeInterval(-600), cooldown: cooldown))
+            // Normal expiration after cooldown
+            expect(!AlertEngine.isCooldownActive(sentAt: noon, now: noon.addingTimeInterval(cooldown), cooldown: cooldown))
+
+            // Single-model rain-starting alert uses singular "1/1 model"
+            let grid = TimeGrid(start: noon, size: 6)
+            let dry = HourlySample(temperature: 15, windSpeed: 2, precipitation: 0, cloudCover: 20)
+            let wet = HourlySample(temperature: 14, windSpeed: 3, precipitation: 2.4, cloudCover: 90)
+            let singleComp = Comparison(
+                grid: grid,
+                modelIDs: [WeatherModel.ecmwf.id],
+                samples: [WeatherModel.ecmwf.id: [dry, wet, wet, dry, dry, dry]]
+            )
+            let singleBody = AlertEngine.detectRainStartingAlert(
+                comparison: singleComp,
+                now: noon.addingTimeInterval(10 * 60),
+                timeZone: utc,
+                uses24Hours: true
+            )
+            expect(singleBody != nil)
+            expect(singleBody?.contains("1/1 model") == true)
+            expect(singleBody?.contains("1/1 models") == false)
+
+            // Multi-model rain-starting alert uses plural "2/2 models"
+            let multiComp = Comparison(
+                grid: grid,
+                modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: [dry, wet, wet, dry, dry, dry],
+                    WeatherModel.gfs.id: [dry, wet, dry, dry, dry, dry],
+                ]
+            )
+            let multiBody = AlertEngine.detectRainStartingAlert(
+                comparison: multiComp,
+                now: noon.addingTimeInterval(10 * 60),
+                timeZone: utc,
+                uses24Hours: true
+            )
+            expect(multiBody?.contains("2/2 models") == true)
+        }
+
+        test("LocationRules rejects invalid/Null-Island GPS fixes, triggers on backward clock jump, and handles poles/antimeridian") {
+            expect(!LocationRules.isValidFix(latitude: .nan, longitude: 0, horizontalAccuracy: 10))
+            expect(!LocationRules.isValidFix(latitude: 0, longitude: .infinity, horizontalAccuracy: 10))
+            expect(!LocationRules.isValidFix(latitude: 91, longitude: 0, horizontalAccuracy: 10))
+            expect(!LocationRules.isValidFix(latitude: 0, longitude: -181, horizontalAccuracy: 10))
+            expect(!LocationRules.isValidFix(latitude: 38.7, longitude: -9.1, horizontalAccuracy: -1))
+            expect(!LocationRules.isValidFix(latitude: 38.7, longitude: -9.1, horizontalAccuracy: .nan))
+            expect(!LocationRules.isValidFix(latitude: 0, longitude: 0, horizontalAccuracy: 0))
+            expect(LocationRules.isValidFix(latitude: 0, longitude: 0, horizontalAccuracy: 25))
+            expect(LocationRules.isValidFix(latitude: 90, longitude: 0, horizontalAccuracy: 50))
+            expect(LocationRules.isValidFix(latitude: -90, longitude: -180, horizontalAccuracy: 50))
+            expect(LocationRules.isValidFix(latitude: 16.8, longitude: 179.95, horizontalAccuracy: 12))
+
+            // Backward clock jump makes location due immediately
+            expect(LocationRules.isDue(lastRequest: noon, now: noon.addingTimeInterval(-60), isOpening: false))
+
+            // Pole-safe and antimeridian-safe SyncCity/SyncReconciler matching
+            let northPoleA = SyncCity(name: "North Pole", country: "", latitude: 90.0, longitude: 0.0, timeZone: "UTC", forecastSource: "openmeteo")
+            let northPoleB = SyncCity(name: "North Pole", country: "", latitude: 90.0, longitude: 135.0, timeZone: "UTC", forecastSource: "openmeteo")
+            let localPole = City(id: 1, name: "North Pole", region: nil, country: nil, countryCode: nil, latitude: 90.0, longitude: -90.0, timeZoneID: "UTC")
+            expect(northPoleA.matches(northPoleB))
+            expect(SyncReconciler.isSamePlace(northPoleA, localPole))
+
+            let eastDateLine = SyncCity(name: "Taveuni", country: "Fiji", latitude: -16.85, longitude: 179.995, timeZone: "Pacific/Fiji", forecastSource: "openmeteo")
+            let westDateLine = SyncCity(name: "Taveuni", country: "Fiji", latitude: -16.85, longitude: -179.995, timeZone: "Pacific/Fiji", forecastSource: "openmeteo")
+            expect(eastDateLine.matches(westDateLine))
+        }
+
+        test("Geocoding sanitization strips zero-width chars and builds comma-qualifier + diacritic-folded fallback plans") {
+            let zeroWidth = "\u{FEFF}São\u{200B}  Paulo\u{200C}, \u{200D}Brazil\u{2060}"
+            expectEqual(ForecastAPI.sanitizeGeocodingQuery(zeroWidth), "São Paulo, Brazil")
+
+            let plan = ForecastAPI.geocodingSearchPlan(for: zeroWidth)
+            expectEqual(plan?.primary, "São Paulo, Brazil")
+            expectEqual(plan?.baseQuery, "São Paulo")
+            expectEqual(plan?.qualifier, "Brazil")
+            expectEqual(plan?.foldedFallback, "Sao Paulo")
+
+            let accentedOnly = ForecastAPI.geocodingSearchPlan(for: "München")
+            expectEqual(accentedOnly?.primary, "München")
+            expectEqual(accentedOnly?.baseQuery, nil)
+            expectEqual(accentedOnly?.foldedFallback, "Munchen")
+
+            // CJK, Arabic (RTL), and Cyrillic names survive sanitization cleanly
+            expectEqual(ForecastAPI.geocodingSearchPlan(for: "東京")?.primary, "東京")
+            expectEqual(ForecastAPI.geocodingSearchPlan(for: "القاهرة")?.primary, "القاهرة")
+            expectEqual(ForecastAPI.geocodingSearchPlan(for: "Київ")?.primary, "Київ")
+            expectEqual(ForecastAPI.geocodingSearchPlan(for: "a"), nil)
+
+            // Qualifier filtering narrows by state/country and falls back if none match
+            let sanJoseCA = City(id: 1, name: "San Jose", region: "California", country: "United States", countryCode: "US", latitude: 37.339, longitude: -121.895, timeZoneID: "America/Los_Angeles")
+            let sanJoseCR = City(id: 2, name: "San José", region: "San José", country: "Costa Rica", countryCode: "CR", latitude: 9.933, longitude: -84.083, timeZoneID: "America/Costa_Rica")
+            expectEqual(ForecastAPI.filterGeocodingResults([sanJoseCR, sanJoseCA], qualifier: "California"), [sanJoseCA])
+            expectEqual(ForecastAPI.filterGeocodingResults([sanJoseCR, sanJoseCA], qualifier: "CR"), [sanJoseCR])
+            expectEqual(ForecastAPI.filterGeocodingResults([sanJoseCR, sanJoseCA], qualifier: "Nonexistent"), [sanJoseCR, sanJoseCA])
+        }
+
+        test("Saved-city disambiguation, safe reordering, and glance pruning prevent deleted/future resurrection") {
+            let s1 = City(id: 101, name: "Springfield", region: "Illinois", country: "United States", countryCode: "US", latitude: 39.78, longitude: -89.65, timeZoneID: "America/Chicago")
+            let s2 = City(id: 102, name: "Springfield", region: "Illinois", country: "United States", countryCode: "US", latitude: 41.20, longitude: -88.10, timeZoneID: "America/Chicago")
+            let lisbon = City(id: 2267057, name: "Lisbon", region: "Lisbon", country: "Portugal", countryCode: "PT", latitude: 38.722, longitude: -9.139, timeZoneID: "Europe/Lisbon")
+
+            let saved = City.disambiguatedSaved([s1, s2, lisbon])
+            expectEqual(saved.count, 3)
+            expect(saved[0].detail.contains("39.8°N 89.7°W"))
+            expect(saved[1].detail.contains("41.2°N 88.1°W"))
+            expectEqual(saved[2].detail, "Portugal")
+
+            // Reordering moves cities accurately and ignores out-of-bounds indices
+            expectEqual(CityShortcuts.reordered([s1, s2, lisbon], from: 2, to: 0).map(\.id), [lisbon.id, s1.id, s2.id])
+            expectEqual(CityShortcuts.reordered([s1, s2, lisbon], from: 0, to: 2).map(\.id), [s2.id, lisbon.id, s1.id])
+            expectEqual(CityShortcuts.reordered([s1, s2], from: -1, to: 1).map(\.id), [s1.id, s2.id])
+            expectEqual(CityShortcuts.reordered([s1, s2], from: 0, to: 5).map(\.id), [s1.id, s2.id])
+
+            // Glance pruning drops deleted cities, >6h expired glances, and far-future glances
+            let validGlance = CityGlance(temperature: Envelope(median: 18, min: 17, max: 19, count: 3), confidence: .high, rainOutlook: nil, rainStart: nil, symbolName: "sun.max.fill", fetchedAt: noon.addingTimeInterval(-600))
+            let expiredGlance = CityGlance(temperature: Envelope(median: 14, min: 14, max: 14, count: 1), confidence: nil, rainOutlook: nil, rainStart: nil, symbolName: "cloud.fill", fetchedAt: noon.addingTimeInterval(-7 * 3600))
+            let futureGlance = CityGlance(temperature: Envelope(median: 20, min: 20, max: 20, count: 1), confidence: nil, rainOutlook: nil, rainStart: nil, symbolName: "sun.max.fill", fetchedAt: noon.addingTimeInterval(3600))
+            expect(!validGlance.isStale(now: noon))
+            expect(expiredGlance.isStale(now: noon))
+            expect(futureGlance.isStale(now: noon))
+
+            let pruned = CityShortcuts.prunedGlances(
+                [lisbon.id: validGlance, s1.id: expiredGlance, s2.id: futureGlance, 99999: validGlance],
+                keeping: [lisbon, s1, s2],
+                now: noon
+            )
+            expectEqual(Array(pruned.keys), [lisbon.id])
+        }
+
+        test("Singular/plural phrasing and full unit combinations remain consistent across all formatters & summaries") {
+            expectEqual(UnitFormatter.plural(1, "model"), "1 model")
+            expectEqual(UnitFormatter.plural(6, "model"), "6 models")
+            expectEqual(UnitFormatter.plural(1, "file"), "1 file")
+            expectEqual(UnitFormatter.plural(0, "file"), "0 files")
+            expectEqual(UnitFormatter.plural(1, "tile"), "1 tile")
+            expectEqual(UnitFormatter.plural(2, "tile"), "2 tiles")
+            expectEqual(UnitFormatter.plural(1, "more advisory", "more advisories"), "1 more advisory")
+            expectEqual(UnitFormatter.plural(3, "more advisory", "more advisories"), "3 more advisories")
+            expectEqual(UnitFormatter.modelRatio(1, of: 1), "1/1 model")
+            expectEqual(UnitFormatter.modelRatio(4, of: 6), "4/6 models")
+            expectEqual(UnitFormatter.modelsSeeRain(1, of: 1), "1 model sees rain")
+            expectEqual(UnitFormatter.modelsSeeRain(3, of: 5), "3 of 5 models see rain")
+
+            // Single-model tooltip, VoiceOver description, ShareCard footer, and RainTimeline headline
+            let grid = TimeGrid(start: noon, size: 6)
+            let wet = HourlySample(temperature: 12, windSpeed: 4, precipitation: 1.5, cloudCover: 80)
+            let singleComp = Comparison(
+                grid: grid,
+                modelIDs: [WeatherModel.ecmwf.id],
+                samples: [WeatherModel.ecmwf.id: Array(repeating: wet, count: 6)]
+            )
+            let singleSummary = ConsensusSummary(comparison: singleComp, isDaylight: true)
+            let metricFmt = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+            let tip = AirQualityMetrics.menuBarTooltip(cityName: "Oslo", summary: singleSummary, formatter: metricFmt)
+            expectEqual(tip, "Oslo: 12° from 1 model")
+
+            let spoken = AccessibilityFormatting.statusBarDescription(cityName: "Oslo", summary: singleSummary, formatter: metricFmt)
+            expect(spoken.contains("1 model sees rain"))
+            expect(!spoken.contains("1 of 1 models"))
+
+            let oslo = City(id: 3143244, name: "Oslo", region: "Oslo", country: "Norway", countryCode: "NO", latitude: 59.91, longitude: 10.75, timeZoneID: "Europe/Oslo")
+            let card = ShareCardSnapshot.build(
+                city: oslo,
+                comparison: singleComp,
+                summary: singleSummary,
+                metric: .temperature,
+                formatter: metricFmt,
+                timeLabels: TimeLabels(timeZone: utc, uses24Hours: true)
+            )
+            expectEqual(card.spreadDetailText, nil)
+            expect(card.footerText.contains("1/1 model sees rain (12 h)"))
+            expect(!card.footerText.contains("1/1 models"))
+
+            expectEqual(
+                RainTimeline.Headline.few(RainAgreement(rainyModels: 1, totalModels: 1)).text(TimeLabels(timeZone: utc, uses24Hours: true)),
+                "1 model sees rain"
+            )
+
+            // Full unit combination sweep: °F, mph/kt/m/s, in, inHg/mmHg, 12h/24h, true minus & no -0
+            let imperialFmt = UnitFormatter(temperature: .fahrenheit, wind: .mph, precipitation: .inches, pressure: .inHg)
+            expectEqual(imperialFmt.temperature(-17.78), "0°")
+            expectEqual(imperialFmt.temperature(-20.0), "−4°")
+            expectEqual(imperialFmt.detailed(10.0, metric: .wind), "22 mph")
+            expectEqual(imperialFmt.precipitation(25.4), "1.00 in")
+            expectEqual(imperialFmt.pressure(1013.25), "29.92 inHg")
+
+            let nauticalFmt = UnitFormatter(temperature: .celsius, wind: .knots, precipitation: .mm, pressure: .mmHg)
+            expectEqual(nauticalFmt.detailed(10.0, metric: .wind), "19 kt")
+            expectEqual(nauticalFmt.pressure(1013.25), "760 mmHg")
+
+            let siFmt = UnitFormatter(temperature: .celsius, wind: .metersPerSecond, precipitation: .mm, pressure: .hpa)
+            expectEqual(siFmt.detailed(10.0, metric: .wind), "10 m/s")
+            expectEqual(siFmt.pressure(1013.25), "1013 hPa")
+            expectEqual(siFmt.temperature(-0.04), "0°")
+
+            expectEqual(TimeLabels.clockHourLabel(0, uses24Hours: false), "12 AM")
+            expectEqual(TimeLabels.clockHourLabel(0, uses24Hours: true), "00:00")
+            expectEqual(TimeLabels.clockHourLabel(15, uses24Hours: false), "3 PM")
+            expectEqual(TimeLabels.clockHourLabel(15, uses24Hours: true), "15:00")
         }
     }
 }

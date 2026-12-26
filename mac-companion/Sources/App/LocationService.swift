@@ -24,6 +24,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     private(set) var lastRequest: Date?
     /// macOS also tells about the permission when the app starts, which nobody asked for.
     private var isWaiting = false
+    private var requestGeneration: UInt64 = 0
     private var geocodeTask: Task<Void, Never>?
 
     override init() {
@@ -39,17 +40,28 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     func shutdown() {
-        geocodeTask?.cancel()
-        geocodeTask = nil
+        cancelPending()
         onEvent = nil
         manager.stopUpdatingLocation()
         manager.delegate = nil
+    }
+
+    /// Cancels any in-flight location lookup or reverse geocoding so a manual city switch is never raced by GPS.
+    func cancelPending() {
+        requestGeneration &+= 1
+        isWaiting = false
+        geocodeTask?.cancel()
+        geocodeTask = nil
+        manager.stopUpdatingLocation()
     }
 
     var isUndecided: Bool { manager.authorizationStatus == .notDetermined }
 
     /// Asks for the permission when the user was never asked.
     func request() {
+        requestGeneration &+= 1
+        geocodeTask?.cancel()
+        geocodeTask = nil
         isWaiting = true
         proceed()
     }
@@ -75,10 +87,10 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private func found(_ location: CLLocation) async {
+    private func found(_ location: CLLocation, generation: UInt64) async {
         // Without a name, the position is still worth showing.
         let resolved = await reverseGeocode(location)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, generation == requestGeneration else { return }
         onEvent?(.found(.located(
             latitude: location.coordinate.latitude,
             longitude: location.coordinate.longitude,
@@ -141,12 +153,24 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let location = locations.last else { return }
+        let validLocation = locations.last { loc in
+            CLLocationCoordinate2DIsValid(loc.coordinate)
+                && LocationRules.isValidFix(
+                    latitude: loc.coordinate.latitude,
+                    longitude: loc.coordinate.longitude,
+                    horizontalAccuracy: loc.horizontalAccuracy
+                )
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
+            guard let location = validLocation else {
+                self.onEvent?(.failed)
+                return
+            }
+            let generation = self.requestGeneration
             self.geocodeTask?.cancel()
             self.geocodeTask = Task { [weak self] in
-                await self?.found(location)
+                await self?.found(location, generation: generation)
             }
         }
     }

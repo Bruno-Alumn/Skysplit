@@ -588,10 +588,11 @@ private struct HeaderBar: View {
         return "\(Int(val.rounded()))°"
     }
 
-    /// Two cities can have the same name; appends cached temperature when available.
+    /// Two cities can have the same name (or even same name & subtitle); appends cached temperature when available.
     private func menuTitle(of city: City) -> String {
-        let isAmbiguous = store.cities.filter { $0.name == city.name }.count > 1
-        let base = isAmbiguous && !city.subtitle.isEmpty ? "\(city.name), \(city.subtitle)" : city.name
+        let isAmbiguous = store.cities.filter { City.normalizedText($0.name) == City.normalizedText(city.name) }.count > 1
+        let disambiguatedDetail = City.disambiguatedSaved(store.cities).first { $0.city.id == city.id }?.detail ?? city.subtitle
+        let base = isAmbiguous && !disambiguatedDetail.isEmpty ? "\(city.name), \(disambiguatedDetail)" : city.name
         if let temp = store.cityGlances[city.id]?.temperature?.median {
             return "\(base) · \(store.formatter.temperature(temp))"
         }
@@ -654,7 +655,9 @@ private struct StatusCard: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 VStack(spacing: 6) {
-                    Text("No forecast").font(.headline)
+                    Text("No forecast")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
                     Text(failure.message)
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -664,7 +667,7 @@ private struct StatusCard: View {
                 Button("Try Again") { store.refresh(force: true) }
             } else {
                 ProgressView().controlSize(.small)
-                Text("Asking \(store.visibleModels.count) models…")
+                Text("Asking \(UnitFormatter.plural(store.visibleModels.count, "model"))…")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -771,6 +774,7 @@ private struct DiagnosticsCard: View {
                     .font(.system(size: 9.5, weight: .semibold))
                     .tracking(0.6)
                     .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Text("\(diagnostics.freshModelCount)/\(diagnostics.modelEntries.count) fresh · \(Self.formatBytes(diagnostics.totalCacheBytes))")
                     .font(.system(size: 10, weight: .medium))
@@ -808,9 +812,9 @@ private struct DiagnosticsCard: View {
                 .fill(Theme.border(scheme, contrast: contrast))
                 .frame(height: contrast == .increased ? 1 : 0.5)
 
-            statRow("Forecast cache", value: "\(diagnostics.forecastCacheFiles) files · \(Self.formatBytes(diagnostics.forecastCacheBytes))")
-            statRow("Radar tile cache", value: "\(diagnostics.radarTileCount) tiles · \(Self.formatBytes(diagnostics.radarTileBytes))")
-            statRow("Accuracy history", value: "\(diagnostics.accuracyCacheFiles) files · \(Self.formatBytes(diagnostics.accuracyCacheBytes))")
+            statRow("Forecast cache", value: "\(UnitFormatter.plural(diagnostics.forecastCacheFiles, "file")) · \(Self.formatBytes(diagnostics.forecastCacheBytes))")
+            statRow("Radar tile cache", value: "\(UnitFormatter.plural(diagnostics.radarTileCount, "tile")) · \(Self.formatBytes(diagnostics.radarTileBytes))")
+            statRow("Accuracy history", value: "\(UnitFormatter.plural(diagnostics.accuracyCacheFiles, "file")) · \(Self.formatBytes(diagnostics.accuracyCacheBytes))")
 
             HStack(spacing: 8) {
                 Button("Clear Tile Cache", action: onClearTiles)

@@ -233,7 +233,8 @@ struct SyncCity: Codable, Equatable, Sendable {
         let dLat = abs(latitude - other.latitude)
         let rawDLon = abs(longitude - other.longitude)
         let dLon = min(rawDLon, 360.0 - rawDLon)
-        if dLat <= SyncReconciler.sameCityTolerance && dLon <= SyncReconciler.sameCityTolerance {
+        if dLat <= SyncReconciler.sameCityTolerance
+            && (dLon <= SyncReconciler.sameCityTolerance || (abs(latitude) >= 89.99 && abs(other.latitude) >= 89.99)) {
             return true
         }
         // Diacritic-folded name + compatible country within ~15 km (e.g. Zurich / Zürich).

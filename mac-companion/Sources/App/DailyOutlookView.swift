@@ -24,7 +24,9 @@ struct DailyOutlookSection: View {
 
             VStack(spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("Days ahead").font(.system(size: 13, weight: .semibold))
+                    Text("Days ahead")
+                        .font(.system(size: 13, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
                     Text("Click day to expand · faint = spread")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
@@ -234,7 +236,7 @@ private struct DayRow: View {
         var details = [day.confidence.map { "\($0.label) agreement" } ?? "One model, nothing to compare"]
         if let rain = day.rain {
             let amount = day.precipitation.map { ", \(formatter.detailed($0, metric: .rain))" } ?? ""
-            details.append("\(rain.rainyModels) of \(rain.totalModels) models see rain\(amount)")
+            details.append("\(UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels))\(amount)")
         }
         if let low = day.low { details.append("Low \(values(low))") }
         if let high = day.high { details.append("High \(values(high))") }
@@ -587,7 +589,7 @@ private struct DayPrecipitationSplitView: View {
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Text(totalCount > 0 ? "All \(totalCount) models dry" : "Dry")
+                Text(totalCount == 1 ? "1 model dry" : (totalCount > 1 ? "All \(totalCount) models dry" : "Dry"))
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
@@ -605,7 +607,7 @@ private struct DayPrecipitationSplitView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("Precipitation (\(rainyCount)/\(totalCount) models)")
+                    Text("Precipitation (\(UnitFormatter.modelRatio(rainyCount, of: totalCount)))")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)

@@ -90,8 +90,17 @@ enum AlertEngine {
     static let severeAlertCooldown: TimeInterval = 4 * 3600
     static let rainAlertCooldown: TimeInterval = 2 * 3600
     static let divergenceAlertCooldown: TimeInterval = 4 * 3600
+    /// Tolerates minor backward NTP clock adjustments (-5 min) without dropping alert dedupe protection.
+    static let minorBackwardClockSkewTolerance: TimeInterval = 5 * 60
 
     private static let epsilon = 1e-6
+
+    /// True when an alert sent at `sentAt` is still inside its deduplication cooldown window at `now`.
+    /// Tolerates minor backward NTP jitter (`<= 5 min`) while resetting on large backward clock changes.
+    static func isCooldownActive(sentAt: Date, now: Date, cooldown: TimeInterval) -> Bool {
+        let elapsed = now.timeIntervalSince(sentAt)
+        return elapsed >= -minorBackwardClockSkewTolerance && elapsed < cooldown
+    }
 
     /// True when `date` falls inside `[startHour, endHour)` in `timeZone`.
     /// Supports overnight wrap-around windows (e.g. 22 -> 7) and same-day windows (e.g. 13 -> 15).
@@ -218,17 +227,13 @@ enum AlertEngine {
         }
 
         guard let alert = candidate else { return nil }
-        if let priorSentAt = cooldowns[alert.fingerprint] {
-            let elapsed = now.timeIntervalSince(priorSentAt)
-            if elapsed >= 0, elapsed < alert.cooldown {
-                return nil
-            }
+        if let priorSentAt = cooldowns[alert.fingerprint],
+           isCooldownActive(sentAt: priorSentAt, now: now, cooldown: alert.cooldown) {
+            return nil
         }
-        if let lastFingerprint, lastFingerprint == alert.fingerprint, let lastSentAt {
-            let elapsed = now.timeIntervalSince(lastSentAt)
-            if elapsed >= 0, elapsed < alert.cooldown {
-                return nil
-            }
+        if let lastFingerprint, lastFingerprint == alert.fingerprint, let lastSentAt,
+           isCooldownActive(sentAt: lastSentAt, now: now, cooldown: alert.cooldown) {
+            return nil
         }
         return alert
     }
@@ -263,7 +268,7 @@ enum AlertEngine {
         let clock = TimeLabels(timeZone: timeZone, uses24Hours: uses24Hours).time(nowcast.start)
         var parts = ["Rain starting \(countdown) (\(clock))"]
         if nowcast.totalModels > 0 {
-            parts.append("\(nowcast.rainyModels)/\(nowcast.totalModels) models")
+            parts.append(UnitFormatter.modelRatio(nowcast.rainyModels, of: nowcast.totalModels))
         }
         if nowcast.intensityTier != .light {
             parts.append(nowcast.intensityTier.label)
@@ -531,7 +536,7 @@ enum AlertEngine {
     private static func formatModelList(_ ids: [String], total: Int) -> String {
         let names = ids.map(shortName)
         if names.isEmpty || names.count > 3 {
-            return "\(names.count) of \(total) models"
+            return "\(names.count) of \(UnitFormatter.plural(total, "model"))"
         }
         if names.count == 1 { return names[0] }
         return "\(names.dropLast().joined(separator: ", ")) & \(names.last!)"

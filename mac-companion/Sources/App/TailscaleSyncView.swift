@@ -56,7 +56,9 @@ struct TailscaleSyncView: View {
                 )
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Tailscale Sync").font(.system(size: 15, weight: .semibold))
+                Text("Tailscale Sync")
+                    .font(.system(size: 15, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
                 Text("Auto-syncs cities, models, units, and AEMET key across your tailnet.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
@@ -71,7 +73,10 @@ struct TailscaleSyncView: View {
     private var thisMac: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text("This Mac").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.secondary)
+                Text("This Mac")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
                 if let address = service.localAddress {
                     Text(address)
                         .font(.system(size: 12.5, weight: .medium, design: .monospaced))
@@ -138,7 +143,9 @@ struct TailscaleSyncView: View {
     private var passphraseCard: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Text("Passphrase").font(.system(size: 12.5, weight: .semibold))
+                Text("Passphrase")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
                 Text("Optional").font(.system(size: 11.5)).foregroundStyle(.secondary)
             }
             HStack(spacing: 6) {
@@ -205,7 +212,9 @@ struct TailscaleSyncView: View {
     private var keysCard: some View {
         VStack(alignment: .leading, spacing: 7) {
             Toggle(isOn: Binding(get: { service.syncsAPIKeys }, set: { service.setSyncsAPIKeys($0) })) {
-                Text("Sync weather API keys").font(.system(size: 12.5, weight: .semibold))
+                Text("Sync weather API keys")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
             }
             .toggleStyle(.checkbox)
             .tint(Theme.accent(colorScheme))
@@ -289,7 +298,9 @@ struct TailscaleSyncView: View {
     private var devicesCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("Devices").font(.system(size: 12.5, weight: .semibold))
+                Text("Devices")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
                 if service.isSyncingAll { ProgressView().controlSize(.small) }
                 Spacer(minLength: 8)
                 Button {

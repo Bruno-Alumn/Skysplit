@@ -35,7 +35,8 @@ private actor HostRateLimiter {
 
     func isRateLimited(host: String, now: Date = Date()) -> Bool {
         guard let until = cooldowns[host] else { return false }
-        if now >= until {
+        let remaining = until.timeIntervalSince(now)
+        if remaining <= 0 || remaining > 600 {
             cooldowns.removeValue(forKey: host)
             return false
         }
@@ -427,11 +428,20 @@ final class ForecastService: Sendable {
     }
 
     func searchCities(_ query: String, language: String) async throws -> [City] {
-        let sanitized = ForecastAPI.sanitizeGeocodingQuery(query)
-        guard sanitized.count >= 2 else { return [] }
+        guard let plan = ForecastAPI.geocodingSearchPlan(for: query) else { return [] }
+        func fetchMatches(_ term: String) async throws -> [City] {
+            let payload = try await data(from: ForecastAPI.geocodingURL(query: term, language: language))
+            return try ForecastParser.geocoding(payload)
+        }
         do {
-            let data = try await data(from: ForecastAPI.geocodingURL(query: sanitized, language: language))
-            return try ForecastParser.geocoding(data)
+            var hits = try await fetchMatches(plan.primary)
+            if hits.isEmpty, let baseQuery = plan.baseQuery {
+                hits = ForecastAPI.filterGeocodingResults(try await fetchMatches(baseQuery), qualifier: plan.qualifier)
+            }
+            if hits.isEmpty, let folded = plan.foldedFallback {
+                hits = ForecastAPI.filterGeocodingResults(try await fetchMatches(folded), qualifier: plan.qualifier)
+            }
+            return hits
         } catch {
             if Self.isCancellation(error) { throw CancellationError() }
             throw Self.failure(for: error)

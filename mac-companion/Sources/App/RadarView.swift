@@ -629,6 +629,7 @@ private struct FrameBadge: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     static func name(_ timeline: RadarTimeline, _ frame: Int, now: Date = Date()) -> String {

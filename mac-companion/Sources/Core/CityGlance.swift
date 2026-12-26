@@ -25,7 +25,8 @@ struct CityGlance: Equatable, Sendable {
     }
 
     func isStale(now: Date = Date()) -> Bool {
-        now.timeIntervalSince(fetchedAt) > Self.staleAfter
+        let age = now.timeIntervalSince(fetchedAt)
+        return age < 0 || age > Self.staleAfter
     }
 
     /// Builds a `CityGlance` from already-cached forecasts aligned to the current hour at `now`.
@@ -104,5 +105,31 @@ enum CityShortcuts {
         let index = digit - 1
         guard savedCities.indices.contains(index) else { return nil }
         return savedCities[index]
+    }
+
+    /// Reorders `savedCities` by moving the city at `sourceIndex` to `destinationIndex`, ignoring invalid indices.
+    static func reordered(_ savedCities: [City], from sourceIndex: Int, to destinationIndex: Int) -> [City] {
+        guard savedCities.indices.contains(sourceIndex),
+              savedCities.indices.contains(destinationIndex),
+              sourceIndex != destinationIndex else { return savedCities }
+        var copy = savedCities
+        let item = copy.remove(at: sourceIndex)
+        copy.insert(item, at: destinationIndex)
+        return copy
+    }
+
+    /// Filters a glance dictionary to keep only currently valid switchable cities with non-expired, non-future snapshots.
+    static func prunedGlances(
+        _ glances: [Int: CityGlance],
+        keeping switchable: [City],
+        now: Date = Date(),
+        maxAge: TimeInterval = ForecastCache.offlineReadableFor
+    ) -> [Int: CityGlance] {
+        let validIDs = Set(switchable.map(\.id))
+        return glances.filter { id, glance in
+            guard validIDs.contains(id) else { return false }
+            let age = now.timeIntervalSince(glance.fetchedAt)
+            return age >= -300 && age < maxAge
+        }
     }
 }

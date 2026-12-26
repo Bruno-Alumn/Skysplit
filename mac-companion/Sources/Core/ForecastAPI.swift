@@ -27,14 +27,19 @@ enum ForecastAPI {
         return rounded == 0 ? 0 : rounded
     }
 
-    /// Normalizes a user-entered city search string: strips control characters, collapses whitespace runs,
-    /// applies NFC normalization for diacritic consistency, and caps length.
+    /// Normalizes a user-entered city search string: strips zero-width/BOM and control characters,
+    /// collapses whitespace runs, applies NFC normalization for diacritic consistency, and caps length.
     static func sanitizeGeocodingQuery(_ raw: String) -> String {
-        let filteredScalars = raw.unicodeScalars.map { scalar -> UnicodeScalar in
+        let zeroWidthScalars: Set<UInt32> = [0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF]
+        var filteredScalars: [UnicodeScalar] = []
+        filteredScalars.reserveCapacity(raw.unicodeScalars.count)
+        for scalar in raw.unicodeScalars {
+            if zeroWidthScalars.contains(scalar.value) { continue }
             if CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) {
-                return UnicodeScalar(32)
+                filteredScalars.append(UnicodeScalar(32))
+            } else {
+                filteredScalars.append(scalar)
             }
-            return scalar
         }
         let collapsed = String(String.UnicodeScalarView(filteredScalars))
             .split(whereSeparator: \.isWhitespace)
@@ -44,6 +49,72 @@ enum ForecastAPI {
             return collapsed
         }
         return String(collapsed.prefix(maxGeocodingQueryLength)).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Structured geocoding fallback plan matching Android's `ForecastClient.searchCities`:
+    /// tries the primary query first, then comma-stripped base city (with qualifier post-filtering),
+    /// then diacritic-folded ASCII fallback when accented queries return no hits.
+    struct GeocodingSearchPlan: Equatable, Sendable {
+        let primary: String
+        let baseQuery: String?
+        let qualifier: String?
+        let foldedFallback: String?
+    }
+
+    static func geocodingSearchPlan(for raw: String) -> GeocodingSearchPlan? {
+        let primary = sanitizeGeocodingQuery(raw)
+        guard primary.count >= 2 else { return nil }
+
+        var baseQuery: String?
+        var qualifier: String?
+        if let comma = primary.firstIndex(of: ",") {
+            let head = sanitizeGeocodingQuery(String(primary[..<comma]))
+            let tail = sanitizeGeocodingQuery(String(primary[primary.index(after: comma)...]))
+            if head.count >= 2, head != primary {
+                baseQuery = head
+                if !tail.isEmpty { qualifier = tail }
+            }
+        }
+
+        let foldTarget = baseQuery ?? primary
+        let folded = sanitizeGeocodingQuery(
+            foldTarget.folding(options: [.diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        )
+        let foldedFallback: String? = (folded.count >= 2 && folded.lowercased() != foldTarget.lowercased() && folded.lowercased() != primary.lowercased())
+            ? folded
+            : nil
+
+        return GeocodingSearchPlan(
+            primary: primary,
+            baseQuery: baseQuery,
+            qualifier: qualifier,
+            foldedFallback: foldedFallback
+        )
+    }
+
+    /// Filters geocoding hits by a comma-separated region/country qualifier (e.g. `"California"`, `"ES"`, `"Portugal"`).
+    /// Falls back to unfiltered hits if none match so valid results are never hidden.
+    static func filterGeocodingResults(_ cities: [City], qualifier: String?) -> [City] {
+        guard let qualifier, !cities.isEmpty else { return cities }
+        let tokens = qualifier
+            .split(whereSeparator: { $0 == "," || $0.isWhitespace })
+            .map { City.normalizedText(String($0)) }
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return cities }
+
+        let matched = cities.filter { city in
+            let haystack = City.normalizedText(
+                [city.region, city.country, city.countryCode].compactMap { $0 }.joined(separator: " ")
+            )
+            guard !haystack.isEmpty else { return false }
+            return tokens.allSatisfy { token in
+                if token.count == 2, let code = city.countryCode?.lowercased(), code == token {
+                    return true
+                }
+                return haystack.contains(token)
+            }
+        }
+        return matched.isEmpty ? cities : matched
     }
 
     static func openMeteoURL(modelID: String, latitude: Double, longitude: Double) -> URL {

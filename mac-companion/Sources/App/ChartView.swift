@@ -93,6 +93,7 @@ struct ChartSection: View {
             Text("Inspecting \(dayLabel)")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.primary)
+                .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
             Button {
                 store.clearDaySelection()
@@ -135,7 +136,7 @@ struct ChartSection: View {
         if data.metric == .wind, let peakGust = (0..<data.hours).compactMap({ data.comparison.consensus[$0].windGusts?.median }).max() {
             gustNote = ", gusts peaking at \(store.formatter.detailed(peakGust, metric: .wind))"
         }
-        return "\(store.metric.name) forecast chart for \(horizonLabel), consensus ranging from \(loStr) to \(hiStr)\(gustNote) across \(data.models.count) models"
+        return "\(store.metric.name) forecast chart for \(horizonLabel), consensus ranging from \(loStr) to \(hiStr)\(gustNote) across \(UnitFormatter.plural(data.models.count, "model"))"
     }
 
     private func chartAccessibilityValue(for data: ChartData) -> String {

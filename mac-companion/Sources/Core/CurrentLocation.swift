@@ -82,4 +82,14 @@ enum LocationRules {
         let elapsed = now.timeIntervalSince(lastRequest)
         return elapsed < 0 || elapsed >= (isOpening ? freshWhenOpened : freshInBackground)
     }
+
+    /// Rejects non-finite, out-of-range, negative-accuracy (`CLLocation.horizontalAccuracy < 0`),
+    /// and synthetic `(0, 0)` zero-accuracy fixes so CoreLocation errors never teleport to Null Island.
+    static func isValidFix(latitude: Double, longitude: Double, horizontalAccuracy: Double) -> Bool {
+        guard latitude.isFinite, longitude.isFinite, horizontalAccuracy.isFinite else { return false }
+        guard (-90.0...90.0).contains(latitude), (-180.0...180.0).contains(longitude) else { return false }
+        guard horizontalAccuracy >= 0 else { return false }
+        if latitude == 0 && longitude == 0 && horizontalAccuracy == 0 { return false }
+        return true
+    }
 }

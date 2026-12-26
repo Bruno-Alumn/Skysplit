@@ -424,7 +424,8 @@ enum SyncReconciler {
         let dLat = abs(city.latitude - other.latitude)
         let rawDLon = abs(city.longitude - other.longitude)
         let dLon = min(rawDLon, 360.0 - rawDLon)
-        return dLat <= sameCityTolerance && dLon <= sameCityTolerance
+        return dLat <= sameCityTolerance
+            && (dLon <= sameCityTolerance || (abs(city.latitude) >= 89.99 && abs(other.latitude) >= 89.99))
     }
 
     /// - Parameter previous: the cities of the section that is replaced. Those that stay are sent as they came,

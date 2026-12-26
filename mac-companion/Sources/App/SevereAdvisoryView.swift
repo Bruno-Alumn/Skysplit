@@ -85,6 +85,7 @@ struct SevereAdvisoryStrip: View {
                 .accessibilityLabel(accessibilityLabel(primary: primary, extraCount: extraCount))
                 .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
                 .accessibilityHint(isExpanded ? "Click to collapse advisories" : "Click to expand advisories")
+                .accessibilityAddTraits(.isHeader)
 
                 if isExpanded {
                     VStack(alignment: .leading, spacing: 8) {
@@ -192,7 +193,7 @@ struct SevereAdvisoryStrip: View {
             ? "Official warning from \(primary.source). \(primary.title). \(primary.summary)"
             : "Severe weather advisory. \(primary.title). \(primary.summary)"
         if extraCount > 0 {
-            text += ". Plus \(extraCount) more advisories"
+            text += ". Plus \(UnitFormatter.plural(extraCount, "more advisory", "more advisories"))"
         }
         return text
     }

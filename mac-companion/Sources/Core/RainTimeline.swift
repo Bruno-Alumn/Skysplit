@@ -62,9 +62,9 @@ struct RainTimeline: Equatable, Sendable {
             case let .most(hour, time):
                 return hour == 0 ? "At least half of models see rain now" : "At least half of models see rain from \(labels.time(time))"
             case let .scattered(rain):
-                return "\(rain.rainyModels) of \(rain.totalModels) models see rain, not at the same time"
+                return "\(UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels)), not at the same time"
             case let .few(rain):
-                return "\(rain.rainyModels) of \(rain.totalModels) models see rain"
+                return UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels)
             }
         }
     }

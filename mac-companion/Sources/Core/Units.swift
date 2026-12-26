@@ -415,4 +415,23 @@ struct UnitFormatter: Equatable, Sendable {
         let text = String(format: "%.\(clampedDecimals)f", abs(rounded))
         return rounded < 0 ? "−" + text : text
     }
+
+    /// Singular/plural count phrasing (`"1 model"` vs `"6 models"`, `"1 advisory"` vs `"2 advisories"`).
+    static func plural(_ count: Int, _ singular: String, _ plural: String? = nil) -> String {
+        let noun = count == 1 ? singular : (plural ?? (singular + "s"))
+        return "\(count) \(noun)"
+    }
+
+    /// Singular/plural model ratio phrasing (`"1/1 model"` vs `"4/6 models"`).
+    static func modelRatio(_ matching: Int, of total: Int) -> String {
+        total == 1 ? "\(matching)/1 model" : "\(matching)/\(total) models"
+    }
+
+    /// Singular/plural rain-agreement sentence (`"1 model sees rain"` vs `"3 of 6 models see rain"`).
+    static func modelsSeeRain(_ rainy: Int, of total: Int) -> String {
+        if total == 1 {
+            return rainy == 1 ? "1 model sees rain" : "0 of 1 model sees rain"
+        }
+        return "\(rainy) of \(total) models see rain"
+    }
 }

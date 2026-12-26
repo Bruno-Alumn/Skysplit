@@ -140,6 +140,7 @@ private struct LearningCard: View {
                 Text(AccuracyLabels.learning(report, metric: metric))
                     .font(.system(size: 13.5, weight: .semibold))
                     .monospacedDigit()
+                    .accessibilityAddTraits(.isHeader)
             }
             ProgressView(value: Double(checks), total: Double(AccuracyEngine.minSamples))
                 .tint(Theme.accent(scheme))
@@ -160,7 +161,10 @@ private struct LearningCard: View {
         guard report.pendingCount > 0 else {
             return "Forecasts will be saved at the next update, and verified once their hour is over."
         }
-        var parts = ["\(report.pendingCount) forecasts are waiting for their hour"]
+        let waitingText = report.pendingCount == 1
+            ? "1 forecast is waiting for its hour"
+            : "\(report.pendingCount) forecasts are waiting for their hour"
+        var parts = [waitingText]
         if let next = report.nextCheckTime {
             parts.append(next <= Date() ? "next check at the next update" : "next check \(labels.dayTime(next))")
         }
@@ -227,6 +231,7 @@ private struct LeaderCard: View {
             .padding(12)
             .card(cornerRadius: 12)
             .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
         }
     }
 
@@ -243,9 +248,11 @@ private struct LeaderCard: View {
             return "\(period) · the only model verified often enough so far"
         }
         let runnerUp = WeatherModel.named(ranked[1].modelID)?.shortName ?? ranked[1].modelID
+        let marginInt = Int((first - second).rounded())
         let margin = UnitFormatter.fixed(first - second, 0)
         if report.leader(of: metric) != nil {
-            return "\(period) · \(margin) points ahead of \(runnerUp)"
+            let unitWord = marginInt == 1 ? "point" : "points"
+            return "\(period) · \(margin) \(unitWord) ahead of \(runnerUp)"
         }
         return "\(period) · too close to \(runnerUp) to call yet"
     }
@@ -428,6 +435,7 @@ private struct WeightedConsensusCard: View {
                 Text("Weight consensus by accuracy")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary)
+                    .accessibilityAddTraits(.isHeader)
                 Text(subtitle)
                     .font(.system(size: 10.5))
                     .monospacedDigit()
@@ -506,6 +514,7 @@ private struct AccuracyTrendCard: View {
                 Text("History trend")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.primary)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Text("\(startLabel) – \(endLabel)")
                     .font(.system(size: 10, weight: .medium))
@@ -620,15 +629,17 @@ private struct AccuracyTrendCard: View {
     }
 
     private func accessibilitySummary(startLabel: String, endLabel: String) -> String {
-        let base = "\(AccuracyLabels.title(of: metric)) accuracy history trend from \(startLabel) to \(endLabel) across \(trend.days.count) verified days."
+        let base = "\(AccuracyLabels.title(of: metric)) accuracy history trend from \(startLabel) to \(endLabel) across \(UnitFormatter.plural(trend.days.count, "verified day"))."
         guard let leader = trend.series.first else { return base }
         let name = WeatherModel.named(leader.modelID)?.name ?? leader.modelID
-        return "\(base) \(name) is latest at \(Int(leader.latestScore.rounded())) points."
+        let score = Int(leader.latestScore.rounded())
+        return "\(base) \(name) is latest at \(UnitFormatter.plural(score, "point"))."
     }
 
     private static let utcDayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "MMM d"
+        formatter.locale = .autoupdatingCurrent
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         return formatter
     }()

@@ -100,11 +100,13 @@ final class NotificationService: NSObject, ObservableObject {
                 return
             }
 
-            // Re-check cooldown after async authorization lookup so concurrent evaluations never double-deliver.
+            // Re-check enabled state & cooldown after async authorization lookup so concurrent evaluations
+            // or minor backward NTP skew never double-deliver or fire after alerts were disabled.
+            guard self.preferences.alertSettings.divergenceAlertsEnabled else { return }
             var latestCooldowns = self.preferences.alertCooldowns
-            if let existing = latestCooldowns[notification.fingerprint] {
-                let elapsed = now.timeIntervalSince(existing)
-                if elapsed >= 0, elapsed < notification.cooldown { return }
+            if let existing = latestCooldowns[notification.fingerprint],
+               AlertEngine.isCooldownActive(sentAt: existing, now: now, cooldown: notification.cooldown) {
+                return
             }
 
             let content = UNMutableNotificationContent()

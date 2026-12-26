@@ -11,7 +11,9 @@ struct MatrixSection: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack(alignment: .center, spacing: 6) {
-                Text("Hourly").font(.system(size: 13, weight: .semibold))
+                Text("Hourly")
+                    .font(.system(size: 13, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
                 Text(subtitle)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -137,7 +139,7 @@ struct MatrixView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Hourly \(data.metric.name.lowercased()) table in \(data.formatter.unitLabel(for: data.metric)) across \(data.models.count) models")
+        .accessibilityLabel("Hourly \(data.metric.name.lowercased()) table in \(data.formatter.unitLabel(for: data.metric)) across \(UnitFormatter.plural(data.models.count, "model"))")
         .accessibilityValue(selectedColumnSummary)
         .accessibilityHint("Adjust value to step through hours")
         .accessibilityAdjustableAction { direction in

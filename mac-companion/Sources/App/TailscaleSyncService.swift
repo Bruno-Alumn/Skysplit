@@ -233,7 +233,11 @@ final class TailscaleSyncService: ObservableObject {
             // Tailscale came online or rotated IP: rebind cleanly so incoming connections succeed immediately.
             startListener(forceRestart: true)
         }
-        if lastAutoSync.map({ now.timeIntervalSince($0) >= Self.autoSyncInterval }) ?? true {
+        let autoSyncDue = lastAutoSync.map { last in
+            let elapsed = now.timeIntervalSince(last)
+            return elapsed < 0 || elapsed >= Self.autoSyncInterval
+        } ?? true
+        if autoSyncDue {
             scheduleSyncAll()
         }
     }

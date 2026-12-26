@@ -132,7 +132,7 @@ struct ShareCardSnapshot: Equatable, Sendable {
         let spreadDetailText: String? = tempEnv.flatMap { env in
             guard env.count >= 2 else { return nil }
             let prefix = comparison.isAccuracyWeighted ? "Weighted · " : ""
-            return "\(prefix)\(formatter.halfSpread(env)) across \(env.count) models"
+            return "\(prefix)\(formatter.halfSpread(env)) across \(UnitFormatter.plural(env.count, "model"))"
         }
 
         let windowLabel = selectedDayTitle ?? "Next \(hourCount) h"
@@ -235,7 +235,8 @@ struct ShareCardSnapshot: Equatable, Sendable {
         var parts: [String] = []
         if let outlook = summary?.rainOutlook {
             if summary?.isRainExpected == true {
-                parts.append("\(outlook.rainyModels)/\(outlook.totalModels) models see rain (12 h)")
+                let verb = outlook.totalModels == 1 ? "sees" : "see"
+                parts.append("\(UnitFormatter.modelRatio(outlook.rainyModels, of: outlook.totalModels)) \(verb) rain (12 h)")
             } else {
                 parts.append("Dry outlook (12 h)")
             }

@@ -11,7 +11,9 @@ struct RainTimelineSection: View {
         if let timeline = store.rainTimeline, !timeline.rows.isEmpty {
             VStack(spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("Rain timeline").font(.system(size: 13, weight: .semibold))
+                    Text("Rain timeline")
+                        .font(.system(size: 13, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
                     Spacer(minLength: 0)
                     RainHourLabel(
                         scrubber: store.scrubber,
@@ -356,7 +358,7 @@ private struct PrecipitationTotalsBar: View {
                     }
                 }
                 if totals.medianTotalMm < 0.05, rangeText != nil {
-                    Text("Minority precipitation signal across \(totals.modelCount) models")
+                    Text("Minority precipitation signal across \(UnitFormatter.plural(totals.modelCount, "model"))")
                 }
             }
             .font(.system(size: 10))

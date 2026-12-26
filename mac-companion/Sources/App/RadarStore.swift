@@ -45,8 +45,12 @@ actor RadarTileLoader {
     }
 
     func timeline() async throws -> RadarTimeline {
-        if let until = rainViewerCooldownUntil, Date() < until {
-            throw URLError(.resourceUnavailable)
+        if let until = rainViewerCooldownUntil {
+            let remaining = until.timeIntervalSinceNow
+            if remaining > 0 && remaining <= 300 {
+                throw URLError(.resourceUnavailable)
+            }
+            rainViewerCooldownUntil = nil
         }
         guard NetworkSecurity.isAllowedURL(RainViewerParser.timelineURL, policy: .radar) else {
             throw URLError(.badURL)
@@ -70,8 +74,12 @@ actor RadarTileLoader {
         }
 
         if !isMap {
-            if let until = rainViewerCooldownUntil, Date() < until {
-                throw URLError(.resourceUnavailable)
+            if let until = rainViewerCooldownUntil {
+                let remaining = until.timeIntervalSinceNow
+                if remaining > 0 && remaining <= 300 {
+                    throw URLError(.resourceUnavailable)
+                }
+                rainViewerCooldownUntil = nil
             }
             let wait = limiter.reserve(now: Date())
             if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
@@ -696,14 +704,16 @@ final class RadarStore: ObservableObject {
     private func forgetTiles(except needed: Set<String>) {
         let now = Date()
         tiles = tiles.filter { needed.contains($0.key) }
-        failures = failures.filter { needed.contains($0.key) && now.timeIntervalSince($0.value) < Self.retryDelay }
+        failures = failures.filter {
+            needed.contains($0.key) && (0..<Self.retryDelay).contains(now.timeIntervalSince($0.value))
+        }
     }
 
     /// - Parameter isComplete: nothing else is needed anymore: other downloads are given up.
     private func enqueue(_ needed: [String], isComplete: Bool) {
         let now = Date()
-        // Expire old failure cooldowns even while stationary so retry/reload recovers after retryDelay.
-        failures = failures.filter { now.timeIntervalSince($0.value) < Self.retryDelay }
+        // Expire old failure cooldowns (and reset on backward clock jump) so retry/reload recovers cleanly.
+        failures = failures.filter { (0..<Self.retryDelay).contains(now.timeIntervalSince($0.value)) }
         let wanted = needed.filter { tiles[$0] == nil && failures[$0] == nil && downloads[$0] == nil }
         if isComplete {
             let all = Set(needed)

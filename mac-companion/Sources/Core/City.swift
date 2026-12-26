@@ -111,6 +111,20 @@ struct City: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
+    /// Appends rounded coordinates for any saved cities sharing identical folded name & subtitle while
+    /// preserving every saved city and its order.
+    static func disambiguatedSaved(_ cities: [City]) -> [(city: City, detail: String)] {
+        let counts = Dictionary(grouping: cities) { "\(normalizedText($0.name))|\(normalizedText($0.subtitle))" }
+            .mapValues(\.count)
+        return cities.map { city in
+            let key = "\(normalizedText(city.name))|\(normalizedText(city.subtitle))"
+            let base = city.subtitle
+            guard (counts[key] ?? 0) > 1 else { return (city, base) }
+            let coords = Self.formattedCoordinates(latitude: city.latitude, longitude: city.longitude)
+            return (city, base.isEmpty ? coords : "\(base) · \(coords)")
+        }
+    }
+
     static func formattedCoordinates(latitude: Double, longitude: Double) -> String {
         guard latitude.isFinite, longitude.isFinite else { return "" }
         let roundedLat = (latitude * 10).rounded() / 10

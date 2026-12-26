@@ -443,6 +443,74 @@ final class WeatherStore: ObservableObject {
         localeRevision &+= 1
     }
 
+    /// Recomputes timezone-sensitive labels, daily boundaries, solar curves, glances, and quiet-hour alerts
+    /// when traveling across time zones or crossing DST without triggering duplicate refresh storms.
+    func handleTimeZoneDidChange(now: Date = Date()) {
+        NSTimeZone.resetSystemTimeZone()
+        TimeLabels.invalidateLocaleCache()
+        localeRevision &+= 1
+        scrubber.reset()
+        pruneExpiredInMemoryState(now: now)
+        rebuild(now: now)
+        refreshCityGlances(now: now)
+        evaluateAlerts(now: now)
+        if followsLocation, let location, !location.isUndecided,
+           LocationRules.isDue(lastRequest: location.lastRequest, now: now, isOpening: true) {
+            location.request()
+        }
+    }
+
+    /// Reconciles cached state, `lastUpdated`, and refresh scheduling after NTP or manual system clock jumps.
+    func handleClockDidChange(now: Date = Date()) {
+        TimeLabels.invalidateLocaleCache()
+        localeRevision &+= 1
+        scrubber.reset()
+        pruneExpiredInMemoryState(now: now)
+        let forecastCache = cache
+        let accStore = accuracyStore
+        lastCachePruneAt = now
+        Task.detached(priority: .background) {
+            await forecastCache.removeAll(olderThan: 24 * 3600, now: now)
+            accStore.prune(now: now)
+        }
+        rebuild(now: now)
+        refreshCityGlances(now: now)
+        tick(now: now)
+    }
+
+    /// Drops future-dated or expired (`>= staleFor`) in-memory snapshots and marks aged forecasts as stale.
+    private func pruneExpiredInMemoryState(now: Date) {
+        let skewTolerance: TimeInterval = 5 * 60
+        for (modelID, forecast) in forecasts {
+            let age = now.timeIntervalSince(forecast.fetchedAt)
+            if age < -skewTolerance || age >= ForecastService.staleFor {
+                forecasts.removeValue(forKey: modelID)
+                statuses.removeValue(forKey: modelID)
+            } else if age >= ForecastCache.freshFor, case .loaded(let fetchedAt, false) = statuses[modelID] {
+                statuses[modelID] = .loaded(fetchedAt: fetchedAt, isStale: true)
+            }
+        }
+        if let aq = airQuality {
+            let age = now.timeIntervalSince(aq.fetchedAt)
+            if age < -skewTolerance || age >= ForecastService.staleFor {
+                airQuality = nil
+            }
+        }
+        if let warnAt = warningsFetchedAt {
+            let age = now.timeIntervalSince(warnAt)
+            if age < -skewTolerance || age >= ForecastService.staleFor {
+                officialWarnings = []
+                warningsFetchedAt = nil
+            }
+        }
+        cityGlances = CityShortcuts.prunedGlances(cityGlances, keeping: switchableCities, now: now)
+        if forecasts.isEmpty {
+            lastUpdated = nil
+        } else if let updated = lastUpdated, now.timeIntervalSince(updated) < -skewTolerance {
+            lastUpdated = forecasts.values.map(\.fetchedAt).max()
+        }
+    }
+
     /// Last known device-location city, if resolved.
     var locatedCity: City? {
         preferences.locatedCity
@@ -746,6 +814,8 @@ final class WeatherStore: ObservableObject {
 
     /// The user picked this city: the position of the Mac is not followed anymore.
     func select(_ city: City) {
+        location?.cancelPending()
+        suggestTask?.cancel()
         setFollowsLocation(false)
         locationState = .idle
         show(city)
@@ -800,6 +870,7 @@ final class WeatherStore: ObservableObject {
         accuracyTask?.cancel()
         glancesTask?.cancel()
         diagnosticsTask?.cancel()
+        suggestTask?.cancel()
         isRefreshing = false
         forecasts = [:]
         statuses = [:]
@@ -822,12 +893,21 @@ final class WeatherStore: ObservableObject {
     /// The last city can't be removed: there would be nothing left to show.
     func remove(_ city: City) {
         guard cities.count > 1 else { return }
+        glancesTask?.cancel()
         cities.removeAll { $0.id == city.id }
         cityGlances.removeValue(forKey: city.id)
         preferences.cities = cities
         if self.city?.id == city.id, let first = cities.first {
             show(first)
         }
+    }
+
+    /// Reorders saved cities safely without interrupting an in-flight forecast refresh for the active city.
+    func moveSavedCity(from sourceIndex: Int, to destinationIndex: Int) {
+        let updated = CityShortcuts.reordered(cities, from: sourceIndex, to: destinationIndex)
+        guard updated != cities else { return }
+        cities = updated
+        preferences.cities = cities
     }
 
     /// Selects saved city at 0-based `index` (`⌘1`–`⌘9`).
@@ -869,7 +949,9 @@ final class WeatherStore: ObservableObject {
                 }
             }
             if Task.isCancelled { return }
-            for (id, glance) in loaded {
+            let validIDs = Set(self.switchableCities.map(\.id))
+            self.cityGlances = self.cityGlances.filter { validIDs.contains($0.key) }
+            for (id, glance) in loaded where validIDs.contains(id) {
                 if let existing = self.cityGlances[id], existing.fetchedAt > glance.fetchedAt {
                     continue
                 }
@@ -964,11 +1046,24 @@ final class WeatherStore: ObservableObject {
         case .locating:
             if city?.isCurrentLocation != true { locationState = .locating }
         case let .found(found):
+            guard found.hasValidCoordinates else { return }
             locationState = .idle
             let place = LocationRules.update(preferences.locatedCity, with: found)
             preferences.locatedCity = place
             if city?.id == place.id {
-                if city != place { city = place }
+                if city != place {
+                    let previous = city
+                    city = place
+                    if previous?.timeZoneID != place.timeZoneID {
+                        rebuild()
+                    }
+                    if previous?.countryCode != place.countryCode {
+                        refreshOfficialWarnings(for: place, force: false)
+                        if AEMET.isInSpain(city: place) && !aemetAPIKey.isEmpty && forecasts[WeatherModel.aemet.id] == nil {
+                            refreshAEMETOnly(for: place, apiKey: aemetAPIKey, force: false)
+                        }
+                    }
+                }
             } else {
                 show(place)
             }
@@ -983,7 +1078,26 @@ final class WeatherStore: ObservableObject {
             if let saved = Self.savedCity(preferences) {
                 show(saved)
             } else {
+                cityGeneration &+= 1
+                refreshGeneration &+= 1
+                refreshTask?.cancel()
+                aemetTask?.cancel()
+                airQualityTask?.cancel()
+                warningsTask?.cancel()
+                accuracyTask?.cancel()
+                glancesTask?.cancel()
+                diagnosticsTask?.cancel()
+                isRefreshing = false
                 city = nil
+                forecasts = [:]
+                statuses = [:]
+                airQuality = nil
+                officialWarnings = []
+                warningsFetchedAt = nil
+                lastUpdated = nil
+                accuracy = nil
+                scrubber.reset()
+                rebuild()
                 suggestTask?.cancel()
                 suggestTask = Task { [weak self] in
                     await self?.suggestCity()
@@ -1160,9 +1274,13 @@ final class WeatherStore: ObservableObject {
         }
 
         // And there is always a city to show.
-        guard settings.cities != cities, !settings.cities.isEmpty else { return }
-        cities = settings.cities
+        let sanitizedCities = City.deduplicatedSavedCities(settings.cities)
+        guard sanitizedCities != cities, !sanitizedCities.isEmpty else { return }
+        glancesTask?.cancel()
+        cities = sanitizedCities
         preferences.cities = cities
+        let validIDs = Set(switchableCities.map(\.id))
+        cityGlances = cityGlances.filter { validIDs.contains($0.key) }
         refreshCityGlances()
         // The position of the Mac is its own.
         if let current = city, current.isCurrentLocation || cities.contains(where: { $0.id == current.id }) { return }
@@ -1310,6 +1428,7 @@ final class WeatherStore: ObservableObject {
             }
         }
         guard city != nil else { return }
+        pruneExpiredInMemoryState(now: now)
         if let comparison, comparison.grid != TimeGrid.starting(at: now, hours: Self.horizonHours) {
             // A new hour has started: the consensus of the menu bar is the one of that hour.
             scrubber.reset()
@@ -1320,7 +1439,11 @@ final class WeatherStore: ObservableObject {
         let wait = failedAttempts == 0
             ? Self.refreshInterval
             : min(Self.refreshInterval, 60 * pow(2, Double(failedAttempts - 1)))
-        if lastAttempt.map({ now.timeIntervalSince($0) >= wait }) ?? true {
+        let refreshDue = lastAttempt.map { attempt in
+            let elapsed = now.timeIntervalSince(attempt)
+            return elapsed < 0 || elapsed >= wait
+        } ?? true
+        if refreshDue {
             refresh()
         }
     }
@@ -1357,6 +1480,8 @@ final class WeatherStore: ObservableObject {
         failedAttempts = fresh.isEmpty ? failedAttempts + 1 : 0
         if let latest = fresh.max() ?? anyLoaded.max() {
             lastUpdated = latest
+        } else if forecasts.isEmpty {
+            lastUpdated = nil
         }
         isRefreshing = false
         updateAccuracy()
