@@ -192,6 +192,39 @@ class CityGlanceEngineTest {
         assertEquals(1, glance.rainReportingModelCount)
     }
 
+    @Test
+    fun computeGlancePreservesExactRainStartAndDaylightAcrossDstTransition() {
+        // Europe/Madrid 2026-10-25 fall-back (02:00 CEST -> 02:00 CET): rain starts 3 UTC hours after 00:00 CEST (= 02:00 CET)
+        val madridTz = java.util.TimeZone.getTimeZone("Europe/Madrid")
+        val madrid = City(
+            id = "madrid",
+            name = "Madrid",
+            country = "Spain",
+            countryCode = "ES",
+            latitude = 40.42,
+            longitude = -3.70,
+            timeZoneId = "Europe/Madrid",
+        )
+        val madridFallStart = java.util.Calendar.getInstance(madridTz).apply {
+            clear()
+            set(2026, 9, 25, 0, 0, 0)
+        }.timeInMillis
+        val ecmwf = buildForecast(WeatherModel.ECMWF, madridFallStart, tempC = 12.0, rainAtHour = 3, fetchedAt = madridFallStart)
+        val gfs = buildForecast(WeatherModel.GFS, madridFallStart, tempC = 13.0, rainAtHour = 3, fetchedAt = madridFallStart)
+        val glance = CityGlanceEngine.computeGlance(
+            city = madrid,
+            forecasts = listOf(ecmwf, gfs),
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            fetchedAtMillis = madridFallStart,
+            nowMillis = madridFallStart + 10 * 60_000L,
+        )
+        assertNotNull(glance)
+        assertTrue(glance!!.isRainExpected)
+        assertEquals(madridFallStart + 3 * ForecastAligner.HOUR_MILLIS, glance.rainStartMillis)
+        assertFalse(glance.isDaylight)
+        assertFalse(glance.isStale)
+    }
+
     private fun buildForecast(
         model: WeatherModel,
         startHourMillis: Long,

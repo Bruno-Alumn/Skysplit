@@ -465,11 +465,16 @@ object Formatters {
             cal.timeInMillis = startMillis
             val startYear = cal.get(Calendar.YEAR)
             val startDoy = cal.get(Calendar.DAY_OF_YEAR)
-            // Treat exact 00:00 end as the end of start's day unless it wraps a full day (startTime == endTime).
-            cal.timeInMillis = endMillis - 1L
-            val endYear = cal.get(Calendar.YEAR)
-            val endDoy = cal.get(Calendar.DAY_OF_YEAR)
-            startYear == endYear && startDoy == endDoy && startTime != endTime
+            cal.timeInMillis = endMillis
+            val endActualSameDay = cal.get(Calendar.YEAR) == startYear && cal.get(Calendar.DAY_OF_YEAR) == startDoy
+            if (endActualSameDay) {
+                true
+            } else {
+                // Treat exact 00:00 end as the end of start's day unless it wraps a full day (startTime == endTime).
+                cal.timeInMillis = endMillis - 1L
+                val endsAtNextMidnight = cal.get(Calendar.YEAR) == startYear && cal.get(Calendar.DAY_OF_YEAR) == startDoy
+                endsAtNextMidnight && startTime != endTime
+            }
         }
         return if (sameDay) {
             "$startDay $startTime–$endTime"

@@ -56,11 +56,13 @@ object ForecastAligner {
         val start = floorToHour(nowMillis)
         val calendar = Calendar.getInstance(timeZone).apply {
             timeInMillis = nowMillis
+            add(Calendar.DAY_OF_YEAR, daysAfterToday.coerceAtLeast(0) + 1)
+            // Reset time-of-day AFTER advancing days so midnight-DST spring-forward days
+            // (e.g. America/Santiago, America/Havana) don't carry a shifted 01:00 hour forward.
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
-            add(Calendar.DAY_OF_YEAR, daysAfterToday.coerceAtLeast(0) + 1)
         }
         val endMillis = calendar.timeInMillis
         val spanHours = ceil((endMillis - start).toDouble() / HOUR_MILLIS.toDouble()).toInt().coerceAtLeast(0)

@@ -205,10 +205,33 @@ object SevereWeatherEngine {
                 val sumText = Formatters.formatPrecipitation(peak6hRainMm, precipUnit, locale = locale)
                 "$sumText over 6 h from $clock"
             }
-            val rainModels = if (peakHour.rainReportingModelCount >= 2) {
-                " · ${peakHour.rainyModelCount}/${peakHour.rainReportingModelCount} models"
+            val rainModels = if (useHourly) {
+                if (peakHour.rainReportingModelCount >= 2) {
+                    " · ${peakHour.rainyModelCount}/${peakHour.rainReportingModelCount} models"
+                } else {
+                    ""
+                }
             } else {
-                ""
+                var reportingInWindow = 0
+                var rainyInWindow = 0
+                val winEnd = minOf(peak6hStartIdx + PRECIP_ROLLING_WINDOW_HOURS, limit)
+                for (model in comparison.models) {
+                    var modelReported = false
+                    var modelRainy = false
+                    for (h in peak6hStartIdx until winEnd) {
+                        val amt = hourly[h].modelValues[model]?.effectiveRainMm?.takeIf { it.isFinite() } ?: continue
+                        modelReported = true
+                        if (ConsensusEngine.isRain(amt)) {
+                            modelRainy = true
+                            break
+                        }
+                    }
+                    if (modelReported) {
+                        reportingInWindow++
+                        if (modelRainy) rainyInWindow++
+                    }
+                }
+                if (reportingInWindow >= 2) " · $rainyInWindow/$reportingInWindow models" else ""
             }
             advisories.add(
                 WeatherAdvisory(
@@ -240,7 +263,7 @@ object SevereWeatherEngine {
             for (pt in h.modelValues.values) {
                 val code = pt.weatherCode ?: continue
                 reporting++
-                if (code >= 95) {
+                if (code in 95..99) {
                     tCount++
                     if (code == 96 || code == 99) hailCount++
                 }

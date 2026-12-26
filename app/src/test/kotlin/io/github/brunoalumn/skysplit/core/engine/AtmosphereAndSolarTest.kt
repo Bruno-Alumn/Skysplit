@@ -298,4 +298,118 @@ class AtmosphereAndSolarTest {
         assertNotNull(dstDay.sunriseMillis)
         assertNotNull(dstDay.sunsetMillis)
     }
+
+    @Test
+    fun `solar calculator handles Southern Hemisphere cities, extreme poles, polar twilight clearing, midnight crossings, and nighttime UV clamping`() {
+        // 1. Sydney (-33.87, 151.21): Dec summer solstice has longer daylight & higher peak elevation/UV than Jun winter
+        val sydneyTz = TimeZone.getTimeZone("Australia/Sydney")
+        val sydneyDec = SolarCalculator.computeSolarDay(utcMillis(2026, 12, 21, 2, 0), -33.87, 151.21, sydneyTz)
+        val sydneyJun = SolarCalculator.computeSolarDay(utcMillis(2026, 6, 21, 2, 0), -33.87, 151.21, sydneyTz)
+        assertFalse(sydneyDec.isPolarDay)
+        assertFalse(sydneyJun.isPolarNight)
+        assertTrue(sydneyDec.sunriseMillis!! < sydneyDec.solarNoonMillis!! && sydneyDec.solarNoonMillis < sydneyDec.sunsetMillis!!)
+        assertTrue(sydneyDec.daylightDurationMinutes in 850..880, "Sydney Dec daylight: ${sydneyDec.daylightDurationMinutes}m")
+        assertTrue(sydneyJun.daylightDurationMinutes in 580..610, "Sydney Jun daylight: ${sydneyJun.daylightDurationMinutes}m")
+        assertTrue(sydneyDec.maxElevationDeg in 77.0..81.5)
+        assertTrue(sydneyJun.maxElevationDeg in 31.0..34.5)
+        assertTrue(SolarCalculator.estimateUvIndex(sydneyDec.maxElevationDeg, 0.0) > 11.0)
+        assertTrue(SolarCalculator.estimateUvIndex(120.0, 0.0) == SolarCalculator.estimateUvIndex(90.0, 0.0))
+
+        // 2. Ushuaia (-54.80, -68.30): Austral summer ~17h20m daylight, winter ~7h10m, ordered golden/blue ranges
+        val ushuaiaTz = TimeZone.getTimeZone("America/Argentina/Ushuaia")
+        val ushuaiaDec = SolarCalculator.computeSolarDay(utcMillis(2026, 12, 21, 16, 0), -54.80, -68.30, ushuaiaTz)
+        val ushuaiaJun = SolarCalculator.computeSolarDay(utcMillis(2026, 6, 21, 16, 0), -54.80, -68.30, ushuaiaTz)
+        assertTrue(ushuaiaDec.daylightDurationMinutes in 1020..1060, "Ushuaia Dec daylight: ${ushuaiaDec.daylightDurationMinutes}m")
+        assertTrue(ushuaiaJun.daylightDurationMinutes in 420..450, "Ushuaia Jun daylight: ${ushuaiaJun.daylightDurationMinutes}m")
+        assertNotNull(ushuaiaDec.morningGoldenRange)
+        assertNotNull(ushuaiaDec.eveningGoldenRange)
+        assertNotNull(ushuaiaJun.morningBlueRange)
+        assertNotNull(ushuaiaJun.eveningBlueRange)
+
+        // 3. Polar twilight clearing rules:
+        //    - Polar day clears morningBlueStart/eveningBlueEnd (never < -0.833°), keeps real +6° golden crossings
+        //    - Polar night clears morningGoldenEnd/eveningGoldenStart (never > -0.833°), keeps real -6° blue crossings
+        val osloTz = TimeZone.getTimeZone("Europe/Oslo")
+        val tromsoJun = SolarCalculator.computeSolarDay(utcMillis(2026, 6, 21, 12, 0), 69.65, 18.96, osloTz)
+        assertTrue(tromsoJun.isPolarDay)
+        assertNull(tromsoJun.morningBlueStartMillis)
+        assertNull(tromsoJun.eveningBlueEndMillis)
+        assertNotNull(tromsoJun.morningGoldenEndMillis)
+        assertNotNull(tromsoJun.eveningGoldenStartMillis)
+        assertNull(tromsoJun.morningGoldenRange)
+        assertNull(tromsoJun.eveningGoldenRange)
+
+        val tromsoNov = SolarCalculator.computeSolarDay(utcMillis(2026, 11, 30, 11, 0), 69.65, 18.96, osloTz)
+        assertTrue(tromsoNov.isPolarNight)
+        assertNull(tromsoNov.morningGoldenEndMillis)
+        assertNull(tromsoNov.eveningGoldenStartMillis)
+        assertNotNull(tromsoNov.morningBlueStartMillis)
+        assertNotNull(tromsoNov.eveningBlueEndMillis)
+        assertNull(tromsoNov.morningBlueRange)
+        assertNull(tromsoNov.eveningBlueRange)
+
+        // 4. Extreme poles (±89°): McMurdo (-77.85°) & ±89° polar day / polar night with all twilight null in deep summer/winter
+        val utc = TimeZone.getTimeZone("UTC")
+        val northPoleSummer = SolarCalculator.computeSolarDay(utcMillis(2026, 6, 21, 12, 0), 89.0, 0.0, utc)
+        assertTrue(northPoleSummer.isPolarDay)
+        assertEquals(1440, northPoleSummer.daylightDurationMinutes)
+        assertNull(northPoleSummer.sunriseMillis)
+        assertNull(northPoleSummer.sunsetMillis)
+        assertNull(northPoleSummer.morningBlueStartMillis)
+        assertNull(northPoleSummer.eveningBlueEndMillis)
+        assertTrue(SolarCalculator.estimateUvIndex(northPoleSummer.maxElevationDeg, 0.0) > 2.0)
+
+        val southPoleWinter = SolarCalculator.computeSolarDay(utcMillis(2026, 6, 21, 12, 0), -89.0, 0.0, utc)
+        assertTrue(southPoleWinter.isPolarNight)
+        assertEquals(0, southPoleWinter.daylightDurationMinutes)
+        assertNull(southPoleWinter.morningBlueStartMillis)
+        assertNull(southPoleWinter.eveningBlueEndMillis)
+        assertNull(southPoleWinter.morningGoldenEndMillis)
+        assertNull(southPoleWinter.eveningGoldenStartMillis)
+        assertEquals(0.0, SolarCalculator.estimateUvIndex(southPoleWinter.maxElevationDeg, 0.0), 1e-9)
+
+        val southPoleSummer = SolarCalculator.computeSolarDay(utcMillis(2026, 12, 21, 12, 0), -89.0, 0.0, utc)
+        assertTrue(southPoleSummer.isPolarDay)
+        assertEquals(1440, southPoleSummer.daylightDurationMinutes)
+
+        // 5. High-latitude midnight-crossing (sunset < sunrise): Reykjavik (64.15°N, -21.94°W) on Jun 21
+        val reykjavikTz = TimeZone.getTimeZone("Atlantic/Reykjavik")
+        val reykjavikJun = SolarCalculator.computeSolarDay(utcMillis(2026, 6, 21, 1, 30), 64.15, -21.94, reykjavikTz)
+        assertFalse(reykjavikJun.isPolarDay)
+        assertFalse(reykjavikJun.isPolarNight)
+        assertNotNull(reykjavikJun.sunriseMillis)
+        assertNotNull(reykjavikJun.sunsetMillis)
+        assertTrue(reykjavikJun.sunsetMillis!! < reykjavikJun.sunriseMillis!!)
+        assertTrue(reykjavikJun.daylightDurationMinutes in 1245..1295, "Reykjavik Jun daylight: ${reykjavikJun.daylightDurationMinutes}m")
+        assertNotNull(reykjavikJun.minutesUntilSunrise)
+        assertTrue(reykjavikJun.minutesUntilSunrise!! in 60..120)
+
+        // 6. Midnight-DST spring-forward (America/Santiago 2026-09-06): dayEnd - dayStart == 23h (not shifted to 24h)
+        val santiagoTz = TimeZone.getTimeZone("America/Santiago")
+        val santiagoSpring = SolarCalculator.computeSolarDay(utcMillis(2026, 9, 6, 15, 0), -33.45, -70.67, santiagoTz)
+        assertEquals(23L * ForecastAligner.HOUR_MILLIS, santiagoSpring.dayEndMillis - santiagoSpring.dayStartMillis)
+
+        // 7. Nighttime UV consistency: ConsensusEngine clamps non-zero interpolated UV to 0.0 during !isDaylight hours
+        val nightStart = utcMillis(2026, 12, 21, 23, 0)
+        val paris = City(id = "paris", name = "Paris", latitude = 48.8566, longitude = 2.3522, timeZoneId = "UTC")
+        val comp = ConsensusEngine.compute(
+            city = paris,
+            modelForecasts = mapOf(
+                WeatherModel.GFS to ModelForecast(
+                    model = WeatherModel.GFS,
+                    fetchedAtMillis = nightStart,
+                    points = listOf(
+                        ForecastPoint(epochMillis = nightStart, temperatureC = 5.0, uvIndex = 1.8),
+                        ForecastPoint(epochMillis = nightStart + 13 * ForecastAligner.HOUR_MILLIS, temperatureC = 10.0, uvIndex = 2.5),
+                    ),
+                ),
+            ),
+            enabledModels = setOf(WeatherModel.GFS),
+            nowMillis = nightStart,
+        )
+        assertFalse(comp.hourly[0].isDaylight)
+        assertEquals(0.0, comp.hourly[0].uvIndex!!, 1e-9)
+        assertTrue(comp.hourly[13].isDaylight)
+        assertEquals(2.5, comp.hourly[13].uvIndex!!, 1e-9)
+    }
 }

@@ -194,4 +194,62 @@ class FormattersTest {
         val invalidLatCity = City(id = "bad", name = "Bad", latitude = 95.0, longitude = 0.0)
         assertEquals("0.00,0.00", invalidLatCity.coordKey)
     }
+
+    @Test
+    fun `formatTimeRange handles DST fall-back repeated hours and 25h full days across NY, Madrid, Sydney, and Auckland`() {
+        val hourMs = ForecastAligner.HOUR_MILLIS
+
+        // America/New_York 2026-11-01 fall-back (25h day, 01:00 EDT repeats as 01:00 EST)
+        val nyTz = TimeZone.getTimeZone("America/New_York")
+        val nyStart = 1_793_505_600_000L // 2026-11-01T04:00:00Z = Sun 00:00 EDT
+        // 1-hour repeated-hour span Sun 01:00 EDT -> Sun 01:00 EST stays single-day (NOT "Sun 01:00 – Sun 01:00")
+        assertEquals(
+            "Sun 01:00–01:00",
+            Formatters.formatTimeRange(nyStart + 1 * hourMs, nyStart + 2 * hourMs, nyTz, ClockFormat.H24, Locale.US),
+        )
+        // Full 25h fall-back day Sun 00:00 EDT -> Mon 00:00 EST shows both days
+        assertEquals(
+            "Sun 00:00 – Mon 00:00",
+            Formatters.formatTimeRange(nyStart, nyStart + 25 * hourMs, nyTz, ClockFormat.H24, Locale.US),
+        )
+        // Evening to midnight on 25h day: Sun 21:00 EST -> Mon 00:00 EST
+        assertEquals(
+            "Sun 21:00–00:00",
+            Formatters.formatTimeRange(nyStart + 22 * hourMs, nyStart + 25 * hourMs, nyTz, ClockFormat.H24, Locale.US),
+        )
+
+        // Europe/Madrid 2026-10-25 fall-back (25h day, 02:00 CEST -> 02:00 CET)
+        val madridTz = TimeZone.getTimeZone("Europe/Madrid")
+        val madridStart = java.util.Calendar.getInstance(madridTz).apply {
+            clear()
+            set(2026, 9, 25, 0, 0, 0)
+        }.timeInMillis
+        assertEquals(
+            "Sun 02:00–02:00",
+            Formatters.formatTimeRange(madridStart + 2 * hourMs, madridStart + 3 * hourMs, madridTz, ClockFormat.H24, Locale.US),
+        )
+        assertEquals(
+            "Sun 00:00 – Mon 00:00",
+            Formatters.formatTimeRange(madridStart, madridStart + 25 * hourMs, madridTz, ClockFormat.H24, Locale.US),
+        )
+
+        // Australia/Sydney & Pacific/Auckland 2026-04-05 fall-back (25h day, 02:00 DST -> 02:00 Std)
+        for (tzId in listOf("Australia/Sydney", "Pacific/Auckland")) {
+            val tz = TimeZone.getTimeZone(tzId)
+            val start = java.util.Calendar.getInstance(tz).apply {
+                clear()
+                set(2026, 3, 5, 0, 0, 0)
+            }.timeInMillis
+            assertEquals(
+                "Sun 02:00–02:00",
+                Formatters.formatTimeRange(start + 2 * hourMs, start + 3 * hourMs, tz, ClockFormat.H24, Locale.US),
+                "Failed repeated-hour format for $tzId",
+            )
+            assertEquals(
+                "Sun 00:00 – Mon 00:00",
+                Formatters.formatTimeRange(start, start + 25 * hourMs, tz, ClockFormat.H24, Locale.US),
+                "Failed 25h full-day format for $tzId",
+            )
+        }
+    }
 }

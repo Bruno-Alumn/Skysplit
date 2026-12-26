@@ -892,6 +892,207 @@ class ConsensusEngineTest {
         assertEquals("Rain expected from 14:00", comp.rainTimeline!!.headline)
     }
 
+    @Test
+    fun `short-horizon AEMET and MET Norway drop-off falls back cleanly from weighted mean to unweighted median mid-week`() {
+        val start = utcMidnight(2026, 6, 15)
+        val madrid = City(
+            id = "madrid",
+            name = "Madrid",
+            country = "Spain",
+            countryCode = "ES",
+            latitude = 40.4168,
+            longitude = -3.7038,
+            timeZoneId = "Europe/Madrid",
+        )
+        // AEMET (48h) & MET Norway (60h) are ranked; ECMWF, GFS, ICON (7d = 168h) are unranked, with ICON as a 45°C outlier!
+        val forecasts = mapOf(
+            WeatherModel.AEMET to makeForecast(WeatherModel.AEMET, 48, start) { h ->
+                ForecastPoint(epochMillis = start + h * hourMs, temperatureC = 24.0, precipitationMm = 0.0)
+            },
+            WeatherModel.MET_NORWAY to makeForecast(WeatherModel.MET_NORWAY, 60, start) { h ->
+                ForecastPoint(epochMillis = start + h * hourMs, temperatureC = 22.0, precipitationMm = 0.0)
+            },
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 168, start) { h ->
+                ForecastPoint(epochMillis = start + h * hourMs, temperatureC = 20.0, precipitationMm = 0.0)
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 168, start) { h ->
+                ForecastPoint(epochMillis = start + h * hourMs, temperatureC = 21.0, precipitationMm = 0.0)
+            },
+            WeatherModel.ICON to makeForecast(WeatherModel.ICON, 168, start) { h ->
+                ForecastPoint(epochMillis = start + h * hourMs, temperatureC = 45.0, precipitationMm = 0.0)
+            },
+        )
+        val weights = mapOf(
+            WeatherModel.AEMET to 2.5,
+            WeatherModel.MET_NORWAY to 1.5,
+        )
+        val comp = ConsensusEngine.compute(
+            city = madrid,
+            modelForecasts = forecasts,
+            enabledModels = forecasts.keys,
+            nowMillis = start,
+            modelWeights = weights,
+        )
+        assertTrue(comp.isAccuracyWeighted)
+
+        // Hour 0 (2 ranked models present): accuracy-weighted mean applies, unweightedMedian preserved
+        val h0Temp = comp.hourly[0].temperatureC!!
+        assertNotNull(h0Temp.unweightedMedian)
+        assertEquals(22.0, h0Temp.unweightedMedian!!, 1e-6)
+        assertEquals(5, h0Temp.count)
+
+        // Hour 50 (only 1 ranked model MET_NORWAY left -> <2 ranked): falls back to outlier-resistant unweighted median!
+        val h50Temp = comp.hourly[50].temperatureC!!
+        assertNull(h50Temp.unweightedMedian)
+        assertEquals(21.5, h50Temp.median, 1e-6) // median of [20, 21, 22, 45] = 21.5, NOT mean 27.0!
+
+        // Hour 80 (0 ranked models left -> only ECMWF=20, GFS=21, ICON=45): falls back to unweighted median 21.0, NOT mean 28.67!
+        val h80Temp = comp.hourly[80].temperatureC!!
+        assertNull(h80Temp.unweightedMedian)
+        assertEquals(21.0, h80Temp.median, 1e-6)
+        assertEquals(3, h80Temp.count)
+
+        // Daily outlook Day 4 (after AEMET & MET Norway dropped off) also uses unweighted median 21.0 (unweightedMedian == null)
+        val day4 = comp.days[4]
+        assertNull(day4.highTempC?.unweightedMedian)
+        assertEquals(21.0, day4.highTempC?.median!!, 1e-6)
+    }
+
+    @Test
+    fun `precipitation probability vs accumulation consensus, outlier-proof rain-snow split, and truncated 24h model guard`() {
+        // 1. 0.0 mm trace + 80% precip prob MUST be rejected from outdoor window
+        val highProbTraceHours = (0 until 6).map { h ->
+            makeDayHour(offset = h, rainMm = 0.0, rainyCount = 0).copy(
+                precipitationProbabilityPct = 80.0,
+            )
+        }
+        assertNull(ConsensusEngine.findOutdoorWindow(highProbTraceHours, OutdoorPreset.GENERAL))
+
+        // 2. 45% precip prob downgrades ideal (1.0) -> suitable (0.5), losing to a 10% PoP dry block of same length
+        val splitProbHours = listOf(
+            makeDayHour(0, rainMm = 0.0).copy(precipitationProbabilityPct = 45.0),
+            makeDayHour(1, rainMm = 0.0).copy(precipitationProbabilityPct = 45.0),
+            makeDayHour(2, rainMm = 2.0, rainyCount = 3).copy(precipitationProbabilityPct = 90.0),
+            makeDayHour(3, rainMm = 0.0).copy(precipitationProbabilityPct = 10.0),
+            makeDayHour(4, rainMm = 0.0).copy(precipitationProbabilityPct = 10.0),
+        )
+        val chosenWindow = ConsensusEngine.findOutdoorWindow(splitProbHours, OutdoorPreset.GENERAL)
+        assertNotNull(chosenWindow)
+        assertEquals(summerMorningUtc + 3 * hourMs, chosenWindow!!.startMillis)
+        assertEquals(summerMorningUtc + 5 * hourMs, chosenWindow.endMillis)
+
+        // 3. Partial models: AEMET reports 80% PoP (null mm), others report 0.0 mm (null PoP) -> outdoor window rejected
+        val partialProbForecasts = mapOf(
+            WeatherModel.AEMET to makeForecast(WeatherModel.AEMET, 6) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 20.0, precipitationProbabilityPct = 80.0)
+            },
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 6) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 20.0, windSpeedMs = 3.0, precipitationMm = 0.0)
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 6) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 20.0, windSpeedMs = 3.0, precipitationMm = 0.0)
+            },
+        )
+        val partialComp = ConsensusEngine.compute(lisbon, partialProbForecasts, partialProbForecasts.keys, nowMillis = summerMorningUtc)
+        assertEquals(80.0, partialComp.hourly[0].precipitationProbabilityPct!!, 1e-6)
+        assertNull(partialComp.outdoorWindow)
+
+        // 4. Heavy accumulation with missing/null probability still counts as rainy and blocks outdoor window
+        val heavyNullProb = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 6) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 18.0, windSpeedMs = 3.0, precipitationMm = 5.0, precipitationProbabilityPct = null)
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 6) { h ->
+                ForecastPoint(epochMillis = summerMorningUtc + h * hourMs, temperatureC = 18.0, windSpeedMs = 3.0, precipitationMm = 4.0, precipitationProbabilityPct = null)
+            },
+        )
+        val heavyComp = ConsensusEngine.compute(lisbon, heavyNullProb, heavyNullProb.keys, nowMillis = summerMorningUtc)
+        assertNull(heavyComp.hourly[0].precipitationProbabilityPct)
+        assertEquals(2, heavyComp.hourly[0].rainyModelCount)
+        assertNull(heavyComp.outdoorWindow)
+        assertFalse(heavyComp.rainTimeline!!.isDry)
+
+        // 5. Outlier-proof rain/snow split: 4 models say 1mm liquid rain, 1 outlier says 50mm snow -> consensus stays 100% rain!
+        val start = utcMidnight(2026, 1, 20)
+        val rainModels = listOf(WeatherModel.ECMWF, WeatherModel.GFS, WeatherModel.ICON, WeatherModel.METEO_FRANCE)
+        val outlierSnowForecasts = rainModels.associateWith { model ->
+            makeForecast(model, 24, start) { h ->
+                ForecastPoint(
+                    epochMillis = start + h * hourMs,
+                    temperatureC = 4.0,
+                    precipitationMm = if (h == 6) 1.0 else 0.0,
+                    weatherCode = if (h == 6) 61 else 3,
+                )
+            }
+        } + (WeatherModel.GEM to makeForecast(WeatherModel.GEM, 24, start) { h ->
+            ForecastPoint(
+                epochMillis = start + h * hourMs,
+                temperatureC = -2.0,
+                precipitationMm = if (h == 6) 50.0 else 0.0,
+                weatherCode = if (h == 6) 75 else 3,
+            )
+        })
+        val phaseComp = ConsensusEngine.compute(lisbon, outlierSnowForecasts, outlierSnowForecasts.keys, nowMillis = start)
+        val day0 = phaseComp.days[0]
+        assertTrue(day0.hasRain)
+        assertFalse(day0.hasSnow, "One snow outlier must not flip 4/5 liquid-rain consensus to snow")
+        assertEquals(1.0f, day0.rainShare, 1e-4f)
+        assertEquals(0.0f, day0.snowShare, 1e-4f)
+        val totals24 = phaseComp.rainTimeline?.totals24h!!
+        assertEquals(1.0, totals24.rainMm, 1e-6)
+        assertEquals(0.0, totals24.snowWaterEqMm, 1e-6)
+
+        // 6. Truncated 4-hour dry short-horizon cache must not drag 24h minTotalMm down to 0.0 when full models see 12mm
+        val truncatedForecasts = mapOf(
+            WeatherModel.AEMET to makeForecast(WeatherModel.AEMET, 4, start) { h ->
+                ForecastPoint(epochMillis = start + h * hourMs, temperatureC = 14.0, precipitationMm = 0.0)
+            },
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 24, start) { h ->
+                ForecastPoint(epochMillis = start + h * hourMs, temperatureC = 14.0, precipitationMm = if (h in 12..17) 2.0 else 0.0)
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 24, start) { h ->
+                ForecastPoint(epochMillis = start + h * hourMs, temperatureC = 14.0, precipitationMm = if (h in 12..17) 3.0 else 0.0)
+            },
+        )
+        val truncComp = ConsensusEngine.compute(lisbon, truncatedForecasts, truncatedForecasts.keys, nowMillis = start)
+        val truncTotals = truncComp.rainTimeline?.totals24h!!
+        assertEquals(12.0, truncTotals.minTotalMm, 1e-6)
+        assertEquals(18.0, truncTotals.maxTotalMm, 1e-6)
+        assertEquals(2, truncTotals.modelCount)
+    }
+
+    @Test
+    fun `hourly isDaylight evaluates at hour midpoint and dailyOutlook spans 23h spring-forward and 25h fall-back cleanly`() {
+        // Sunrise in Lisbon on 2026-06-21 is ~05:12 UTC -> hour 05:00..06:00 has midpoint 05:30 UTC (daylight!),
+        // whereas 05:00 UTC start was still before sunrise!
+        val dawnUtc = utcMidnight(2026, 6, 21) + 4 * hourMs // 04:00 UTC
+        val dawnForecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 4, dawnUtc) { h ->
+                ForecastPoint(epochMillis = dawnUtc + h * hourMs, temperatureC = 18.0, precipitationMm = 0.0)
+            },
+        )
+        val dawnComp = ConsensusEngine.compute(lisbon, dawnForecasts, dawnForecasts.keys, nowMillis = dawnUtc)
+        assertFalse(dawnComp.hourly[0].isDaylight) // 04:30 UTC -> before 05:12 sunrise
+        assertTrue(dawnComp.hourly[1].isDaylight)  // 05:30 UTC midpoint -> after 05:12 sunrise
+
+        // Europe/Madrid 2026-10-25 fall-back (25h day) in ConsensusEngine.compute
+        val madridTz = TimeZone.getTimeZone("Europe/Madrid")
+        val madrid = City(id = "madrid", name = "Madrid", country = "Spain", latitude = 40.42, longitude = -3.70, timeZoneId = "Europe/Madrid")
+        val madridFallStart = java.util.Calendar.getInstance(madridTz).apply {
+            clear()
+            set(2026, 9, 25, 0, 0, 0)
+        }.timeInMillis
+        val madridForecasts = listOf(WeatherModel.ECMWF, WeatherModel.GFS).associateWith { model ->
+            makeForecast(model, 55, madridFallStart) { h ->
+                ForecastPoint(epochMillis = madridFallStart + h * hourMs, temperatureC = 16.0, precipitationMm = 0.0)
+            }
+        }
+        val madridComp = ConsensusEngine.compute(madrid, madridForecasts, madridForecasts.keys, nowMillis = madridFallStart)
+        assertEquals(25, madridComp.days[0].sparkline.size)
+        assertEquals(25L * hourMs, madridComp.days[0].endMillis - madridComp.days[0].startMillis)
+        assertEquals(24, madridComp.days[1].sparkline.size)
+    }
+
     private fun utcMidnight(year: Int, month: Int, day: Int): Long {
         return java.util.Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
             clear()

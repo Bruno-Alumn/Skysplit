@@ -532,4 +532,197 @@ class AccuracyEngineTest {
         assertTrue(json.contains("\"temperatureMaeC\": null"))
         assertTrue(json.contains("\"latitude\": 0.0"))
     }
+
+    @Test
+    fun `cold-start 0 checks, 1 check, single verified model, sparse horizons, and all-dry rain behave deterministically`() {
+        val today = AccuracyEngine.utcDay(baseUtc)
+
+        // 1. 0 checks (empty history)
+        val empty = AccuracyHistoryFile(cityId = "empty")
+        val emptySummary = AccuracyEngine.summarize(empty, "Empty")
+        assertTrue(emptySummary.scores.isEmpty())
+        assertEquals("Learning accuracy · 0/6 checks", emptySummary.headline)
+        assertNull(AccuracyEngine.findLeader(emptySummary))
+        assertTrue(AccuracyEngine.modelWeights(emptySummary).isEmpty())
+        val emptyCsv = AccuracyExporter.exportCsv(null, emptySummary, empty)
+        assertEquals(1, emptyCsv.trim().split("\r\n").size) // header only
+        val emptyJson = AccuracyExporter.exportJson(null, emptySummary, empty, exportedAtMillis = baseUtc)
+        assertTrue(emptyJson.contains("\"models\": []"))
+
+        // 2. 1 check, single model, +6h horizon only
+        val oneCheck = AccuracyHistoryFile(
+            cityId = "one",
+            buckets = listOf(
+                AccuracyBucket(
+                    modelWireId = WeatherModel.ECMWF.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 1,
+                    temperatureCount = 1,
+                    temperatureErrorSum = 0.5,
+                    temperatureBiasSum = 0.5,
+                ),
+            ),
+        )
+        val oneSummary = AccuracyEngine.summarize(oneCheck, "One")
+        assertEquals(1, oneSummary.scores.size)
+        assertNull(oneSummary.scores[0].rank)
+        assertEquals(listOf(6), oneSummary.scores[0].leadScores.map { it.leadHours })
+        assertEquals("Learning accuracy · 1/6 checks", oneSummary.headline)
+        assertNull(oneSummary.trend.series[0].deltaPoints)
+        assertNull(AccuracyEngine.findLeader(oneSummary))
+        assertTrue(AccuracyEngine.modelWeights(oneSummary).isEmpty())
+
+        // 3. Single verified model with 12 checks (>= CLEAR_LEAD_SAMPLES) -> ranked #1, no leader, no weights
+        val singleModel = AccuracyHistoryFile(
+            cityId = "solo",
+            buckets = listOf(
+                AccuracyBucket(
+                    modelWireId = WeatherModel.AEMET.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 12,
+                    temperatureCount = 12,
+                    temperatureErrorSum = 6.0,
+                    rainCount = 12,
+                    rainHits = 12, // all-dry rain: 100% hit rate, 0 errors
+                ),
+            ),
+        )
+        val soloSummary = AccuracyEngine.summarize(singleModel, "Madrid")
+        assertEquals(1, soloSummary.scores[0].rank)
+        assertEquals(100.0, soloSummary.scores[0].rainHitRatePct!!, 1e-6)
+        assertNull(soloSummary.scores[0].tendencyLabel) // all-dry rain -> no rain tendency
+        assertTrue(soloSummary.headline.contains("waiting for more models"))
+        assertNull(AccuracyEngine.findLeader(soloSummary))
+        assertTrue(AccuracyEngine.modelWeights(soloSummary).isEmpty())
+    }
+
+    @Test
+    fun `tie-breaking absorbs float jitter, solo checks blend proportionally, outlier relative scores clamp, and sparse weights shrink`() {
+        val today = AccuracyEngine.utcDay(baseUtc)
+
+        // 1. Deterministic tie-breaking under 1e-12 float jitter: higher sampleCount wins, then alphabetical wireId
+        val tieHistory = AccuracyHistoryFile(
+            cityId = "tie",
+            buckets = listOf(
+                AccuracyBucket(
+                    modelWireId = WeatherModel.GFS.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 10,
+                    temperatureCount = 10,
+                    temperatureErrorSum = 10.0 - 1e-12, // tiny float jitter favoring GFS
+                ),
+                AccuracyBucket(
+                    modelWireId = WeatherModel.ECMWF.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 12,
+                    temperatureCount = 12,
+                    temperatureErrorSum = 12.0, // identical 1.0°C MAE, more samples -> must rank #1
+                ),
+                AccuracyBucket(
+                    modelWireId = WeatherModel.AEMET.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 10,
+                    temperatureCount = 10,
+                    temperatureErrorSum = 10.0 + 1e-12, // identical 1.0°C MAE & 10 samples, wireId "aemet" < "gfs" -> #2
+                ),
+            ),
+        )
+        val tieSummary = AccuracyEngine.summarize(tieHistory, "Tie")
+        assertEquals(
+            listOf(WeatherModel.ECMWF, WeatherModel.AEMET, WeatherModel.GFS),
+            tieSummary.scores.map { it.model },
+        )
+
+        // 2. Proportional blending of co-verified + solo checks: 1 lucky co-verified check must NOT discard 10 poor solo checks
+        val mixedSoloHistory = AccuracyHistoryFile(
+            cityId = "mixed",
+            buckets = listOf(
+                AccuracyBucket(
+                    modelWireId = WeatherModel.ECMWF.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 11,
+                    temperatureCount = 11,
+                    temperatureErrorSum = 45.0, // 4.09°C MAE -> ~18.2 raw score
+                    relativeCount = 1,
+                    relativeScoreSum = 30.0,
+                    temperatureRelativeCount = 1,
+                    temperatureRelativeSum = 30.0,
+                ),
+                AccuracyBucket(
+                    modelWireId = WeatherModel.GFS.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 1,
+                    temperatureCount = 1,
+                    temperatureErrorSum = 1.0,
+                    relativeCount = 1,
+                    relativeScoreSum = -30.0,
+                    temperatureRelativeCount = 1,
+                    temperatureRelativeSum = -30.0,
+                ),
+            ),
+        )
+        val mixedSummary = AccuracyEngine.summarize(mixedSoloHistory, "Mixed", metric = AccuracyMetric.TEMPERATURE)
+        val ecmwfScore = mixedSummary.scores.first { it.model == WeatherModel.ECMWF }.temperatureScore!!
+        // Without blending, 1 relative check gave ~55+ pts; with 1/11 rel + 10/11 solo (~18.2), score stays < 25 pts!
+        assertTrue(ecmwfScore < 25.0, "Expected solo checks to dominate blended score, got $ecmwfScore")
+
+        // 3. Outlier model (30°C error) in co-verified verification has per-snapshot score clamped to -100 so peers aren't distorted
+        val snapTime = baseUtc - 2 * hourMs
+        val outlierHistory = AccuracyHistoryFile(
+            cityId = "outlier",
+            pending = listOf(
+                AccuracySnapshot(WeatherModel.ECMWF.wireId, 6, snapTime, temperatureC = 19.0), // 4°C err -> +20
+                AccuracySnapshot(WeatherModel.GFS.wireId, 6, snapTime, temperatureC = 19.0),   // 4°C err -> +20
+                AccuracySnapshot(WeatherModel.ICON.wireId, 6, snapTime, temperatureC = 45.0),  // 30°C err -> clamped -100 (not -500!)
+            ),
+        )
+        val verifiedOutlier = AccuracyEngine.verify(
+            history = outlierHistory,
+            observations = listOf(HourlyObservation(snapTime, temperatureC = 15.0)),
+            nowMillis = baseUtc,
+        )
+        val ecmwfRel = verifiedOutlier.buckets.first { it.modelWireId == WeatherModel.ECMWF.wireId }.temperatureRelativeSum
+        // With clamping at -100: mean = (20 + 20 - 100) / 3 = -20, rel = 20 - (-20) = +40 (without clamp it was +173.3!)
+        assertEquals(40.0, ecmwfRel, 1e-6)
+
+        // 4. Cold-start sample-size shrinkage in modelWeights: 6 checks shrinks toward 1.0 vs full strength at 12 checks
+        fun twoModelHistory(samples: Int): AccuracyHistoryFile = AccuracyHistoryFile(
+            cityId = "shrink",
+            buckets = listOf(
+                AccuracyBucket(WeatherModel.ECMWF.wireId, today, 6, sampleCount = samples, temperatureCount = samples, temperatureErrorSum = 0.5 * samples),
+                AccuracyBucket(WeatherModel.GFS.wireId, today, 6, sampleCount = samples, temperatureCount = samples, temperatureErrorSum = 2.0 * samples),
+            ),
+        )
+        val w6 = AccuracyEngine.modelWeights(AccuracyEngine.summarize(twoModelHistory(6), "Shrink"))
+        val w12 = AccuracyEngine.modelWeights(AccuracyEngine.summarize(twoModelHistory(12), "Shrink"))
+        assertEquals(2, w6.size)
+        assertEquals(2, w12.size)
+        assertTrue(w6.getValue(WeatherModel.ECMWF) > 1.0 && w6.getValue(WeatherModel.ECMWF) < w12.getValue(WeatherModel.ECMWF))
+        assertTrue(w6.getValue(WeatherModel.GFS) < 1.0 && w6.getValue(WeatherModel.GFS) > w12.getValue(WeatherModel.GFS))
+
+        // 5. sanitizeBucket enforces triangle inequality |biasSum| <= errorSum
+        val corruptBiasHistory = AccuracyHistoryFile(
+            cityId = "bias",
+            buckets = listOf(
+                AccuracyBucket(
+                    modelWireId = WeatherModel.ECMWF.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 8,
+                    temperatureCount = 8,
+                    temperatureErrorSum = 4.0,
+                    temperatureBiasSum = -20.0, // impossible: |bias| > MAE
+                ),
+            ),
+        )
+        val prunedBias = AccuracyEngine.prune(corruptBiasHistory, baseUtc)
+        assertEquals(-4.0, prunedBias.buckets[0].temperatureBiasSum, 1e-6)
+    }
 }

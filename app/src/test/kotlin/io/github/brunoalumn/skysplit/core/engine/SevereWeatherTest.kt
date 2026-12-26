@@ -320,4 +320,39 @@ class SevereWeatherTest {
         assertEquals(WeatherAdvisoryKind.EXTREME_HEAT, consensus[0].kind)
         assertEquals(WeatherAdvisorySeverity.EXTREME, consensus[0].severity)
     }
+
+    @Test
+    fun `thunderstorms restrict to WMO 95-99 and 6h rolling heavy rain reports wet model count across the 6h window`() {
+        // Invalid weather code 120 (> 99) must NOT trigger a thunderstorm advisory
+        val invalidCodeComp = buildComparison(weatherCode = 120)
+        assertTrue(SevereWeatherEngine.evaluate(invalidCodeComp, nowMillis = baseMillis).isEmpty())
+
+        // 6h rolling heavy rain where hour 0 of the 6h window is dry (0 mm) while hours 1..5 pour 6 mm/h (= 30 mm total)
+        // with null precipitationProbabilityPct -> must trigger SEVERE heavy rain and report "2/2 models" (never "0/2 models")
+        val rollingRainComp = ConsensusEngine.compute(
+            city = testCity,
+            modelForecasts = listOf(WeatherModel.ECMWF, WeatherModel.GFS).associateWith { model ->
+                ModelForecast(
+                    model = model,
+                    fetchedAtMillis = baseMillis,
+                    points = (0 until 12).map { h ->
+                        ForecastPoint(
+                            epochMillis = baseMillis + h * ForecastAligner.HOUR_MILLIS,
+                            temperatureC = 16.0,
+                            precipitationMm = if (h in 1..5) 6.0 else 0.0,
+                            precipitationProbabilityPct = null,
+                        )
+                    },
+                )
+            },
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = baseMillis,
+        )
+        val advisories = SevereWeatherEngine.evaluate(rollingRainComp, nowMillis = baseMillis)
+        assertEquals(1, advisories.size)
+        assertEquals(WeatherAdvisoryKind.HEAVY_RAIN, advisories[0].kind)
+        assertEquals(WeatherAdvisorySeverity.SEVERE, advisories[0].severity)
+        assertTrue(advisories[0].summary.contains("30 mm over 6 h"), "Unexpected summary: ${advisories[0].summary}")
+        assertTrue(advisories[0].summary.contains("2/2 models"), "Expected 2/2 models in: ${advisories[0].summary}")
+    }
 }

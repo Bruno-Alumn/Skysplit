@@ -182,6 +182,10 @@ object AccuracyEngine {
     private const val MAX_VALID_WIND_MS = 120.0
     private const val MAX_VALID_PRECIP_MM = 500.0
     private const val EPSILON = 1e-6
+    private const val SCORE_QUANTIZE_SCALE = 1e7
+    private const val MIN_CRITERION_RELATIVE_SCORE = -100.0
+    private const val MAX_CRITERION_RELATIVE_SCORE = 100.0
+    private const val MAX_WEIGHT_EXPONENT = 20.0
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -531,9 +535,7 @@ object AccuracyEngine {
             val aRanked = isRankable(a)
             val bRanked = isRankable(b)
             if (aRanked != bRanked) return@sortWith if (aRanked) -1 else 1
-            val aScore = a.metricScore ?: Double.NEGATIVE_INFINITY
-            val bScore = b.metricScore ?: Double.NEGATIVE_INFINITY
-            val scoreCmp = bScore.compareTo(aScore)
+            val scoreCmp = quantizedScoreKey(b.metricScore).compareTo(quantizedScoreKey(a.metricScore))
             if (scoreCmp != 0) return@sortWith scoreCmp
             val sampleCmp = b.metricSampleCount.compareTo(a.metricSampleCount)
             if (sampleCmp != 0) return@sortWith sampleCmp
@@ -635,7 +637,7 @@ object AccuracyEngine {
                 )
             }
             .sortedWith(
-                compareByDescending<ModelAccuracyTrend> { it.latestScore }
+                compareByDescending<ModelAccuracyTrend> { quantizedScoreKey(it.latestScore) }
                     .thenBy { it.model.wireId },
             )
 
@@ -646,9 +648,11 @@ object AccuracyEngine {
     /**
      * Derives bounded consensus weights from [summary] when at least 2 models are ranked (`>= 6` checks).
      *
-     * Higher-scoring models smoothly receive more weight via `exp((score - mean) / 12)` clamped to
-     * `[0.35, 3.0]`, while unranked models receive a neutral `0.5` baseline weight so no single model
-     * can monopolize consensus. Returns an empty map when fewer than 2 models are ranked.
+     * Higher-scoring models smoothly receive more weight via `exp(((score - mean) / 12) * shrinkage)`
+     * clamped to `[0.35, 3.0]`, where `shrinkage = min(sampleCount / 12.0, 1.0)` pulls sparse cold-start
+     * histories (`6..11` checks) toward neutral `1.0`. Unranked models receive a neutral `0.5` baseline
+     * weight so no single model can monopolize consensus. Returns an empty map when fewer than 2 models
+     * are ranked for [metric].
      */
     fun modelWeights(
         summary: AccuracySummary?,
@@ -657,7 +661,10 @@ object AccuracyEngine {
         if (summary == null) return emptyMap()
         val ranked = summary.scores.filter { item ->
             val score = item.scoreFor(metric)
-            item.rank != null && score != null && score.isFinite()
+            item.rank != null &&
+                item.sampleCountFor(metric) >= MIN_RANK_SAMPLES &&
+                score != null &&
+                score.isFinite()
         }
         if (ranked.size < 2) return emptyMap()
         val meanScore = ranked.mapNotNull { it.scoreFor(metric)?.takeIf { s -> s.isFinite() } }.average()
@@ -665,7 +672,10 @@ object AccuracyEngine {
         val weights = LinkedHashMap<WeatherModel, Double>(ranked.size)
         for (item in ranked) {
             val score = item.scoreFor(metric)?.takeIf { it.isFinite() } ?: continue
-            val raw = exp((score - meanScore) / WEIGHT_TEMPERATURE_SCALE)
+            val shrinkage = (item.sampleCountFor(metric).toDouble() / CLEAR_LEAD_SAMPLES.toDouble()).coerceIn(0.0, 1.0)
+            val exponent = (((score - meanScore) / WEIGHT_TEMPERATURE_SCALE) * shrinkage)
+                .coerceIn(-MAX_WEIGHT_EXPONENT, MAX_WEIGHT_EXPONENT)
+            val raw = exp(exponent)
             val weight = when {
                 raw.isFinite() -> raw.coerceIn(MIN_MODEL_WEIGHT, MAX_MODEL_WEIGHT)
                 score > meanScore -> MAX_MODEL_WEIGHT
@@ -785,9 +795,14 @@ object AccuracyEngine {
             null
         }
         val isRainFalseAlarm: Boolean = rainHit == false && rainForecast == true
-        val tempScore: Double? = tempBias?.let { rawTemperatureScore(abs(it)) }
+        // Clamp extreme per-snapshot errors to [-100, 100] so one corrupt outlier cannot blow up co-verified relativeScores.
+        val tempScore: Double? = tempBias?.let {
+            rawTemperatureScore(abs(it)).coerceIn(MIN_CRITERION_RELATIVE_SCORE, MAX_CRITERION_RELATIVE_SCORE)
+        }
         val rainScore: Double? = rainHit?.let { if (it) 100.0 else 0.0 }
-        val windScore: Double? = windBias?.let { rawWindScore(abs(it)) }
+        val windScore: Double? = windBias?.let {
+            rawWindScore(abs(it)).coerceIn(MIN_CRITERION_RELATIVE_SCORE, MAX_CRITERION_RELATIVE_SCORE)
+        }
         val isEmpty: Boolean = tempScore == null && rainScore == null && windScore == null
     }
 
@@ -865,21 +880,34 @@ object AccuracyEngine {
             }
         }
 
-        if (relCount > 0 && relSum.isFinite() && allModelsCombined != null) {
-            val average = rawBucketScore(allModelsCombined, metric)
-            if (average != null && average.isFinite()) {
-                val adjusted = average + relSum / relCount.toDouble()
-                if (adjusted.isFinite()) return adjusted.coerceIn(0.0, 100.0)
-            }
-        }
-        if (metric == AccuracyMetric.OVERALL) {
-            return weightedAverage(
+        val rawOwn: Double? = if (metric == AccuracyMetric.OVERALL) {
+            weightedAverage(
                 temp = temperatureMae(bucket)?.let { rawTemperatureScore(it).coerceAtLeast(0.0) },
                 rain = rainHitRate(bucket),
                 wind = windMae(bucket)?.let { rawWindScore(it).coerceAtLeast(0.0) },
             )?.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0)
+        } else {
+            rawBucketScore(bucket, metric)?.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0)
         }
-        return rawBucketScore(bucket, metric)?.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0)
+
+        if (relCount > 0 && relSum.isFinite() && allModelsCombined != null) {
+            val average = rawBucketScore(allModelsCombined, metric)
+            if (average != null && average.isFinite()) {
+                val relAdjusted = (average + relSum / relCount.toDouble())
+                    .takeIf { it.isFinite() }
+                    ?.coerceIn(0.0, 100.0)
+                if (relAdjusted != null) {
+                    val totalCount = sampleCountFor(bucket, metric)
+                    if (rawOwn != null && totalCount > relCount && totalCount > 0) {
+                        val relShare = (relCount.toDouble() / totalCount.toDouble()).coerceIn(0.0, 1.0)
+                        val blended = relShare * relAdjusted + (1.0 - relShare) * rawOwn
+                        if (blended.isFinite()) return blended.coerceIn(0.0, 100.0)
+                    }
+                    return relAdjusted
+                }
+            }
+        }
+        return rawOwn
     }
 
     private fun sampleCountFor(bucket: AccuracyBucket, metric: AccuracyMetric): Int = when (metric) {
@@ -1028,6 +1056,9 @@ object AccuracyEngine {
         return null
     }
 
+    private fun quantizedScoreKey(score: Double?): Long =
+        if (score != null && score.isFinite()) round(score * SCORE_QUANTIZE_SCALE).toLong() else Long.MIN_VALUE
+
     private fun bias(predicted: Double?, actual: Double?): Double? {
         if (predicted == null || actual == null || !predicted.isFinite() || !actual.isFinite()) return null
         return (predicted - actual).takeIf { it.isFinite() }
@@ -1090,7 +1121,11 @@ object AccuracyEngine {
             0.0
         }
         val safeTempCount = if (tempCount > 0 && bucket.temperatureErrorSum.isFinite() && bucket.temperatureErrorSum >= 0.0) tempCount else 0
-        val tempBias = if (safeTempCount > 0 && bucket.temperatureBiasSum.isFinite()) bucket.temperatureBiasSum else 0.0
+        val tempBias = if (safeTempCount > 0 && bucket.temperatureBiasSum.isFinite()) {
+            bucket.temperatureBiasSum.coerceIn(-tempErr, tempErr)
+        } else {
+            0.0
+        }
 
         val windCount = bucket.windCount.coerceAtLeast(0)
         val windErr = if (windCount > 0 && bucket.windErrorSum.isFinite() && bucket.windErrorSum >= 0.0) {
@@ -1099,7 +1134,11 @@ object AccuracyEngine {
             0.0
         }
         val safeWindCount = if (windCount > 0 && bucket.windErrorSum.isFinite() && bucket.windErrorSum >= 0.0) windCount else 0
-        val windBias = if (safeWindCount > 0 && bucket.windBiasSum.isFinite()) bucket.windBiasSum else 0.0
+        val windBias = if (safeWindCount > 0 && bucket.windBiasSum.isFinite()) {
+            bucket.windBiasSum.coerceIn(-windErr, windErr)
+        } else {
+            0.0
+        }
 
         val rainCount = bucket.rainCount.coerceAtLeast(0)
         val rainHits = bucket.rainHits.coerceIn(0, rainCount)

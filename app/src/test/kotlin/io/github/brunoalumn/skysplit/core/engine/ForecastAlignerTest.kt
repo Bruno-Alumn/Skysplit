@@ -248,4 +248,73 @@ class ForecastAlignerTest {
         assertEquals(1.0, aligned[2]?.precipitationMm!!, 1e-6)
         assertEquals(0.0, aligned[3]?.precipitationMm!!, 1e-6)
     }
+
+    @Test
+    fun `DST spring-forward and fall-back transitions across Europe, Canary, Americas, Sydney, Auckland, and midnight-DST Santiago`() {
+        fun localMidnight(tz: TimeZone, year: Int, month: Int, day: Int): Long =
+            java.util.Calendar.getInstance(tz).apply {
+                clear()
+                set(year, month - 1, day, 0, 0, 0)
+            }.timeInMillis
+
+        // Europe/Madrid: spring-forward 2026-03-29 (23h), fall-back 2026-10-25 (25h)
+        val madrid = TimeZone.getTimeZone("Europe/Madrid")
+        val madridSpring = ForecastAligner.localBlocks(
+            ForecastAligner.buildLocalDaysGrid(localMidnight(madrid, 2026, 3, 29), daysAfterToday = 1, timeZone = madrid),
+            stepHours = 24,
+            timeZone = madrid,
+        )
+        assertEquals(listOf(23, 24), madridSpring.map { it.count() })
+        val madridFall = ForecastAligner.localBlocks(
+            ForecastAligner.buildLocalDaysGrid(localMidnight(madrid, 2026, 10, 25), daysAfterToday = 1, timeZone = madrid),
+            stepHours = 24,
+            timeZone = madrid,
+        )
+        assertEquals(listOf(25, 24), madridFall.map { it.count() })
+
+        // Atlantic/Canary: spring-forward 2026-03-29 (23h), fall-back 2026-10-25 (25h)
+        val canary = TimeZone.getTimeZone("Atlantic/Canary")
+        val canarySpring = ForecastAligner.localBlocks(
+            ForecastAligner.buildLocalDaysGrid(localMidnight(canary, 2026, 3, 29), daysAfterToday = 1, timeZone = canary),
+            stepHours = 24,
+            timeZone = canary,
+        )
+        assertEquals(listOf(23, 24), canarySpring.map { it.count() })
+        val canaryFall = ForecastAligner.localBlocks(
+            ForecastAligner.buildLocalDaysGrid(localMidnight(canary, 2026, 10, 25), daysAfterToday = 1, timeZone = canary),
+            stepHours = 24,
+            timeZone = canary,
+        )
+        assertEquals(listOf(25, 24), canaryFall.map { it.count() })
+
+        // Australia/Sydney fall-back 2026-04-05 (25h) & Pacific/Auckland spring 2026-09-27 (23h) / fall 2026-04-05 (25h)
+        val sydney = TimeZone.getTimeZone("Australia/Sydney")
+        val sydneyFall = ForecastAligner.localBlocks(
+            ForecastAligner.buildLocalDaysGrid(localMidnight(sydney, 2026, 4, 5), daysAfterToday = 1, timeZone = sydney),
+            stepHours = 24,
+            timeZone = sydney,
+        )
+        assertEquals(listOf(25, 24), sydneyFall.map { it.count() })
+
+        val auckland = TimeZone.getTimeZone("Pacific/Auckland")
+        val aucklandSpring = ForecastAligner.localBlocks(
+            ForecastAligner.buildLocalDaysGrid(localMidnight(auckland, 2026, 9, 27), daysAfterToday = 1, timeZone = auckland),
+            stepHours = 24,
+            timeZone = auckland,
+        )
+        assertEquals(listOf(23, 24), aucklandSpring.map { it.count() })
+        val aucklandFall = ForecastAligner.localBlocks(
+            ForecastAligner.buildLocalDaysGrid(localMidnight(auckland, 2026, 4, 5), daysAfterToday = 1, timeZone = auckland),
+            stepHours = 24,
+            timeZone = auckland,
+        )
+        assertEquals(listOf(25, 24), aucklandFall.map { it.count() })
+
+        // Midnight-DST spring-forward (America/Santiago 2026-09-06 00:00->01:00): endMillis must NOT carry 01:00 into day+2
+        val santiago = TimeZone.getTimeZone("America/Santiago")
+        val santiagoDayStart = localMidnight(santiago, 2026, 9, 6)
+        val santiagoGrid = ForecastAligner.buildLocalDaysGrid(santiagoDayStart, daysAfterToday = 2, timeZone = santiago)
+        val santiagoBlocks = ForecastAligner.localBlocks(santiagoGrid, stepHours = 24, timeZone = santiago)
+        assertEquals(listOf(23, 24, 24), santiagoBlocks.map { it.count() })
+    }
 }

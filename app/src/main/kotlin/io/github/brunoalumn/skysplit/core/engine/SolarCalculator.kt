@@ -92,7 +92,14 @@ object SolarCalculator {
             set(Calendar.MILLISECOND, 0)
         }
         val dayStart = startCal.timeInMillis
-        val endCal = (startCal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, 1) }
+        val endCal = (startCal.clone() as Calendar).apply {
+            add(Calendar.DAY_OF_YEAR, 1)
+            // Reset time-of-day after advancing so midnight-DST spring-forward days don't shift dayEnd to 01:00.
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
         val dayEnd = endCal.timeInMillis
         val daySpanMillis = (dayEnd - dayStart).coerceAtLeast(MS_PER_MINUTE)
 
@@ -102,12 +109,12 @@ object SolarCalculator {
         val safeLat = if (latitude.isFinite()) latitude.coerceIn(-90.0, 90.0) else 0.0
         val safeLon = if (longitude.isFinite()) longitude else 0.0
 
-        var sunrise: Long? = null
-        var sunset: Long? = null
-        var morningBlueStart: Long? = null
-        var morningGoldenEnd: Long? = null
-        var eveningGoldenStart: Long? = null
-        var eveningBlueEnd: Long? = null
+        val rises = ArrayList<Long>(2)
+        val sets = ArrayList<Long>(2)
+        val blueRises = ArrayList<Long>(2)
+        val blueSets = ArrayList<Long>(2)
+        val goldenRises = ArrayList<Long>(2)
+        val goldenSets = ArrayList<Long>(2)
         var bestPeakTime = dayStart + daySpanMillis / 2L
         var bestPeakElev = Double.NEGATIVE_INFINITY
         var bestMinTime = dayStart
@@ -117,7 +124,8 @@ object SolarCalculator {
 
         var prevTime = dayStart
         var prevElev = elevationDegrees(prevTime, safeLat, safeLon)
-        if (prevElev > DAYLIGHT_HORIZON_DEG) allBelow = false else allAbove = false
+        val startsAboveHorizon = prevElev > DAYLIGHT_HORIZON_DEG
+        if (startsAboveHorizon) allBelow = false else allAbove = false
         bestPeakElev = prevElev
         bestPeakTime = prevTime
         bestMinElev = prevElev
@@ -137,23 +145,23 @@ object SolarCalculator {
                 bestMinTime = t
             }
 
-            if (morningBlueStart == null && prevElev <= CIVIL_TWILIGHT_DEG && elev > CIVIL_TWILIGHT_DEG) {
-                morningBlueStart = bisectCrossing(prevTime, t, CIVIL_TWILIGHT_DEG, rising = true, latitude = safeLat, longitude = safeLon)
+            if (prevElev <= CIVIL_TWILIGHT_DEG && elev > CIVIL_TWILIGHT_DEG) {
+                blueRises.add(bisectCrossing(prevTime, t, CIVIL_TWILIGHT_DEG, rising = true, latitude = safeLat, longitude = safeLon))
             }
-            if (sunrise == null && prevElev <= DAYLIGHT_HORIZON_DEG && elev > DAYLIGHT_HORIZON_DEG) {
-                sunrise = bisectCrossing(prevTime, t, DAYLIGHT_HORIZON_DEG, rising = true, latitude = safeLat, longitude = safeLon)
+            if (prevElev <= DAYLIGHT_HORIZON_DEG && elev > DAYLIGHT_HORIZON_DEG) {
+                rises.add(bisectCrossing(prevTime, t, DAYLIGHT_HORIZON_DEG, rising = true, latitude = safeLat, longitude = safeLon))
             }
-            if (morningGoldenEnd == null && prevElev <= GOLDEN_HOUR_TOP_DEG && elev > GOLDEN_HOUR_TOP_DEG) {
-                morningGoldenEnd = bisectCrossing(prevTime, t, GOLDEN_HOUR_TOP_DEG, rising = true, latitude = safeLat, longitude = safeLon)
+            if (prevElev <= GOLDEN_HOUR_TOP_DEG && elev > GOLDEN_HOUR_TOP_DEG) {
+                goldenRises.add(bisectCrossing(prevTime, t, GOLDEN_HOUR_TOP_DEG, rising = true, latitude = safeLat, longitude = safeLon))
             }
-            if (eveningGoldenStart == null && prevElev > GOLDEN_HOUR_TOP_DEG && elev <= GOLDEN_HOUR_TOP_DEG) {
-                eveningGoldenStart = bisectCrossing(prevTime, t, GOLDEN_HOUR_TOP_DEG, rising = false, latitude = safeLat, longitude = safeLon)
+            if (prevElev > GOLDEN_HOUR_TOP_DEG && elev <= GOLDEN_HOUR_TOP_DEG) {
+                goldenSets.add(bisectCrossing(prevTime, t, GOLDEN_HOUR_TOP_DEG, rising = false, latitude = safeLat, longitude = safeLon))
             }
-            if (sunset == null && prevElev > DAYLIGHT_HORIZON_DEG && elev <= DAYLIGHT_HORIZON_DEG) {
-                sunset = bisectCrossing(prevTime, t, DAYLIGHT_HORIZON_DEG, rising = false, latitude = safeLat, longitude = safeLon)
+            if (prevElev > DAYLIGHT_HORIZON_DEG && elev <= DAYLIGHT_HORIZON_DEG) {
+                sets.add(bisectCrossing(prevTime, t, DAYLIGHT_HORIZON_DEG, rising = false, latitude = safeLat, longitude = safeLon))
             }
-            if (eveningBlueEnd == null && prevElev > CIVIL_TWILIGHT_DEG && elev <= CIVIL_TWILIGHT_DEG) {
-                eveningBlueEnd = bisectCrossing(prevTime, t, CIVIL_TWILIGHT_DEG, rising = false, latitude = safeLat, longitude = safeLon)
+            if (prevElev > CIVIL_TWILIGHT_DEG && elev <= CIVIL_TWILIGHT_DEG) {
+                blueSets.add(bisectCrossing(prevTime, t, CIVIL_TWILIGHT_DEG, rising = false, latitude = safeLat, longitude = safeLon))
             }
 
             prevTime = t
@@ -191,75 +199,100 @@ object SolarCalculator {
         val minElevation = elevationDegrees(solarMidnight, safeLat, safeLon)
         val currentElevation = elevationDegrees(referenceMillis, safeLat, safeLon)
 
-        var isPolarDay = allAbove && minElevation > DAYLIGHT_HORIZON_DEG
-        var isPolarNight = allBelow && maxElevation <= DAYLIGHT_HORIZON_DEG
-
         // If solar noon barely grazed above the horizon between 15-min samples, bisect the brief rise/set.
         if (allBelow && maxElevation > DAYLIGHT_HORIZON_DEG) {
-            isPolarNight = false
             val riseStart = (solarNoon - stepMillis).coerceAtLeast(dayStart)
             val setEnd = (solarNoon + stepMillis).coerceAtMost(dayEnd)
             if (elevationDegrees(riseStart, safeLat, safeLon) <= DAYLIGHT_HORIZON_DEG) {
-                sunrise = bisectCrossing(riseStart, solarNoon, DAYLIGHT_HORIZON_DEG, rising = true, latitude = safeLat, longitude = safeLon)
+                rises.add(bisectCrossing(riseStart, solarNoon, DAYLIGHT_HORIZON_DEG, rising = true, latitude = safeLat, longitude = safeLon))
             }
             if (elevationDegrees(setEnd, safeLat, safeLon) <= DAYLIGHT_HORIZON_DEG) {
-                sunset = bisectCrossing(solarNoon, setEnd, DAYLIGHT_HORIZON_DEG, rising = false, latitude = safeLat, longitude = safeLon)
+                sets.add(bisectCrossing(solarNoon, setEnd, DAYLIGHT_HORIZON_DEG, rising = false, latitude = safeLat, longitude = safeLon))
             }
         } else if (allAbove && minElevation <= DAYLIGHT_HORIZON_DEG) {
-            isPolarDay = false
             val setStart = (solarMidnight - stepMillis).coerceAtLeast(dayStart)
             val riseEnd = (solarMidnight + stepMillis).coerceAtMost(dayEnd)
             if (elevationDegrees(setStart, safeLat, safeLon) > DAYLIGHT_HORIZON_DEG) {
-                sunset = bisectCrossing(setStart, solarMidnight, DAYLIGHT_HORIZON_DEG, rising = false, latitude = safeLat, longitude = safeLon)
+                sets.add(bisectCrossing(setStart, solarMidnight, DAYLIGHT_HORIZON_DEG, rising = false, latitude = safeLat, longitude = safeLon))
             }
             if (elevationDegrees(riseEnd, safeLat, safeLon) > DAYLIGHT_HORIZON_DEG) {
-                sunrise = bisectCrossing(solarMidnight, riseEnd, DAYLIGHT_HORIZON_DEG, rising = true, latitude = safeLat, longitude = safeLon)
+                rises.add(bisectCrossing(solarMidnight, riseEnd, DAYLIGHT_HORIZON_DEG, rising = true, latitude = safeLat, longitude = safeLon))
             }
         }
 
+        rises.sort()
+        sets.sort()
+        val isPolarDay = allAbove && minElevation > DAYLIGHT_HORIZON_DEG && rises.isEmpty() && sets.isEmpty()
+        val isPolarNight = allBelow && maxElevation <= DAYLIGHT_HORIZON_DEG && rises.isEmpty() && sets.isEmpty()
+
+        // Pick canonical sunrise/sunset ordered cleanly around solar noon (prevents inverted intervals on 25h / midnight-crossing days).
+        val sunrise: Long? = if (isPolarDay || isPolarNight) {
+            null
+        } else {
+            rises.lastOrNull { it <= solarNoon } ?: rises.firstOrNull()
+        }
+        val sunset: Long? = if (isPolarDay || isPolarNight) {
+            null
+        } else {
+            sets.firstOrNull { it >= solarNoon } ?: sets.lastOrNull()
+        }
+
+        // Clear physically impossible twilight boundaries during polar extremes while preserving real polar twilight:
+        // - Polar day (> -0.833° all day): civil twilight (-6°) cannot occur, but midnight golden hour (< +6°) can.
+        // - Polar night (<= -0.833° all day): golden hour (+6°) cannot occur, but midday civil twilight (> -6°) can.
+        val morningBlueStart: Long? = if (isPolarDay) {
+            null
+        } else {
+            blueRises.lastOrNull { it <= solarNoon } ?: blueRises.firstOrNull()
+        }
+        val eveningBlueEnd: Long? = if (isPolarDay) {
+            null
+        } else {
+            blueSets.firstOrNull { it >= solarNoon } ?: blueSets.lastOrNull()
+        }
+        val morningGoldenEnd: Long? = if (isPolarNight) {
+            null
+        } else {
+            goldenRises.lastOrNull { it <= solarNoon } ?: goldenRises.firstOrNull()
+        }
+        val eveningGoldenStart: Long? = if (isPolarNight) {
+            null
+        } else {
+            goldenSets.firstOrNull { it >= solarNoon } ?: goldenSets.lastOrNull()
+        }
+
+        // Integrate exact sunlit intervals across [dayStart, dayEnd] (handles 0, 1, 2, or 3 crossings across DST/polar edges).
         val daylightMillis: Long = when {
             isPolarDay -> daySpanMillis
             isPolarNight -> 0L
-            sunrise != null && sunset != null && sunset >= sunrise -> sunset - sunrise
-            sunrise != null && sunset == null -> (dayEnd - sunrise).coerceAtLeast(0L)
-            sunrise == null && sunset != null -> (sunset - dayStart).coerceAtLeast(0L)
-            sunrise != null && sunset != null && sunset < sunrise -> {
-                // High-latitude midnight crossing: day starts in daylight, sets, then rises again.
-                (sunset - dayStart).coerceAtLeast(0L) + (dayEnd - sunrise).coerceAtLeast(0L)
-            }
-            else -> 0L
+            else -> integrateSunlitMillis(dayStart, dayEnd, startsAboveHorizon, rises, sets)
         }
 
         val remainingMillis: Long = when {
             isPolarDay -> (dayEnd - referenceMillis).coerceIn(0L, daySpanMillis)
             isPolarNight -> 0L
-            sunrise != null && sunset != null && sunset >= sunrise -> {
-                if (referenceMillis in sunrise..sunset) sunset - referenceMillis else 0L
-            }
-            currentElevation > DAYLIGHT_HORIZON_DEG && sunset != null && sunset > referenceMillis -> {
-                sunset - referenceMillis
-            }
             currentElevation > DAYLIGHT_HORIZON_DEG -> {
-                (dayEnd - referenceMillis).coerceAtLeast(0L)
+                val nextSet = sets.firstOrNull { it > referenceMillis }
+                ((nextSet ?: dayEnd) - referenceMillis).coerceIn(0L, daySpanMillis)
             }
             else -> 0L
         }
 
         val minutesUntilSunrise: Int? = when {
             currentElevation > DAYLIGHT_HORIZON_DEG || isPolarNight -> null
-            sunrise != null && referenceMillis < sunrise -> {
-                ((sunrise - referenceMillis).toDouble() / MS_PER_MINUTE.toDouble()).roundToInt().coerceAtLeast(1)
+            else -> {
+                val nextRise = rises.firstOrNull { it > referenceMillis }
+                nextRise?.let { ((it - referenceMillis).toDouble() / MS_PER_MINUTE.toDouble()).roundToInt().coerceAtLeast(1) }
             }
-            else -> null
         }
 
         return SolarDay(
             dayStartMillis = dayStart,
             dayEndMillis = dayEnd,
             referenceMillis = referenceMillis,
-            sunriseMillis = if (isPolarDay || isPolarNight) null else sunrise,
+            sunriseMillis = sunrise,
             solarNoonMillis = solarNoon,
-            sunsetMillis = if (isPolarDay || isPolarNight) null else sunset,
+            sunsetMillis = sunset,
             daylightDurationMinutes = (daylightMillis.toDouble() / MS_PER_MINUTE.toDouble()).roundToInt().coerceAtLeast(0),
             remainingDaylightMinutes = (remainingMillis.toDouble() / MS_PER_MINUTE.toDouble()).roundToInt().coerceAtLeast(0),
             minutesUntilSunrise = minutesUntilSunrise,
@@ -272,6 +305,39 @@ object SolarCalculator {
             eveningGoldenStartMillis = eveningGoldenStart,
             eveningBlueEndMillis = eveningBlueEnd,
         )
+    }
+
+    private fun integrateSunlitMillis(
+        dayStart: Long,
+        dayEnd: Long,
+        startsAboveHorizon: Boolean,
+        rises: List<Long>,
+        sets: List<Long>,
+    ): Long {
+        var isUp = startsAboveHorizon
+        var segStart = dayStart
+        var total = 0L
+        var rIdx = 0
+        var sIdx = 0
+        while (rIdx < rises.size || sIdx < sets.size) {
+            val takeRise = sIdx >= sets.size || (rIdx < rises.size && rises[rIdx] <= sets[sIdx])
+            val t = if (takeRise) rises[rIdx++] else sets[sIdx++]
+            if (takeRise) {
+                if (!isUp) {
+                    segStart = t
+                    isUp = true
+                }
+            } else {
+                if (isUp) {
+                    total += (t - segStart).coerceAtLeast(0L)
+                    isUp = false
+                }
+            }
+        }
+        if (isUp) {
+            total += (dayEnd - segStart).coerceAtLeast(0L)
+        }
+        return total.coerceIn(0L, (dayEnd - dayStart).coerceAtLeast(0L))
     }
 
     /**

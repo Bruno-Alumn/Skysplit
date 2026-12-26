@@ -208,8 +208,11 @@ object AccuracyExporter {
             val tempBias = if (bucket.temperatureCount > 0) bucket.temperatureBiasSum / bucket.temperatureCount else null
             val windMae = if (bucket.windCount > 0) bucket.windErrorSum / bucket.windCount else null
             val windBias = if (bucket.windCount > 0) bucket.windBiasSum / bucket.windCount else null
-            val rainHit = if (bucket.rainCount > 0) {
-                (bucket.rainHits.coerceIn(0, bucket.rainCount) * 100.0) / bucket.rainCount
+            val clampedRainCount = bucket.rainCount.coerceAtLeast(0)
+            val clampedRainHits = bucket.rainHits.coerceIn(0, clampedRainCount)
+            val clampedRainFalseAlarms = bucket.rainFalseAlarms.coerceIn(0, (clampedRainCount - clampedRainHits).coerceAtLeast(0))
+            val rainHit = if (clampedRainCount > 0) {
+                (clampedRainHits * 100.0) / clampedRainCount
             } else {
                 null
             }
@@ -225,7 +228,7 @@ object AccuracyExporter {
                     formatUtcDay(bucket.utcDay),
                     bucket.leadHours.toString(),
                     "",
-                    bucket.sampleCount.toString(),
+                    bucket.sampleCount.coerceAtLeast(0).toString(),
                     "",
                     "",
                     "",
@@ -235,7 +238,7 @@ object AccuracyExporter {
                     fmt(windMae, 3),
                     fmt(windBias, 3),
                     fmt(rainHit, 2),
-                    if (bucket.rainCount > 0) bucket.rainFalseAlarms.toString() else "",
+                    if (clampedRainCount > 0) clampedRainFalseAlarms.toString() else "",
                     "",
                 ),
             )
@@ -305,7 +308,10 @@ object AccuracyExporter {
                     windBiasMs = if (bucket.windCount > 0) roundToOrNull(bucket.windBiasSum / bucket.windCount, 3) else null,
                     rainCount = bucket.rainCount.coerceAtLeast(0),
                     rainHits = bucket.rainHits.coerceIn(0, bucket.rainCount.coerceAtLeast(0)),
-                    rainFalseAlarms = bucket.rainFalseAlarms.coerceAtLeast(0),
+                    rainFalseAlarms = bucket.rainFalseAlarms.coerceIn(
+                        0,
+                        (bucket.rainCount.coerceAtLeast(0) - bucket.rainHits.coerceIn(0, bucket.rainCount.coerceAtLeast(0))).coerceAtLeast(0),
+                    ),
                     rainHitRatePct = if (bucket.rainCount > 0) {
                         roundToOrNull(bucket.rainHits.coerceIn(0, bucket.rainCount) * 100.0 / bucket.rainCount, 2)
                     } else {
