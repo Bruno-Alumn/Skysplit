@@ -50,20 +50,38 @@ object SparklineBitmapRenderer {
     internal const val MAX_WIDTH_PX = 640
     internal const val MAX_HEIGHT_PX = 240
     internal const val MAX_BITMAP_BYTES = 420_000L
+    internal const val MAX_DUAL_BITMAP_BYTES = 200_000L
+
+    /**
+     * Returns original indices of finite samples in [samples] so per-model series stay index-aligned
+     * even if a synthetic or partially corrupt model contains non-finite sample entries.
+     */
+    internal fun alignFiniteSampleIndices(samples: List<SparklineSample>): List<Int> {
+        val indices = ArrayList<Int>(samples.size)
+        for (i in samples.indices) {
+            val s = samples[i]
+            if (s.minTemp.isFinite() && s.medianTemp.isFinite() && s.maxTemp.isFinite()) {
+                indices.add(i)
+            }
+        }
+        return indices
+    }
 
     /**
      * Computes uniform `(widthPx, heightPx, scale)` matching `(widthDp, heightDp)` aspect ratio
-     * while strictly respecting [MAX_WIDTH_PX], [MAX_HEIGHT_PX], and [MAX_BITMAP_BYTES].
+     * while strictly respecting [MAX_WIDTH_PX], [MAX_HEIGHT_PX], and [maxBitmapBytes].
      */
     fun computeRenderGeometry(
         widthDp: Int,
         heightDp: Int,
         density: Float,
+        maxBitmapBytes: Long = MAX_BITMAP_BYTES,
     ): SparklineBitmapGeometry? {
         if (widthDp < MIN_WIDTH_DP || heightDp < MIN_HEIGHT_DP) return null
         val safeW = widthDp.coerceIn(MIN_WIDTH_DP, MAX_WIDTH_DP)
         val safeH = heightDp.coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP)
         val safeDensity = if (density.isFinite()) density.coerceIn(1f, 3f) else 1f
+        val safeMaxBytes = maxBitmapBytes.coerceIn(16_384L, MAX_BITMAP_BYTES)
 
         var scale = minOf(
             safeDensity,
@@ -75,8 +93,8 @@ object SparklineBitmapRenderer {
         var pxH = (safeH * scale).roundToInt().coerceIn(1, MAX_HEIGHT_PX)
 
         val bytes = pxW.toLong() * pxH.toLong() * 4L
-        if (bytes > MAX_BITMAP_BYTES) {
-            val shrink = sqrt(MAX_BITMAP_BYTES.toDouble() / bytes.toDouble()).toFloat()
+        if (bytes > safeMaxBytes) {
+            val shrink = sqrt(safeMaxBytes.toDouble() / bytes.toDouble()).toFloat()
             scale *= shrink
             pxW = floor(pxW * shrink).toInt().coerceAtLeast(1)
             pxH = floor(pxH * shrink).toInt().coerceAtLeast(1)
@@ -95,19 +113,20 @@ object SparklineBitmapRenderer {
         widthDp: Int,
         heightDp: Int,
         isDark: Boolean,
+        maxBitmapBytes: Long = MAX_BITMAP_BYTES,
     ): Bitmap? {
         if (!model.hasSparkline) return null
-        val finiteSamples = model.samples.filter { s ->
-            s.minTemp.isFinite() && s.medianTemp.isFinite() && s.maxTemp.isFinite()
-        }
-        if (finiteSamples.size < 2 || !model.minBound.isFinite() || !model.maxBound.isFinite()) {
+        val finiteIndices = alignFiniteSampleIndices(model.samples)
+        if (finiteIndices.size < 2 || !model.minBound.isFinite() || !model.maxBound.isFinite()) {
             return null
         }
+        val finiteSamples = finiteIndices.map { model.samples[it] }
 
         val geometry = computeRenderGeometry(
             widthDp = widthDp,
             heightDp = heightDp,
             density = context.resources.displayMetrics.density,
+            maxBitmapBytes = maxBitmapBytes,
         ) ?: return null
 
         val rawW = geometry.widthPx
@@ -237,9 +256,9 @@ object SparklineBitmapRenderer {
             modelPaint.color = colors.modelColor(series.model).copy(alpha = modelAlpha).toArgb()
             path.reset()
             var started = false
-            val limit = minOf(series.values.size, finiteSamples.size)
-            for (i in 0 until limit) {
-                val value = series.values[i]?.takeIf { it.isFinite() }
+            for (i in finiteIndices.indices) {
+                val origIdx = finiteIndices[i]
+                val value = series.values.getOrNull(origIdx)?.takeIf { it.isFinite() }
                 if (value == null) {
                     started = false
                     continue

@@ -35,6 +35,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class ConsensusWidgetProvider : AppWidgetProvider() {
 
+    override fun onReceive(context: Context, intent: Intent) {
+        if (isSystemRefreshAction(intent.action)) {
+            refreshPlacedWidgetsAsync(context)
+            return
+        }
+        super.onReceive(context, intent)
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
@@ -50,6 +58,16 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
         newOptions: Bundle,
     ) {
         updateWidgetsAsync(context, appWidgetManager, intArrayOf(appWidgetId), overrideOptions = newOptions)
+    }
+
+    private fun refreshPlacedWidgetsAsync(context: Context) {
+        val appContext = context.applicationContext
+        val manager = runCatching { AppWidgetManager.getInstance(appContext) }.getOrNull() ?: return
+        val ids = runCatching {
+            manager.getAppWidgetIds(ComponentName(appContext, ConsensusWidgetProvider::class.java))
+        }.getOrNull() ?: return
+        if (ids.isEmpty()) return
+        updateWidgetsAsync(appContext, manager, ids)
     }
 
     private fun updateWidgetsAsync(
@@ -245,10 +263,20 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
-        private const val WIDGET_MAX_CACHE_AGE_MILLIS = 24L * 3_600_000L
+        internal const val WIDGET_MAX_CACHE_AGE_MILLIS = 24L * 3_600_000L
         private const val WIDGET_UPDATE_TIMEOUT_MILLIS = 8_000L
         private const val DEFAULT_WIDTH_DP = 250
         private const val DEFAULT_HEIGHT_DP = 110
+
+        internal val SYSTEM_REFRESH_ACTIONS: Set<String> = setOf(
+            Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_LOCALE_CHANGED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+        )
+
+        internal fun isSystemRefreshAction(action: String?): Boolean =
+            action != null && action in SYSTEM_REFRESH_ACTIONS
 
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -259,10 +287,14 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
             val nowMillis: Long,
         )
 
-        internal suspend fun loadCachedWidgetData(context: Context): CachedWidgetData {
-            val store = AppStore(context)
+        internal suspend fun loadCachedWidgetData(context: Context): CachedWidgetData =
+            loadCachedWidgetData(store = AppStore(context), nowMillis = System.currentTimeMillis())
+
+        internal suspend fun loadCachedWidgetData(
+            store: AppStore,
+            nowMillis: Long = System.currentTimeMillis(),
+        ): CachedWidgetData {
             val persisted = store.readSettings()
-            val nowMillis = System.currentTimeMillis()
             val city = resolveActiveCity(persisted)
 
             val comparison = if (city != null) {
@@ -271,8 +303,20 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
                     maxAgeMillis = WIDGET_MAX_CACHE_AGE_MILLIS,
                     nowMillis = nowMillis,
                 )
-                val forecastMap = cached?.forecasts?.associateBy { it.model }.orEmpty()
-                if (forecastMap.isNotEmpty()) {
+                val normalizedForecasts = cached?.forecasts?.associate { forecast ->
+                    val normalized = if (forecast.fetchedAtMillis <= 0L && cached.fetchedAtMillis > 0L) {
+                        forecast.copy(fetchedAtMillis = cached.fetchedAtMillis)
+                    } else {
+                        forecast
+                    }
+                    normalized.model to normalized
+                }.orEmpty()
+                val hasValidEnabled = normalizedForecasts.any { (model, forecast) ->
+                    model in persisted.settings.enabledModels &&
+                        forecast.error == null &&
+                        forecast.points.isNotEmpty()
+                }
+                if (hasValidEnabled) {
                     val weights = if (persisted.settings.weightConsensusByAccuracy) {
                         val history = store.readAccuracyHistory(city.id)
                         val summary = AccuracyEngine.summarize(history = history, cityName = city.name)
@@ -282,7 +326,7 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
                     }
                     ConsensusEngine.compute(
                         city = city,
-                        modelForecasts = forecastMap,
+                        modelForecasts = normalizedForecasts,
                         enabledModels = persisted.settings.enabledModels,
                         outdoorPreset = persisted.settings.outdoorPreset,
                         nowMillis = nowMillis,
@@ -301,6 +345,19 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
                 settings = persisted.settings,
                 nowMillis = nowMillis,
             )
+        }
+
+        internal fun hasPlacedWidgets(context: Context): Boolean {
+            val appContext = context.applicationContext
+            val manager = runCatching { AppWidgetManager.getInstance(appContext) }.getOrNull() ?: return false
+            val consensusIds = runCatching {
+                manager.getAppWidgetIds(ComponentName(appContext, ConsensusWidgetProvider::class.java))
+            }.getOrNull()
+            if (consensusIds != null && consensusIds.isNotEmpty()) return true
+            val sparklineIds = runCatching {
+                manager.getAppWidgetIds(ComponentName(appContext, SparklineWidgetProvider::class.java))
+            }.getOrNull()
+            return sparklineIds != null && sparklineIds.isNotEmpty()
         }
 
         internal fun resolveActiveCity(persisted: PersistedAppState): City? {

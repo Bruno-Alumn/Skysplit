@@ -533,4 +533,62 @@ class AppStoreAndTileDiskTest {
         assertEquals(SyncSecrets(), store.readSyncSecrets())
         assertFalse(store.secretsFileRef().exists())
     }
+
+    @Test
+    fun `AppStore prunes over-24h dead snapshot caches and empty shells while preserving 30-day accuracy history`() = runTest {
+        val store = AppStore(File(tempDir, "store_stale_snapshots"))
+        val now = 1_797_940_800_000L
+        val forecast = ModelForecast(
+            model = WeatherModel.ECMWF,
+            fetchedAtMillis = now,
+            points = listOf(ForecastPoint(now, temperatureC = 17.5)),
+        )
+
+        // 1. Empty forecasts list or zero fetchedAtMillis self-heals on read
+        store.writeForecastCache("empty_city", emptyList(), fetchedAtMillis = now)
+        assertNull(store.readForecastCache("empty_city", nowMillis = now))
+        assertFalse(store.forecastCacheFile("empty_city").exists())
+
+        store.writeForecastCache("zero_ts", listOf(forecast), fetchedAtMillis = 0L)
+        assertNull(store.readForecastCache("zero_ts", nowMillis = now))
+        assertFalse(store.forecastCacheFile("zero_ts").exists())
+
+        // 2. 10-hour-old cache misses 6h default read WITHOUT deleting file, so 24h extended read still hits;
+        //    once >24h old, reading prunes the unusable snapshot automatically.
+        store.writeForecastCache("lisbon", listOf(forecast), fetchedAtMillis = now)
+        val tenHoursLater = now + 10L * 3_600_000L
+        assertNull(store.readForecastCache("lisbon", nowMillis = tenHoursLater))
+        assertTrue(store.forecastCacheFile("lisbon").exists())
+        assertNotNull(
+            store.readForecastCache(
+                "lisbon",
+                maxAgeMillis = AppStore.EXTENDED_OFFLINE_CACHE_AGE_MILLIS,
+                nowMillis = tenHoursLater,
+            ),
+        )
+        val twentyFiveHoursLater = now + 25L * 3_600_000L
+        assertNull(store.readForecastCache("lisbon", maxAgeMillis = AppStore.EXTENDED_OFFLINE_CACHE_AGE_MILLIS, nowMillis = twentyFiveHoursLater))
+        assertFalse(store.forecastCacheFile("lisbon").exists())
+
+        // 3. pruneCacheFiles prunes >24h stale forecast/AQ/warnings snapshots for retained cities
+        //    while keeping 10-day-old accuracy history intact (30-day retention).
+        store.writeForecastCache("madrid", listOf(forecast), fetchedAtMillis = now - 3L * 86_400_000L)
+        store.writeAirQualityCache(AirQualityForecast("madrid", now - 3L * 86_400_000L, listOf(AirQualityPoint(now, europeanAqi = 15))))
+        store.writeOfficialWarningsCache(OfficialWarningsCache("madrid", now - 3L * 86_400_000L, emptyList()))
+        store.writeAccuracyHistory(AccuracyHistoryFile(cityId = "madrid"))
+
+        val threeDaysAgo = now - 3L * 86_400_000L
+        val tenDaysAgo = now - 10L * 86_400_000L
+        assertTrue(store.forecastCacheFile("madrid").setLastModified(threeDaysAgo))
+        assertTrue(store.airQualityCacheFile("madrid").setLastModified(threeDaysAgo))
+        assertTrue(store.officialWarningsCacheFile("madrid").setLastModified(threeDaysAgo))
+        assertTrue(store.accuracyFile("madrid").setLastModified(tenDaysAgo))
+
+        val deleted = store.pruneCacheFiles(retainedCityIds = setOf("madrid"), nowMillis = now)
+        assertEquals(3, deleted)
+        assertFalse(store.forecastCacheFile("madrid").exists())
+        assertFalse(store.airQualityCacheFile("madrid").exists())
+        assertFalse(store.officialWarningsCacheFile("madrid").exists())
+        assertTrue(store.accuracyFile("madrid").exists())
+    }
 }

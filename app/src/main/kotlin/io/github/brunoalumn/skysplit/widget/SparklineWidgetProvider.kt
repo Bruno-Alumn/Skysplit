@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.text.format.DateFormat
@@ -42,6 +43,10 @@ class SparklineWidgetProvider : AppWidgetProvider() {
             }
             return
         }
+        if (ConsensusWidgetProvider.isSystemRefreshAction(intent.action)) {
+            refreshPlacedWidgetsAsync(context)
+            return
+        }
         super.onReceive(context, intent)
     }
 
@@ -76,6 +81,9 @@ class SparklineWidgetProvider : AppWidgetProvider() {
                             remove(horizonKey(id))
                         }
                     }
+                    runCatching { AppWidgetManager.getInstance(appContext) }.getOrNull()?.let { manager ->
+                        pruneOrphanHorizonPrefs(appContext, manager)
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -84,6 +92,34 @@ class SparklineWidgetProvider : AppWidgetProvider() {
                 pendingResult?.finish()
             }
         }
+    }
+
+    override fun onDisabled(context: Context) {
+        super.onDisabled(context)
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
+        widgetScope.launch {
+            try {
+                withTimeoutOrNull(WIDGET_UPDATE_TIMEOUT_MILLIS) {
+                    appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit { clear() }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            } finally {
+                pendingResult?.finish()
+            }
+        }
+    }
+
+    private fun refreshPlacedWidgetsAsync(context: Context) {
+        val appContext = context.applicationContext
+        val manager = runCatching { AppWidgetManager.getInstance(appContext) }.getOrNull() ?: return
+        val ids = runCatching {
+            manager.getAppWidgetIds(ComponentName(appContext, SparklineWidgetProvider::class.java))
+        }.getOrNull() ?: return
+        if (ids.isEmpty()) return
+        updateWidgetsAsync(appContext, manager, ids)
     }
 
     private fun toggleAndUpdateWidgetAsync(context: Context, appWidgetId: Int) {
@@ -142,6 +178,7 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray,
         overrideOptions: Bundle?,
     ) {
+        pruneOrphanHorizonPrefs(appContext, appWidgetManager)
         val cached = ConsensusWidgetProvider.loadCachedWidgetData(appContext)
         val systemIs24Hour = DateFormat.is24HourFormat(appContext)
         for (appWidgetId in appWidgetIds) {
@@ -251,7 +288,11 @@ class SparklineWidgetProvider : AppWidgetProvider() {
                     base.rainOutlookText?.takeIf { !layoutSpec.isCompactWidth },
                     "Cached · ${base.updatedText}",
                 ).joinToString(" · ")
-            base.isStale -> "Cached"
+            base.isStale ->
+                listOfNotNull(
+                    base.rainOutlookText?.takeIf { !layoutSpec.isCompactWidth },
+                    "Cached",
+                ).joinToString(" · ")
             else -> base.rainOutlookText
         }
         if (layoutSpec.showRainLine && !secondaryLine.isNullOrBlank()) {
@@ -261,22 +302,60 @@ class SparklineWidgetProvider : AppWidgetProvider() {
             views.setViewVisibility(R.id.widget_sparkline_rain, View.GONE)
         }
 
-        // Offscreen Canvas sparkline bitmap (hidden cleanly when vertical space is too tight)
-        val isDark = resolveIsDark(context, themeMode)
-        val bitmap = if (layoutSpec.showChart) {
-            SparklineBitmapRenderer.render(
-                context = context,
-                model = model,
-                widthDp = layoutSpec.chartWidthDp,
-                heightDp = layoutSpec.chartHeightDp,
-                isDark = isDark,
-            )
-        } else {
-            null
-        }
-        if (bitmap != null) {
-            views.setViewVisibility(R.id.widget_sparkline_chart, View.VISIBLE)
-            views.setImageViewBitmap(R.id.widget_sparkline_chart, bitmap)
+        // Offscreen Canvas sparkline bitmap (hidden cleanly when vertical space is too tight).
+        // On API 31+ ThemeMode.SYSTEM, bind both light and dark Icons so OS theme switches stay crisp
+        // without waiting for an APPWIDGET_UPDATE broadcast, while staying <= 400 KB total for Binder IPC.
+        if (layoutSpec.showChart) {
+            if (themeMode == ThemeMode.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val lightBitmap = SparklineBitmapRenderer.render(
+                    context = context,
+                    model = model,
+                    widthDp = layoutSpec.chartWidthDp,
+                    heightDp = layoutSpec.chartHeightDp,
+                    isDark = false,
+                    maxBitmapBytes = SparklineBitmapRenderer.MAX_DUAL_BITMAP_BYTES,
+                )
+                val darkBitmap = if (lightBitmap != null) {
+                    SparklineBitmapRenderer.render(
+                        context = context,
+                        model = model,
+                        widthDp = layoutSpec.chartWidthDp,
+                        heightDp = layoutSpec.chartHeightDp,
+                        isDark = true,
+                        maxBitmapBytes = SparklineBitmapRenderer.MAX_DUAL_BITMAP_BYTES,
+                    )
+                } else {
+                    null
+                }
+                if (lightBitmap != null && darkBitmap != null) {
+                    views.setViewVisibility(R.id.widget_sparkline_chart, View.VISIBLE)
+                    views.setIcon(
+                        R.id.widget_sparkline_chart,
+                        "setImageIcon",
+                        Icon.createWithBitmap(lightBitmap),
+                        Icon.createWithBitmap(darkBitmap),
+                    )
+                } else {
+                    lightBitmap?.recycle()
+                    darkBitmap?.recycle()
+                    views.setViewVisibility(R.id.widget_sparkline_chart, View.GONE)
+                }
+            } else {
+                val isDark = resolveIsDark(context, themeMode)
+                val bitmap = SparklineBitmapRenderer.render(
+                    context = context,
+                    model = model,
+                    widthDp = layoutSpec.chartWidthDp,
+                    heightDp = layoutSpec.chartHeightDp,
+                    isDark = isDark,
+                )
+                if (bitmap != null) {
+                    views.setViewVisibility(R.id.widget_sparkline_chart, View.VISIBLE)
+                    views.setImageViewBitmap(R.id.widget_sparkline_chart, bitmap)
+                } else {
+                    views.setViewVisibility(R.id.widget_sparkline_chart, View.GONE)
+                }
+            }
         } else {
             views.setViewVisibility(R.id.widget_sparkline_chart, View.GONE)
         }
@@ -356,16 +435,44 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         prefs.edit { putString(horizonKey(appWidgetId), next.name) }
     }
 
+    private fun pruneOrphanHorizonPrefs(context: Context, appWidgetManager: AppWidgetManager) {
+        val activeIds = runCatching {
+            appWidgetManager.getAppWidgetIds(ComponentName(context, SparklineWidgetProvider::class.java))
+        }.getOrNull()?.toSet() ?: return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val orphans = findOrphanHorizonKeys(prefs.all.keys, activeIds)
+        if (orphans.isNotEmpty()) {
+            prefs.edit {
+                for (key in orphans) {
+                    remove(key)
+                }
+            }
+        }
+    }
+
     companion object {
         private const val ACTION_TOGGLE_HORIZON = "io.github.brunoalumn.skysplit.widget.TOGGLE_HORIZON"
         private const val PREFS_NAME = "skysplit_sparkline_widgets"
+        private const val HORIZON_KEY_PREFIX = "horizon_"
         private const val WIDGET_UPDATE_TIMEOUT_MILLIS = 8_000L
         private const val DEFAULT_WIDTH_DP = 276
         private const val DEFAULT_HEIGHT_DP = 140
 
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-        private fun horizonKey(appWidgetId: Int): String = "horizon_$appWidgetId"
+        internal fun horizonKey(appWidgetId: Int): String = "$HORIZON_KEY_PREFIX$appWidgetId"
+
+        internal fun findOrphanHorizonKeys(storedKeys: Set<String>, activeWidgetIds: Set<Int>): Set<String> {
+            val orphans = LinkedHashSet<String>()
+            for (key in storedKeys) {
+                if (!key.startsWith(HORIZON_KEY_PREFIX)) continue
+                val id = key.removePrefix(HORIZON_KEY_PREFIX).toIntOrNull()
+                if (id == null || id !in activeWidgetIds) {
+                    orphans.add(key)
+                }
+            }
+            return orphans
+        }
 
         /**
          * Requests an in-place refresh of all active Skysplit sparkline widgets from local cache.

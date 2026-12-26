@@ -14,7 +14,9 @@ import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
+import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -22,7 +24,11 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 
 class ConsensusWidgetTest {
@@ -897,5 +903,251 @@ class ConsensusWidgetTest {
             defaultHeightDp = 140,
         )
         assertEquals(276 to 140, fallback)
+    }
+
+    @Test
+    fun `system refresh broadcast filter handles timezone clock locale and package replace actions`() {
+        assertTrue(ConsensusWidgetProvider.isSystemRefreshAction(android.content.Intent.ACTION_TIMEZONE_CHANGED))
+        assertTrue(ConsensusWidgetProvider.isSystemRefreshAction(android.content.Intent.ACTION_TIME_CHANGED))
+        assertTrue(ConsensusWidgetProvider.isSystemRefreshAction(android.content.Intent.ACTION_LOCALE_CHANGED))
+        assertTrue(ConsensusWidgetProvider.isSystemRefreshAction(android.content.Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertFalse(ConsensusWidgetProvider.isSystemRefreshAction(null))
+        assertFalse(ConsensusWidgetProvider.isSystemRefreshAction(android.content.Intent.ACTION_VIEW))
+        assertFalse(ConsensusWidgetProvider.isSystemRefreshAction(android.content.Intent.ACTION_BATTERY_LOW))
+    }
+
+    @Test
+    fun `clock rollback future timestamps and zero lastUpdated flag stale without negative age`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to buildForecast(WeatherModel.ECMWF, fetchedAtMillis = dayStartUtc, tempAt = { 18.0 }),
+            WeatherModel.GFS to buildForecast(WeatherModel.GFS, fetchedAtMillis = dayStartUtc, tempAt = { 19.0 }),
+        )
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = dayStartUtc,
+        )
+
+        // Minor 2-minute NTP backward drift stays fresh ("Just now")
+        val minorDrift = ConsensusWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(),
+            nowMillis = dayStartUtc - 2L * 60_000L,
+            locale = Locale.US,
+        )
+        assertFalse(minorDrift.isStale)
+        assertEquals("Just now", minorDrift.updatedText)
+
+        // Major 2-hour clock rollback marks cached/stale rather than fabricating "Just now" or negative age
+        val rolledBack = ConsensusWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(),
+            nowMillis = dayStartUtc - 2L * 3_600_000L,
+            locale = Locale.US,
+        )
+        assertTrue(rolledBack.isStale)
+        assertEquals("", rolledBack.updatedText)
+        assertEquals("Cached", rolledBack.headerUpdatedText(compact = false))
+        assertEquals("Cached", rolledBack.headerUpdatedText(compact = true))
+        assertTrue(rolledBack.contentDescription.contains("Cached forecast"))
+
+        // Missing/zero lastUpdatedMillis also marks stale safely
+        val zeroUpdated = ConsensusWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison.copy(lastUpdatedMillis = 0L),
+            settings = AppSettings(),
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+        )
+        assertTrue(zeroUpdated.isStale)
+        assertEquals("Cached", zeroUpdated.headerUpdatedText(compact = false))
+    }
+
+    @Test
+    fun `sparkline axis ticks track DST spring-forward fall-back and non-US locale formatting`() {
+        val nyCity = lisbon.copy(id = "us:nyc", name = "New York", timeZoneId = "America/New_York")
+        val utc = TimeZone.getTimeZone("UTC")
+        // Spring forward: 2026-03-08 05:00 UTC == 00:00 EST; +6h == 11:00 UTC == 07:00 EDT (02:00 skipped)
+        val springStartUtc = Calendar.getInstance(utc).apply {
+            clear()
+            set(2026, Calendar.MARCH, 8, 5, 0, 0)
+        }.timeInMillis
+        val springForecast = mapOf(
+            WeatherModel.ECMWF to ModelForecast(
+                model = WeatherModel.ECMWF,
+                fetchedAtMillis = springStartUtc,
+                points = (0 until 12).map { h ->
+                    ForecastPoint(epochMillis = springStartUtc + h * hourMs, temperatureC = 5.0 + h * 0.5)
+                },
+            ),
+            WeatherModel.GFS to ModelForecast(
+                model = WeatherModel.GFS,
+                fetchedAtMillis = springStartUtc,
+                points = (0 until 12).map { h ->
+                    ForecastPoint(epochMillis = springStartUtc + h * hourMs, temperatureC = 6.0 + h * 0.5)
+                },
+            ),
+        )
+        val springComparison = ConsensusEngine.compute(
+            city = nyCity,
+            modelForecasts = springForecast,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = springStartUtc,
+        )
+        val spring24 = SparklineWidgetFormatter.format(
+            city = nyCity,
+            comparison = springComparison,
+            settings = AppSettings(clockFormat = ClockFormat.H24),
+            horizon = WidgetHorizon.H12,
+            nowMillis = springStartUtc,
+            locale = Locale.US,
+        )
+        // Indices are 0, 5, 11 -> 00:00 EST (Now), +5h = 10:00 UTC = 06:00 EDT, +11h = 16:00 UTC = 12:00 EDT
+        assertEquals("Now", spring24.axisTicks[0].label)
+        assertEquals("06", spring24.axisTicks[1].label)
+        assertEquals("12", spring24.axisTicks[2].label)
+
+        // Fall back: 2026-11-01 04:00 UTC == 00:00 EDT; +5h = 09:00 UTC = 04:00 EST (01:00 repeated)
+        val fallStartUtc = Calendar.getInstance(utc).apply {
+            clear()
+            set(2026, Calendar.NOVEMBER, 1, 4, 0, 0)
+        }.timeInMillis
+        val fallForecast = mapOf(
+            WeatherModel.ECMWF to ModelForecast(
+                model = WeatherModel.ECMWF,
+                fetchedAtMillis = fallStartUtc,
+                points = (0 until 12).map { h ->
+                    ForecastPoint(epochMillis = fallStartUtc + h * hourMs, temperatureC = 10.0 + h * 0.3)
+                },
+            ),
+            WeatherModel.GFS to ModelForecast(
+                model = WeatherModel.GFS,
+                fetchedAtMillis = fallStartUtc,
+                points = (0 until 12).map { h ->
+                    ForecastPoint(epochMillis = fallStartUtc + h * hourMs, temperatureC = 11.6 + h * 0.3)
+                },
+            ),
+        )
+        val fallComparison = ConsensusEngine.compute(
+            city = nyCity,
+            modelForecasts = fallForecast,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = fallStartUtc,
+        )
+        val fall12 = SparklineWidgetFormatter.format(
+            city = nyCity,
+            comparison = fallComparison,
+            settings = AppSettings(clockFormat = ClockFormat.H12),
+            horizon = WidgetHorizon.H12,
+            nowMillis = fallStartUtc,
+            locale = Locale.GERMANY,
+        )
+        assertEquals("Now", fall12.axisTicks[0].label)
+        assertEquals("4a", fall12.axisTicks[1].label)
+        assertEquals("10a", fall12.axisTicks[2].label)
+        // German locale formats spread with decimal comma
+        assertEquals("±0,8°", fall12.base.spreadText)
+    }
+
+    @Test
+    fun `sparkline renderer keeps finite sample indices aligned and bounds dual light-dark bitmap budget`() {
+        val samples = listOf(
+            SparklineSample(dayStartUtc, 10.0, 11.0, 12.0, 0.0),
+            SparklineSample(dayStartUtc + hourMs, Double.NaN, 12.0, 13.0, 0.0),
+            SparklineSample(dayStartUtc + 2 * hourMs, 12.0, 13.0, 14.0, 0.0),
+            SparklineSample(dayStartUtc + 3 * hourMs, 13.0, Double.POSITIVE_INFINITY, 15.0, 0.0),
+            SparklineSample(dayStartUtc + 4 * hourMs, 14.0, 15.0, 16.0, 0.0),
+        )
+        val alignedIndices = SparklineBitmapRenderer.alignFiniteSampleIndices(samples)
+        assertEquals(listOf(0, 2, 4), alignedIndices)
+
+        val dualGeom = SparklineBitmapRenderer.computeRenderGeometry(
+            widthDp = 480,
+            heightDp = 220,
+            density = 3.0f,
+            maxBitmapBytes = SparklineBitmapRenderer.MAX_DUAL_BITMAP_BYTES,
+        )
+        assertNotNull(dualGeom)
+        assertTrue(dualGeom!!.estimatedBytes <= SparklineBitmapRenderer.MAX_DUAL_BITMAP_BYTES)
+        assertTrue(dualGeom.estimatedBytes * 2L <= 400_000L)
+        val expectedAspect = 480.0 / 220.0
+        val actualAspect = dualGeom.widthPx.toDouble() / dualGeom.heightPx.toDouble()
+        assertTrue(abs(actualAspect - expectedAspect) / expectedAspect < 0.04)
+    }
+
+    @Test
+    fun `sparkline orphan preference key detector flags deleted and malformed widget ids only`() {
+        val stored = setOf("horizon_10", "horizon_11", "horizon_bad", "horizon_", "other_pref")
+        val orphans = SparklineWidgetProvider.findOrphanHorizonKeys(stored, activeWidgetIds = setOf(10, 42))
+        assertEquals(setOf("horizon_11", "horizon_bad", "horizon_"), orphans)
+    }
+
+    @Test
+    fun `loadCachedWidgetData recovers from deleted city corrupt cache all-errored models zero fetchedAt and stale 24h snapshots`(
+        @TempDir tempDir: File,
+    ) = runTest {
+        val store = AppStore(File(tempDir, "widget_store"))
+        val madrid = lisbon.copy(id = "es:madrid", name = "Madrid", timeZoneId = "Europe/Madrid")
+        store.writeSettings(
+            PersistedAppState(
+                savedCities = listOf(madrid),
+                activeCityId = "deleted_city_id",
+                isUsingCurrentLocation = false,
+            ),
+        )
+
+        // 1. Corrupt forecast JSON self-heals to graceful placeholder without crashing
+        val madridCacheFile = store.forecastCacheFile(madrid.id)
+        madridCacheFile.parentFile?.mkdirs()
+        madridCacheFile.writeText("{corrupt", Charsets.UTF_8)
+        val fromCorrupt = ConsensusWidgetProvider.loadCachedWidgetData(store, nowMillis = dayStartUtc)
+        assertEquals(madrid, fromCorrupt.city)
+        assertNull(fromCorrupt.comparison)
+        assertFalse(madridCacheFile.exists())
+
+        // 2. All-errored / empty-point cached models skip consensus compute and return null comparison
+        store.writeForecastCache(
+            cityId = madrid.id,
+            forecasts = listOf(
+                ModelForecast(WeatherModel.ECMWF, fetchedAtMillis = dayStartUtc, points = emptyList(), error = "Offline"),
+                ModelForecast(WeatherModel.GFS, fetchedAtMillis = dayStartUtc, points = emptyList(), error = null),
+            ),
+            fetchedAtMillis = dayStartUtc,
+        )
+        val fromErrored = ConsensusWidgetProvider.loadCachedWidgetData(store, nowMillis = dayStartUtc + 60_000L)
+        assertNull(fromErrored.comparison)
+
+        // 3. Cached ModelForecast with fetchedAtMillis=0L inherits envelope timestamp so staleness stays accurate
+        val threeHoursAgo = dayStartUtc
+        val nowThreeHoursLater = dayStartUtc + 3L * 3_600_000L
+        store.writeForecastCache(
+            cityId = madrid.id,
+            forecasts = listOf(
+                buildForecast(WeatherModel.ECMWF, fetchedAtMillis = 0L, tempAt = { 21.0 }),
+                buildForecast(WeatherModel.GFS, fetchedAtMillis = 0L, tempAt = { 22.0 }),
+            ),
+            fetchedAtMillis = threeHoursAgo,
+        )
+        val inherited = ConsensusWidgetProvider.loadCachedWidgetData(store, nowMillis = nowThreeHoursLater)
+        assertNotNull(inherited.comparison)
+        assertEquals(threeHoursAgo, inherited.comparison!!.lastUpdatedMillis)
+        val formatted = ConsensusWidgetFormatter.format(
+            city = inherited.city,
+            comparison = inherited.comparison,
+            settings = inherited.settings,
+            nowMillis = nowThreeHoursLater,
+            locale = Locale.US,
+        )
+        assertTrue(formatted.isStale)
+        assertEquals("Cached · 3 h ago", formatted.headerUpdatedText(compact = false))
+
+        // 4. >24h stale snapshot after Doze returns placeholder and self-prunes dead snapshot file
+        val afterDoze = dayStartUtc + ConsensusWidgetProvider.WIDGET_MAX_CACHE_AGE_MILLIS + 60_000L
+        val staleAfterDoze = ConsensusWidgetProvider.loadCachedWidgetData(store, nowMillis = afterDoze)
+        assertNull(staleAfterDoze.comparison)
+        assertFalse(store.forecastCacheFile(madrid.id).exists())
     }
 }

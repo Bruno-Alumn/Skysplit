@@ -226,7 +226,8 @@ class AppStore(
             return@withContext null
         }
         val age = safeCacheAge(nowMillis = nowMillis, fetchedAtMillis = cached.fetchedAtMillis)
-        if (age == null || age > STALE_CACHE_FILE_MAX_AGE_MILLIS || age < -FUTURE_CACHE_TOLERANCE_MILLIS) {
+        val pruneAgeLimit = maxOf(maxAgeMillis, EXTENDED_OFFLINE_CACHE_AGE_MILLIS)
+        if (cached.forecasts.isEmpty() || age == null || age > pruneAgeLimit || age < -FUTURE_CACHE_TOLERANCE_MILLIS) {
             deleteQuietly(file)
             return@withContext null
         }
@@ -285,7 +286,8 @@ class AppStore(
             return@withContext null
         }
         val age = safeCacheAge(nowMillis = nowMillis, fetchedAtMillis = cached.fetchedAtMillis)
-        if (age == null || age > STALE_CACHE_FILE_MAX_AGE_MILLIS || age < -FUTURE_CACHE_TOLERANCE_MILLIS) {
+        val pruneAgeLimit = maxOf(maxAgeMillis, EXTENDED_OFFLINE_CACHE_AGE_MILLIS)
+        if (age == null || age > pruneAgeLimit || age < -FUTURE_CACHE_TOLERANCE_MILLIS) {
             deleteQuietly(file)
             return@withContext null
         }
@@ -318,7 +320,8 @@ class AppStore(
             return@withContext null
         }
         val age = safeCacheAge(nowMillis = nowMillis, fetchedAtMillis = cached.fetchedAtMillis)
-        if (age == null || age > STALE_CACHE_FILE_MAX_AGE_MILLIS || age < -FUTURE_CACHE_TOLERANCE_MILLIS) {
+        val pruneAgeLimit = maxOf(maxAgeMillis, EXTENDED_OFFLINE_CACHE_AGE_MILLIS)
+        if (age == null || age > pruneAgeLimit || age < -FUTURE_CACHE_TOLERANCE_MILLIS) {
             deleteQuietly(file)
             return@withContext null
         }
@@ -428,7 +431,8 @@ class AppStore(
     ): Int = withContext(ioDispatcher) {
         accuracyMutex.withLock {
             var deleted = 0
-            val staleCutoff = nowMillis - STALE_CACHE_FILE_MAX_AGE_MILLIS
+            val snapshotStaleCutoff = nowMillis - STALE_SNAPSHOT_CACHE_MAX_AGE_MILLIS
+            val accuracyStaleCutoff = nowMillis - STALE_CACHE_FILE_MAX_AGE_MILLIS
             val tmpCutoff = nowMillis - ORPHAN_TMP_MAX_AGE_MILLIS
 
             // 1. Clean orphaned atomic-write temp files across all persistence directories.
@@ -455,7 +459,8 @@ class AppStore(
 
             val retainedFiles = ArrayList<File>()
 
-            // 2. Prune per-city cache files (forecast, air quality, official warnings).
+            // 2. Prune per-city snapshot cache files (forecast, air quality, official warnings)
+            //    for deleted cities or snapshots > 24h old (unusable offline after Doze/reboot).
             cacheDir.listFiles()?.forEach { file ->
                 if (!file.isFile || !file.name.endsWith(".json")) return@forEach
                 val name = file.name
@@ -467,7 +472,7 @@ class AppStore(
                 val isRetained = name in retainedForecastNames ||
                     name in retainedAqNames ||
                     name in retainedWarnNames
-                val isStale = file.lastModified() in 1L until staleCutoff
+                val isStale = file.lastModified() in 1L until snapshotStaleCutoff
                 if (!isRetained || isStale) {
                     if (file.delete()) deleted++
                 } else {
@@ -481,7 +486,7 @@ class AppStore(
                 val name = file.name
                 if (!name.startsWith("accuracy_")) return@forEach
                 val isRetained = name in retainedAccuracyNames
-                val isStale = file.lastModified() in 1L until staleCutoff
+                val isStale = file.lastModified() in 1L until accuracyStaleCutoff
                 if (!isRetained || isStale) {
                     if (file.delete()) deleted++
                 } else {
@@ -699,14 +704,13 @@ class AppStore(
     }
 
     private fun safeCacheAge(nowMillis: Long, fetchedAtMillis: Long): Long? {
-        if (fetchedAtMillis < 0L) return null
+        if (fetchedAtMillis <= 0L) return null
         // Guard signed Long subtraction overflow.
         if (nowMillis >= 0L && fetchedAtMillis > Long.MAX_VALUE - FUTURE_CACHE_TOLERANCE_MILLIS && fetchedAtMillis > nowMillis) {
             return null
         }
         val diff = nowMillis - fetchedAtMillis
         // Detect wrap-around when subtracting across opposite signs.
-        if (nowMillis > 0L && fetchedAtMillis < 0L && diff < 0L) return null
         if (nowMillis < 0L && fetchedAtMillis > 0L && diff > 0L) return null
         return diff
     }
@@ -1043,6 +1047,7 @@ class AppStore(
     companion object {
         const val MAX_OFFLINE_CACHE_AGE_MILLIS: Long = 6L * 3_600_000L
         const val EXTENDED_OFFLINE_CACHE_AGE_MILLIS: Long = 24L * 3_600_000L
+        const val STALE_SNAPSHOT_CACHE_MAX_AGE_MILLIS: Long = EXTENDED_OFFLINE_CACHE_AGE_MILLIS
         const val FRESH_CACHE_AGE_MILLIS: Long = 15L * 60_000L
         const val AIR_QUALITY_FRESH_AGE_MILLIS: Long = 60L * 60_000L
         const val OFFICIAL_WARNINGS_FRESH_AGE_MILLIS: Long = 30L * 60_000L

@@ -94,8 +94,23 @@ object ConsensusWidgetFormatter {
     private const val PLACEHOLDER_BADGE = "Tap to load"
     private const val PLACEHOLDER_SUBTITLE = "No cached forecast"
     internal const val STALE_THRESHOLD_MILLIS = 90L * 60_000L
+    internal const val FUTURE_TIMESTAMP_TOLERANCE_MILLIS = 5L * 60_000L
     internal const val MIN_SPARKLINE_CHART_HEIGHT_DP = 44
     private const val SPARKLINE_COMPACT_WIDTH_THRESHOLD_DP = 210
+
+    /**
+     * Computes `nowMillis - lastUpdatedMillis` safely without signed Long overflow.
+     * Returns null when [lastUpdatedMillis] is non-positive or subtraction would overflow.
+     */
+    internal fun safeAgeMillis(nowMillis: Long, lastUpdatedMillis: Long): Long? {
+        if (lastUpdatedMillis <= 0L) return null
+        if (nowMillis >= 0L && lastUpdatedMillis > Long.MAX_VALUE - FUTURE_TIMESTAMP_TOLERANCE_MILLIS && lastUpdatedMillis > nowMillis) {
+            return null
+        }
+        val diff = nowMillis - lastUpdatedMillis
+        if (nowMillis < 0L && lastUpdatedMillis > 0L && diff > 0L) return null
+        return diff
+    }
 
     fun computeLayoutSpec(
         minWidthDp: Int,
@@ -306,7 +321,7 @@ object ConsensusWidgetFormatter {
             null -> comparison.models.firstOrNull()?.shortName ?: "1 model"
         }
 
-        val rainOutlook = compute12hRainOutlook(comparison.hourly, comparison.models)
+        val rainOutlook = compute12hRainOutlook(comparison.hourly, comparison.models, locale)
         val today = comparison.days.firstOrNull()
         val highC = today?.highTempC?.median?.takeIf { it.isFinite() }
         val lowC = today?.lowTempC?.median?.takeIf { it.isFinite() }
@@ -325,16 +340,18 @@ object ConsensusWidgetFormatter {
             null
         }
 
-        val isStale = comparison.lastUpdatedMillis > 0L &&
-            (nowMillis - comparison.lastUpdatedMillis) > STALE_THRESHOLD_MILLIS
-        val updatedText = if (comparison.lastUpdatedMillis > 0L) {
-            Formatters.formatRelativeUpdateTime(comparison.lastUpdatedMillis, nowMillis, locale)
-        } else {
+        val ageMillis = safeAgeMillis(nowMillis = nowMillis, lastUpdatedMillis = comparison.lastUpdatedMillis)
+        val isFutureSkewed = ageMillis == null || ageMillis < -FUTURE_TIMESTAMP_TOLERANCE_MILLIS
+        val isStale = isFutureSkewed || ageMillis > STALE_THRESHOLD_MILLIS
+        val updatedText = if (isFutureSkewed) {
             ""
+        } else {
+            Formatters.formatRelativeUpdateTime(comparison.lastUpdatedMillis, nowMillis, locale)
         }
 
         val modelCount = comparison.models.size
-        val modelCountText = if (modelCount == 1) "1 model" else "$modelCount models"
+        val modelCountNumber = Formatters.formatNumber(modelCount.toDouble(), 0, locale)
+        val modelCountText = if (modelCount == 1) "$modelCountNumber model" else "$modelCountNumber models"
 
         val badgeSummary = listOfNotNull(spreadText, agreementText).joinToString(" ")
         val contentDescription = buildList {
@@ -344,6 +361,8 @@ object ConsensusWidgetFormatter {
             spokenHighLowText?.let { add(it) }
             if (updatedText.isNotBlank()) {
                 add(if (isStale) "Cached forecast, updated $updatedText" else "Updated $updatedText")
+            } else if (isStale) {
+                add("Cached forecast")
             }
         }.joinToString(". ")
 
@@ -374,6 +393,7 @@ object ConsensusWidgetFormatter {
     private fun compute12hRainOutlook(
         hourly: List<HourlyConsensus>,
         models: List<WeatherModel>,
+        locale: Locale,
     ): RainOutlookResult {
         val slice = hourly.take(ConsensusEngine.SUMMARY_RAIN_OUTLOOK_HOURS)
         if (slice.isEmpty()) return RainOutlookResult(label = null, isLikely = false)
@@ -413,20 +433,24 @@ object ConsensusWidgetFormatter {
             return RainOutlookResult(label = null, isLikely = false)
         }
 
-        val hoursWindow = ConsensusEngine.SUMMARY_RAIN_OUTLOOK_HOURS
+        val hoursText = Formatters.formatNumber(ConsensusEngine.SUMMARY_RAIN_OUTLOOK_HOURS.toDouble(), 0, locale)
         return when {
             rainyModels <= 0 -> RainOutlookResult(
-                label = "Dry · $hoursWindow h",
+                label = "Dry · $hoursText h",
                 isLikely = false,
             )
             reportingModels == 1 -> RainOutlookResult(
-                label = "Rain · $hoursWindow h",
+                label = "Rain · $hoursText h",
                 isLikely = true,
             )
-            else -> RainOutlookResult(
-                label = "$rainyModels/$reportingModels rain · $hoursWindow h",
-                isLikely = rainyModels * 2 >= reportingModels,
-            )
+            else -> {
+                val rainyText = Formatters.formatNumber(rainyModels.toDouble(), 0, locale)
+                val reportingText = Formatters.formatNumber(reportingModels.toDouble(), 0, locale)
+                RainOutlookResult(
+                    label = "$rainyText/$reportingText rain · $hoursText h",
+                    isLikely = rainyModels * 2 >= reportingModels,
+                )
+            }
         }
     }
 }

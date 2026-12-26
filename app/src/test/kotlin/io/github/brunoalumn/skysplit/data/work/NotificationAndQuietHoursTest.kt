@@ -1,6 +1,9 @@
 package io.github.brunoalumn.skysplit.data.work
 
 import android.app.NotificationManager
+import androidx.work.BackoffPolicy
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.model.AppSettings
@@ -687,6 +690,137 @@ class NotificationAndQuietHoursTest {
                 settings = settings.copy(quietHoursEnabled = false),
                 nowMillis = localMillis(madridTz, 2026, Calendar.JUNE, 16, 0, 30),
                 deviceTimeZone = madridTz,
+            ),
+        )
+    }
+
+    @Test
+    fun `rain starting alert uses singular model label for single model and honors non-US locales`() {
+        val singleModelForecast = mapOf(
+            WeatherModel.ECMWF to buildModelForecast(
+                model = WeatherModel.ECMWF,
+                rainAt = { h -> if (h == 1) 2.5 else 0.0 },
+            ),
+        )
+        val singleComparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = singleModelForecast,
+            enabledModels = setOf(WeatherModel.ECMWF),
+            nowMillis = noonUtc,
+        )
+        val settings = AppSettings(
+            enabledModels = setOf(WeatherModel.ECMWF),
+            divergenceAlertsEnabled = true,
+            rainStartingAlertsEnabled = true,
+            severeWeatherAlertsEnabled = false,
+            precipUnit = PrecipUnit.MM,
+            clockFormat = ClockFormat.H24,
+        )
+
+        val enAlert = SkysplitAlertEvaluator.evaluate(
+            city = lisbon,
+            comparison = singleComparison,
+            officialWarnings = emptyList(),
+            settings = settings,
+            resolvedClock = ClockFormat.H24,
+            nowMillis = noonUtc + 15L * 60_000L,
+            locale = Locale.US,
+        )
+        assertNotNull(enAlert)
+        assertTrue(enAlert!!.body.contains("1 model"), "Expected singular '1 model' in: ${enAlert.body}")
+        assertFalse(enAlert.body.contains("1/1 models"), "Must never emit '1/1 models': ${enAlert.body}")
+
+        val deAlert = SkysplitAlertEvaluator.evaluate(
+            city = lisbon,
+            comparison = singleComparison,
+            officialWarnings = emptyList(),
+            settings = settings,
+            resolvedClock = ClockFormat.H24,
+            nowMillis = noonUtc + 15L * 60_000L,
+            locale = Locale.GERMANY,
+        )
+        assertNotNull(deAlert)
+        assertTrue(deAlert!!.body.contains("2,5 mm/h"), "Expected German decimal comma in: ${deAlert.body}")
+    }
+
+    @Test
+    fun `fresh cache validation Doze offline retry widget fetch policy and WorkManager schedule stay resilient`() {
+        val validEcmwf = buildModelForecast(WeatherModel.ECMWF)
+        val validGfs = buildModelForecast(WeatherModel.GFS)
+        val erroredEcmwf = ModelForecast(WeatherModel.ECMWF, noonUtc, points = emptyList(), error = "Offline")
+        val emptyGfs = ModelForecast(WeatherModel.GFS, noonUtc, points = emptyList(), error = null)
+
+        // All-errored or empty-points fresh cache must NOT be reused
+        assertFalse(SkysplitBackgroundPolicy.hasUsableFreshForecasts(null, setOf(WeatherModel.ECMWF)))
+        assertFalse(SkysplitBackgroundPolicy.hasUsableFreshForecasts(emptyList(), setOf(WeatherModel.ECMWF)))
+        assertFalse(
+            SkysplitBackgroundPolicy.hasUsableFreshForecasts(
+                forecasts = listOf(erroredEcmwf, emptyGfs),
+                enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            ),
+        )
+        // Fresh cache missing newly enabled global model forces refresh
+        assertFalse(
+            SkysplitBackgroundPolicy.hasUsableFreshForecasts(
+                forecasts = listOf(validEcmwf),
+                enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            ),
+        )
+        // Missing Spain-only AEMET on non-Spain city does NOT force unnecessary refetch
+        assertTrue(
+            SkysplitBackgroundPolicy.hasUsableFreshForecasts(
+                forecasts = listOf(validEcmwf, validGfs),
+                enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS, WeatherModel.AEMET),
+            ),
+        )
+
+        // Doze/offline retry triggers when fetch attempted and yielded 0 valid forecasts up to cap
+        assertTrue(SkysplitBackgroundPolicy.shouldRetryAfterEmptyFetch(attemptedFetch = true, validForecastCount = 0, runAttemptCount = 0))
+        assertTrue(SkysplitBackgroundPolicy.shouldRetryAfterEmptyFetch(attemptedFetch = true, validForecastCount = 0, runAttemptCount = 1))
+        assertFalse(SkysplitBackgroundPolicy.shouldRetryAfterEmptyFetch(attemptedFetch = true, validForecastCount = 0, runAttemptCount = 2))
+        assertFalse(SkysplitBackgroundPolicy.shouldRetryAfterEmptyFetch(attemptedFetch = true, validForecastCount = 1, runAttemptCount = 0))
+        assertFalse(SkysplitBackgroundPolicy.shouldRetryAfterEmptyFetch(attemptedFetch = false, validForecastCount = 0, runAttemptCount = 0))
+
+        // Placed widgets still trigger active-city refresh even when alerts are off or in quiet hours
+        assertTrue(SkysplitBackgroundPolicy.shouldFetchActiveCityForecast(shouldCheckAlerts = false, hasActiveCity = true, hasPlacedWidgets = true))
+        assertTrue(SkysplitBackgroundPolicy.shouldFetchActiveCityForecast(shouldCheckAlerts = true, hasActiveCity = true, hasPlacedWidgets = false))
+        assertFalse(SkysplitBackgroundPolicy.shouldFetchActiveCityForecast(shouldCheckAlerts = false, hasActiveCity = true, hasPlacedWidgets = false))
+        assertFalse(SkysplitBackgroundPolicy.shouldFetchActiveCityForecast(shouldCheckAlerts = true, hasActiveCity = false, hasPlacedWidgets = true))
+
+        // WorkManager scheduler uses UPDATE policy (updates constraints/backoff cleanly without duplicating work)
+        assertEquals(ExistingPeriodicWorkPolicy.UPDATE, SkysplitWorkScheduler.WORK_POLICY)
+        val workSpec = SkysplitWorkScheduler.buildPeriodicWorkRequest().workSpec
+        assertEquals(NetworkType.CONNECTED, workSpec.constraints.requiredNetworkType)
+        assertTrue(workSpec.constraints.requiresBatteryNotLow())
+        assertEquals(BackoffPolicy.EXPONENTIAL, workSpec.backoffPolicy)
+        assertEquals(6L * 3_600_000L, workSpec.intervalDuration)
+        assertEquals(30L * 60_000L, workSpec.backoffDelayDuration)
+    }
+
+    @Test
+    fun `mid-flight timezone change re-evaluates quiet hours at delivery time`() {
+        // 2026-06-15 21:30 UTC: 17:30 EDT in New York (daytime), 23:30 CEST in Madrid (quiet hours!)
+        val flightInstant = utcMillis(2026, Calendar.JUNE, 15, 21, 30)
+        val settings = AppSettings(
+            divergenceAlertsEnabled = true,
+            quietHoursEnabled = true,
+            quietHoursStartHour = 22,
+            quietHoursEndHour = 7,
+        )
+        assertTrue(
+            SkysplitBackgroundPolicy.shouldDeliverAlert(
+                kind = SkysplitAlertKind.DIVERGENCE,
+                settings = settings,
+                nowMillis = flightInstant,
+                deviceTimeZone = TimeZone.getTimeZone("America/New_York"),
+            ),
+        )
+        assertFalse(
+            SkysplitBackgroundPolicy.shouldDeliverAlert(
+                kind = SkysplitAlertKind.DIVERGENCE,
+                settings = settings,
+                nowMillis = flightInstant,
+                deviceTimeZone = TimeZone.getTimeZone("Europe/Madrid"),
             ),
         )
     }
