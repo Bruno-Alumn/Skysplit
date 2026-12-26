@@ -22,6 +22,7 @@ struct RadarSection: View {
                 timeline: radar.timeline,
                 precipitationUnit: store.precipitationUnit,
                 hasMissingTiles: radar.hasMissingTiles,
+                isTimelineStale: radar.isTimelineStale,
                 onRetry: { radar.retry() }
             )
         }
@@ -79,8 +80,25 @@ private struct RadarMap: View {
                 .accessibilityLabel("Rain radar around \(store.city?.name ?? "the city")")
                 .accessibilityHint("Drag to pan, pinch to zoom, use left and right arrows to step frames, press Space to play or pause")
                 if radar.showCityPins {
-                    RadarCityPinsLayer(store: store, radar: radar, viewportSize: proxy.size)
-                        .environment(\.layoutDirection, .leftToRight)
+                    RadarCityPinsLayer(
+                        camera: radar.camera,
+                        location: radar.location,
+                        tileSize: radar.tileSize,
+                        viewportSize: proxy.size,
+                        cities: store.switchableCities,
+                        activeCityID: store.city?.id,
+                        glances: store.cityGlances,
+                        formatter: store.formatter,
+                        onSelectCity: { target in
+                            if target.isCurrentLocation {
+                                store.useCurrentLocation()
+                            } else {
+                                store.select(target)
+                            }
+                        }
+                    )
+                    .equatable()
+                    .environment(\.layoutDirection, .leftToRight)
                 }
                 overlays
                 if radar.timeline == nil {
@@ -835,10 +853,28 @@ private struct Attribution: View {
 }
 
 /// Interactive non-overlapping saved-city pins overlaid on the Radar map for 1-tap city hopping.
-private struct RadarCityPinsLayer: View {
-    @ObservedObject var store: WeatherStore
-    @ObservedObject var radar: RadarStore
+/// Conforms to `Equatable` so incoming radar tile `revision` ticks never re-project or re-diff pin buttons.
+private struct RadarCityPinsLayer: View, Equatable {
+    let camera: RadarCamera
+    let location: WorldPoint?
+    let tileSize: Double
     let viewportSize: CGSize
+    let cities: [City]
+    let activeCityID: Int?
+    let glances: [Int: CityGlance]
+    let formatter: UnitFormatter
+    let onSelectCity: (City) -> Void
+
+    static func == (lhs: RadarCityPinsLayer, rhs: RadarCityPinsLayer) -> Bool {
+        lhs.camera == rhs.camera
+            && lhs.location == rhs.location
+            && lhs.tileSize == rhs.tileSize
+            && lhs.viewportSize == rhs.viewportSize
+            && lhs.cities == rhs.cities
+            && lhs.activeCityID == rhs.activeCityID
+            && lhs.glances == rhs.glances
+            && lhs.formatter == rhs.formatter
+    }
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -854,35 +890,30 @@ private struct RadarCityPinsLayer: View {
     var body: some View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
-        let activeID = store.city?.id
-        let candidates: [RadarCityPinCandidate<PinPayload>] = store.switchableCities
-            .filter { $0.id != activeID }
+        let candidates: [RadarCityPinCandidate<PinPayload>] = cities
+            .filter { $0.id != activeCityID }
             .map { city in
-                let glance = store.cityGlances[city.id]
-                let temp = glance?.temperature.map { store.formatter.temperature($0.median) }
+                let glance = glances[city.id]
+                let temp = glance?.temperature.map { formatter.temperature($0.median) }
                 return RadarCityPinCandidate(
                     id: city.id,
                     point: WorldPoint(latitude: city.latitude, longitude: city.longitude),
                     payload: PinPayload(city: city, tempText: temp, confidence: glance?.confidence)
                 )
             }
-        let placed = radar.camera.placeCityPins(
+        let placed = camera.placeCityPins(
             candidates,
-            activeLocation: radar.location,
+            activeLocation: location,
             viewportWidth: Double(viewportSize.width),
             viewportHeight: Double(viewportSize.height),
-            tileSize: radar.tileSize
+            tileSize: tileSize
         )
 
         ZStack(alignment: .topLeading) {
             ForEach(placed, id: \.id) { pin in
                 let payload = pin.payload
                 Button {
-                    if payload.city.isCurrentLocation {
-                        store.useCurrentLocation()
-                    } else {
-                        store.select(payload.city)
-                    }
+                    onSelectCity(payload.city)
                 } label: {
                     HStack(spacing: 4) {
                         Circle()
@@ -1181,6 +1212,7 @@ private struct RadarLegend: View {
     let timeline: RadarTimeline?
     let precipitationUnit: PrecipitationUnit
     let hasMissingTiles: Bool
+    var isTimelineStale = false
     var onRetry: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
@@ -1242,7 +1274,18 @@ private struct RadarLegend: View {
             }
 
             HStack {
-                if hasMissingTiles {
+                if isTimelineStale {
+                    HStack(spacing: 6) {
+                        Label("Radar frames expired", systemImage: "clock.arrow.circlepath")
+                            .foregroundStyle(Theme.warning(scheme))
+                        if let onRetry {
+                            Button("Refresh", action: onRetry)
+                                .buttonStyle(.link)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .accessibilityLabel("Refresh expired radar frames")
+                        }
+                    }
+                } else if hasMissingTiles {
                     HStack(spacing: 6) {
                         Label("Some tiles unavailable", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(Theme.warning(scheme))

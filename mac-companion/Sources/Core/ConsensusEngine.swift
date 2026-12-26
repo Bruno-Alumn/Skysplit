@@ -158,15 +158,32 @@ struct Comparison: Equatable, Sendable {
     /// Has the size of the grid.
     let consensus: [Consensus]
 
-    init(forecasts: [ModelForecast], grid: TimeGrid, modelWeights: [String: Double] = [:]) {
+    init(
+        forecasts: [ModelForecast],
+        grid: TimeGrid,
+        modelWeights: [String: Double] = [:],
+        daylight: [Bool]? = nil
+    ) {
         var samples: [String: [HourlySample?]] = [:]
         for forecast in forecasts {
             samples[forecast.modelID] = ForecastAligner.align(forecast, to: grid)
         }
-        self.init(grid: grid, modelIDs: forecasts.map(\.modelID), samples: samples, modelWeights: modelWeights)
+        self.init(
+            grid: grid,
+            modelIDs: forecasts.map(\.modelID),
+            samples: samples,
+            modelWeights: modelWeights,
+            daylight: daylight
+        )
     }
 
-    init(grid: TimeGrid, modelIDs: [String], samples: [String: [HourlySample?]], modelWeights: [String: Double] = [:]) {
+    init(
+        grid: TimeGrid,
+        modelIDs: [String],
+        samples: [String: [HourlySample?]],
+        modelWeights: [String: Double] = [:],
+        daylight: [Bool]? = nil
+    ) {
         self.grid = grid
         self.modelIDs = modelIDs
         self.samples = samples
@@ -188,17 +205,19 @@ struct Comparison: Equatable, Sendable {
                 guard let hours = samples[id], hours.indices.contains(index) else { return nil }
                 return hours[index]
             }
+            let hourDaylight: Bool? = daylight.flatMap { $0.indices.contains(index) ? $0[index] : nil }
             if useWeights {
                 let rankedPresentAtHour = zip(hourSamples, explicitWeightFlags).filter { $0.0 != nil && $0.1 }.count
                 if rankedPresentAtHour >= 2 {
                     return ConsensusEngine.consensus(
                         of: hourSamples,
                         weights: weightsByIndex,
-                        rankedFlags: explicitWeightFlags
+                        rankedFlags: explicitWeightFlags,
+                        isDaylight: hourDaylight
                     )
                 }
             }
-            return ConsensusEngine.consensus(of: hourSamples)
+            return ConsensusEngine.consensus(of: hourSamples, isDaylight: hourDaylight)
         }
     }
 
@@ -456,7 +475,7 @@ enum ConsensusEngine {
 
     // MARK: - One hour
 
-    static func consensus(of samples: [HourlySample?]) -> Consensus {
+    static func consensus(of samples: [HourlySample?], isDaylight: Bool? = nil) -> Consensus {
         let available = samples.compactMap { $0 }
         if available.isEmpty { return Consensus() }
 
@@ -472,13 +491,17 @@ enum ConsensusEngine {
             return nil
         }()
         let rain = rainAgreement(of: available.compactMap(\.rainAmount))
+        let rawUV = median(available.compactMap { $0.uvIndex.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } })
+        let resolvedUV: Double? = (rawUV != nil && isDaylight == false) ? 0.0 : rawUV
         return Consensus(
             envelopes: envelopes,
             apparentTemperature: median(available.compactMap(\.apparentTemperature)),
             dewPoint: dewPointMedian,
             humidity: humidityMedian,
-            surfacePressure: median(available.compactMap(\.surfacePressure)),
-            uvIndex: median(available.compactMap { $0.uvIndex.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } }),
+            surfacePressure: median(available.compactMap {
+                $0.surfacePressure.flatMap { ($0.isFinite && (800.0...1100.0).contains($0)) ? $0 : nil }
+            }),
+            uvIndex: resolvedUV,
             windGusts: envelope(of: available.compactMap { $0.windGusts.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } }),
             windDirection: averageDirection(
                 available.compactMap { sample in
@@ -500,7 +523,8 @@ enum ConsensusEngine {
     static func consensus(
         of samples: [HourlySample?],
         weights: [Double],
-        rankedFlags: [Bool]? = nil
+        rankedFlags: [Bool]? = nil,
+        isDaylight: Bool? = nil
     ) -> Consensus {
         let flags = rankedFlags ?? Array(repeating: true, count: samples.count)
         let paired: [(sample: HourlySample, weight: Double, isRanked: Bool)] = zip(zip(samples, weights), flags).compactMap { pair, isRanked in
@@ -549,13 +573,17 @@ enum ConsensusEngine {
         }()
         let rain = rainAgreement(of: paired.compactMap { $0.sample.rainAmount })
         let rankedWindCount = paired.filter { $0.isRanked && $0.sample.windDirection?.isFinite == true }.count
+        let rawUV = scalarFor { $0.uvIndex.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } }
+        let resolvedUV: Double? = (rawUV != nil && isDaylight == false) ? 0.0 : rawUV
         return Consensus(
             envelopes: envelopes,
             apparentTemperature: scalarFor(\.apparentTemperature),
             dewPoint: dewPointWeighted,
             humidity: humidityWeighted,
-            surfacePressure: scalarFor(\.surfacePressure),
-            uvIndex: scalarFor { $0.uvIndex.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } },
+            surfacePressure: scalarFor {
+                $0.surfacePressure.flatMap { ($0.isFinite && (800.0...1100.0).contains($0)) ? $0 : nil }
+            },
+            uvIndex: resolvedUV,
             windGusts: envFor { $0.windGusts.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } },
             windDirection: averageDirection(
                 paired.compactMap { item in

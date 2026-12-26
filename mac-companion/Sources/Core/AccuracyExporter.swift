@@ -77,15 +77,20 @@ enum AccuracyExporter {
         + "sample_count,overall_score,temp_score,rain_score,wind_score,"
         + "temp_mae_c,temp_bias_c,wind_mae_ms,wind_bias_ms,rain_hit_rate_pct,rain_false_alarms,tendency"
 
+    /// Pure numeric CSV column indices matching `csvHeader` that may legitimately hold bare negative decimals (`-0.850`).
+    private static let numericColumnIndices: Set<Int> = [2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+
     static func suggestedFilename(
         cityName: String,
         format: AccuracyExportFormat,
         exportedAt: Date = Date()
     ) -> String {
-        let lowered = cityName.lowercased()
+        let folded = cityName
+            .folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .lowercased()
         var slug = ""
         var prevDash = false
-        for scalar in lowered.unicodeScalars {
+        for scalar in folded.unicodeScalars {
             if (scalar.value >= 97 && scalar.value <= 122) || (scalar.value >= 48 && scalar.value <= 57) {
                 slug.unicodeScalars.append(scalar)
                 prevDash = false
@@ -94,9 +99,53 @@ enum AccuracyExporter {
                 prevDash = true
             }
         }
-        let clean = String(slug.trimmingCharacters(in: CharacterSet(charactersIn: "-")).prefix(36))
-        let name = clean.isEmpty ? "city" : clean
+        let trimmed = String(slug.prefix(36)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let name = trimmed.isEmpty ? "city" : trimmed
         return "skysplit-accuracy-\(name)-\(formatUTCDate(exportedAt)).\(format.fileExtension)"
+    }
+
+    private static func sanitizedMergedBuckets(_ buckets: [AccuracyBucket]) -> [AccuracyBucket] {
+        var merged: [AccuracyBucket] = []
+        var indices: [String: Int] = [:]
+        for bucket in buckets where !bucket.modelID.isEmpty && bucket.leadHours > 0 {
+            let safeSamples = max(bucket.sampleCount, 0)
+            let tempCount = (bucket.temperatureCount > 0 && bucket.temperatureErrorSum.isFinite && bucket.temperatureErrorSum >= 0) ? bucket.temperatureCount : 0
+            let tempErr = tempCount > 0 ? bucket.temperatureErrorSum : 0.0
+            let tempBias = (tempCount > 0 && bucket.temperatureBiasSum.isFinite) ? min(max(bucket.temperatureBiasSum, -tempErr), tempErr) : 0.0
+            let windCount = (bucket.windCount > 0 && bucket.windErrorSum.isFinite && bucket.windErrorSum >= 0) ? bucket.windCount : 0
+            let windErr = windCount > 0 ? bucket.windErrorSum : 0.0
+            let windBias = (windCount > 0 && bucket.windBiasSum.isFinite) ? min(max(bucket.windBiasSum, -windErr), windErr) : 0.0
+            let rainCount = max(bucket.rainCount, 0)
+            let rainHits = min(max(bucket.rainHits, 0), rainCount)
+            let rainFalseAlarms = min(max(bucket.rainFalseAlarms, 0), max(rainCount - rainHits, 0))
+            let clean = AccuracyBucket(
+                modelID: bucket.modelID,
+                day: bucket.day,
+                leadHours: bucket.leadHours,
+                sampleCount: safeSamples,
+                temperatureCount: tempCount,
+                temperatureErrorSum: tempErr,
+                windCount: windCount,
+                windErrorSum: windErr,
+                rainCount: rainCount,
+                rainHits: rainHits,
+                temperatureBiasSum: tempBias,
+                windBiasSum: windBias,
+                rainFalseAlarms: rainFalseAlarms
+            )
+            let key = "\(clean.modelID)|\(clean.day)|\(clean.leadHours)"
+            if let existing = indices[key] {
+                merged[existing] = merged[existing] + clean
+            } else {
+                indices[key] = merged.count
+                merged.append(clean)
+            }
+        }
+        return merged.sorted { a, b in
+            if a.day != b.day { return a.day < b.day }
+            if a.modelID != b.modelID { return a.modelID < b.modelID }
+            return a.leadHours < b.leadHours
+        }
     }
 
     static func exportCSV(
@@ -124,7 +173,7 @@ enum AccuracyExporter {
                 "",
                 "",
                 model.rank.map(String.init) ?? "",
-                String(model.sampleCount),
+                String(max(model.sampleCount, 0)),
                 fmt(model.score, 2),
                 fmt(model.criterionScores[.temperature], 2),
                 fmt(model.criterionScores[.rain], 2),
@@ -148,18 +197,14 @@ enum AccuracyExporter {
                     "",
                     String(lead.leadHours),
                     "",
-                    String(lead.sampleCount),
+                    String(max(lead.sampleCount, 0)),
                     fmt(lead.score, 2),
                     "", "", "", "", "", "", "", "", "", "",
                 ]))
             }
         }
 
-        let sortedBuckets = history.buckets.sorted { a, b in
-            if a.day != b.day { return a.day < b.day }
-            if a.modelID != b.modelID { return a.modelID < b.modelID }
-            return a.leadHours < b.leadHours
-        }
+        let sortedBuckets = sanitizedMergedBuckets(history.buckets)
 
         for bucket in sortedBuckets {
             let catalog = WeatherModel.named(bucket.modelID)
@@ -207,8 +252,8 @@ enum AccuracyExporter {
             AccuracyExportCity(
                 id: AccuracyStore.key(latitude: $0.latitude, longitude: $0.longitude),
                 name: $0.name,
-                latitude: $0.latitude,
-                longitude: $0.longitude,
+                latitude: $0.latitude.isFinite ? $0.latitude : 0.0,
+                longitude: $0.longitude.isFinite ? $0.longitude : 0.0,
                 timeZone: $0.timeZoneID ?? "UTC"
             )
         }
@@ -218,7 +263,7 @@ enum AccuracyExporter {
                 modelId: canonicalWireID(model.modelID),
                 displayName: catalog?.name ?? model.modelID,
                 rank: model.rank,
-                sampleCount: model.sampleCount,
+                sampleCount: max(model.sampleCount, 0),
                 overallScore: roundTo(model.score, 2) ?? 0.0,
                 temperatureScore: model.criterionScores[.temperature].flatMap { roundTo($0, 2) },
                 rainScore: model.criterionScores[.rain].flatMap { roundTo($0, 2) },
@@ -232,18 +277,13 @@ enum AccuracyExporter {
                 leads: model.leads.map { lead in
                     AccuracyExportLead(
                         leadHours: lead.leadHours,
-                        sampleCount: lead.sampleCount,
+                        sampleCount: max(lead.sampleCount, 0),
                         score: lead.score.flatMap { roundTo($0, 2) }
                     )
                 }
             )
         }
-        let buckets = history.buckets
-            .sorted { a, b in
-                if a.day != b.day { return a.day < b.day }
-                if a.modelID != b.modelID { return a.modelID < b.modelID }
-                return a.leadHours < b.leadHours
-            }
+        let buckets = sanitizedMergedBuckets(history.buckets)
             .map { bucket in
                 AccuracyExportBucket(
                     utcDate: formatUTCDay(bucket.day),
@@ -282,59 +322,78 @@ enum AccuracyExporter {
         return text
     }
 
-    /// RFC-4180 escaping with spreadsheet formula-injection neutralization (`=`, `+`, `-`, `@`, `\t`, `\r`).
-    /// Preserves pure signed numeric fields (such as `-0.850` in bias columns) while prefixing `'` on text cells
-    /// that start (even after leading spaces/tabs) with formula-trigger characters.
-    static func escapeCSVField(_ value: String) -> String {
-        let neutralized = neutralizeFormula(value)
-        if neutralized.contains(",") || neutralized.contains("\"") || neutralized.contains("\n") || neutralized.contains("\r") {
+    /// RFC-4180 escaping with spreadsheet formula-injection neutralization (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`),
+    /// inspecting `unicodeScalars` so CRLF (`\r\n`) grapheme clusters and Unicode whitespace/invisible prefixes
+    /// never bypass quoting or neutralization. Parity-aligned with Android `AccuracyExporter.kt`.
+    static func escapeCSVField(_ value: String, allowSignedNumber: Bool = false) -> String {
+        let neutralized = neutralizeFormula(value, allowSignedNumber: allowSignedNumber)
+        let needsQuoting = neutralized.unicodeScalars.contains { scalar in
+            scalar == "," || scalar == "\"" || scalar == "\n" || scalar == "\r"
+        }
+        if needsQuoting {
             return "\"" + neutralized.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
         return neutralized
     }
 
-    private static func neutralizeFormula(_ value: String) -> String {
-        guard let first = value.first else { return value }
-        if first == "\t" || first == "\r" {
-            return "'" + value
+    private static func isIgnorableLeadingScalar(_ scalar: UnicodeScalar) -> Bool {
+        if CharacterSet.whitespacesAndNewlines.contains(scalar) || CharacterSet.controlCharacters.contains(scalar) {
+            return true
         }
-        let trimmedLeading = value.drop { $0 == " " || $0 == "\t" }
-        guard let leadingChar = trimmedLeading.first else { return value }
-        guard leadingChar == "=" || leadingChar == "+" || leadingChar == "-" || leadingChar == "@" else {
-            return value
+        switch scalar.value {
+        case 0x00AD, 0x061C, 0x180E, 0x200B...0x200F, 0x202A...0x202E, 0x2060...0x206F, 0xFEFF:
+            return true
+        default:
+            return false
         }
-        // Keep pure signed finite decimal numbers (e.g. "-0.850") numeric for spreadsheet analysis.
-        if (leadingChar == "-" || leadingChar == "+"),
-           trimmedLeading.count == value.count,
-           isPlainDecimalNumber(value) {
-            return value
-        }
-        return "'" + value
     }
 
-    private static func isPlainDecimalNumber(_ value: String) -> Bool {
+    private static func neutralizeFormula(_ value: String, allowSignedNumber: Bool) -> String {
+        let scalars = value.unicodeScalars
+        guard let first = scalars.first else { return value }
+        if allowSignedNumber && isSignedDecimalNumber(value) {
+            return value
+        }
+        if first == "\t" || first == "\r" || first == "\n" {
+            return "'" + value
+        }
+        guard let firstMeaningful = scalars.first(where: { !isIgnorableLeadingScalar($0) }) else {
+            return value
+        }
+        if firstMeaningful == "=" || firstMeaningful == "+" || firstMeaningful == "-" || firstMeaningful == "@" {
+            return "'" + value
+        }
+        return value
+    }
+
+    /// Strictly matches `^-?\d+(?:\.\d+)?$` (matching Android `SIGNED_NUMBER_REGEX`).
+    private static func isSignedDecimalNumber(_ value: String) -> Bool {
         var idx = value.startIndex
-        if idx < value.endIndex && (value[idx] == "-" || value[idx] == "+") {
+        if idx < value.endIndex && value[idx] == "-" {
             idx = value.index(after: idx)
         }
-        var digits = 0
-        var dots = 0
+        var intDigits = 0
+        var seenDot = false
+        var fracDigits = 0
         while idx < value.endIndex {
             let ch = value[idx]
             if ch >= "0" && ch <= "9" {
-                digits += 1
-            } else if ch == "." && dots == 0 {
-                dots += 1
+                if seenDot { fracDigits += 1 } else { intDigits += 1 }
+            } else if ch == "." && !seenDot {
+                seenDot = true
             } else {
                 return false
             }
             idx = value.index(after: idx)
         }
-        return digits > 0
+        if seenDot { return intDigits > 0 && fracDigits > 0 }
+        return intDigits > 0
     }
 
     private static func csvRow(_ fields: [String]) -> String {
-        fields.map(escapeCSVField).joined(separator: ",")
+        fields.enumerated().map { index, value in
+            escapeCSVField(value, allowSignedNumber: numericColumnIndices.contains(index))
+        }.joined(separator: ",")
     }
 
     private static func canonicalWireID(_ modelID: String) -> String {

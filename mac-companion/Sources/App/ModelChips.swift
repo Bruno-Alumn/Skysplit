@@ -5,15 +5,15 @@ import SwiftUI
 /// consensus, the chart and the matrix. Chips are also the legend of the chart.
 struct ModelChips: View {
     @ObservedObject var store: WeatherStore
-    @ObservedObject var scrubber: Scrubber
     var openSync: () -> Void = {}
 
+    @State private var focusedModelID: String?
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 3)
 
     init(store: WeatherStore, openSync: @escaping () -> Void = {}) {
         self.store = store
-        self.scrubber = store.scrubber
         self.openSync = openSync
+        _focusedModelID = State(initialValue: store.scrubber.focusedModelID)
     }
 
     var body: some View {
@@ -25,23 +25,23 @@ struct ModelChips: View {
                     ModelChip(
                         model: model,
                         isOn: isOn,
-                        isFocused: isOn && status != .needsKey && scrubber.focusedModelID == model.id,
+                        isFocused: isOn && status != .needsKey && focusedModelID == model.id,
                         status: status,
                         value: value(of: model),
                         spokenValue: spokenValue(of: model),
                         localTimeLabels: store.localTimeLabels,
                         onHoverModel: { hovering in
                             if hovering && isOn && status != .needsKey {
-                                scrubber.hoveredModelID = model.id
-                            } else if !hovering && scrubber.hoveredModelID == model.id {
-                                scrubber.hoveredModelID = nil
+                                store.scrubber.hoveredModelID = model.id
+                            } else if !hovering && store.scrubber.hoveredModelID == model.id {
+                                store.scrubber.hoveredModelID = nil
                             }
                         },
                         onAction: {
                             if status == .needsKey || status == .failed(.invalidKey) {
                                 openSync()
                             } else if isOn && NSEvent.modifierFlags.contains(.option) {
-                                scrubber.toggleModelFocus(model.id)
+                                store.scrubber.toggleModelFocus(model.id)
                             } else {
                                 store.toggle(model)
                             }
@@ -62,6 +62,14 @@ struct ModelChips: View {
                     actionTitle: "Fix Key…"
                 )
             }
+        }
+        .onReceive(
+            store.scrubber.$hoveredModelID
+                .combineLatest(store.scrubber.$pinnedModelID)
+                .map { $0 ?? $1 }
+                .removeDuplicates()
+        ) { next in
+            if focusedModelID != next { focusedModelID = next }
         }
     }
 

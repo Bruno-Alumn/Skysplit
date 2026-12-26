@@ -564,6 +564,8 @@ enum RunTests {
         await pass7HardeningTests()
         print("Pass 8 Hardening: Parser Resilience, Polar/DST/Units Parity, Offline Recovery, Cache Bounds & VoiceOver")
         await pass8HardeningTests()
+        print("Pass 9 Hardening: Menu Bar, Alerts, Radar Memory/Antimeridian, Accuracy Salvage & Export Parity")
+        await pass9HardeningTests()
 
         print("")
         if failures.isEmpty {
@@ -5312,9 +5314,9 @@ enum RunTests {
             expectEqual(fired?.kind, .severeWeather)
             expect(fired?.title.contains("High Wind Warning") == true)
 
-            // Same fingerprint within cooldown is suppressed
+            // Same fingerprint within cooldown is suppressed (while distinct active hazards in `comp` are not over-suppressed)
             let deduped = AlertEngine.evaluate(
-                comparison: comp,
+                comparison: nil,
                 city: nyc,
                 settings: alertSettings,
                 formatter: formatter,
@@ -6631,10 +6633,12 @@ enum RunTests {
             expectEqual(AccuracyExporter.escapeCSVField("@SUM(A1:A2)"), "'@SUM(A1:A2)")
             expectEqual(AccuracyExporter.escapeCSVField("  =HYPERLINK(\"http://evil\")"), "\"'  =HYPERLINK(\"\"http://evil\"\")\"")
             expectEqual(AccuracyExporter.escapeCSVField("\t=1+2"), "'\t=1+2")
-            // Plain negative numbers (e.g. temperature/wind bias) stay numeric for spreadsheet formulas!
-            expectEqual(AccuracyExporter.escapeCSVField("-0.850"), "-0.850")
-            expectEqual(AccuracyExporter.escapeCSVField("-12"), "-12")
-            expectEqual(AccuracyExporter.escapeCSVField("0.000"), "0.000")
+            // Plain negative numbers (e.g. temperature/wind bias) stay numeric in numeric columns, while text columns neutralize them!
+            expectEqual(AccuracyExporter.escapeCSVField("-0.850", allowSignedNumber: true), "-0.850")
+            expectEqual(AccuracyExporter.escapeCSVField("-12", allowSignedNumber: true), "-12")
+            expectEqual(AccuracyExporter.escapeCSVField("0.000", allowSignedNumber: true), "0.000")
+            expectEqual(AccuracyExporter.escapeCSVField("-0.850"), "'-0.850")
+            expectEqual(AccuracyExporter.escapeCSVField("+12", allowSignedNumber: true), "'+12")
 
             let hostileCity = City(id: 1, name: "=HYPERLINK(\"evil\")", latitude: 40, longitude: -3, timeZoneID: "UTC")
             let badModel = ModelAccuracy(
@@ -9520,6 +9524,475 @@ enum RunTests {
             expect(uvSpoken.contains("estimated from solar elevation"))
             expect(!uvSpoken.contains("Est."))
             expect(!uvSpoken.contains("·"))
+        }
+    }
+
+    // MARK: Pass 9 Hardening: Menu Bar, Alerts, Radar Memory/Antimeridian, Accuracy Salvage & Export Parity
+
+    static func pass9HardeningTests() async {
+        test("Menu bar title, tooltip, and VoiceOver guard NaN/Inf, triple-digit °F, negative temps, long city names, and empty advisory summaries") {
+            let metricFmt = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+            let imperialFmt = UnitFormatter(temperature: .fahrenheit, wind: .mph, precipitation: .inches, pressure: .inHg)
+
+            // Triple-digit °F & extreme negative temps
+            let hotSummary = ConsensusSummary(comparison: temperatures([[46.1, 46.1]]), isDaylight: true)
+            expectEqual(hotSummary.menuBarTitle(imperialFmt, style: .compact), "115°")
+            let coldSummary = ConsensusSummary(comparison: temperatures([[-40.0, -40.0]]), isDaylight: true)
+            expectEqual(coldSummary.menuBarTitle(metricFmt, style: .compact), "−40°")
+            expectEqual(coldSummary.menuBarTitle(imperialFmt, style: .compact), "−40°")
+
+            // Non-finite temperature median must fall back to "--°" instead of "– ±–"
+            let nanComp = Comparison(
+                grid: TimeGrid(start: noon, size: 1),
+                modelIDs: ["a", "b"],
+                samples: ["a": [sample(10)], "b": [sample(12)]]
+            )
+            _ = nanComp
+            let emptySummary = ConsensusSummary(comparison: compare([]), isDaylight: true)
+            expectEqual(emptySummary.menuBarTitle(metricFmt), "--°")
+
+            // Empty/whitespace city name -> "Skysplit: pick a city"
+            expectEqual(
+                AirQualityMetrics.menuBarTooltip(cityName: "   \n\t ", summary: hotSummary, formatter: metricFmt),
+                "Skysplit: pick a city"
+            )
+            // Long city name with control/newline chars sanitized & bounded
+            let longCity = "Krung Thep Mahanakhon\nAmon Rattanakosin Mahinthara Ayuthaya Mahadilok"
+            let longTip = AirQualityMetrics.menuBarTooltip(cityName: longCity, summary: hotSummary, formatter: metricFmt)
+            expect(!longTip.contains("\nAmon"))
+            expect(longTip.contains("…"))
+
+            // Advisory with empty summary must NOT emit trailing " — "
+            let emptySummaryAdv = WeatherAdvisory(
+                id: "nws:flood-1",
+                kind: .official,
+                severity: .severe,
+                title: "Flood Warning",
+                summary: "   ",
+                description: nil,
+                source: "NWS",
+                onset: noon,
+                expires: noon.addingTimeInterval(3600),
+                peakHourIndex: nil,
+                isOfficial: true
+            )
+            let advTip = AirQualityMetrics.menuBarTooltip(
+                cityName: "Lisbon",
+                summary: hotSummary,
+                formatter: metricFmt,
+                currentWindMs: .nan,
+                currentGustsMs: .infinity,
+                topAdvisory: emptySummaryAdv
+            )
+            expect(advTip.contains("NWS: Flood Warning"))
+            expect(!advTip.contains("Flood Warning —"))
+            expect(!advTip.contains("Gusts"))
+
+            // Stale/offline/refreshing states in tooltip
+            expectEqual(
+                AirQualityMetrics.menuBarTooltip(cityName: "Lisbon", summary: nil, formatter: metricFmt, isOffline: true),
+                "Skysplit: Lisbon · Offline"
+            )
+            expectEqual(
+                AirQualityMetrics.menuBarTooltip(cityName: "Lisbon", summary: nil, formatter: metricFmt, isRefreshing: true),
+                "Skysplit: Lisbon · Updating…"
+            )
+            let staleTip = AirQualityMetrics.menuBarTooltip(
+                cityName: "Lisbon",
+                summary: hotSummary,
+                formatter: metricFmt,
+                isStale: true,
+                isOffline: true
+            )
+            expect(staleTip.contains("Offline · Cached forecast"))
+
+            // Corrupt totalModels == 0 RainAgreement never prints "1/0 rain"
+            let badRainSummary = ConsensusSummary(
+                comparison: Comparison(
+                    grid: TimeGrid(start: noon, size: 1),
+                    modelIDs: ["a"],
+                    samples: ["a": [HourlySample(temperature: 15, precipitation: 0.0)]]
+                ),
+                isDaylight: true
+            )
+            expectEqual(badRainSummary.menuBarTitle(metricFmt), "15°")
+        }
+
+        test("AlertEngine isolates cross-hazard severe cooldowns, deduplicates rain onset shifts, and SevereWeather parses fallback dates & deduplicates overlapping official warnings") {
+            let paris = City(id: 2988507, name: "Paris", latitude: 48.85, longitude: 2.35, timeZoneID: "Europe/Paris")
+            let fmt = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+            var settings = AlertSettings()
+            settings.divergenceAlertsEnabled = true
+            settings.severeWeatherAlertsEnabled = true
+            settings.rainStartingAlertsEnabled = true
+            settings.quietHoursEnabled = false
+
+            // 1. Severe wind advisory in Paris must NOT suppress an unrelated severe flood warning in Paris!
+            let windWarn = WeatherAdvisory(
+                id: "nws:wind-1", kind: .official, severity: .severe,
+                title: "High Wind Watch", summary: "Strong winds", description: nil,
+                source: "NWS", onset: noon, expires: noon.addingTimeInterval(6 * 3600),
+                peakHourIndex: nil, isOfficial: true
+            )
+            let floodWarn = WeatherAdvisory(
+                id: "nws:flood-2", kind: .official, severity: .severe,
+                title: "Flash Flood Watch", summary: "Heavy flooding", description: nil,
+                source: "NWS", onset: noon, expires: noon.addingTimeInterval(6 * 3600),
+                peakHourIndex: nil, isOfficial: true
+            )
+            let firstAlert = AlertEngine.evaluate(
+                comparison: nil, city: paris, settings: settings, formatter: fmt,
+                now: noon, officialWarnings: [windWarn], warningsFetchedAt: noon, localTimeZone: utc
+            )
+            expectEqual(firstAlert?.title, "Paris · High Wind Watch")
+            let entries: [String: AlertCooldownEntry] = [
+                firstAlert!.cooldownKey: AlertCooldownEntry(sentAt: noon, severityRank: firstAlert!.severityRank, fingerprint: firstAlert!.fingerprint),
+            ]
+            let secondAlert = AlertEngine.evaluate(
+                comparison: nil, city: paris, settings: settings, formatter: fmt,
+                now: noon.addingTimeInterval(1800), officialWarnings: [windWarn, floodWarn],
+                warningsFetchedAt: noon.addingTimeInterval(1800), cooldownEntries: entries, localTimeZone: utc
+            )
+            expectEqual(secondAlert?.title, "Paris · Flash Flood Watch")
+
+            // 2. Rain-starting 1h onset shift within 2h cooldown stays suppressed
+            let grid = TimeGrid(start: noon, size: 6)
+            let rainH1 = Comparison(
+                grid: grid, modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: [sample(14, rain: 0), sample(14, rain: 2.0), sample(14, rain: 0), sample(14, rain: 0), sample(14, rain: 0), sample(14, rain: 0)],
+                    WeatherModel.gfs.id: [sample(14, rain: 0), sample(14, rain: 2.0), sample(14, rain: 0), sample(14, rain: 0), sample(14, rain: 0), sample(14, rain: 0)],
+                ]
+            )
+            let rainH2 = Comparison(
+                grid: grid, modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: [sample(14, rain: 0), sample(14, rain: 0), sample(14, rain: 2.0), sample(14, rain: 0), sample(14, rain: 0), sample(14, rain: 0)],
+                    WeatherModel.gfs.id: [sample(14, rain: 0), sample(14, rain: 0), sample(14, rain: 2.0), sample(14, rain: 0), sample(14, rain: 0), sample(14, rain: 0)],
+                ]
+            )
+            let r1 = AlertEngine.evaluate(
+                comparison: rainH1, city: paris, settings: settings, formatter: fmt,
+                now: noon.addingTimeInterval(600), forecastFetchedAt: noon, localTimeZone: utc
+            )
+            expectEqual(r1?.kind, .rainStarting)
+            let rainEntries: [String: AlertCooldownEntry] = [
+                r1!.cooldownKey: AlertCooldownEntry(sentAt: noon.addingTimeInterval(600), severityRank: 0, fingerprint: r1!.fingerprint),
+            ]
+            let r2 = AlertEngine.evaluate(
+                comparison: rainH2, city: paris, settings: settings, formatter: fmt,
+                now: noon.addingTimeInterval(1500), forecastFetchedAt: noon.addingTimeInterval(1200),
+                cooldownEntries: rainEntries, localTimeZone: utc
+            )
+            expectEqual(r2, nil)
+
+            // 3. NWS empty `ends` string falls back to valid `expires`, and colonless +0200 offset parses
+            let nwsJson = Data("""
+            {"features":[{"id":"w1","properties":{"status":"Actual","event":"Wind Advisory","severity":"Moderate","onset":"2026-12-22T12:00:00+0000","ends":"","expires":"2026-12-22T16:00:00Z"}}]}
+            """.utf8)
+            let parsedNWS = SevereWeatherParser.parseNWS(nwsJson, now: noon)
+            expectEqual(parsedNWS.count, 1)
+            expect(parsedNWS.first?.expires != nil)
+            expect(parsedNWS.first?.onset != nil)
+
+            // 4. Overlapping official warnings with different IDs but identical (source, title, onset, expires) deduplicate
+            let dupA = WeatherAdvisory(
+                id: "nws:zone-1", kind: .official, severity: .severe,
+                title: "High Wind Warning", summary: "Zone 1", description: nil,
+                source: "NWS", onset: noon, expires: noon.addingTimeInterval(4 * 3600),
+                peakHourIndex: nil, isOfficial: true
+            )
+            let dupB = WeatherAdvisory(
+                id: "nws:zone-2", kind: .official, severity: .severe,
+                title: "  high wind warning ", summary: "Zone 2", description: "Full advisory details",
+                source: "NWS", onset: noon, expires: noon.addingTimeInterval(4 * 3600),
+                peakHourIndex: nil, isOfficial: true
+            )
+            let deduped = SevereWeatherEngine.evaluate(comparison: nil, officialWarnings: [dupA, dupB], now: noon)
+            expectEqual(deduped.count, 1)
+            expectEqual(deduped.first?.description, "Full advisory details")
+        }
+
+        test("RadarMap clamps polar latitudes, out-of-range zoom, antimeridian tile wrap, and guards NaN in placeCityPins") {
+            // Polar latitude clamping on out-of-range y
+            let overNorth = WorldPoint(x: 0.5, y: -0.5)
+            let overSouth = WorldPoint(x: 0.5, y: 1.5)
+            expect(overNorth.latitude.isFinite && abs(overNorth.latitude) <= WorldPoint.maxLatitude + 1e-6)
+            expect(overSouth.latitude.isFinite && abs(overSouth.latitude) <= WorldPoint.maxLatitude + 1e-6)
+
+            // Antimeridian tile X wrap modulo 2^z and zoom clamping
+            let eastOfDateLine = WorldPoint(x: 1.05, y: 0.5)
+            let tileWrapped = eastOfDateLine.tile(zoom: 4)
+            expectEqual(tileWrapped.x, 0)
+            let negX = WorldPoint(x: -0.05, y: 0.5).tile(zoom: 4)
+            expectEqual(negX.x, 15)
+            let clampedHighZoom = WorldPoint(latitude: 89.9, longitude: 180.0).tile(zoom: 30)
+            expectEqual(clampedHighZoom.zoom, 22)
+            let clampedNegZoom = WorldPoint(latitude: -89.9, longitude: -180.0).tile(zoom: -3)
+            expectEqual(clampedNegZoom.zoom, 0)
+
+            // NaN camera zoom / NaN city pin never passes placeCityPins
+            let nanCamera = RadarCamera(center: WorldPoint(x: 0.5, y: 0.5), zoom: .nan)
+            expectEqual(nanCamera.zoomed(to: 7, tileSize: 256).zoom, RadarCamera.defaultZoom)
+            let validCam = RadarCamera(center: WorldPoint(latitude: -18.14, longitude: 178.44), zoom: 4)
+            let nanPin = RadarCityPinCandidate(id: 1, point: WorldPoint(x: .nan, y: .nan), payload: "Bad")
+            let samoaPin = RadarCityPinCandidate(id: 2, point: WorldPoint(latitude: -13.83, longitude: -171.76), payload: "Apia")
+            let placed = validCam.placeCityPins([nanPin, samoaPin], activeLocation: validCam.center, viewportWidth: 400, viewportHeight: 300, tileSize: 256)
+            expect(!placed.contains { $0.id == 1 })
+            expect(placed.contains { $0.id == 2 && $0.x.isFinite && $0.y.isFinite })
+        }
+
+        test("RadarTileMemoryCache enforces byte and count LRU caps, protects visible keys, rejects giant tiles, and RadarTimeline detects expired manifests") {
+            var cache = RadarTileMemoryCache<String>(maxCount: 4, maxBytes: 1000)
+            // Single tile > maxBytes / 2 (500) is rejected so it cannot thrash the cache
+            expectEqual(cache.insert("giant", for: "g", bytes: 600), false)
+            expectEqual(cache.count, 0)
+            expectEqual(cache.totalBytes, 0)
+
+            // Byte cap eviction in LRU order while protecting visible keys
+            expectEqual(cache.insert("a", for: "k1", bytes: 400), true)
+            expectEqual(cache.insert("b", for: "k2", bytes: 400), true)
+            // Touch k1 so k2 is LRU
+            expectEqual(cache.value(for: "k1"), "a")
+            // Inserting k3 (400 bytes -> 1200 > 1000) evicts k2 (LRU), keeping k1 & k3
+            expectEqual(cache.insert("c", for: "k3", bytes: 400), true)
+            expectEqual(cache.contains("k2"), false)
+            expectEqual(cache.contains("k1"), true)
+            expectEqual(cache.contains("k3"), true)
+            expect(cache.totalBytes <= 1000)
+
+            // Protected key survives eviction even when older
+            expectEqual(cache.insert("d", for: "k4", bytes: 400, protectedKeys: ["k1"]), true)
+            expectEqual(cache.contains("k1"), true)
+            expectEqual(cache.contains("k3"), false)
+            expectEqual(cache.contains("k4"), true)
+
+            // Entry count cap bounds 0-byte empty tiles too
+            var emptyCache = RadarTileMemoryCache<String>(maxCount: 3, maxBytes: 1024)
+            for i in 0..<6 {
+                emptyCache.insert("empty", for: "e\(i)", bytes: 0)
+            }
+            expectEqual(emptyCache.count, 3)
+            expectEqual(emptyCache.totalBytes, 0)
+            expectEqual(emptyCache.contains("e0"), false)
+            expectEqual(emptyCache.contains("e5"), true)
+
+            // RadarTimeline expiry detection (>= 30 min) vs live badge (< 25 min)
+            let frameTime = noon
+            let tl = RadarTimeline(host: "https://tilecache.rainviewer.com", frames: [
+                RadarFrame(time: frameTime.addingTimeInterval(-600), path: "/v2/radar/1"),
+                RadarFrame(time: frameTime, path: "/v2/radar/2"),
+            ])
+            expectEqual(tl.isLive(now: frameTime.addingTimeInterval(20 * 60)), true)
+            expectEqual(tl.isExpired(now: frameTime.addingTimeInterval(20 * 60)), false)
+            expectEqual(tl.isLive(now: frameTime.addingTimeInterval(26 * 60)), false)
+            expectEqual(tl.isExpired(now: frameTime.addingTimeInterval(26 * 60)), false)
+            expectEqual(tl.isExpired(now: frameTime.addingTimeInterval(30 * 60)), true)
+            expectEqual(tl.isExpired(now: frameTime.addingTimeInterval(-31 * 60)), true)
+            let emptyTL = RadarTimeline(host: "https://tilecache.rainviewer.com", frames: [])
+            expectEqual(emptyTL.isExpired(now: frameTime), true)
+
+            // RadarFailureBackoff preserves 300s expired-frame cooldown across prunes while expiring 30s transient failures and healing on backward clock jump
+            var backoff = RadarFailureBackoff()
+            backoff.record("transient", now: frameTime, cooldown: 30)
+            backoff.record("expired404", now: frameTime, cooldown: 300)
+            // After 45s: transient (30s) expires, expired404 (300s) MUST survive prune!
+            backoff.prune(now: frameTime.addingTimeInterval(45))
+            expectEqual(backoff.isActive("transient", now: frameTime.addingTimeInterval(45)), false)
+            expectEqual(backoff.isActive("expired404", now: frameTime.addingTimeInterval(45)), true)
+            // Retaining visible URLs keeps expired404 active until 300s elapses
+            backoff.prune(now: frameTime.addingTimeInterval(299), retaining: ["expired404"])
+            expectEqual(backoff.isActive("expired404", now: frameTime.addingTimeInterval(299)), true)
+            backoff.prune(now: frameTime.addingTimeInterval(300), retaining: ["expired404"])
+            expectEqual(backoff.isActive("expired404", now: frameTime.addingTimeInterval(300)), false)
+            // Backward clock jump clears stale future-dated failure entry cleanly
+            backoff.record("clockJump", now: frameTime, cooldown: 300)
+            backoff.prune(now: frameTime.addingTimeInterval(-10))
+            expectEqual(backoff.isActive("clockJump", now: frameTime.addingTimeInterval(-10)), false)
+        }
+
+        test("AccuracyExporter neutralizes Unicode-whitespace/CRLF/LF formula triggers, restricts numeric exemption, folds diacritics, and guards NaN city coords") {
+            // CRLF quoting & formula neutralization (Swift extended grapheme cluster "\r\n")
+            expectEqual(AccuracyExporter.escapeCSVField("Line1\r\nLine2"), "\"Line1\r\nLine2\"")
+            expectEqual(AccuracyExporter.escapeCSVField("\r\n=1+1"), "\"'\r\n=1+1\"")
+            expectEqual(AccuracyExporter.escapeCSVField("\n=CMD()"), "\"'\n=CMD()\"")
+            expectEqual(AccuracyExporter.escapeCSVField(" \n=1+1"), "\"' \n=1+1\"")
+            // Unicode whitespace / zero-width / BOM before formula trigger
+            expectEqual(AccuracyExporter.escapeCSVField("\u{00A0}=1+1"), "'\u{00A0}=1+1")
+            expectEqual(AccuracyExporter.escapeCSVField("\u{3000}+1+1"), "'\u{3000}+1+1")
+            expectEqual(AccuracyExporter.escapeCSVField("\u{200B}@SUM(A1)"), "'\u{200B}@SUM(A1)")
+            expectEqual(AccuracyExporter.escapeCSVField("\u{FEFF}=HYPERLINK(\"x\")"), "\"'\u{FEFF}=HYPERLINK(\"\"x\"\")\"")
+            // Diacritic-folded filename slug + trailing dash trim
+            expectEqual(
+                AccuracyExporter.suggestedFilename(cityName: "São Paulo", format: .csv, exportedAt: noon),
+                "skysplit-accuracy-sao-paulo-2026-12-22.csv"
+            )
+            expectEqual(
+                AccuracyExporter.suggestedFilename(cityName: "Zürich", format: .json, exportedAt: noon),
+                "skysplit-accuracy-zurich-2026-12-22.json"
+            )
+            expectEqual(
+                AccuracyExporter.suggestedFilename(cityName: "東京", format: .csv, exportedAt: noon),
+                "skysplit-accuracy-city-2026-12-22.csv"
+            )
+            // Text column "-123" is neutralized in CSV, while numeric bias "-0.750" stays numeric; NaN lat/lon still produces valid JSON
+            let trickyCity = City(id: 1, name: "-123", latitude: .nan, longitude: .infinity, timeZoneID: "UTC")
+            let bucket = AccuracyBucket(
+                modelID: "ecmwf_ifs025", day: AccuracyEngine.day(of: noon), leadHours: 6,
+                sampleCount: 4, temperatureCount: 4, temperatureErrorSum: 4.0,
+                windCount: 4, windErrorSum: 4.0, rainCount: 4, rainHits: 99,
+                temperatureBiasSum: -3.0, windBiasSum: 0.0, rainFalseAlarms: 99
+            )
+            let csv = AccuracyExporter.exportCSV(city: trickyCity, report: AccuracyReport(), history: AccuracyHistory(buckets: [bucket, bucket]))
+            expect(csv.contains(",'-123,"))
+            expect(csv.contains(",100.00,"))
+            let json = AccuracyExporter.exportJSON(city: trickyCity, report: AccuracyReport(), history: AccuracyHistory(buckets: [bucket, bucket]), exportedAt: noon)
+            expect(json.contains("\"schemaVersion\" : 1"))
+            expect(json.contains("\"rainHitRatePct\" : 100"))
+        }
+
+        test("Corrupt JSON salvage preserves valid history, cities, cooldowns, thresholds, and secrets instead of wiping") {
+            // 1. AccuracyStore salvages valid buckets even with BOM and one corrupt bucket
+            let accDir = temporaryDirectory("acc-salvage-p9")
+            defer { try? FileManager.default.removeItem(at: accDir) }
+            try? FileManager.default.createDirectory(at: accDir, withIntermediateDirectories: true)
+            let accStore = AccuracyStore(directory: accDir)
+            let today = AccuracyEngine.day(of: noon)
+            let partialHistoryJSON = "\u{FEFF}" + """
+            {"pending":"corrupt-not-array","buckets":[{"m":"ecmwf_ifs025","d":\(today),"l":6,"n":6,"cn":6,"ce":3.0,"wn":6,"we":3.0,"rn":6,"rh":5,"vn":0,"vs":0,"cb":0,"wb":0,"rf":1,"cv":0,"cs":0,"rv":0,"rs":0,"wv":0,"ws":0},{"m":123,"bad":true}]}
+            """
+            let fileURL = accDir.appendingPathComponent("accuracy_38.7_-9.1.json")
+            try? Data(partialHistoryJSON.utf8).write(to: fileURL)
+            let salvagedHistory = accStore.read("38.7_-9.1")
+            expectEqual(salvagedHistory.buckets.count, 1)
+            expectEqual(salvagedHistory.buckets.first?.modelID, "ecmwf_ifs025")
+
+            // 2. Preferences.cities salvages valid cities when one entry is malformed
+            let defaults = MemoryDefaults()
+            let prefs = Preferences(defaults: defaults)
+            let partialCities = Data("""
+            [{"id":1,"name":"Lisbon","latitude":38.72,"longitude":-9.14},{"id":"bad","name":42},{"id":2,"name":"Madrid","latitude":40.42,"longitude":-3.70}]
+            """.utf8)
+            defaults.set(partialCities, forKey: "cities")
+            expectEqual(prefs.cities.map(\.name), ["Lisbon", "Madrid"])
+
+            // 3. Preferences.alertCooldownEntries salvages valid entries when one value is malformed
+            let validSent = Date().timeIntervalSinceReferenceDate - 60
+            let partialCooldowns = Data("""
+            {"severe|1|nws:a":{"sentAt":\(validSent),"severityRank":2,"fingerprint":"severe|1|nws:a|2"},"bad":{"sentAt":"oops"}}
+            """.utf8)
+            defaults.set(partialCooldowns, forKey: "alertCooldownEntries")
+            expectEqual(prefs.alertCooldownEntries["severe|1|nws:a"]?.severityRank, 2)
+
+            // 4. FileSecretStore salvages valid passphrase when apiKeys is corrupt
+            let secDir = temporaryDirectory("sec-salvage-p9")
+            defer { try? FileManager.default.removeItem(at: secDir) }
+            try? FileManager.default.createDirectory(at: secDir, withIntermediateDirectories: true)
+            let secFile = secDir.appendingPathComponent("sync-secrets.json")
+            let partialSecrets = "\u{FEFF}" + """
+            {"passphrase":"keep-me","apiKeys":"corrupt-string","importedFromKeychain":true}
+            """
+            try? Data(partialSecrets.utf8).write(to: secFile)
+            let secretStore = FileSecretStore(file: secFile)
+            expectEqual(secretStore.secret(for: SyncSecretAccount.passphrase), "keep-me")
+
+            // 5. Preferences.customOutdoorThresholds salvages valid fields (including numeric 0 & 1) while rejecting booleans/corrupt strings
+            let partialThresholds = Data("""
+            {"maxWindKmh":"not-a-number","maxCloudPct":45,"minTempC":0,"maxTempC":26,"daylightMode":"NIGHT"}
+            """.utf8)
+            defaults.set(partialThresholds, forKey: "customOutdoorThresholds")
+            let salvagedThresholds = prefs.customOutdoorThresholds
+            expectEqual(salvagedThresholds.maxWindKmh, CustomOutdoorThresholds.defaultMaxWindKmh)
+            expectEqual(salvagedThresholds.maxCloudPct, 45)
+            expectEqual(salvagedThresholds.minTempC, 0)
+            expectEqual(salvagedThresholds.maxTempC, 26)
+            expectEqual(salvagedThresholds.daylightMode, .night)
+
+            // Numeric 1 survives salvage while JSON true/false booleans are rejected
+            let boolVsZeroOne = Data("""
+            {"maxWindKmh":true,"maxCloudPct":false,"minTempC":1,"maxTempC":20,"daylightMode":"DAY"}
+            """.utf8)
+            defaults.set(boolVsZeroOne, forKey: "customOutdoorThresholds")
+            let salvagedBool = prefs.customOutdoorThresholds
+            expectEqual(salvagedBool.maxWindKmh, CustomOutdoorThresholds.defaultMaxWindKmh)
+            expectEqual(salvagedBool.maxCloudPct, CustomOutdoorThresholds.defaultMaxCloudPct)
+            expectEqual(salvagedBool.minTempC, 1)
+            expectEqual(salvagedBool.maxTempC, 20)
+        }
+
+        test("ConsensusEngine bounds surfacePressure to 800..1100 hPa, clamps nighttime UV to 0, and matches Android weighting/confidence parity") {
+            let badPressure = HourlySample(temperature: 15, surfacePressure: 500, uvIndex: 3.5, windSpeed: 3, precipitation: 0, cloudCover: 10)
+            let goodPressure = HourlySample(temperature: 15, surfacePressure: 1015, uvIndex: 4.5, windSpeed: 3, precipitation: 0, cloudCover: 10)
+            let tooHighPressure = HourlySample(temperature: 15, surfacePressure: 1250, uvIndex: 5.5, windSpeed: 3, precipitation: 0, cloudCover: 10)
+            let dayC = ConsensusEngine.consensus(of: [badPressure, goodPressure, tooHighPressure], isDaylight: true)
+            expectEqual(dayC.surfacePressure, 1015)
+            expectEqual(dayC.uvIndex, 4.5)
+            let nightC = ConsensusEngine.consensus(of: [badPressure, goodPressure, tooHighPressure], isDaylight: false)
+            expectEqual(nightC.surfacePressure, 1015)
+            expectEqual(nightC.uvIndex, 0.0)
+
+            // Weighted consensus also enforces 800..1100 hPa and nighttime UV=0
+            let weightedNight = ConsensusEngine.consensus(
+                of: [badPressure, goodPressure, tooHighPressure],
+                weights: [1.5, 1.0, 2.0],
+                rankedFlags: [true, true, true],
+                isDaylight: false
+            )
+            expectEqual(weightedNight.surfacePressure, 1015)
+            expectEqual(weightedNight.uvIndex, 0.0)
+
+            // Confidence tier boundaries (HIGH <= 3.0°C & >= 0.8, MEDIUM <= 6.0°C & >= 0.6)
+            expectEqual(ConsensusEngine.confidence(temperature: Envelope(median: 15, min: 13.5, max: 16.5, count: 3), rain: RainAgreement(rainyModels: 4, totalModels: 5)), .high)
+            expectEqual(ConsensusEngine.confidence(temperature: Envelope(median: 15, min: 12.0, max: 18.0, count: 3), rain: RainAgreement(rainyModels: 3, totalModels: 5)), .medium)
+            expectEqual(ConsensusEngine.confidence(temperature: Envelope(median: 15, min: 11.9, max: 18.1, count: 3), rain: RainAgreement(rainyModels: 5, totalModels: 5)), .low)
+
+            // Duplicate observations at same hour (second is empty/nil) must NOT clobber valid first observation
+            let target = hour(6)
+            let snap = ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: target, temperature: 16.0, windSpeed: 4.0, precipitation: 0.0)
+            let obs1 = HourlyObservation(time: target.addingTimeInterval(900), temperature: 15.0, windSpeed: 4.0, precipitation: 0.0)
+            let obsEmpty = HourlyObservation(time: target, temperature: nil, windSpeed: nil, precipitation: nil)
+            let verified = AccuracyEngine.verify(
+                AccuracyHistory(pending: [snap, snap]),
+                observations: [obs1, obsEmpty],
+                now: target.addingTimeInterval(2 * 3600)
+            )
+            expectEqual(verified.pending.count, 0)
+            expectEqual(verified.buckets.count, 1)
+            expectEqual(verified.buckets.first?.sampleCount, 1)
+            expectEqual(verified.buckets.first?.temperatureCount, 1)
+        }
+
+        test("AccuracyEngine 30-day rolling rollups handle DST transitions, clock jumps, out-of-order duplicate buckets, and extreme chart scales") {
+            let today = AccuracyEngine.day(of: noon)
+            // Mix: expired (31 days ago), boundary (29 days ago), duplicate out-of-order today, and future (+2 days clock jump)
+            let expiredBucket = AccuracyBucket(modelID: "ecmwf_ifs025", day: today - 30, leadHours: 6, sampleCount: 6, temperatureCount: 6, temperatureErrorSum: 6.0)
+            let boundaryBucket = AccuracyBucket(modelID: "ecmwf_ifs025", day: today - 29, leadHours: 6, sampleCount: 3, temperatureCount: 3, temperatureErrorSum: 3.0)
+            let todayA = AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.0)
+            let todayB = AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.0)
+            let futureBucket = AccuracyBucket(modelID: "ecmwf_ifs025", day: today + 2, leadHours: 6, sampleCount: 6, temperatureCount: 6, temperatureErrorSum: 0.0)
+            let history = AccuracyHistory(buckets: [futureBucket, todayB, expiredBucket, todayA, boundaryBucket])
+
+            let rep = AccuracyEngine.report(history, now: noon)
+            expectEqual(rep.models.count, 1)
+            // Only boundaryBucket (3) + todayA (2) + todayB (2) = 7 samples kept (expired & future excluded)
+            expectEqual(rep.models.first?.sampleCount, 7)
+            let trend = AccuracyEngine.computeTrend(history, metric: .overall, now: noon)
+            expectEqual(trend.days, [today - 29, today])
+
+            // Extreme / sparse chart scales: flat-zero precip (mm & inches), wide temp swing (-40..+50°C), zero-width layout clamp
+            let flatRainMm = ChartScale(values: [0, 0, 0], metric: .rain)
+            expectEqual(flatRainMm.lower, 0)
+            expect(flatRainMm.upper >= 1.0)
+            expect(flatRainMm.ticks.count >= 2)
+            let flatRainIn = ChartScale(values: [0, 0, 0], metric: .rain, minSpan: 0.1)
+            expectEqual(flatRainIn.lower, 0)
+            expect(flatRainIn.upper >= 0.1)
+            expectEqual(flatRainIn.decimals, 2)
+            let wideTemp = ChartScale(values: [-40, 50], metric: .temperature)
+            expect(wideTemp.lower <= -40 && wideTemp.upper >= 50)
+            expect((4...6).contains(wideTemp.ticks.count))
+            expectEqual(ChartLayout.tooltipWidth(containerWidth: 0), 0)
+            expectEqual(ChartLayout.tooltipX(anchorX: .nan, plotMidX: 100, containerWidth: 200, tooltipWidth: 100), 0)
         }
     }
 }

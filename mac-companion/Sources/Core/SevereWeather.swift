@@ -89,24 +89,32 @@ enum SevereWeatherEngine {
         uses24Hours: Bool? = nil,
         now: Date = Date()
     ) -> [WeatherAdvisory] {
-        var bestByID: [String: WeatherAdvisory] = [:]
+        var bestByKey: [String: WeatherAdvisory] = [:]
+        var idToKey: [String: String] = [:]
         for warning in officialWarnings {
-            guard !warning.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let trimmedTitle = warning.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedTitle.isEmpty else { continue }
+            if let onset = warning.onset, !onset.timeIntervalSince1970.isFinite { continue }
             if let expires = warning.expires {
+                guard expires.timeIntervalSince1970.isFinite else { continue }
                 if expires <= now { continue }
                 if let onset = warning.onset, expires <= onset { continue }
-            } else if let onset = warning.onset, now.timeIntervalSince(onset) > maxOpenEndedOnsetAge {
-                continue
+            } else if let onset = warning.onset {
+                let age = now.timeIntervalSince(onset)
+                if !age.isFinite || age > maxOpenEndedOnsetAge { continue }
             }
-            if let existing = bestByID[warning.id] {
-                if warning.severity > existing.severity {
-                    bestByID[warning.id] = warning
+            let semanticKey = officialSemanticKey(warning)
+            let key = idToKey[warning.id] ?? semanticKey
+            if let existing = bestByKey[key] {
+                if isPreferredOfficial(warning, over: existing) {
+                    bestByKey[key] = warning
                 }
             } else {
-                bestByID[warning.id] = warning
+                bestByKey[key] = warning
             }
+            idToKey[warning.id] = key
         }
-        let activeOfficial = Array(bestByID.values)
+        let activeOfficial = Array(bestByKey.values)
 
         let consensusAdvisories: [WeatherAdvisory]
         if let comparison {
@@ -457,6 +465,32 @@ enum SevereWeatherEngine {
         }
     }
 
+    private static func officialSemanticKey(_ warning: WeatherAdvisory) -> String {
+        let normSource = warning.source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normTitle = warning.title
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+            .lowercased()
+        let onsetSec = warning.onset.map { Int64($0.timeIntervalSince1970.rounded()) } ?? Int64.min
+        let expiresSec = warning.expires.map { Int64($0.timeIntervalSince1970.rounded()) } ?? Int64.max
+        return "\(normSource)|\(normTitle)|\(onsetSec)|\(expiresSec)"
+    }
+
+    private static func isPreferredOfficial(_ candidate: WeatherAdvisory, over existing: WeatherAdvisory) -> Bool {
+        if candidate.severity != existing.severity {
+            return candidate.severity > existing.severity
+        }
+        let candExp = candidate.expires ?? .distantPast
+        let existExp = existing.expires ?? .distantPast
+        if candExp != existExp {
+            return candExp > existExp
+        }
+        let candDescLen = candidate.description?.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0
+        let existDescLen = existing.description?.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0
+        return candDescLen > existDescLen
+    }
+
     private static func containsWord(_ haystack: String, _ word: String) -> Bool {
         let tokens = haystack.split { !$0.isLetter && !$0.isNumber }
         return tokens.contains { $0 == word }
@@ -556,9 +590,10 @@ enum SevereWeatherParser {
             guard let severity = mapCAPSeverity(p.severity) else { return nil }
             let title = nonEmpty(p.event) ?? nonEmpty(p.headline)
             guard let title else { return nil }
-            let onset = (p.onset ?? p.effective).flatMap(parseISO8601)
-            let expires = (p.ends ?? p.expires).flatMap(parseISO8601)
+            let onset = p.onset.flatMap(parseISO8601) ?? p.effective.flatMap(parseISO8601)
+            let expires = p.ends.flatMap(parseISO8601) ?? p.expires.flatMap(parseISO8601)
             if let expires, expires <= now { return nil }
+            if let onset, let expires, expires <= onset { return nil }
             let summary: String = {
                 if let h = nonEmpty(p.headline), h.caseInsensitiveCompare(title) != .orderedSame { return h }
                 return nonEmpty(p.senderName) ?? "Official NWS advisory"
@@ -592,9 +627,12 @@ enum SevereWeatherParser {
             guard let title = nonEmpty(p.eventAwarenessName)
                 ?? nonEmpty(p.eventAwarenessNameSnake)
                 ?? nonEmpty(p.event) else { return nil }
-            let expires = (p.eventEndingTime ?? p.eventEndingTimeSnake ?? p.expires).flatMap(parseISO8601)
+            let expires = p.eventEndingTime.flatMap(parseISO8601)
+                ?? p.eventEndingTimeSnake.flatMap(parseISO8601)
+                ?? p.expires.flatMap(parseISO8601)
             if let expires, expires <= now { return nil }
             let onset = p.onset.flatMap(parseISO8601)
+            if let onset, let expires, expires <= onset { return nil }
             let summary = nonEmpty(p.headline)
                 ?? nonEmpty(p.description).map { String($0.split(separator: "\n").first ?? "").prefix(140) }.map(String.init)
                 ?? "Official MET Norway warning"
@@ -625,6 +663,7 @@ enum SevereWeatherParser {
             let onset = alert.onset.flatMap(parseISO8601)
             let expires = alert.expires.flatMap(parseISO8601)
             if let expires, expires <= now { return nil }
+            if let onset, let expires, expires <= onset { return nil }
             let summary = nonEmpty(alert.headlineEn) ?? nonEmpty(alert.headlineDe) ?? "Official DWD warning"
             let desc = nonEmpty(alert.descriptionEn) ?? nonEmpty(alert.descriptionDe)
             let rawID = nonEmpty(alert.alertId) ?? alert.id?.value.map(String.init) ?? "\(title):\(onset?.timeIntervalSince1970 ?? 0)"
@@ -681,8 +720,18 @@ enum SevereWeatherParser {
     }()
 
     static func parseISO8601(_ value: String) -> Date? {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        // Normalize colonless numeric UTC offsets (e.g. "+0000", "-0500") for ISO8601DateFormatter compatibility.
+        if trimmed.count >= 5 {
+            let tailStart = trimmed.index(trimmed.endIndex, offsetBy: -5)
+            let sign = trimmed[tailStart]
+            let digits = trimmed[trimmed.index(after: tailStart)...]
+            if (sign == "+" || sign == "-"), digits.count == 4, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber) {
+                let splitIdx = trimmed.index(tailStart, offsetBy: 3)
+                trimmed.insert(":", at: splitIdx)
+            }
+        }
         isoLock.lock()
         defer { isoLock.unlock() }
         if let date = isoFractional.date(from: trimmed) { return date }

@@ -9,6 +9,22 @@ enum RadarTile {
     case image(CGImage)
     /// It doesn't rain most of the time: a tile with nothing on it doesn't need a megabyte of memory.
     case empty
+
+    /// Estimated decoded RAM footprint in bytes for explicit tile memory budgeting.
+    var decodedBytes: Int {
+        switch self {
+        case let .image(cg):
+            let rowBytes = max(cg.bytesPerRow, cg.width * 4)
+            return max(rowBytes * max(cg.height, 1), 0)
+        case .empty:
+            return 0
+        }
+    }
+}
+
+enum RadarTileError: Error, Equatable {
+    /// RainViewer returned HTTP 404/410 for a radar frame tile, indicating the manifest has expired.
+    case expiredFrame
 }
 
 /// Downloads the list of radar images and the tiles, and keeps tiles on the disk.
@@ -85,7 +101,12 @@ actor RadarTileLoader {
             if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
         }
         let (data, response) = try await managedSession.session.data(from: url)
-        try check(response, isRainViewer: !isMap, byteCount: data.count, maxBytes: Self.maxTileBytes)
+        do {
+            try check(response, isRainViewer: !isMap, byteCount: data.count, maxBytes: Self.maxTileBytes)
+        } catch RadarTileError.expiredFrame {
+            disk?.remove(address)
+            throw RadarTileError.expiredFrame
+        }
         guard let tile = Self.decode(data, isMap: isMap) else { throw URLError(.cannotDecodeContentData) }
         disk?.store(
             data,
@@ -120,6 +141,9 @@ actor RadarTileLoader {
                     rainViewerCooldownUntil = Date().addingTimeInterval(wait)
                 }
                 throw URLError(.resourceUnavailable)
+            }
+            if isRainViewer && (http.statusCode == 404 || http.statusCode == 410) {
+                throw RadarTileError.expiredFrame
             }
             if !(200..<300).contains(http.statusCode) {
                 throw URLError(.badServerResponse)
@@ -222,16 +246,23 @@ final class RadarStore: ObservableObject {
     private static let maxFrameLoadingTime: TimeInterval = 4
     private static let maxRadarTiles = 9
     private static let maxConcurrentRequests = 6
-    /// Hard memory bound on decoded tiles held in RAM while panning/animating.
-    private static let maxMemoryTiles = 180
+    /// Hard memory bounds on decoded tiles held in RAM while panning/animating (both count AND byte caps).
+    private static let maxMemoryTiles = RadarTileMemoryCache<RadarTile>.defaultMaxCount
+    private static let maxMemoryBytes = RadarTileMemoryCache<RadarTile>.defaultMaxBytes
     /// A tile that failed is not asked again right away.
     private static let retryDelay: TimeInterval = 30
+    /// Dead 404/410 expired RainViewer tile URLs stay backed off for 5 minutes until manifest refresh replaces them.
+    private static let expiredTileBackoff: TimeInterval = 300
+    /// Minimum interval between automatic manifest refreshes triggered by expired 404/410 frames.
+    private static let expiredRefreshCooldown: TimeInterval = 30
     static let speeds = [1, 2]
 
     @Published private(set) var timeline: RadarTimeline?
     @Published private(set) var isLoadingTimeline = false
     /// The list of images couldn't be fetched, and there is none to show.
     @Published private(set) var hasFailed = false
+    /// True when the currently shown RainViewer manifest has aged past expiry (`>= 30 min`) or returned 404/410.
+    @Published private(set) var isTimelineStale = false
     @Published private(set) var frameIndex = 0
     @Published private(set) var isPlaying = false
     @Published private(set) var speed = 1
@@ -262,12 +293,13 @@ final class RadarStore: ObservableObject {
     private let pathQueue = DispatchQueue(label: "io.github.brunoalumn.skysplit.radar.net", qos: .utility)
     private var networkRecovery = NetworkRecoveryTracker(debounceDelay: 1.0, cooldown: 10.0)
     private var networkRecoveryTask: Task<Void, Never>?
-    private var tiles: [String: RadarTile] = [:]
-    private var failures: [String: Date] = [:]
+    private var tiles = RadarTileMemoryCache<RadarTile>(maxCount: maxMemoryTiles, maxBytes: maxMemoryBytes)
+    private var failures = RadarFailureBackoff()
     /// Tiles being downloaded, and those waiting for their turn, the most needed first.
     private var downloads: [String: Task<Void, Never>] = [:]
     private var queue: [String] = []
     private var timelineFetchedAt: Date?
+    private var lastExpiredRefreshAt: Date?
     private var isActive = false
     private var settleTask: Task<Void, Never>?
     private var playTask: Task<Void, Never>?
@@ -311,7 +343,7 @@ final class RadarStore: ObservableObject {
             stormTrack = nil
             lastStormTrackKey = nil
             lastNowcastKey = nil
-            failures = [:]
+            failures.removeAll()
             setRadarNowcast(start: nil, peakMmH: nil)
         }
         isActive = true
@@ -362,7 +394,7 @@ final class RadarStore: ObservableObject {
                             needsRecovery: needsRecovery,
                             isAlreadyRefreshing: self.isLoadingTimeline
                         ) {
-                            self.failures = [:]
+                            self.failures.removeAll()
                             if self.timeline == nil || self.hasFailed {
                                 self.retry()
                             } else {
@@ -406,15 +438,17 @@ final class RadarStore: ObservableObject {
         downloads.values.forEach { $0.cancel() }
         downloads = [:]
         queue = []
-        tiles = [:]
-        failures = [:]
+        tiles.removeAll()
+        failures.removeAll()
         lastStormTrackKey = nil
         lastNowcastKey = nil
+        lastExpiredRefreshAt = nil
+        isTimelineStale = false
     }
 
     func retry() {
         guard isActive else { return }
-        failures = [:]
+        failures.removeAll()
         retryTask?.cancel()
         retryTask = Task { [weak self] in
             await self?.refreshTimeline(force: true)
@@ -426,8 +460,8 @@ final class RadarStore: ObservableObject {
     }
 
     func clearTileCache() async {
-        tiles = [:]
-        failures = [:]
+        tiles.removeAll()
+        failures.removeAll()
         stormTrack = nil
         lastStormTrackKey = nil
         lastNowcastKey = nil
@@ -439,8 +473,10 @@ final class RadarStore: ObservableObject {
     }
 
     private func refreshTimeline(force: Bool = false) async {
-        if !force, timeline != nil, let fetchedAt = timelineFetchedAt,
-           (0..<Self.refreshInterval).contains(Date().timeIntervalSince(fetchedAt)) {
+        let now = Date()
+        if !force, let current = timeline, !current.isExpired(now: now), let fetchedAt = timelineFetchedAt,
+           (0..<Self.refreshInterval).contains(now.timeIntervalSince(fetchedAt)) {
+            isTimelineStale = false
             scheduleLoading()
             return
         }
@@ -449,8 +485,10 @@ final class RadarStore: ObservableObject {
         do {
             let fresh = try await loader.timeline()
             guard !Task.isCancelled, isActive else { return }
-            timelineFetchedAt = Date()
+            let refreshedAt = Date()
+            timelineFetchedAt = refreshedAt
             hasFailed = false
+            isTimelineStale = fresh.isExpired(now: refreshedAt)
             if fresh != timeline {
                 // Stays on the latest observed ("Now") image when it was the one shown, and on the same time otherwise.
                 let nextIndex = RadarTimeline.resolvedFrameIndex(
@@ -465,12 +503,34 @@ final class RadarStore: ObservableObject {
                 lastStormTrackKey = nil
                 lastNowcastKey = nil
                 setRadarNowcast(start: nil, peakMmH: nil)
+                failures.removeAll { !MapTiles.isMap($0) }
             }
         } catch {
             if Task.isCancelled { return }
             hasFailed = timeline == nil
+            if let current = timeline, current.isExpired(now: Date()) {
+                isTimelineStale = true
+            }
         }
         scheduleLoading()
+    }
+
+    /// Triggers a debounced RainViewer manifest refresh when displayed frames expire or return HTTP 404/410.
+    private func handleExpiredManifest(now: Date = Date()) {
+        guard isActive else { return }
+        if !isTimelineStale { isTimelineStale = true }
+        if isLoadingTimeline { return }
+        if let last = lastExpiredRefreshAt {
+            let elapsed = now.timeIntervalSince(last)
+            if elapsed >= 0 && elapsed < Self.expiredRefreshCooldown {
+                return
+            }
+        }
+        lastExpiredRefreshAt = now
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            await self?.refreshTimeline(force: true)
+        }
     }
 
     // MARK: - Map
@@ -506,14 +566,14 @@ final class RadarStore: ObservableObject {
     }
 
     func mapImage(_ tile: TileID) -> CGImage? {
-        if case let .image(image)? = tiles[MapTiles.url(for: tile)] { return image }
+        if case let .image(image)? = tiles.value(for: MapTiles.url(for: tile)) { return image }
         return nil
     }
 
     /// Exact tile lookup for a specific frame, distinguishing "decoded as empty" from "not loaded yet".
     func exactRadarTile(_ tile: TileID, for frame: Int) -> RadarTile? {
         guard let timeline, timeline.frames.indices.contains(frame) else { return nil }
-        return tiles[timeline.tileURL(frame: timeline.frames[frame], tile: tile)]
+        return tiles.value(for: timeline.tileURL(frame: timeline.frames[frame], tile: tile))
     }
 
     /// What to draw for the image that is selected. While it's on its way, the closest image that is already there
@@ -522,7 +582,7 @@ final class RadarStore: ObservableObject {
         guard let timeline else { return nil }
         for frame in [frameIndex, frameIndex - 1, frameIndex + 1, frameIndex - 2] {
             guard timeline.frames.indices.contains(frame) else { continue }
-            switch tiles[timeline.tileURL(frame: timeline.frames[frame], tile: tile)] {
+            switch tiles.value(for: timeline.tileURL(frame: timeline.frames[frame], tile: tile)) {
             case let .image(image)?: return image
             case .empty?: return nil
             case nil: continue
@@ -553,7 +613,8 @@ final class RadarStore: ObservableObject {
 
     /// Whether everything the map needs for this image is there, or will never be.
     func isFrameLoaded(_ frame: Int) -> Bool {
-        radarAddresses(frame: frame).allSatisfy { tiles[$0] != nil || failures[$0] != nil }
+        let now = Date()
+        return radarAddresses(frame: frame).allSatisfy { tiles.contains($0) || failures.isActive($0, now: now) }
     }
 
     /// Nothing is being downloaded, and nothing waits to be.
@@ -563,8 +624,9 @@ final class RadarStore: ObservableObject {
 
     /// Some tiles of what is on screen couldn't be downloaded.
     var hasMissingTiles: Bool {
+        let now = Date()
         let needed = mapTiles.map { MapTiles.url(for: $0.id) } + radarAddresses(frame: frameIndex)
-        return needed.contains { failures[$0] != nil }
+        return needed.contains { failures.isActive($0, now: now) }
     }
 
     func pan(byX dx: Double, y dy: Double) {
@@ -641,8 +703,23 @@ final class RadarStore: ObservableObject {
     func select(frame: Int) {
         guard let timeline, !timeline.frames.isEmpty else { return }
         pause()
-        frameIndex = timeline.clampedIndex(frame)
-        scheduleLoading()
+        let next = timeline.clampedIndex(frame)
+        let changed = next != frameIndex
+        frameIndex = next
+        if timeline.isExpired(now: Date()) {
+            handleExpiredManifest()
+        }
+        if changed {
+            // Cancel obsolete in-flight radar tile fetches from previously scrubbed frames immediately
+            // (preserving base map downloads) so rapid scrubbing never starves the landed frame.
+            let currentNeeded = Set(neededAddresses(allFrames: false))
+            for (address, task) in downloads where !MapTiles.isMap(address) && !currentNeeded.contains(address) {
+                task.cancel()
+                downloads[address] = nil
+            }
+            queue.removeAll { !MapTiles.isMap($0) && !currentNeeded.contains($0) }
+        }
+        scheduleLoading(delay: changed ? 0.12 : 0)
     }
 
     /// The previous or the next image.
@@ -676,6 +753,9 @@ final class RadarStore: ObservableObject {
             if self.frameIndex == timeline.latestIndex { self.frameIndex = 0 }
             while !Task.isCancelled {
                 guard self.isActive, let timeline = self.timeline, timeline.frames.count > 1 else { break }
+                if timeline.isExpired(now: Date()) {
+                    self.handleExpiredManifest()
+                }
                 let isLatest = self.frameIndex >= timeline.latestIndex
                 let duration = (isLatest ? Self.lastFrameDuration : Self.frameDuration) / Double(self.speed)
                 try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
@@ -742,18 +822,16 @@ final class RadarStore: ObservableObject {
 
     private func forgetTiles(except needed: Set<String>) {
         let now = Date()
-        tiles = tiles.filter { needed.contains($0.key) }
-        failures = failures.filter {
-            needed.contains($0.key) && (0..<Self.retryDelay).contains(now.timeIntervalSince($0.value))
-        }
+        tiles.retainOnly(needed)
+        failures.prune(now: now, retaining: needed)
     }
 
     /// - Parameter isComplete: nothing else is needed anymore: other downloads are given up.
     private func enqueue(_ needed: [String], isComplete: Bool) {
         let now = Date()
-        // Expire old failure cooldowns (and reset on backward clock jump) so retry/reload recovers cleanly.
-        failures = failures.filter { (0..<Self.retryDelay).contains(now.timeIntervalSince($0.value)) }
-        let wanted = needed.filter { tiles[$0] == nil && failures[$0] == nil && downloads[$0] == nil }
+        // Expire old failure cooldowns (and reset on backward clock jump) while keeping 300s expired-frame backoffs intact.
+        failures.prune(now: now)
+        let wanted = needed.filter { !tiles.contains($0) && !failures.isActive($0, now: now) && downloads[$0] == nil }
         if isComplete {
             let all = Set(needed)
             for (address, task) in downloads where !all.contains(address) {
@@ -772,16 +850,29 @@ final class RadarStore: ObservableObject {
         guard isActive else { return }
         while downloads.count < Self.maxConcurrentRequests, !queue.isEmpty {
             let address = queue.removeFirst()
-            if tiles[address] != nil || downloads[address] != nil { continue }
+            if tiles.contains(address) || downloads[address] != nil { continue }
             downloads[address] = Task { [weak self, loader] in
-                let tile = try? await loader.tile(address)
+                let result: Result<RadarTile, Error>
+                do {
+                    result = .success(try await loader.tile(address))
+                } catch {
+                    result = .failure(error)
+                }
                 guard let self, !Task.isCancelled, self.isActive else { return }
                 self.downloads[address] = nil
-                if let tile {
-                    self.tiles[address] = tile
-                    self.trimMemoryTilesIfNeeded()
-                } else {
-                    self.failures[address] = Date()
+                switch result {
+                case let .success(tile):
+                    let protected = Set(self.neededAddresses(allFrames: false))
+                    self.tiles.insert(tile, for: address, bytes: tile.decodedBytes, protectedKeys: protected)
+                case let .failure(error):
+                    let now = Date()
+                    if case RadarTileError.expiredFrame = error {
+                        // Long 300s backoff on dead 404/410 URL and debounced manifest refresh instead of looping.
+                        self.failures.record(address, now: now, cooldown: Self.expiredTileBackoff)
+                        self.handleExpiredManifest(now: now)
+                    } else {
+                        self.failures.record(address, now: now, cooldown: Self.retryDelay)
+                    }
                 }
                 if !MapTiles.isMap(address) {
                     self.updateRadarNowcastSignal()
@@ -790,16 +881,6 @@ final class RadarStore: ObservableObject {
                 self.revision += 1
                 self.startDownloads()
             }
-        }
-    }
-
-    /// Keeps in-memory decoded tiles bounded during rapid continuous panning/zooming before `settleTask` runs.
-    private func trimMemoryTilesIfNeeded() {
-        guard tiles.count > Self.maxMemoryTiles else { return }
-        let keep = Set(neededAddresses(allFrames: false))
-        for key in Array(tiles.keys) where !keep.contains(key) {
-            tiles.removeValue(forKey: key)
-            if tiles.count <= Self.maxMemoryTiles { break }
         }
     }
 
@@ -818,13 +899,13 @@ final class RadarStore: ObservableObject {
         let nowURL = timeline.tileURL(frame: timeline.frames[timeline.latestPastIndex], tile: sample.tile)
         let forecastFrames = timeline.frames.filter(\.isForecast)
         let loadedForecastCount = forecastFrames.reduce(0) { count, frame in
-            count + (tiles[timeline.tileURL(frame: frame, tile: sample.tile)] != nil ? 1 : 0)
+            count + (tiles.contains(timeline.tileURL(frame: frame, tile: sample.tile)) ? 1 : 0)
         }
-        let nowcastKey = "\(nowURL)|\(tiles[nowURL] != nil)|\(loadedForecastCount)"
+        let nowcastKey = "\(nowURL)|\(tiles.contains(nowURL))|\(loadedForecastCount)"
         guard nowcastKey != lastNowcastKey else { return }
         lastNowcastKey = nowcastKey
 
-        if case let .image(nowImage)? = tiles[nowURL],
+        if case let .image(nowImage)? = tiles.peek(nowURL),
            Self.samplePeakRate(in: nowImage, cx: sample.x, cy: sample.y) != nil {
             setRadarNowcast(start: nil, peakMmH: nil)
             return
@@ -832,7 +913,7 @@ final class RadarStore: ObservableObject {
 
         for frame in forecastFrames {
             let url = timeline.tileURL(frame: frame, tile: sample.tile)
-            guard case let .image(image)? = tiles[url] else { continue }
+            guard case let .image(image)? = tiles.peek(url) else { continue }
             if let rate = Self.samplePeakRate(in: image, cx: sample.x, cy: sample.y) {
                 setRadarNowcast(start: frame.time, peakMmH: rate)
                 return
@@ -904,14 +985,14 @@ final class RadarStore: ObservableObject {
         let tileID = location.tile(zoom: zoom)
         let currFrame = timeline.frames[latestIdx]
         let currURL = timeline.tileURL(frame: currFrame, tile: tileID)
-        guard case let .image(currImage)? = tiles[currURL] else { return }
+        guard case let .image(currImage)? = tiles.peek(currURL) else { return }
 
         var chosenPrev: (frame: RadarFrame, url: String, image: CGImage)?
         for idx in [latestIdx - 2, latestIdx - 1] where idx >= 0 {
             let candidate = timeline.frames[idx]
             guard !candidate.isForecast else { continue }
             let url = timeline.tileURL(frame: candidate, tile: tileID)
-            if case let .image(prevImage)? = tiles[url] {
+            if case let .image(prevImage)? = tiles.peek(url) {
                 chosenPrev = (candidate, url, prevImage)
                 break
             }
@@ -926,7 +1007,8 @@ final class RadarStore: ObservableObject {
         guard dt >= 120 else { return }
 
         let gridSize = 24
-        let tileMeters = 40_075_016.68557849 * cos(location.latitude * .pi / 180.0) / Double(1 << zoom)
+        let clampedLat = min(max(location.latitude, -WorldPoint.maxLatitude), WorldPoint.maxLatitude)
+        let tileMeters = 40_075_016.68557849 * cos(clampedLat * .pi / 180.0) / Double(1 << zoom)
         let metersPerCell = max(tileMeters, 1.0) / Double(gridSize)
         let prevImage = prev.image
 

@@ -34,46 +34,55 @@ struct AccuracyStore: Sendable {
             try? FileManager.default.removeItem(at: file)
             return AccuracyHistory()
         }
-        guard let data = try? Data(contentsOf: file) else { return AccuracyHistory() }
+        guard let rawData = try? Data(contentsOf: file) else { return AccuracyHistory() }
+        let data = NetworkSecurity.stripUTF8BOM(rawData)
         guard data.count <= Self.maxSingleFileBytes,
               let decoded = try? JSONDecoder().decode(AccuracyHistory.self, from: data) else {
-            // Corrupt or oversized file: remove so it doesn't linger on disk.
+            // Unparseable or oversized file: remove so it doesn't linger on disk.
             try? FileManager.default.removeItem(at: file)
             return AccuracyHistory()
         }
         return Self.sanitize(decoded)
     }
 
-    /// Drops corrupt/non-finite entries and enforces collection caps on decoded accuracy histories.
+    /// Drops corrupt/non-finite entries, merges duplicate buckets, clamps counters, and enforces collection caps.
     static func sanitize(_ history: AccuracyHistory) -> AccuracyHistory {
         var cleanPending: [ForecastSnapshot] = []
         cleanPending.reserveCapacity(min(history.pending.count, AccuracyEngine.maxPendingSnapshots))
+        var seenPending: Set<String> = []
         for snap in history.pending {
             guard !snap.modelID.isEmpty,
                   snap.leadHours > 0,
                   snap.targetTime.timeIntervalSince1970.isFinite,
                   snap.rainStart.timeIntervalSince1970.isFinite else { continue }
             var copy = snap
-            copy.rainHours = min(max(snap.rainHours, 1), 24)
-            if let t = copy.temperature, !t.isFinite { copy.temperature = nil }
-            if let w = copy.windSpeed, (!w.isFinite || w < 0) { copy.windSpeed = nil }
-            if let p = copy.precipitation, (!p.isFinite || p < 0) { copy.precipitation = nil }
+            copy.rainHours = min(max(snap.rainHours, 1), AccuracyEngine.maxSnapshotRainHours)
+            if let t = copy.temperature, (!t.isFinite || !(-95.0...65.0).contains(t)) { copy.temperature = nil }
+            if let w = copy.windSpeed, (!w.isFinite || !(0.0...120.0).contains(w)) { copy.windSpeed = nil }
+            if let p = copy.precipitation, (!p.isFinite || !(0.0...500.0).contains(p)) { copy.precipitation = nil }
+            if copy.temperature == nil && copy.windSpeed == nil && copy.precipitation == nil { continue }
+            let dedupKey = "\(copy.modelID)|\(copy.leadHours)|\(Int64(copy.targetTime.timeIntervalSince1970.rounded()))"
+            guard seenPending.insert(dedupKey).inserted else { continue }
             cleanPending.append(copy)
             if cleanPending.count >= AccuracyEngine.maxPendingSnapshots { break }
         }
 
         var cleanBuckets: [AccuracyBucket] = []
+        var bucketIndexByKey: [String: Int] = [:]
         cleanBuckets.reserveCapacity(min(history.buckets.count, AccuracyEngine.maxBuckets))
         for bucket in history.buckets {
             guard !bucket.modelID.isEmpty,
                   bucket.leadHours > 0,
-                  bucket.sampleCount >= 0,
+                  bucket.sampleCount > 0,
                   bucket.temperatureCount >= 0,
                   bucket.windCount >= 0,
                   bucket.rainCount >= 0,
                   bucket.rainHits >= 0,
                   bucket.relativeCount >= 0,
                   bucket.rainFalseAlarms >= 0,
+                  bucket.temperatureRelativeCount >= 0,
+                  bucket.rainRelativeCount >= 0,
+                  bucket.windRelativeCount >= 0,
                   bucket.temperatureErrorSum.isFinite,
                   bucket.windErrorSum.isFinite,
                   bucket.relativeScoreSum.isFinite,
@@ -85,14 +94,21 @@ struct AccuracyStore: Sendable {
                   bucket.rainRelativeSum.isFinite,
                   bucket.windRelativeSum.isFinite else { continue }
             var copy = bucket
+            copy.rainHits = min(max(copy.rainHits, 0), copy.rainCount)
+            copy.rainFalseAlarms = min(max(copy.rainFalseAlarms, 0), max(copy.rainCount - copy.rainHits, 0))
             if abs(copy.temperatureBiasSum) > copy.temperatureErrorSum {
                 copy.temperatureBiasSum = min(max(copy.temperatureBiasSum, -copy.temperatureErrorSum), copy.temperatureErrorSum)
             }
             if abs(copy.windBiasSum) > copy.windErrorSum {
                 copy.windBiasSum = min(max(copy.windBiasSum, -copy.windErrorSum), copy.windErrorSum)
             }
-            cleanBuckets.append(copy)
-            if cleanBuckets.count >= AccuracyEngine.maxBuckets { break }
+            let bKey = "\(copy.modelID)|\(copy.day)|\(copy.leadHours)"
+            if let existingIdx = bucketIndexByKey[bKey] {
+                cleanBuckets[existingIdx] = cleanBuckets[existingIdx] + copy
+            } else if cleanBuckets.count < AccuracyEngine.maxBuckets {
+                bucketIndexByKey[bKey] = cleanBuckets.count
+                cleanBuckets.append(copy)
+            }
         }
         return AccuracyHistory(pending: cleanPending, buckets: cleanBuckets)
     }

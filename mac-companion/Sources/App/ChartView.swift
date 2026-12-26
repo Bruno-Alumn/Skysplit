@@ -458,6 +458,7 @@ struct ChartCanvas: View, Equatable {
 
     var body: some View {
         Canvas { context, size in
+            guard size.width > 24, size.height > 24 else { return }
             let geometry = ChartGeometry(size: size, hours: data.hours, scale: data.scale)
             drawNights(&context, geometry)
             drawAxes(&context, geometry)

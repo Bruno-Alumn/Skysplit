@@ -197,7 +197,7 @@ enum AirQualityMetrics {
     }
 
     /// Formats the enriched menu-bar tooltip combining temperature consensus, wind gusts, AQI/pollen,
-    /// and any active severe-weather advisory.
+    /// active severe-weather advisories, and offline/cached/updating status.
     static func menuBarTooltip(
         cityName: String?,
         summary: ConsensusSummary?,
@@ -206,27 +206,47 @@ enum AirQualityMetrics {
         currentGustsMs: Double? = nil,
         airQualityPoint: AirQualityPoint? = nil,
         aqiScale: AQIScale = .european,
-        topAdvisory: WeatherAdvisory? = nil
+        topAdvisory: WeatherAdvisory? = nil,
+        isStale: Bool = false,
+        isOffline: Bool = false,
+        isRefreshing: Bool = false
     ) -> String {
-        guard let cityName else { return "Skysplit: pick a city" }
-        guard let summary, let temperature = summary.temperature else { return "Skysplit: \(cityName)" }
+        guard let cleanCity = ConsensusSummary.sanitizedDisplayCityName(cityName) else {
+            return "Skysplit: pick a city"
+        }
+        guard let summary, let temperature = summary.temperature, temperature.median.isFinite else {
+            if isOffline { return "Skysplit: \(cleanCity) · Offline" }
+            if isRefreshing { return "Skysplit: \(cleanCity) · Updating…" }
+            return "Skysplit: \(cleanCity)"
+        }
 
-        var headlineParts = ["\(cityName): \(formatter.temperature(temperature.median)) from \(UnitFormatter.plural(temperature.count, "model"))"]
+        var headlineParts = ["\(cleanCity): \(formatter.temperature(temperature.median)) from \(UnitFormatter.plural(max(temperature.count, 1), "model"))"]
         if let confidence = summary.confidence {
             headlineParts.append("\(confidence.label) agreement")
         }
         var lines = [headlineParts.joined(separator: ", ")]
 
+        if isStale {
+            lines.append(isOffline ? "Offline · Cached forecast" : "Cached forecast")
+        }
+
         if let advisory = topAdvisory {
             let tag = advisory.isOfficial ? advisory.source : advisory.severity.label
-            lines.append("\(tag): \(advisory.title) — \(advisory.summary)")
+            let cleanTitle = ConsensusSummary.sanitizedDisplayCityName(advisory.title, maxLength: 80) ?? advisory.title
+            let cleanSummary = ConsensusSummary.sanitizedDisplayCityName(advisory.summary, maxLength: 140)
+            if let cleanSummary, !cleanSummary.isEmpty {
+                lines.append("\(tag): \(cleanTitle) — \(cleanSummary)")
+            } else {
+                lines.append("\(tag): \(cleanTitle)")
+            }
         }
 
         var extras: [String] = []
-        if let gusts = currentGustsMs {
-            let sustained = currentWindMs ?? 0
+        if let gusts = currentGustsMs, gusts.isFinite, gusts >= 0 {
+            let validWind = currentWindMs.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+            let sustained = validWind ?? 0
             if gusts >= 8.0 || (gusts - sustained) >= 3.0 {
-                if let wind = currentWindMs, wind >= 1.0 {
+                if let wind = validWind, wind >= 1.0 {
                     extras.append("Wind \(formatter.detailed(wind, metric: .wind)) (gusts \(formatter.detailed(gusts, metric: .wind)))")
                 } else {
                     extras.append("Gusts \(formatter.detailed(gusts, metric: .wind))")

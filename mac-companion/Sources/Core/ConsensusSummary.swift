@@ -46,8 +46,9 @@ struct ConsensusSummary: Equatable, Sendable {
 
     /// In case of doubt, it's better to take an umbrella: a tie counts as rain.
     var isRainExpected: Bool {
-        guard let rainOutlook else { return false }
-        return rainOutlook.rainyModels > 0 && rainOutlook.rainyModels * 2 >= rainOutlook.totalModels
+        guard let rainOutlook, rainOutlook.totalModels > 0 else { return false }
+        let rainy = min(max(rainOutlook.rainyModels, 0), rainOutlook.totalModels)
+        return rainy > 0 && rainy * 2 >= rainOutlook.totalModels
     }
 
     /// Formats the consensus for the menu bar according to the chosen style.
@@ -55,22 +56,45 @@ struct ConsensusSummary: Equatable, Sendable {
     /// - `.tempAndRain`: "18° · 4/5 rain" when most models see rain coming, "18°" otherwise.
     /// - `.compact`: "18°" only.
     func menuBarTitle(_ formatter: UnitFormatter, style: MenuBarStyle = .detailed) -> String {
-        guard let temperature else { return "--°" }
+        guard let temperature, temperature.median.isFinite else { return "--°" }
         let value = formatter.temperature(temperature.median)
         switch style {
         case .detailed:
-            if isRainExpected, let rainOutlook {
-                return "\(value) · \(rainOutlook.rainyModels)/\(rainOutlook.totalModels) rain"
+            if isRainExpected, let rainOutlook, rainOutlook.totalModels > 0 {
+                let rainy = min(max(rainOutlook.rainyModels, 0), rainOutlook.totalModels)
+                return "\(value) · \(rainy)/\(rainOutlook.totalModels) rain"
             }
-            return temperature.count >= 2 ? "\(value) \(formatter.halfSpread(temperature))" : value
+            return temperature.count >= 2 && temperature.spread.isFinite
+                ? "\(value) \(formatter.halfSpread(temperature))"
+                : value
         case .tempAndRain:
-            if isRainExpected, let rainOutlook {
-                return "\(value) · \(rainOutlook.rainyModels)/\(rainOutlook.totalModels) rain"
+            if isRainExpected, let rainOutlook, rainOutlook.totalModels > 0 {
+                let rainy = min(max(rainOutlook.rainyModels, 0), rainOutlook.totalModels)
+                return "\(value) · \(rainy)/\(rainOutlook.totalModels) rain"
             }
             return value
         case .compact:
             return value
         }
+    }
+
+    /// Strips control/newline characters, collapses whitespace, and caps overly long city labels for menu-bar tooltips & VoiceOver.
+    static func sanitizedDisplayCityName(_ raw: String?, maxLength: Int = 48) -> String? {
+        guard let raw else { return nil }
+        let limit = max(maxLength, 4)
+        let scalars = raw.unicodeScalars.map { scalar -> UnicodeScalar in
+            if CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) {
+                return " "
+            }
+            return scalar
+        }
+        let cleaned = String(String.UnicodeScalarView(scalars))
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        guard !cleaned.isEmpty else { return nil }
+        guard cleaned.count > limit else { return cleaned }
+        let prefix = String(cleaned.prefix(limit - 1)).trimmingCharacters(in: .whitespaces)
+        return prefix + "…"
     }
 
     private static func rainStart(in comparison: Comparison, outlook: RainAgreement?) -> Date? {

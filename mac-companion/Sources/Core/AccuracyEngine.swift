@@ -53,6 +53,22 @@ enum AccuracyEngine {
     // An average error of 5 °C or 5 m/s is worthless.
     private static let worstTemperatureError = 5.0
     private static let worstWindError = 5.0
+    private static let minValidTempC = -95.0
+    private static let maxValidTempC = 65.0
+    private static let maxValidWindMs = 120.0
+    private static let maxValidPrecipMm = 500.0
+
+    private static func isValidTemp(_ value: Double) -> Bool {
+        value.isFinite && (minValidTempC...maxValidTempC).contains(value)
+    }
+
+    private static func isValidWind(_ value: Double) -> Bool {
+        value.isFinite && (0.0...maxValidWindMs).contains(value)
+    }
+
+    private static func isValidPrecip(_ value: Double) -> Bool {
+        value.isFinite && (0.0...maxValidPrecipMm).contains(value)
+    }
 
     /// Share of the overall score.
     static func weight(of metric: AccuracyMetric) -> Double {
@@ -91,9 +107,9 @@ enum AccuracyEngine {
                     modelID: forecast.modelID,
                     leadHours: lead,
                     targetTime: target,
-                    temperature: sample.temperature.flatMap(rounded),
-                    windSpeed: sample.windSpeed.flatMap(rounded),
-                    precipitation: sample.rainAmount.flatMap(rounded),
+                    temperature: sample.temperature.flatMap { isValidTemp($0) ? rounded($0) : nil },
+                    windSpeed: sample.windSpeed.flatMap { isValidWind($0) ? rounded($0) : nil },
+                    precipitation: sample.rainAmount.flatMap { isValidPrecip($0) ? rounded($0) : nil },
                     rainStart: sample.precipitationStep?.start,
                     rainHours: min(max(sample.precipitationStep?.hours ?? 1, 1), maxSnapshotRainHours)
                 )
@@ -128,33 +144,66 @@ enum AccuracyEngine {
 
     /// Verifies matured forecasts for which there is an observation, and keeps others for later.
     static func verify(_ history: AccuracyHistory, observations: [HourlyObservation], now: Date) -> AccuracyHistory {
+        // Floor observation timestamps to UTC hour and merge duplicates so empty/nil observations never clobber valid data.
         var observationsByTime: [Date: HourlyObservation] = [:]
         for observation in observations {
-            observationsByTime[observation.time] = observation
+            guard observation.time.timeIntervalSince1970.isFinite else { continue }
+            let bucketHour = floorHour(observation.time)
+            let safeTemp = observation.temperature.flatMap { isValidTemp($0) ? $0 : nil }
+            let safeWind = observation.windSpeed.flatMap { isValidWind($0) ? $0 : nil }
+            let safePrecip = observation.precipitation.flatMap { isValidPrecip($0) ? $0 : nil }
+            if let existing = observationsByTime[bucketHour] {
+                observationsByTime[bucketHour] = HourlyObservation(
+                    time: bucketHour,
+                    temperature: safeTemp ?? existing.temperature,
+                    windSpeed: safeWind ?? existing.windSpeed,
+                    precipitation: safePrecip ?? existing.precipitation
+                )
+            } else if safeTemp != nil || safeWind != nil || safePrecip != nil {
+                observationsByTime[bucketHour] = HourlyObservation(
+                    time: bucketHour,
+                    temperature: safeTemp,
+                    windSpeed: safeWind,
+                    precipitation: safePrecip
+                )
+            }
         }
 
-        var buckets = history.buckets
+        var buckets = mergeValidBuckets(history.buckets)
         var indices: [BucketKey: Int] = [:]
         for (index, bucket) in buckets.enumerated() {
             indices[BucketKey(bucket)] = index
         }
 
+        // Deduplicate pending snapshots before grouping so duplicate entries cannot double-count or skew relative scores.
+        var seenPending = Set<PendingKey>()
+        let uniquePending = history.pending.filter { snap in
+            seenPending.insert(PendingKey(modelID: snap.modelID, leadHours: snap.leadHours, targetTime: snap.targetTime)).inserted
+        }
+
         var verified: Set<ForecastSnapshot> = []
-        for group in groups(history.pending) where isMatured(group, now: now) {
-            let targetTime = group[0].targetTime
+        for group in groups(uniquePending) where isMatured(group, now: now) {
+            let targetTime = floorHour(group[0].targetTime)
             let observation = observationsByTime[targetTime]
             var errors: [SnapshotError] = []
             var isWaitingForRain = false
             for snapshot in group {
                 let rain = observedRain(for: snapshot, in: observationsByTime)
-                if snapshot.precipitation != nil, rain == nil, now.timeIntervalSince(targetTime) < rainPatience {
+                let snapPrecip = snapshot.precipitation.flatMap { isValidPrecip($0) ? $0 : nil }
+                if snapPrecip != nil, rain == nil, now.timeIntervalSince(targetTime) < rainPatience {
                     isWaitingForRain = true
                     break
                 }
                 errors.append(SnapshotError(
-                    temperatureBias: bias(snapshot.temperature, observation?.temperature),
-                    windBias: bias(snapshot.windSpeed, observation?.windSpeed),
-                    isRainForecast: snapshot.precipitation.map(isWet),
+                    temperatureBias: bias(
+                        snapshot.temperature.flatMap { isValidTemp($0) ? $0 : nil },
+                        observation?.temperature
+                    ),
+                    windBias: bias(
+                        snapshot.windSpeed.flatMap { isValidWind($0) ? $0 : nil },
+                        observation?.windSpeed
+                    ),
+                    isRainForecast: snapPrecip.map(isWet),
                     isRainObserved: rain.map(isWet)
                 ))
             }
@@ -174,7 +223,7 @@ enum AccuracyEngine {
         }
 
         var updated = history
-        updated.pending = history.pending.filter { !verified.contains($0) }
+        updated.pending = uniquePending.filter { !verified.contains($0) }
         updated.buckets = buckets
         return prune(updated, now: now)
     }
@@ -320,7 +369,7 @@ enum AccuracyEngine {
         var total = 0.0
         for hour in 0..<hours {
             let time = firstHour.addingTimeInterval(Double(hour) * secondsPerHour)
-            guard let amount = observations[time]?.precipitation, amount.isFinite, amount >= 0 else { return nil }
+            guard let amount = observations[time]?.precipitation, isValidPrecip(amount) else { return nil }
             total += amount
         }
         return total.isFinite ? total : nil
@@ -417,10 +466,32 @@ enum AccuracyEngine {
         return diff.isFinite ? diff : nil
     }
 
+    /// Sanitizes and merges duplicate `(modelID, day, leadHours)` buckets, optionally restricting to the 30-day window ending at `now`.
+    static func mergeValidBuckets(_ buckets: [AccuracyBucket], now: Date? = nil) -> [AccuracyBucket] {
+        let dayRange: ClosedRange<Int>? = now.flatMap { ref in
+            guard ref.timeIntervalSince1970.isFinite else { return nil }
+            let today = day(of: ref)
+            return (today - windowInDays + 1)...today
+        }
+        var merged: [AccuracyBucket] = []
+        var indices: [BucketKey: Int] = [:]
+        for bucket in buckets where !bucket.modelID.isEmpty && bucket.leadHours > 0 && isValidBucket(bucket) {
+            if let dayRange, !dayRange.contains(bucket.day) { continue }
+            let key = BucketKey(bucket)
+            if let existingIdx = indices[key] {
+                merged[existingIdx] = merged[existingIdx] + bucket
+            } else {
+                indices[key] = merged.count
+                merged.append(bucket)
+            }
+        }
+        return merged
+    }
+
     // MARK: - Report
 
-    static func report(_ history: AccuracyHistory) -> AccuracyReport {
-        let validBuckets = history.buckets.filter(isValidBucket)
+    static func report(_ history: AccuracyHistory, now: Date? = nil) -> AccuracyReport {
+        let validBuckets = mergeValidBuckets(history.buckets, now: now)
         let all = sum(validBuckets)
         let allByLead = Dictionary(grouping: validBuckets, by: \.leadHours).compactMapValues(sum)
 
@@ -450,9 +521,10 @@ enum AccuracyEngine {
         func maturity(of group: [ForecastSnapshot]) -> Date {
             group.map(\.maturityTime).max() ?? .distantFuture
         }
+        let mergedHistory = AccuracyHistory(pending: history.pending, buckets: validBuckets)
         var trends: [AccuracyMetric: AccuracyTrend] = [:]
         for metric in AccuracyMetric.allCases {
-            let trend = computeTrend(history, metric: metric)
+            let trend = computeTrend(mergedHistory, metric: metric, now: now)
             if !trend.days.isEmpty {
                 trends[metric] = trend
             }
@@ -469,8 +541,8 @@ enum AccuracyEngine {
     }
 
     /// Computes chronological daily accuracy trajectories per model for `metric`.
-    static func computeTrend(_ history: AccuracyHistory, metric: AccuracyMetric = .overall) -> AccuracyTrend {
-        let validBuckets = history.buckets.filter(isValidBucket)
+    static func computeTrend(_ history: AccuracyHistory, metric: AccuracyMetric = .overall, now: Date? = nil) -> AccuracyTrend {
+        let validBuckets = mergeValidBuckets(history.buckets, now: now)
         guard !validBuckets.isEmpty else { return AccuracyTrend() }
         let byDay = Dictionary(grouping: validBuckets, by: \.day)
         let sortedDays = byDay.keys.sorted()
@@ -759,6 +831,11 @@ enum AccuracyEngine {
     }
 
     static func day(of time: Date) -> Int {
-        Int((time.timeIntervalSince1970 / secondsPerDay).rounded(.down))
+        let ts = time.timeIntervalSince1970
+        guard ts.isFinite else { return 0 }
+        let raw = (ts / secondsPerDay).rounded(.down)
+        guard raw.isFinite else { return 0 }
+        let bounded = min(max(raw, -3_650_000), 3_650_000)
+        return Int(bounded)
     }
 }

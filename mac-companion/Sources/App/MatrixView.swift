@@ -24,23 +24,19 @@ struct MatrixSection: View {
                     .help("Group hours by three. Rain is added up, other values are those at the start.")
             }
 
-            MatrixView(
-                data: MatrixData(
-                    columns: comparison.columns(stepHours: store.stepHours, timeZone: store.city?.timeZone ?? .current),
-                    models: store.comparedModels,
-                    metric: store.metric,
-                    formatter: store.formatter,
-                    daylight: store.activeDaylight,
-                    labels: store.timeLabels,
-                    scheme: scheme
-                ),
+            MatrixCard(
+                comparison: comparison,
+                stepHours: store.stepHours,
+                timeZone: store.city?.timeZone ?? .current,
+                models: store.comparedModels,
+                metric: store.metric,
+                formatter: store.formatter,
+                daylight: store.activeDaylight,
+                labels: store.timeLabels,
+                scheme: scheme,
                 scrubber: store.scrubber
             )
-            .padding(.vertical, 6)
-            .padding(.leading, 8)
-            .card()
-            // Cells scroll under the rounded corners of the card.
-            .clipShape(RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
+            .equatable()
         }
     }
 
@@ -49,6 +45,53 @@ struct MatrixSection: View {
         guard let day = store.selectedDay else { return base }
         let label = day.hours.lowerBound == 0 ? "next 24 h" : store.timeLabels.weekday(day.start)
         return "\(base) · \(label)"
+    }
+}
+
+/// Equatable wrapper isolating `comparison.columns(...)` and `MatrixData` construction from unrelated
+/// `WeatherStore` mutations (`cityGlances`, `isRefreshing`, `exportNotice`, `cacheDiagnostics`, etc.).
+private struct MatrixCard: View, Equatable {
+    let comparison: Comparison
+    let stepHours: Int
+    let timeZone: TimeZone
+    let models: [WeatherModel]
+    let metric: Metric
+    let formatter: UnitFormatter
+    let daylight: [Bool]
+    let labels: TimeLabels
+    let scheme: ColorScheme
+    let scrubber: Scrubber
+
+    static func == (lhs: MatrixCard, rhs: MatrixCard) -> Bool {
+        lhs.comparison == rhs.comparison
+            && lhs.stepHours == rhs.stepHours
+            && lhs.timeZone == rhs.timeZone
+            && lhs.models == rhs.models
+            && lhs.metric == rhs.metric
+            && lhs.formatter == rhs.formatter
+            && lhs.daylight == rhs.daylight
+            && lhs.labels == rhs.labels
+            && lhs.scheme == rhs.scheme
+    }
+
+    var body: some View {
+        MatrixView(
+            data: MatrixData(
+                columns: comparison.columns(stepHours: stepHours, timeZone: timeZone),
+                models: models,
+                metric: metric,
+                formatter: formatter,
+                daylight: daylight,
+                labels: labels,
+                scheme: scheme
+            ),
+            scrubber: scrubber
+        )
+        .padding(.vertical, 6)
+        .padding(.leading, 8)
+        .card()
+        // Cells scroll under the rounded corners of the card.
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
     }
 }
 

@@ -95,16 +95,39 @@ final class FileSecretStore: SyncSecretStore, @unchecked Sendable {
             let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             if size > Self.maxFileBytes {
                 recoveredCorruptFile = true
-            } else if let data = try? Data(contentsOf: file) {
+            } else if let rawData = try? Data(contentsOf: file) {
+                let data = NetworkSecurity.stripUTF8BOM(rawData)
                 if let decoded = try? JSONDecoder().decode(Contents.self, from: data) {
                     contents = decoded
+                } else if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    // Salvage valid top-level fields independently so one corrupt section never wipes valid secrets.
+                    if let pass = obj["passphrase"] as? String, !pass.isEmpty {
+                        contents.passphrase = pass
+                    }
+                    if let rawKeys = obj["apiKeys"] as? [String: Any] {
+                        var salvagedKeys: [String: String] = [:]
+                        for (k, v) in rawKeys {
+                            if let str = v as? String, !k.isEmpty, !str.isEmpty {
+                                salvagedKeys[k] = str
+                            }
+                        }
+                        if !salvagedKeys.isEmpty {
+                            contents.apiKeys = salvagedKeys
+                        }
+                    }
+                    if let imported = obj["importedFromKeychain"] as? Bool {
+                        contents.importedFromKeychain = imported
+                    }
+                    recoveredCorruptFile = true
                 } else {
                     recoveredCorruptFile = true
                 }
             }
             if recoveredCorruptFile {
-                // Corrupt or oversized secrets file: heal cleanly without triggering a surprise Keychain loop.
-                contents.importedFromKeychain = true
+                // Corrupt or oversized secrets file: heal cleanly while preserving any salvaged fields.
+                if contents.importedFromKeychain == nil {
+                    contents.importedFromKeychain = true
+                }
                 write(contents)
             }
         }

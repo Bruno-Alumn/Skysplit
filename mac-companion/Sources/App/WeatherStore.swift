@@ -85,10 +85,13 @@ final class Scrubber: ObservableObject {
         pinnedModelID = pinnedModelID == modelID ? nil : modelID
     }
 
-    func reset() {
+    func reset(clearPinnedModel: Bool = false) {
         hovered = nil
         pinned = nil
         hoveredModelID = nil
+        if clearPinnedModel {
+            pinnedModelID = nil
+        }
         isHoveringMatrix = false
     }
 }
@@ -249,12 +252,23 @@ final class WeatherStore: ObservableObject {
     /// The radar only works while the popover is open and the Mac is awake/unlocked.
     @Published var isPopoverOpen = false {
         didSet {
-            if !isPopoverOpen {
-                radar.deactivate()
-                glancesTask?.cancel()
-                diagnosticsTask?.cancel()
+            if !isPopoverOpen && oldValue {
+                handlePopoverDidClose()
             }
         }
+    }
+
+    /// Cleanly tears down transient hover/scrub/model-focus/day-inspection/search/radar state on popover close.
+    func handlePopoverDidClose() {
+        radar.deactivate()
+        glancesTask?.cancel()
+        diagnosticsTask?.cancel()
+        scrubber.reset(clearPinnedModel: true)
+        if city != nil, isSearching {
+            isSearching = false
+        }
+        selectedDayIndex = nil
+        expandedDayIndex = nil
     }
     /// True while macOS is sleeping, displays are asleep, or the screen is locked.
     @Published private(set) var isSystemSuspended = false
@@ -996,7 +1010,7 @@ final class WeatherStore: ObservableObject {
         accuracy = nil
         selectedDayIndex = nil
         expandedDayIndex = nil
-        scrubber.reset()
+        scrubber.reset(clearPinnedModel: true)
         rebuild()
         loadAccuracy()
         refresh()
@@ -1723,11 +1737,12 @@ final class WeatherStore: ObservableObject {
 
         let grid = TimeGrid.starting(at: now, hours: Self.horizonHours)
         let weights = weightConsensusByAccuracy ? AccuracyEngine.modelWeights(from: accuracy) : [:]
-        let comparison = Comparison(forecasts: enabled, grid: grid, modelWeights: weights)
         // An hour is a day hour when the sun is up at its middle.
         let isDaylight: (Date) -> Bool = { time in
             Solar.isDaylight(at: time.addingTimeInterval(1800), latitude: city.latitude, longitude: city.longitude)
         }
+        let gridDaylight = grid.indices.map { isDaylight(grid.time(at: $0)) }
+        let comparison = Comparison(forecasts: enabled, grid: grid, modelWeights: weights, daylight: gridDaylight)
         summary = ConsensusSummary(
             comparison: comparison,
             isDaylight: Solar.isDaylight(at: now, latitude: city.latitude, longitude: city.longitude)
@@ -1744,7 +1759,8 @@ final class WeatherStore: ObservableObject {
             daysAfterToday: DailyOutlook.daysAfterToday,
             timeZone: city.timeZone
         )
-        let fullComparison = Comparison(forecasts: enabled, grid: daysGrid, modelWeights: weights)
+        let fullDaylight = daysGrid.indices.map { isDaylight(daysGrid.time(at: $0)) }
+        let fullComparison = Comparison(forecasts: enabled, grid: daysGrid, modelWeights: weights, daylight: fullDaylight)
         days = DailyOutlook.days(in: fullComparison, timeZone: city.timeZone, now: now)
         if let index = selectedDayIndex, !days.indices.contains(index) {
             selectedDayIndex = nil
@@ -1754,8 +1770,8 @@ final class WeatherStore: ObservableObject {
         }
         rainTimeline = RainTimeline(comparison: comparison)
         pressureHistory48h = ConsensusEngine.pressureHistory48h(in: comparison)
-        daylight = grid.indices.map { isDaylight(grid.time(at: $0)) }
-        extendedDaylight = daysGrid.indices.map { isDaylight(daysGrid.time(at: $0)) }
+        daylight = gridDaylight
+        extendedDaylight = fullDaylight
         extendedComparison = fullComparison
         self.comparison = comparison
         refreshSevereAdvisories(now: now)

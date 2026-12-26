@@ -170,13 +170,22 @@ enum AccessibilityFormatting {
         summary: ConsensusSummary?,
         formatter: UnitFormatter
     ) -> String {
-        guard let cityName, !cityName.isEmpty else { return "Skysplit weather, no city selected" }
-        guard let summary, let temp = summary.temperature else { return "Skysplit weather for \(cityName)" }
-        var parts = ["Skysplit, \(cityName), \(formatter.temperature(temp.median)) \(formatter.temperature.spokenName)"]
-        if summary.isRainExpected, let outlook = summary.rainOutlook {
-            parts.append(UnitFormatter.modelsSeeRain(outlook.rainyModels, of: outlook.totalModels))
+        guard let cleanCity = ConsensusSummary.sanitizedDisplayCityName(cityName) else {
+            return "Skysplit weather, no city selected"
+        }
+        guard let summary, let temp = summary.temperature, temp.median.isFinite else {
+            return "Skysplit weather for \(cleanCity)"
+        }
+        var parts = ["Skysplit, \(cleanCity), \(formatter.temperature(temp.median)) \(formatter.temperature.spokenName)"]
+        if summary.isRainExpected, let outlook = summary.rainOutlook, outlook.totalModels > 0 {
+            let rainy = min(max(outlook.rainyModels, 0), outlook.totalModels)
+            parts.append(UnitFormatter.modelsSeeRain(rainy, of: outlook.totalModels))
         } else if let confidence = summary.confidence {
-            parts.append("\(formatter.halfSpread(temp)), \(confidence.label) agreement")
+            if temp.count >= 2 && temp.spread.isFinite {
+                parts.append("\(formatter.halfSpread(temp)), \(confidence.label) agreement")
+            } else {
+                parts.append("\(confidence.label) agreement")
+            }
         }
         return parts.joined(separator: ", ")
     }

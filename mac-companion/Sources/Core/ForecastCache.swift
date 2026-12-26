@@ -275,13 +275,13 @@ actor ForecastCache {
             try? FileManager.default.removeItem(at: file)
             return nil
         }
-        guard let data = try? Data(contentsOf: file), data.count <= Self.maxSingleFileBytes else {
+        guard let rawData = try? Data(contentsOf: file), rawData.count <= Self.maxSingleFileBytes else {
             if FileManager.default.fileExists(atPath: file.path) {
                 try? FileManager.default.removeItem(at: file)
             }
             return nil
         }
-        return data
+        return NetworkSecurity.stripUTF8BOM(rawData)
     }
 
     private func readFromDisk(_ key: String) -> ModelForecast? {

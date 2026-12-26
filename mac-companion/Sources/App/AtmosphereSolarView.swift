@@ -32,7 +32,8 @@ struct AtmosphereSolarSection: View {
                 let now = Date()
                 return abs(now.timeIntervalSince(hourDate)) < 2 * secondsPerHour ? now : hourDate
             }()
-            let solarDay = Solar.day(
+            let solarDay = SolarCurveCache.solarDay(
+                cityID: city.id,
                 at: referenceDate,
                 latitude: city.latitude,
                 longitude: city.longitude,
@@ -53,7 +54,7 @@ struct AtmosphereSolarSection: View {
             let dewPoint = consensus.dewPoint
             let humidity = consensus.humidity
             let pressure = consensus.surfacePressure
-            let modelUV = consensus.uvIndex
+            let modelUV = consensus.uvIndex.map { solarDay.isDaylight ? $0 : 0.0 }
             let resolvedUV = modelUV ?? Solar.estimateUVIndex(
                 elevation: solarDay.currentElevation,
                 cloudCover: consensus[.clouds]?.median
@@ -552,10 +553,18 @@ struct AtmosphereSolarSection: View {
     }
 }
 
-/// Memoizes per-day solar elevation curves and daily peak UV on the main actor so
-/// pointer scrubbing across hours of the same day avoids redundant astronomical sweeps.
+/// Memoizes per-day solar boundaries (sunrise/sunset/twilight), elevation curves, and daily peak UV
+/// on the main actor so pointer scrubbing across hours of the same day avoids redundant astronomical sweeps.
 @MainActor
 private enum SolarCurveCache {
+    private struct DayKey: Hashable {
+        let cityID: Int
+        let latE3: Int
+        let lonE3: Int
+        let dayStart: TimeInterval
+        let tzID: String
+    }
+
     private struct CurveKey: Hashable {
         let cityID: Int
         let latE3: Int
@@ -579,12 +588,89 @@ private enum SolarCurveCache {
         let time: Date
     }
 
+    private static var days: [DayKey: SolarDay] = [:]
     private static var curves: [CurveKey: [Double]] = [:]
     private static var peaks: [UVKey: PeakUVResult] = [:]
 
     private static func quantize(_ value: Double) -> Int {
         guard value.isFinite else { return 0 }
         return Int((value * 1000).rounded())
+    }
+
+    /// Reuses cached per-day sunrise/sunset/twilight bisections while updating instant-specific elevation & countdowns.
+    static func solarDay(
+        cityID: Int,
+        at reference: Date,
+        latitude: Double,
+        longitude: Double,
+        timeZone: TimeZone
+    ) -> SolarDay {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let dayStart = calendar.startOfDay(for: reference)
+        let key = DayKey(
+            cityID: cityID,
+            latE3: quantize(latitude),
+            lonE3: quantize(longitude),
+            dayStart: dayStart.timeIntervalSince1970,
+            tzID: timeZone.identifier
+        )
+        let base: SolarDay
+        if let cached = days[key] {
+            base = cached
+        } else {
+            let computed = Solar.day(at: reference, latitude: latitude, longitude: longitude, timeZone: timeZone)
+            if days.count >= 16 { days.removeAll() }
+            days[key] = computed
+            return computed
+        }
+        let currentElevation = Solar.elevation(at: reference, latitude: latitude, longitude: longitude)
+        let daySpan = max(base.dayEnd.timeIntervalSince(base.dayStart), 60)
+        let remainingSeconds: TimeInterval = {
+            if base.isPolarDay {
+                return min(max(base.dayEnd.timeIntervalSince(reference), 0), daySpan)
+            }
+            if base.isPolarNight { return 0 }
+            if let sunrise = base.sunrise, let sunset = base.sunset {
+                if sunrise <= sunset {
+                    if reference >= sunrise && reference <= sunset {
+                        return max(sunset.timeIntervalSince(reference), 0)
+                    }
+                    return 0
+                } else {
+                    // Sunlit interval wraps across midnight; fall back to exact computation.
+                    return Double(Solar.day(at: reference, latitude: latitude, longitude: longitude, timeZone: timeZone).remainingDaylightMinutes) * 60
+                }
+            } else if base.sunrise != nil || base.sunset != nil {
+                // Polar transition day with a single sunrise or sunset crossing; fall back to exact computation.
+                return Double(Solar.day(at: reference, latitude: latitude, longitude: longitude, timeZone: timeZone).remainingDaylightMinutes) * 60
+            }
+            return 0
+        }()
+        let minutesUntilSunrise: Int? = {
+            guard currentElevation <= Solar.daylightHorizonDegrees, !base.isPolarNight,
+                  let sunrise = base.sunrise, sunrise > reference else { return nil }
+            return max(Int((sunrise.timeIntervalSince(reference) / 60).rounded()), 1)
+        }()
+        return SolarDay(
+            dayStart: base.dayStart,
+            dayEnd: base.dayEnd,
+            reference: reference,
+            sunrise: base.sunrise,
+            solarNoon: base.solarNoon,
+            sunset: base.sunset,
+            daylightMinutes: base.daylightMinutes,
+            remainingDaylightMinutes: max(Int((remainingSeconds / 60).rounded()), 0),
+            minutesUntilSunrise: minutesUntilSunrise,
+            currentElevation: currentElevation,
+            maxElevation: base.maxElevation,
+            isPolarDay: base.isPolarDay,
+            isPolarNight: base.isPolarNight,
+            morningBlueStart: base.morningBlueStart,
+            morningGoldenEnd: base.morningGoldenEnd,
+            eveningGoldenStart: base.eveningGoldenStart,
+            eveningBlueEnd: base.eveningBlueEnd
+        )
     }
 
     static func curve(
@@ -632,8 +718,10 @@ private enum SolarCurveCache {
             let t = source.grid.time(at: i)
             guard t >= dayStart, t < dayEnd else { continue }
             let c = source.consensus[i]
-            let u = c.uvIndex ?? Solar.estimateUVIndex(
-                elevation: Solar.elevation(at: t, latitude: latitude, longitude: longitude),
+            let elev = Solar.elevation(at: t, latitude: latitude, longitude: longitude)
+            let isUp = elev > Solar.daylightHorizonDegrees
+            let u = c.uvIndex.map { isUp ? $0 : 0.0 } ?? Solar.estimateUVIndex(
+                elevation: elev,
                 cloudCover: c[.clouds]?.median
             )
             if peak == nil || u > peak! {

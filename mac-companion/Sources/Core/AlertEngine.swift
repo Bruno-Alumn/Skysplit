@@ -337,24 +337,39 @@ enum AlertEngine {
                 return true
             }
         }
-        // Check any legacy severe fingerprint for the same city at >= candidate severity.
+        // Match only legacy fingerprints belonging to the SAME hazard (never suppress an unrelated hazard in the same city).
         if alert.kind == .severeWeather {
-            let cityPrefix = cityPrefixForSevere(alert.cooldownKey)
-            for (key, entry) in cooldownEntries where key.hasPrefix(cityPrefix) {
+            let hazardPipePrefix = alert.cooldownKey + "|"
+            let hazardColonPrefix = alert.cooldownKey + ":"
+            for (key, entry) in cooldownEntries where key.hasPrefix(hazardPipePrefix) || key.hasPrefix(hazardColonPrefix) {
                 guard isCooldownActive(sentAt: entry.sentAt, now: now, cooldown: alert.cooldown) else { continue }
                 if alert.severityRank <= entry.severityRank {
                     return true
                 }
             }
-            for (key, sentAt) in cooldowns where key.hasPrefix(cityPrefix) {
+            for (key, sentAt) in cooldowns where key.hasPrefix(hazardPipePrefix) || key.hasPrefix(hazardColonPrefix) {
                 guard isCooldownActive(sentAt: sentAt, now: now, cooldown: alert.cooldown) else { continue }
                 if alert.severityRank <= inferredLegacySeverityRank(for: key) {
                     return true
                 }
             }
-            if let lastFingerprint, lastFingerprint.hasPrefix(cityPrefix), let lastSentAt,
+            if let lastFingerprint,
+               (lastFingerprint.hasPrefix(hazardPipePrefix) || lastFingerprint.hasPrefix(hazardColonPrefix)),
+               let lastSentAt,
                isCooldownActive(sentAt: lastSentAt, now: now, cooldown: alert.cooldown),
                alert.severityRank <= inferredLegacySeverityRank(for: lastFingerprint) {
+                return true
+            }
+        }
+        if alert.kind == .rainStarting {
+            let rainPrefix = alert.cooldownKey + "|"
+            for (key, sentAt) in cooldowns where key.hasPrefix(rainPrefix) {
+                if isCooldownActive(sentAt: sentAt, now: now, cooldown: alert.cooldown) {
+                    return true
+                }
+            }
+            if let lastFingerprint, lastFingerprint.hasPrefix(rainPrefix), let lastSentAt,
+               isCooldownActive(sentAt: lastSentAt, now: now, cooldown: alert.cooldown) {
                 return true
             }
         }
@@ -370,12 +385,6 @@ enum AlertEngine {
             return true
         }
         return false
-    }
-
-    private static func cityPrefixForSevere(_ cooldownKey: String) -> String {
-        let parts = cooldownKey.split(separator: "|")
-        guard parts.count >= 2 else { return cooldownKey + "|" }
-        return "\(parts[0])|\(parts[1])|"
     }
 
     private static func inferredLegacySeverityRank(for key: String) -> Int {
@@ -480,14 +489,15 @@ enum AlertEngine {
                 let body = formatRainStartingAlert(nowcast: nowcast, timeZone: cityZone, uses24Hours: uses24Hours)
                 let title = "\(city.name) · Rain starting soon"
                 let startHourBucket = Int((nowcast.start.timeIntervalSince1970 / secondsPerHour).rounded(.down))
-                let key = "rain|\(city.id)|\(startHourBucket)"
+                let fingerprint = "rain|\(city.id)|\(startHourBucket)"
+                let cooldownKey = "rain|\(city.id)"
                 candidates.append(
                     AlertNotification(
                         kind: .rainStarting,
                         title: title,
                         body: body,
-                        fingerprint: key,
-                        cooldownKey: key,
+                        fingerprint: fingerprint,
+                        cooldownKey: cooldownKey,
                         severity: nil,
                         isOfficial: false,
                         cooldown: rainAlertCooldown

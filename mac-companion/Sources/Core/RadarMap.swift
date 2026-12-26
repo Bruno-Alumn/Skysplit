@@ -29,28 +29,47 @@ struct WorldPoint: Equatable, Sendable {
         y = min(max((1 - asinh(tan(radians)) / .pi) / 2, 0), 1)
     }
 
-    var latitude: Double { atan(sinh(.pi * (1 - 2 * y))) * 180 / .pi }
-    var longitude: Double { x * 360 - 180 }
+    static let minTileZoom = 0
+    static let maxTileZoom = 22
+
+    var latitude: Double {
+        guard y.isFinite else { return 0 }
+        let clampedY = min(max(y, 0), 1)
+        let lat = atan(sinh(.pi * (1 - 2 * clampedY))) * 180 / .pi
+        return min(max(lat, -Self.maxLatitude), Self.maxLatitude)
+    }
+
+    var longitude: Double {
+        guard x.isFinite else { return 0 }
+        return positiveRemainder(x, 1) * 360 - 180
+    }
 
     func tile(zoom: Int) -> TileID {
-        let count = 1 << zoom
-        return TileID(
-            zoom: zoom,
-            x: min(max(Int((x * Double(count)).rounded(.down)), 0), count - 1),
-            y: min(max(Int((y * Double(count)).rounded(.down)), 0), count - 1)
-        )
+        let safeZoom = min(max(zoom, Self.minTileZoom), Self.maxTileZoom)
+        let count = 1 << safeZoom
+        let wrappedX = x.isFinite ? positiveRemainder(x, 1) : 0.5
+        let clampedY = y.isFinite ? min(max(y, 0), 1) : 0.5
+        let rawX = Int((wrappedX * Double(count)).rounded(.down))
+        let tx = ((rawX % count) + count) % count
+        let ty = min(max(Int((clampedY * Double(count)).rounded(.down)), 0), count - 1)
+        return TileID(zoom: safeZoom, x: tx, y: ty)
     }
 
     /// Tile and exact pixel offset inside a `tileSize x tileSize` radar tile at `zoom`.
     func tilePixel(zoom: Int, tileSize: Int = RadarTimeline.tileSize) -> (tile: TileID, x: Int, y: Int) {
-        let count = 1 << zoom
-        let fx = x * Double(count)
-        let fy = y * Double(count)
-        let tx = min(max(Int(fx.rounded(.down)), 0), count - 1)
+        let safeZoom = min(max(zoom, Self.minTileZoom), Self.maxTileZoom)
+        let safeTileSize = max(tileSize, 1)
+        let count = 1 << safeZoom
+        let wrappedX = x.isFinite ? positiveRemainder(x, 1) : 0.5
+        let clampedY = y.isFinite ? min(max(y, 0), 1) : 0.5
+        let fx = wrappedX * Double(count)
+        let fy = clampedY * Double(count)
+        let rawX = Int(fx.rounded(.down))
+        let tx = ((rawX % count) + count) % count
         let ty = min(max(Int(fy.rounded(.down)), 0), count - 1)
-        let px = min(max(Int(((fx - Double(tx)) * Double(tileSize)).rounded(.down)), 0), tileSize - 1)
-        let py = min(max(Int(((fy - Double(ty)) * Double(tileSize)).rounded(.down)), 0), tileSize - 1)
-        return (TileID(zoom: zoom, x: tx, y: ty), px, py)
+        let px = min(max(Int(((fx - Double(rawX)) * Double(safeTileSize)).rounded(.down)), 0), safeTileSize - 1)
+        let py = min(max(Int(((fy - Double(ty)) * Double(safeTileSize)).rounded(.down)), 0), safeTileSize - 1)
+        return (TileID(zoom: safeZoom, x: tx, y: ty), px, py)
     }
 }
 
@@ -82,7 +101,12 @@ struct RadarCamera: Equatable, Sendable {
 
     /// Position in the view in points, relative to the center of the map.
     func offset(of point: WorldPoint, tileSize: Double) -> (x: Double, y: Double) {
+        guard center.x.isFinite, center.y.isFinite, point.x.isFinite, point.y.isFinite,
+              zoom.isFinite, tileSize.isFinite, tileSize > 0 else {
+            return (0, 0)
+        }
         let worldSize = worldSize(tileSize)
+        guard worldSize.isFinite, worldSize > 0 else { return (0, 0) }
         // The shortest way may be through the 180th meridian.
         let dx = positiveRemainder(point.x - center.x + 0.5, 1) - 0.5
         return (dx * worldSize, (point.y - center.y) * worldSize)
@@ -90,7 +114,8 @@ struct RadarCamera: Equatable, Sendable {
 
     /// Moves the map, as if it was dragged by these numbers of points.
     func panned(byX dx: Double, y dy: Double, tileSize: Double) -> RadarCamera {
-        guard dx.isFinite, dy.isFinite, tileSize.isFinite, tileSize > 0 else { return self }
+        guard center.x.isFinite, center.y.isFinite, zoom.isFinite,
+              dx.isFinite, dy.isFinite, tileSize.isFinite, tileSize > 0 else { return self }
         let worldSize = worldSize(tileSize)
         guard worldSize.isFinite, worldSize > 0 else { return self }
         return RadarCamera(
@@ -104,7 +129,15 @@ struct RadarCamera: Equatable, Sendable {
 
     /// What is displayed at this position, in points relative to the center of the map. The opposite of `offset`.
     func point(atX offsetX: Double, y offsetY: Double, tileSize: Double) -> WorldPoint {
+        guard center.x.isFinite, center.y.isFinite, zoom.isFinite,
+              offsetX.isFinite, offsetY.isFinite, tileSize.isFinite, tileSize > 0 else {
+            return WorldPoint(
+                x: center.x.isFinite ? positiveRemainder(center.x, 1) : 0.5,
+                y: center.y.isFinite ? min(max(center.y, 0), 1) : 0.5
+            )
+        }
         let worldSize = worldSize(tileSize)
+        guard worldSize.isFinite, worldSize > 0 else { return center }
         return WorldPoint(
             x: positiveRemainder(center.x + offsetX / worldSize, 1),
             y: min(max(center.y + offsetY / worldSize, 0), 1)
@@ -120,15 +153,21 @@ struct RadarCamera: Equatable, Sendable {
     /// What is at (`focusX`, `focusY`), relative to the center of the map, stays there.
     func zoomed(by factor: Double, focusX: Double = 0, focusY: Double = 0, tileSize: Double) -> RadarCamera {
         guard factor.isFinite, factor > 0 else { return self }
-        return zoomed(to: zoom + log2(factor), focusX: focusX, focusY: focusY, tileSize: tileSize)
+        let baseZoom = zoom.isFinite ? zoom : Self.defaultZoom
+        return zoomed(to: baseZoom + log2(factor), focusX: focusX, focusY: focusY, tileSize: tileSize)
     }
 
-    func zoomed(to zoom: Double, focusX: Double = 0, focusY: Double = 0, tileSize: Double) -> RadarCamera {
-        guard zoom.isFinite, focusX.isFinite, focusY.isFinite, tileSize.isFinite, tileSize > 0 else { return self }
-        let newZoom = min(max(zoom, Self.minZoom), Self.maxZoom)
+    func zoomed(to targetZoom: Double, focusX: Double = 0, focusY: Double = 0, tileSize: Double) -> RadarCamera {
+        guard targetZoom.isFinite, focusX.isFinite, focusY.isFinite, tileSize.isFinite, tileSize > 0 else { return self }
+        let safeCurrentZoom = zoom.isFinite ? min(max(zoom, Self.minZoom), Self.maxZoom) : Self.defaultZoom
+        let safeCenter = WorldPoint(
+            x: center.x.isFinite ? positiveRemainder(center.x, 1) : 0.5,
+            y: center.y.isFinite ? min(max(center.y, 0), 1) : 0.5
+        )
+        let newZoom = min(max(targetZoom, Self.minZoom), Self.maxZoom)
         // The scale really applied, once limited.
-        let scale = pow(2, newZoom - self.zoom)
-        return RadarCamera(center: center, zoom: newZoom)
+        let scale = pow(2, newZoom - safeCurrentZoom)
+        return RadarCamera(center: safeCenter, zoom: newZoom)
             .panned(byX: focusX * (1 - scale), y: focusY * (1 - scale), tileSize: tileSize)
     }
 
@@ -207,6 +246,8 @@ struct RadarTimeline: Equatable, Sendable {
     /// Smoothed, and with snow.
     private static let options = "1_1"
     private static let maxLiveAge: TimeInterval = 25 * 60
+    /// Manifest age past which RainViewer frames are considered expired and require an automatic refresh (parity with Android).
+    static let maxExpiredAge: TimeInterval = 30 * 60
 
     let host: String
     /// From the oldest to the newest, deduplicated by timestamp (past strictly before forecast).
@@ -393,6 +434,16 @@ struct RadarTimeline: Equatable, Sendable {
         return abs(now.timeIntervalSince(frames[latestPastIndex].time)) < Self.maxLiveAge
     }
 
+    /// True when the latest observed radar scan is older than `maxAge` (default 30 min) or far in the future,
+    /// indicating the manifest needs a fresh RainViewer timeline fetch instead of looping dead tile URLs.
+    func isExpired(now: Date, maxAge: TimeInterval = Self.maxExpiredAge) -> Bool {
+        guard !frames.isEmpty, frames.indices.contains(latestPastIndex), maxAge.isFinite, maxAge > 0 else {
+            return true
+        }
+        let age = now.timeIntervalSince(frames[latestPastIndex].time)
+        return !age.isFinite || abs(age) >= maxAge
+    }
+
     func tileURL(frame: RadarFrame, tile: TileID) -> String {
         "\(host)\(frame.path)/\(Self.tileSize)/\(tile.zoom)/\(tile.x)/\(tile.y)/\(Self.colorScheme)/\(Self.options).png"
     }
@@ -571,10 +622,11 @@ extension RadarCamera {
 
     /// Ground meters represented by one screen point at `latitude`.
     func metersPerPoint(latitude: Double, tileSize: Double) -> Double {
-        guard tileSize > 0 else { return 0 }
+        guard latitude.isFinite, zoom.isFinite, tileSize.isFinite, tileSize > 0 else { return 0 }
         let clampedLat = min(max(latitude, -WorldPoint.maxLatitude), WorldPoint.maxLatitude)
         let latRad = clampedLat * .pi / 180
-        let worldPt = tileSize * pow(2, zoom)
+        let worldPt = tileSize * pow(2, min(max(zoom, Self.minZoom), Self.maxZoom))
+        guard worldPt.isFinite, worldPt > 0 else { return 0 }
         return max(Self.earthCircumferenceMeters * cos(latRad), 1.0) / worldPt
     }
 
@@ -770,24 +822,32 @@ extension RadarCamera {
         topInset: Double = 46,
         bottomInset: Double = 40
     ) -> [PlacedRadarCityPin<Payload>] {
-        guard !candidates.isEmpty, viewportWidth > 0, viewportHeight > 0 else { return [] }
+        guard !candidates.isEmpty,
+              center.x.isFinite, center.y.isFinite, zoom.isFinite,
+              viewportWidth.isFinite, viewportHeight.isFinite, tileSize.isFinite,
+              viewportWidth > 0, viewportHeight > 0, tileSize > 0 else { return [] }
         let minX = edgeInsetX
         let maxX = viewportWidth - edgeInsetX
         let minY = topInset
         let maxY = viewportHeight - bottomInset
         guard minX < maxX, minY < maxY else { return [] }
 
-        let activePos: (x: Double, y: Double)? = activeLocation.map { loc in
+        let activePos: (x: Double, y: Double)? = activeLocation.flatMap { loc in
+            guard loc.x.isFinite, loc.y.isFinite else { return nil }
             let off = offset(of: loc, tileSize: tileSize)
-            return (viewportWidth / 2 + off.x, viewportHeight / 2 + off.y)
+            let sx = viewportWidth / 2 + off.x
+            let sy = viewportHeight / 2 + off.y
+            guard sx.isFinite, sy.isFinite else { return nil }
+            return (sx, sy)
         }
 
         var placed: [PlacedRadarCityPin<Payload>] = []
         for candidate in candidates {
+            guard candidate.point.x.isFinite, candidate.point.y.isFinite else { continue }
             let off = offset(of: candidate.point, tileSize: tileSize)
             let sx = viewportWidth / 2 + off.x
             let sy = viewportHeight / 2 + off.y
-            guard sx >= minX, sx <= maxX, sy >= minY, sy <= maxY else { continue }
+            guard sx.isFinite, sy.isFinite, sx >= minX, sx <= maxX, sy >= minY, sy <= maxY else { continue }
             if let activePos,
                abs(sx - activePos.x) < minSpacingX * 0.72,
                abs(sy - activePos.y) < minSpacingY * 1.15 {
@@ -801,5 +861,140 @@ extension RadarCamera {
             }
         }
         return placed
+    }
+}
+
+/// Bounded in-memory LRU cache for decoded map & radar tiles enforcing BOTH an explicit decoded byte cap
+/// and an explicit entry-count cap (preventing either giant bitmaps or thousands of 0-byte empty tiles from
+/// exhausting memory). Rejects oversized single entries (`> maxBytes / 2`) so one giant tile cannot thrash the cache.
+struct RadarTileMemoryCache<Value> {
+    static var defaultMaxCount: Int { 180 }
+    static var defaultMaxBytes: Int { 24 * 1024 * 1024 }
+
+    private struct Entry {
+        let value: Value
+        let bytes: Int
+        var rank: UInt64
+    }
+
+    let maxCount: Int
+    let maxBytes: Int
+    private var entries: [String: Entry] = [:]
+    private(set) var totalBytes: Int = 0
+    private var clock: UInt64 = 0
+
+    init(maxCount: Int = defaultMaxCount, maxBytes: Int = defaultMaxBytes) {
+        self.maxCount = max(maxCount, 1)
+        self.maxBytes = max(maxBytes, 1)
+    }
+
+    var count: Int { entries.count }
+
+    func peek(_ key: String) -> Value? {
+        entries[key]?.value
+    }
+
+    func contains(_ key: String) -> Bool {
+        entries[key] != nil
+    }
+
+    mutating func value(for key: String) -> Value? {
+        guard var entry = entries[key] else { return nil }
+        clock &+= 1
+        entry.rank = clock
+        entries[key] = entry
+        return entry.value
+    }
+
+    @discardableResult
+    mutating func insert(_ value: Value, for key: String, bytes: Int, protectedKeys: Set<String> = []) -> Bool {
+        let safeBytes = max(bytes, 0)
+        // Reject oversized single tiles (> maxBytes / 2) so one giant decoded image cannot evict the entire cache.
+        if safeBytes > max(maxBytes / 2, 1) {
+            return false
+        }
+        if let existing = entries.removeValue(forKey: key) {
+            totalBytes = max(totalBytes - existing.bytes, 0)
+        }
+        clock &+= 1
+        entries[key] = Entry(value: value, bytes: safeBytes, rank: clock)
+        totalBytes += safeBytes
+        trim(protectedKeys: protectedKeys)
+        return true
+    }
+
+    mutating func retainOnly(_ keptKeys: Set<String>) {
+        var nextBytes = 0
+        entries = entries.filter { key, entry in
+            if keptKeys.contains(key) {
+                nextBytes += entry.bytes
+                return true
+            }
+            return false
+        }
+        totalBytes = nextBytes
+    }
+
+    mutating func removeAll() {
+        entries.removeAll()
+        totalBytes = 0
+    }
+
+    private mutating func trim(protectedKeys: Set<String>) {
+        guard entries.count > maxCount || totalBytes > maxBytes else { return }
+        let ordered = entries.sorted { $0.value.rank < $1.value.rank }
+        // Pass 1: evict least-recently-used non-protected entries.
+        for (key, entry) in ordered where !protectedKeys.contains(key) {
+            guard entries.count > maxCount || totalBytes > maxBytes else { return }
+            entries.removeValue(forKey: key)
+            totalBytes = max(totalBytes - entry.bytes, 0)
+        }
+        // Pass 2: if protected keys alone still exceed the hard cap, evict oldest protected entries too.
+        for (key, entry) in ordered where entries[key] != nil {
+            guard entries.count > maxCount || totalBytes > maxBytes else { return }
+            entries.removeValue(forKey: key)
+            totalBytes = max(totalBytes - entry.bytes, 0)
+        }
+    }
+}
+
+/// Per-URL failure cooldown tracker supporting distinct backoff durations (e.g. 30s transient failure vs
+/// 300s expired RainViewer 404/410 frame) while healing cleanly on backward system clock jumps.
+struct RadarFailureBackoff: Equatable, Sendable {
+    struct Entry: Equatable, Sendable {
+        let failedAt: Date
+        let cooldown: TimeInterval
+    }
+
+    private var entries: [String: Entry] = [:]
+
+    var isEmpty: Bool { entries.isEmpty }
+    var count: Int { entries.count }
+
+    mutating func record(_ key: String, now: Date, cooldown: TimeInterval) {
+        guard !key.isEmpty, now.timeIntervalSince1970.isFinite, cooldown.isFinite, cooldown > 0 else { return }
+        entries[key] = Entry(failedAt: now, cooldown: cooldown)
+    }
+
+    func isActive(_ key: String, now: Date) -> Bool {
+        guard let entry = entries[key] else { return false }
+        let elapsed = now.timeIntervalSince(entry.failedAt)
+        return elapsed.isFinite && elapsed >= 0 && elapsed < entry.cooldown
+    }
+
+    mutating func prune(now: Date, retaining keptKeys: Set<String>? = nil) {
+        entries = entries.filter { key, entry in
+            if let keptKeys, !keptKeys.contains(key) { return false }
+            let elapsed = now.timeIntervalSince(entry.failedAt)
+            return elapsed.isFinite && elapsed >= 0 && elapsed < entry.cooldown
+        }
+    }
+
+    mutating func removeAll(where shouldRemove: ((String) -> Bool)? = nil) {
+        if let shouldRemove {
+            entries = entries.filter { !shouldRemove($0.key) }
+        } else {
+            entries.removeAll()
+        }
     }
 }

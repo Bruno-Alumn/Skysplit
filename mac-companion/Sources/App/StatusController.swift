@@ -201,7 +201,10 @@ final class StatusController: NSObject, NSPopoverDelegate {
             currentGustsMs: nowConsensus?.windGusts?.median,
             airQualityPoint: store.currentAirQualityPoint,
             aqiScale: store.aqiScale,
-            topAdvisory: store.severeAdvisories.first
+            topAdvisory: store.severeAdvisories.first,
+            isStale: store.isShowingStaleForecasts,
+            isOffline: store.isOffline,
+            isRefreshing: store.isRefreshing
         )
     }
 

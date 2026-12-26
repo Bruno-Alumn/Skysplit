@@ -64,12 +64,20 @@ struct ForecastSnapshot: Codable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         modelID = try container.decode(String.self, forKey: .modelID)
         leadHours = try container.decode(Int.self, forKey: .leadHours)
-        targetTime = Date(timeIntervalSince1970: try container.decode(Double.self, forKey: .targetTime))
+        let rawTarget = try container.decode(Double.self, forKey: .targetTime)
+        guard rawTarget.isFinite else {
+            throw DecodingError.dataCorruptedError(forKey: .targetTime, in: container, debugDescription: "Non-finite targetTime")
+        }
+        targetTime = Date(timeIntervalSince1970: rawTarget)
         temperature = try container.decodeIfPresent(Double.self, forKey: .temperature)
         windSpeed = try container.decodeIfPresent(Double.self, forKey: .windSpeed)
         precipitation = try container.decodeIfPresent(Double.self, forKey: .precipitation)
-        rainStart = try container.decodeIfPresent(Double.self, forKey: .rainStart)
-            .map(Date.init(timeIntervalSince1970:)) ?? targetTime
+        let rawRainStart = try container.decodeIfPresent(Double.self, forKey: .rainStart)
+        if let rawRainStart, rawRainStart.isFinite {
+            rainStart = Date(timeIntervalSince1970: rawRainStart)
+        } else {
+            rainStart = targetTime
+        }
         rainHours = try container.decodeIfPresent(Int.self, forKey: .rainHours) ?? 1
     }
 
@@ -199,6 +207,24 @@ struct AccuracyHistory: Codable, Equatable, Sendable {
     /// Forecasts waiting for their hour to be over.
     var pending: [ForecastSnapshot] = []
     var buckets: [AccuracyBucket] = []
+
+    init(pending: [ForecastSnapshot] = [], buckets: [AccuracyBucket] = []) {
+        self.pending = pending
+        self.buckets = buckets
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pending
+        case buckets
+    }
+
+    /// Tolerant element-wise salvage decoder: a single corrupt snapshot/bucket or a corrupt section
+    /// never wipes the remaining valid 30-day accuracy history.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        pending = (try? container.decodeIfPresent(LossyArray<ForecastSnapshot>.self, forKey: .pending))?.elements ?? []
+        buckets = (try? container.decodeIfPresent(LossyArray<AccuracyBucket>.self, forKey: .buckets))?.elements ?? []
+    }
 }
 
 /// Way a model is wrong most of the time.

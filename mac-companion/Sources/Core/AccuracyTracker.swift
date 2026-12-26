@@ -32,8 +32,8 @@ actor AccuracyTracker {
     }
 
     /// What is known so far, without asking anything.
-    func report(latitude: Double, longitude: Double) -> AccuracyReport {
-        AccuracyEngine.report(place(AccuracyStore.key(latitude: latitude, longitude: longitude)).history)
+    func report(latitude: Double, longitude: Double, now: Date = Date()) -> AccuracyReport {
+        AccuracyEngine.report(place(AccuracyStore.key(latitude: latitude, longitude: longitude)).history, now: now)
     }
 
     /// Raw stored history (daily buckets + pending snapshots) for CSV/JSON export.

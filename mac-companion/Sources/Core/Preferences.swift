@@ -53,12 +53,13 @@ struct Preferences {
         self.defaults = defaults
     }
 
-    /// Favorite cities, in the order they were added (corrupt/invalid entries self-heal on read).
+    /// Favorite cities, in the order they were added (corrupt/invalid entries are salvaged cleanly on read).
     var cities: [City] {
         get {
-            guard let data = defaults.data(forKey: Key.cities),
-                  let decoded = try? JSONDecoder().decode([City].self, from: data) else { return [] }
-            let clean = Array(City.deduplicatedSavedCities(decoded).prefix(SyncBundle.maxCities))
+            guard let rawData = defaults.data(forKey: Key.cities) else { return [] }
+            let data = NetworkSecurity.stripUTF8BOM(rawData)
+            guard let decoded = try? JSONDecoder().decode(LossyArray<City>.self, from: data) else { return [] }
+            let clean = Array(City.deduplicatedSavedCities(decoded.elements).prefix(SyncBundle.maxCities))
             return clean
         }
         nonmutating set {
@@ -191,13 +192,35 @@ struct Preferences {
         nonmutating set { defaults.set(newValue.rawValue, forKey: Key.outdoorPreset) }
     }
 
-    /// Custom outdoor-window thresholds (synced via Tailscale Sync).
+    /// Custom outdoor-window thresholds (synced via Tailscale Sync, with per-field salvage on partial corruption).
     var customOutdoorThresholds: CustomOutdoorThresholds {
         get {
-            guard let data = defaults.data(forKey: Key.customOutdoorThresholds),
-                  let decoded = try? JSONDecoder().decode(CustomOutdoorThresholds.self, from: data)
-            else { return CustomOutdoorThresholds() }
-            return decoded.normalized()
+            guard let rawData = defaults.data(forKey: Key.customOutdoorThresholds) else {
+                return CustomOutdoorThresholds()
+            }
+            let data = NetworkSecurity.stripUTF8BOM(rawData)
+            if let decoded = try? JSONDecoder().decode(CustomOutdoorThresholds.self, from: data) {
+                return decoded.normalized()
+            }
+            guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return CustomOutdoorThresholds()
+            }
+            func number(_ key: String, fallback: Double) -> Double {
+                // Use CFBooleanGetTypeID() because in Swift/Foundation `NSNumber(value: 0) is Bool` is true!
+                if let n = obj[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
+                    let v = n.doubleValue
+                    if v.isFinite { return v }
+                }
+                return fallback
+            }
+            let mode = (obj["daylightMode"] as? String).map(OutdoorDaylightMode.fromWireCode) ?? .daylight
+            return CustomOutdoorThresholds(
+                maxWindKmh: number("maxWindKmh", fallback: CustomOutdoorThresholds.defaultMaxWindKmh),
+                maxCloudPct: number("maxCloudPct", fallback: CustomOutdoorThresholds.defaultMaxCloudPct),
+                minTempC: number("minTempC", fallback: CustomOutdoorThresholds.defaultMinTempC),
+                maxTempC: number("maxTempC", fallback: CustomOutdoorThresholds.defaultMaxTempC),
+                daylightMode: mode
+            ).normalized()
         }
         nonmutating set {
             defaults.set(try? JSONEncoder().encode(newValue.normalized()), forKey: Key.customOutdoorThresholds)
@@ -285,13 +308,31 @@ struct Preferences {
         }
     }
 
-    /// Bounded, severity-aware cooldown records surviving restarts and city switches (pruned on read and write).
+    /// Bounded, severity-aware cooldown records surviving restarts and city switches (salvages valid entries on partial corruption).
     var alertCooldownEntries: [String: AlertCooldownEntry] {
         get {
             let now = Date()
-            if let data = defaults.data(forKey: Key.alertCooldownEntries),
-               let decoded = try? JSONDecoder().decode([String: AlertCooldownEntry].self, from: data) {
-                return AlertEngine.prunedCooldownEntries(decoded, now: now)
+            if let rawData = defaults.data(forKey: Key.alertCooldownEntries) {
+                let data = NetworkSecurity.stripUTF8BOM(rawData)
+                if let decoded = try? JSONDecoder().decode([String: AlertCooldownEntry].self, from: data) {
+                    return AlertEngine.prunedCooldownEntries(decoded, now: now)
+                }
+                if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    var salvaged: [String: AlertCooldownEntry] = [:]
+                    let decoder = JSONDecoder()
+                    for (key, value) in obj {
+                        guard !key.isEmpty,
+                              JSONSerialization.isValidJSONObject(value),
+                              let entryData = try? JSONSerialization.data(withJSONObject: value),
+                              let entry = try? decoder.decode(AlertCooldownEntry.self, from: entryData) else {
+                            continue
+                        }
+                        salvaged[key] = entry
+                    }
+                    if !salvaged.isEmpty {
+                        return AlertEngine.prunedCooldownEntries(salvaged, now: now)
+                    }
+                }
             }
             // Seamless migration from legacy timestamp-only cooldowns.
             var migrated: [String: AlertCooldownEntry] = [:]
