@@ -1,0 +1,49 @@
+name: Skysplit
+options:
+  bundleIdPrefix: io.github.brunoalumn
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  defaultConfig: Debug
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    MARKETING_VERSION: "2.3.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SUPPORTS_MACCATALYST: NO
+    GENERATE_INFOPLIST_FILE: NO
+    SWIFT_STRICT_CONCURRENCY: minimal
+    GCC_WARN_INHIBIT_ALL_WARNINGS: NO
+
+targets:
+  Skysplit:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Sources
+      - path: ../mac-companion/Sources/Core
+        name: SharedCore
+        excludes:
+          - SyncSecretFile.swift
+      - path: Resources/Assets.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.brunoalumn.skysplit.ios
+        PRODUCT_NAME: Skysplit
+        INFOPLIST_FILE: Resources/Info.plist
+        DEVELOPMENT_ASSET_PATHS: ""
+        DEVELOPMENT_TEAM: 22R95V8NA5
+        CODE_SIGN_STYLE: Automatic
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+    scheme:
+      testTargets: []
+      gatherCoverageData: false

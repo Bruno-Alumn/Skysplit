@@ -1,0 +1,1090 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import Foundation
+import Network
+import SwiftUI
+
+enum ModelStatus: Equatable {
+    case loading
+    case loaded(fetchedAt: Date, isStale: Bool)
+    case failed(FetchFailure)
+    case needsKey
+}
+
+enum LocationState: Equatable {
+    case idle
+    case locating
+    case denied
+    case failed
+}
+
+/// Separate scrubber object so touch dragging across the chart only invalidates chart/matrix readouts.
+@MainActor
+final class IOSScrubber: ObservableObject {
+    @Published var scrubbedHour: Int?
+    @Published var focusedModelID: String?
+
+    func toggleModelFocus(_ modelID: String) {
+        focusedModelID = focusedModelID == modelID ? nil : modelID
+    }
+
+    func reset(clearModelFocus: Bool = false) {
+        scrubbedHour = nil
+        if clearModelFocus {
+            focusedModelID = nil
+        }
+    }
+}
+
+/// Main weather state for the iOS & iPadOS app, sharing Skysplit's pure-Swift Core engine.
+@MainActor
+final class IOSWeatherStore: ObservableObject {
+    static let horizonHours = ConsensusEngine.lookAheadHours
+    static let refreshInterval = ForecastCache.freshFor
+
+    @Published private(set) var cities: [City]
+    @Published private(set) var city: City?
+    @Published private(set) var followsLocation: Bool
+    @Published private(set) var locationState = LocationState.idle
+
+    @Published var temperatureUnit: TemperatureUnit {
+        didSet {
+            preferences.temperatureUnit = temperatureUnit
+            refreshSevereAdvisories()
+        }
+    }
+    @Published var windUnit: WindUnit {
+        didSet {
+            preferences.windUnit = windUnit
+            refreshSevereAdvisories()
+        }
+    }
+    @Published var precipitationUnit: PrecipitationUnit {
+        didSet {
+            preferences.precipitationUnit = precipitationUnit
+            refreshSevereAdvisories()
+        }
+    }
+    @Published var pressureUnit: PressureUnit {
+        didSet { preferences.pressureUnit = pressureUnit }
+    }
+    @Published var clockFormat: ClockFormat {
+        didSet {
+            preferences.clockFormat = clockFormat
+            refreshSevereAdvisories()
+        }
+    }
+    @Published var metric: Metric {
+        didSet { preferences.metric = metric }
+    }
+    @Published var stepHours: Int {
+        didSet { preferences.stepHours = stepHours }
+    }
+    @Published var tab: PopoverTab {
+        didSet {
+            preferences.tab = tab
+            if tab == .radar {
+                refreshCityGlances()
+                if let city {
+                    radar.activate(for: city, isDemo: isDemoMode)
+                }
+            } else {
+                radar.deactivate()
+            }
+        }
+    }
+    @Published var weightConsensusByAccuracy: Bool {
+        didSet {
+            preferences.weightConsensusByAccuracy = weightConsensusByAccuracy
+            rebuild()
+        }
+    }
+    @Published var showAirQuality: Bool {
+        didSet {
+            preferences.showAirQuality = showAirQuality
+            if !showAirQuality {
+                airQualityTask?.cancel()
+                airQuality = nil
+            } else if let city, airQuality == nil, !isDemoMode {
+                refreshAirQuality(for: city, force: false)
+            }
+        }
+    }
+    @Published var aqiScale: AQIScale {
+        didSet { preferences.aqiScale = aqiScale }
+    }
+    @Published var outdoorPreset: OutdoorPreset {
+        didSet {
+            preferences.outdoorPreset = outdoorPreset
+            rebuild()
+        }
+    }
+    @Published var customOutdoorThresholds: CustomOutdoorThresholds {
+        didSet {
+            let norm = customOutdoorThresholds.normalized()
+            if norm != customOutdoorThresholds {
+                customOutdoorThresholds = norm
+                return
+            }
+            preferences.customOutdoorThresholds = norm
+            if outdoorPreset == .custom {
+                rebuild()
+            }
+        }
+    }
+    @Published var radarCityPins: Bool {
+        didSet {
+            preferences.radarCityPins = radarCityPins
+            radar.showCityPins = radarCityPins
+        }
+    }
+    @Published var alertSettings: AlertSettings {
+        didSet { preferences.alertSettings = alertSettings }
+    }
+
+    @Published private(set) var disabledModelIDs: Set<String>
+    @Published private(set) var statuses: [String: ModelStatus] = [:]
+    @Published private(set) var comparison: Comparison?
+    @Published private(set) var summary: ConsensusSummary?
+    @Published private(set) var outdoorWindow: OutdoorWindow?
+    @Published private(set) var biggestSplit: PeakDivergence?
+    @Published private(set) var rainTimeline: RainTimeline?
+    @Published private(set) var rainNowcast: RainNowcast?
+    @Published private(set) var days: [DailyOutlook] = []
+    @Published private(set) var selectedDayIndex: Int?
+    @Published var expandedDayIndex: Int?
+    @Published private(set) var solar: SolarDay?
+    @Published private(set) var moon: MoonPhase = Solar.moonPhase(at: Date())
+    @Published private(set) var pressureTrend: PressureTrend?
+    @Published private(set) var pressureHistory48h: PressureHistory48h?
+    @Published private(set) var airQuality: AirQualityForecast?
+    @Published private(set) var officialWarnings: [WeatherAdvisory] = []
+    @Published private(set) var advisories: [WeatherAdvisory] = []
+    @Published private(set) var cityGlances: [Int: CityGlance] = [:]
+    @Published private(set) var accuracy = AccuracyReport()
+    @Published private(set) var accuracyTrend = AccuracyTrend()
+    @Published var accuracyMetric: AccuracyMetric = .overall {
+        didSet { refreshAccuracyTrend() }
+    }
+    @Published private(set) var isRefreshing = false
+    @Published private(set) var lastUpdated: Date?
+    @Published private(set) var failure: FetchFailure?
+    @Published private(set) var isOffline = false
+
+    let scrubber = IOSScrubber()
+    let radar: IOSRadarStore
+    private(set) var isDemoMode = false
+
+    private let preferences: Preferences
+    private let cache: ForecastCache
+    private let forecastService: IOSForecastService
+    private let locationService = IOSLocationService()
+    private let accuracyStore: AccuracyStore
+    private let accuracyTracker: AccuracyTracker
+
+    private var forecasts: [String: ModelForecast] = [:]
+    private var fullComparison: Comparison?
+    private var aemetAPIKey: String?
+    private var currentHistory = AccuracyHistory()
+    private var refreshTask: Task<Void, Never>?
+    private var airQualityTask: Task<Void, Never>?
+    private var warningsTask: Task<Void, Never>?
+    private var accuracyTask: Task<Void, Never>?
+    private var networkMonitor: NWPathMonitor?
+
+    init(
+        preferences: Preferences = Preferences(),
+        isDemo: Bool = false
+    ) {
+        self.preferences = preferences
+        self.isDemoMode = isDemo
+
+        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Skysplit", isDirectory: true)
+        let appSupportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Skysplit", isDirectory: true)
+
+        let forecastCache = ForecastCache(directory: isDemo ? nil : cachesDir?.appendingPathComponent("forecasts"))
+        let aemetCache = AEMETMunicipalityCache(file: isDemo ? nil : cachesDir?.appendingPathComponent("aemet-municipalities.json"))
+        let accStore = AccuracyStore(directory: isDemo ? nil : appSupportDir?.appendingPathComponent("accuracy"))
+        let tileCache = isDemo ? nil : cachesDir.map { TileDiskCache(directory: $0.appendingPathComponent(TileDiskCache.directoryName)) }
+
+        self.cache = forecastCache
+        self.forecastService = IOSForecastService(cache: forecastCache, aemetMunicipalities: aemetCache)
+        self.accuracyStore = accStore
+        let service = self.forecastService
+        self.accuracyTracker = AccuracyTracker(store: accStore) { lat, lon, pastHours in
+            try await service.observations(latitude: lat, longitude: lon, pastHours: pastHours)
+        }
+        self.radar = IOSRadarStore(diskCache: tileCache)
+
+        self.cities = preferences.cities
+        self.followsLocation = preferences.followsLocation ?? false
+        self.temperatureUnit = preferences.temperatureUnit
+        self.windUnit = preferences.windUnit
+        self.precipitationUnit = preferences.precipitationUnit
+        self.pressureUnit = preferences.pressureUnit
+        self.clockFormat = preferences.clockFormat
+        self.metric = preferences.metric
+        self.stepHours = preferences.stepHours
+        self.tab = preferences.tab
+        self.weightConsensusByAccuracy = preferences.weightConsensusByAccuracy
+        self.showAirQuality = preferences.showAirQuality
+        self.aqiScale = preferences.aqiScale
+        self.outdoorPreset = preferences.outdoorPreset
+        self.customOutdoorThresholds = preferences.customOutdoorThresholds
+        self.radarCityPins = preferences.radarCityPins
+        self.alertSettings = preferences.alertSettings
+        self.disabledModelIDs = WeatherModel.sanitizedDisabledModelIDs(preferences.disabledModelIDs)
+
+        self.radar.showCityPins = preferences.radarCityPins
+
+        if let savedID = preferences.selectedCityID, let found = cities.first(where: { $0.id == savedID }) {
+            self.city = found
+        } else if followsLocation, let located = preferences.locatedCity {
+            self.city = located
+        } else {
+            self.city = cities.first
+        }
+
+        locationService.onEvent = { [weak self] event in
+            self?.handleLocationEvent(event)
+        }
+    }
+
+    deinit {
+        networkMonitor?.cancel()
+        refreshTask?.cancel()
+        airQualityTask?.cancel()
+        warningsTask?.cancel()
+        accuracyTask?.cancel()
+    }
+
+    // MARK: - Derived Helpers
+
+    var formatter: UnitFormatter {
+        UnitFormatter(
+            temperature: temperatureUnit,
+            wind: windUnit,
+            precipitation: precipitationUnit,
+            pressure: pressureUnit
+        )
+    }
+
+    var timeZone: TimeZone {
+        city?.timeZone ?? .current
+    }
+
+    var timeLabels: TimeLabels {
+        TimeLabels(timeZone: timeZone, clockFormat: clockFormat)
+    }
+
+    var localTimeLabels: TimeLabels {
+        TimeLabels(timeZone: .current, clockFormat: clockFormat)
+    }
+
+    var applicableModels: [WeatherModel] {
+        guard let city else { return WeatherModel.globalModels }
+        return WeatherModel.catalog.filter { model in
+            if model.source == .aemet {
+                return AEMET.isInSpain(city: city)
+            }
+            return true
+        }
+    }
+
+    var enabledModels: [WeatherModel] {
+        applicableModels.filter { !disabledModelIDs.contains($0.id) }
+    }
+
+    var hasStaleData: Bool {
+        statuses.values.contains {
+            if case let .loaded(_, isStale) = $0 { return isStale }
+            return false
+        }
+    }
+
+    var syncSettings: SyncLocalSettings {
+        SyncLocalSettings(
+            cities: cities,
+            disabledModelIDs: disabledModelIDs,
+            temperatureUnit: temperatureUnit,
+            windUnit: windUnit,
+            precipitationUnit: precipitationUnit,
+            pressureUnit: pressureUnit,
+            clockFormat: clockFormat,
+            alertSettings: alertSettings,
+            weightConsensusByAccuracy: weightConsensusByAccuracy,
+            showAirQuality: showAirQuality,
+            aqiScale: aqiScale,
+            outdoorPreset: outdoorPreset,
+            customOutdoorThresholds: customOutdoorThresholds,
+            radarCityPins: radarCityPins
+        )
+    }
+
+    var activeChartComparison: Comparison? {
+        guard let fullComparison else { return comparison }
+        if let idx = selectedDayIndex, days.indices.contains(idx) {
+            let range = DailyOutlook.chartRange(for: days[idx], in: fullComparison.grid.size)
+            return fullComparison.slice(range)
+        }
+        return comparison
+    }
+
+    var currentAirQualityPoint: AirQualityPoint? {
+        guard showAirQuality, let airQuality else { return nil }
+        let target = comparison?.grid.start ?? Date()
+        return airQuality.point(nearestTo: target)
+    }
+
+    // MARK: - Lifecycle
+
+    func start(initialTab: PopoverTab? = nil) {
+        if let initialTab {
+            tab = initialTab
+        }
+        if isDemoMode {
+            loadDemoData()
+            return
+        }
+        startNetworkMonitor()
+        if let city {
+            refresh(force: false)
+            if tab == .radar {
+                radar.activate(for: city, isDemo: false)
+            }
+        } else if followsLocation {
+            requestCurrentLocation()
+        } else {
+            // Seed a sensible first-launch city (Madrid) until the user picks one or enables GPS.
+            let starter = City(
+                id: 3117735,
+                name: "Madrid",
+                region: "Madrid",
+                country: "Spain",
+                countryCode: "ES",
+                latitude: 40.4165,
+                longitude: -3.7026,
+                timeZoneID: "Europe/Madrid"
+            )
+            addAndSelectCity(starter)
+        }
+    }
+
+    func handleSceneActive() {
+        guard !isDemoMode, let city else { return }
+        let stale = lastUpdated.map { Date().timeIntervalSince($0) >= Self.refreshInterval } ?? true
+        if stale {
+            refresh(force: false)
+        }
+        if tab == .radar {
+            radar.activate(for: city, isDemo: false)
+        }
+    }
+
+    func handleSceneBackground() {
+        radar.deactivate()
+    }
+
+    // MARK: - Cities & Location
+
+    func select(_ newCity: City) {
+        locationService.cancelPending()
+        let changed = city?.id != newCity.id || city?.latitude != newCity.latitude || city?.longitude != newCity.longitude
+        city = newCity
+        followsLocation = newCity.isCurrentLocation
+        preferences.followsLocation = followsLocation
+        if !newCity.isCurrentLocation {
+            preferences.selectedCityID = newCity.id
+        } else {
+            preferences.locatedCity = newCity
+        }
+        if changed {
+            scrubber.reset(clearModelFocus: true)
+            selectedDayIndex = nil
+            expandedDayIndex = nil
+            if isDemoMode {
+                seedDemoWeather(for: newCity)
+            } else {
+                forecasts = [:]
+                statuses = [:]
+                comparison = nil
+                fullComparison = nil
+                airQuality = nil
+                officialWarnings = []
+                refresh(force: false)
+            }
+            if tab == .radar {
+                radar.activate(for: newCity, isDemo: isDemoMode)
+            }
+        }
+    }
+
+    func addAndSelectCity(_ newCity: City) {
+        if !newCity.isCurrentLocation, !cities.contains(where: { $0.matchesSavedCity(newCity) }) {
+            cities.append(newCity)
+            cities = Array(City.deduplicatedSavedCities(cities).prefix(SyncBundle.maxCities))
+            preferences.cities = cities
+        }
+        select(newCity)
+    }
+
+    func removeCity(_ target: City) {
+        cities.removeAll { $0.id == target.id }
+        preferences.cities = cities
+        cityGlances.removeValue(forKey: target.id)
+        if city?.id == target.id {
+            if let next = cities.first {
+                select(next)
+            } else {
+                city = nil
+            }
+        }
+    }
+
+    func moveCities(from source: IndexSet, to destination: Int) {
+        var copy = cities
+        copy.move(fromOffsets: source, toOffset: destination)
+        cities = copy
+        preferences.cities = cities
+    }
+
+    func requestCurrentLocation() {
+        followsLocation = true
+        preferences.followsLocation = true
+        locationState = .locating
+        locationService.request()
+    }
+
+    func searchCities(_ query: String) async -> Result<[City], FetchFailure> {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return .success([]) }
+        if isDemoMode {
+            let matches = Self.demoCities.filter { $0.matchesSearchQuery(trimmed) }
+            return .success(matches)
+        }
+        let lang = Locale.preferredLanguages.first?.prefix(2).lowercased() ?? "en"
+        do {
+            return .success(try await forecastService.searchCities(trimmed, language: String(lang)))
+        } catch let err as FetchFailure {
+            return .failure(err)
+        } catch {
+            return .failure(.offline)
+        }
+    }
+
+    private func handleLocationEvent(_ event: IOSLocationService.Event) {
+        switch event {
+        case .locating:
+            locationState = .locating
+        case let .found(foundCity):
+            locationState = .idle
+            let resolved = LocationRules.update(preferences.locatedCity, with: foundCity)
+            preferences.locatedCity = resolved
+            if followsLocation {
+                select(resolved)
+            }
+        case .denied:
+            locationState = .denied
+        case .failed:
+            locationState = .failed
+        }
+    }
+
+    // MARK: - Models & Selection
+
+    func isModelEnabled(_ modelID: String) -> Bool {
+        !disabledModelIDs.contains(modelID)
+    }
+
+    func toggleModel(_ modelID: String) {
+        if disabledModelIDs.contains(modelID) {
+            disabledModelIDs.remove(modelID)
+        } else {
+            let currentlyEnabled = applicableModels.filter { !disabledModelIDs.contains($0.id) }
+            guard currentlyEnabled.count > 1 else { return }
+            disabledModelIDs.insert(modelID)
+            if scrubber.focusedModelID == modelID {
+                scrubber.focusedModelID = nil
+            }
+        }
+        disabledModelIDs = WeatherModel.sanitizedDisabledModelIDs(disabledModelIDs)
+        preferences.disabledModelIDs = disabledModelIDs
+        rebuild()
+    }
+
+    func toggleDaySelection(at index: Int) {
+        if selectedDayIndex == index {
+            selectedDayIndex = nil
+        } else if days.indices.contains(index) {
+            selectedDayIndex = index
+            scrubber.scrubbedHour = nil
+        }
+    }
+
+    // MARK: - Refreshing
+
+    func refresh(force: Bool = true) {
+        guard let city else { return }
+        if isDemoMode {
+            seedDemoWeather(for: city)
+            return
+        }
+        refreshTask?.cancel()
+        isRefreshing = true
+        failure = nil
+
+        let targetCity = city
+        let cleanAEMET = aemetAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        for model in applicableModels {
+            if model.source == .aemet && cleanAEMET.isEmpty {
+                statuses[model.id] = .needsKey
+            } else if statuses[model.id] == nil || force {
+                statuses[model.id] = .loading
+            }
+        }
+
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            await self.forecastService.fetchAll(for: targetCity, aemetAPIKey: cleanAEMET, force: force) { [weak self] model, outcome in
+                guard let self, self.city?.id == targetCity.id else { return }
+                switch outcome {
+                case let .loaded(forecast, isStale):
+                    self.forecasts[model.id] = forecast
+                    self.statuses[model.id] = .loaded(fetchedAt: forecast.fetchedAt, isStale: isStale)
+                    self.rebuild()
+                case let .failed(err):
+                    self.statuses[model.id] = .failed(err)
+                }
+            }
+            guard !Task.isCancelled, self.city?.id == targetCity.id else { return }
+            self.isRefreshing = false
+            if self.forecasts.isEmpty {
+                let firstFailure = self.statuses.values.compactMap { status -> FetchFailure? in
+                    if case let .failed(err) = status { return err }
+                    return nil
+                }.first
+                self.failure = firstFailure ?? .offline
+            } else {
+                self.lastUpdated = Date()
+                self.failure = nil
+                self.updateAccuracy(for: targetCity)
+                self.refreshCityGlances()
+            }
+        }
+
+        if showAirQuality {
+            refreshAirQuality(for: targetCity, force: force)
+        }
+        refreshOfficialWarnings(for: targetCity, force: force)
+    }
+
+    private func refreshAirQuality(for targetCity: City, force: Bool) {
+        airQualityTask?.cancel()
+        airQualityTask = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.forecastService.fetchAirQuality(for: targetCity, force: force)
+            guard !Task.isCancelled, self.city?.id == targetCity.id else { return }
+            self.airQuality = result
+        }
+    }
+
+    private func refreshOfficialWarnings(for targetCity: City, force: Bool) {
+        warningsTask?.cancel()
+        warningsTask = Task { [weak self] in
+            guard let self else { return }
+            let entry = await self.forecastService.fetchOfficialWarningsCache(for: targetCity, force: force)
+            guard !Task.isCancelled, self.city?.id == targetCity.id else { return }
+            self.officialWarnings = entry?.warnings ?? []
+            self.refreshSevereAdvisories()
+        }
+    }
+
+    private func updateAccuracy(for targetCity: City) {
+        let loadedForecasts = Array(forecasts.values)
+        guard !loadedForecasts.isEmpty else { return }
+        accuracyTask?.cancel()
+        accuracyTask = Task { [weak self] in
+            guard let self else { return }
+            let report = await self.accuracyTracker.update(
+                latitude: targetCity.latitude,
+                longitude: targetCity.longitude,
+                forecasts: loadedForecasts
+            )
+            let history = await self.accuracyTracker.history(
+                latitude: targetCity.latitude,
+                longitude: targetCity.longitude
+            )
+            guard !Task.isCancelled, self.city?.id == targetCity.id else { return }
+            self.accuracy = report
+            self.currentHistory = history
+            self.refreshAccuracyTrend()
+            if self.weightConsensusByAccuracy {
+                self.rebuild()
+            }
+        }
+    }
+
+    func refreshAccuracyTrend() {
+        accuracyTrend = AccuracyEngine.computeTrend(currentHistory, metric: accuracyMetric)
+    }
+
+    // MARK: - Rebuild Derived Comparison
+
+    func rebuild() {
+        guard let city else { return }
+        let active = enabledModels.compactMap { forecasts[$0.id] }
+        guard !active.isEmpty else {
+            comparison = nil
+            fullComparison = nil
+            summary = nil
+            days = []
+            rainTimeline = nil
+            rainNowcast = nil
+            outdoorWindow = nil
+            biggestSplit = nil
+            return
+        }
+
+        let now = Date()
+        let grid = TimeGrid.starting(at: now, hours: 168)
+        let weights: [String: Double] = weightConsensusByAccuracy
+            ? AccuracyEngine.modelWeights(from: accuracy, metric: .overall)
+            : [:]
+        let isWeighted = weightConsensusByAccuracy && !weights.isEmpty
+        let daylightFlags = grid.indices.map { idx in
+            Solar.isDaylight(at: grid.time(at: idx), latitude: city.latitude, longitude: city.longitude)
+        }
+
+        let full = Comparison(
+            forecasts: active,
+            grid: grid,
+            modelWeights: isWeighted ? weights : [:],
+            daylight: daylightFlags
+        )
+        let horizon = full.slice(0..<min(Self.horizonHours, full.grid.size))
+
+        fullComparison = full
+        comparison = horizon
+
+        let isDay = Solar.isDaylight(at: now, latitude: city.latitude, longitude: city.longitude)
+        summary = ConsensusSummary(comparison: horizon, isDaylight: isDay)
+        days = DailyOutlook.days(in: full, timeZone: city.timeZone, now: now)
+        rainTimeline = RainTimeline(comparison: horizon)
+        rainNowcast = ConsensusEngine.rainApproachingNowcast(in: horizon, now: now)
+        outdoorWindow = ConsensusEngine.bestOutdoorWindow(
+            in: horizon,
+            preset: outdoorPreset,
+            customThresholds: customOutdoorThresholds,
+            isDaylight: { date in
+                Solar.isDaylight(at: date, latitude: city.latitude, longitude: city.longitude)
+            }
+        )
+        biggestSplit = ConsensusEngine.biggestSplit(in: horizon, metric: metric)
+        solar = Solar.day(at: now, latitude: city.latitude, longitude: city.longitude, timeZone: city.timeZone)
+        moon = Solar.moonPhase(at: now)
+        pressureTrend = ConsensusEngine.pressureTrend(in: horizon, at: 0)
+        pressureHistory48h = ConsensusEngine.pressureHistory48h(in: horizon)
+        refreshSevereAdvisories()
+
+        if let summary {
+            cityGlances[city.id] = CityGlance(
+                temperature: summary.temperature,
+                confidence: summary.confidence,
+                rainOutlook: summary.rainOutlook,
+                rainStart: summary.rainStart,
+                symbolName: summary.symbolName,
+                fetchedAt: now
+            )
+        }
+        updateRadarCityPins()
+    }
+
+    private func refreshSevereAdvisories() {
+        guard let comparison else {
+            advisories = officialWarnings
+            return
+        }
+        advisories = SevereWeatherEngine.evaluate(
+            comparison: comparison,
+            officialWarnings: officialWarnings,
+            formatter: formatter,
+            timeZone: timeZone,
+            uses24Hours: clockFormat.resolved24Hours()
+        )
+    }
+
+    func refreshCityGlances() {
+        guard !isDemoMode else {
+            updateRadarCityPins()
+            return
+        }
+        let saved = cities
+        let disabled = disabledModelIDs
+        Task { [weak self] in
+            guard let self else { return }
+            let now = Date()
+            var updated = self.cityGlances
+            for savedCity in saved {
+                var loaded: [ModelForecast] = []
+                for model in WeatherModel.catalog where !disabled.contains(model.id) {
+                    let key = ForecastCache.key(modelID: model.id, latitude: savedCity.latitude, longitude: savedCity.longitude)
+                    if let cached = await self.cache.forecast(for: key, maxAge: ForecastCache.offlineReadableFor) {
+                        loaded.append(cached)
+                    }
+                }
+                if let glance = CityGlance.compute(
+                    for: savedCity,
+                    forecasts: loaded,
+                    now: now
+                ) {
+                    updated[savedCity.id] = glance
+                }
+            }
+            self.cityGlances = updated
+            self.updateRadarCityPins()
+        }
+    }
+
+    private func updateRadarCityPins() {
+        radar.cityPins = cities.compactMap { savedCity in
+            guard let glance = cityGlances[savedCity.id],
+                  let temp = glance.temperature?.median else { return nil }
+            return IOSRadarCityPin(
+                id: savedCity.id,
+                name: savedCity.name,
+                latitude: savedCity.latitude,
+                longitude: savedCity.longitude,
+                temperatureText: formatter.temperature(temp),
+                isSelected: savedCity.id == city?.id
+            )
+        }
+    }
+
+    // MARK: - Sync Hooks
+
+    func updateAEMETKey(_ key: String?) {
+        let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+        guard normalized != aemetAPIKey else { return }
+        aemetAPIKey = normalized
+        if let city, AEMET.isInSpain(city: city), !isDemoMode {
+            refresh(force: true)
+        }
+    }
+
+    func applySyncedSettings(_ settings: SyncLocalSettings) {
+        let newCities = Array(City.deduplicatedSavedCities(settings.cities).prefix(SyncBundle.maxCities))
+        if newCities != cities {
+            cities = newCities
+            preferences.cities = newCities
+            if city == nil, let first = newCities.first {
+                select(first)
+            }
+        }
+        let cleanDisabled = WeatherModel.sanitizedDisabledModelIDs(settings.disabledModelIDs)
+        if cleanDisabled != disabledModelIDs {
+            disabledModelIDs = cleanDisabled
+            preferences.disabledModelIDs = cleanDisabled
+        }
+        if settings.temperatureUnit != temperatureUnit { temperatureUnit = settings.temperatureUnit }
+        if settings.windUnit != windUnit { windUnit = settings.windUnit }
+        if let precip = settings.precipitationUnit, precip != precipitationUnit { precipitationUnit = precip }
+        if let press = settings.pressureUnit, press != pressureUnit { pressureUnit = press }
+        if let clock = settings.clockFormat, clock != clockFormat { clockFormat = clock }
+        if let alerts = settings.alertSettings, alerts != alertSettings { alertSettings = alerts }
+        if let weight = settings.weightConsensusByAccuracy, weight != weightConsensusByAccuracy {
+            weightConsensusByAccuracy = weight
+        }
+        if let showAQ = settings.showAirQuality, showAQ != showAirQuality { showAirQuality = showAQ }
+        if let scale = settings.aqiScale, scale != aqiScale { aqiScale = scale }
+        if let preset = settings.outdoorPreset, preset != outdoorPreset { outdoorPreset = preset }
+        if let custom = settings.customOutdoorThresholds, custom != customOutdoorThresholds {
+            customOutdoorThresholds = custom
+        }
+        if let pins = settings.radarCityPins, pins != radarCityPins { radarCityPins = pins }
+        rebuild()
+    }
+
+    // MARK: - Export
+
+    func exportAccuracy(format: AccuracyExportFormat) -> (filename: String, url: URL)? {
+        let content: String
+        switch format {
+        case .csv:
+            content = AccuracyExporter.exportCSV(
+                city: city,
+                report: accuracy,
+                history: currentHistory,
+                formatter: formatter
+            )
+        case .json:
+            content = AccuracyExporter.exportJSON(
+                city: city,
+                report: accuracy,
+                history: currentHistory,
+                selectedMetric: accuracyMetric,
+                formatter: formatter
+            )
+        }
+        let filename = AccuracyExporter.suggestedFilename(cityName: city?.name ?? "city", format: format)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        do {
+            try Data(content.utf8).write(to: url, options: .atomic)
+            return (filename, url)
+        } catch {
+            return nil
+        }
+    }
+
+    func shareSummaryText() -> String {
+        guard let city, let summary, let temp = summary.temperature else {
+            return "Skysplit Multi-Model Weather"
+        }
+        var lines = [
+            "\(city.name) — \(formatter.temperature(temp.median)) (\(formatter.temperature(temp.min))–\(formatter.temperature(temp.max)))",
+            "Agreement: \(summary.confidence?.label ?? "—") · \(temp.count) models",
+        ]
+        if let window = outdoorWindow {
+            lines.append("\(window.preset.windowTitle): \(timeLabels.range(from: window.start, to: window.end))")
+        }
+        if let split = biggestSplit, let highModel = WeatherModel.named(split.highestModelID), let lowModel = WeatherModel.named(split.lowestModelID) {
+            lines.append("Biggest split at \(timeLabels.dayTime(split.time)): \(highModel.shortName) vs \(lowModel.shortName) (\(formatter.delta(split.spread, metric: split.metric)))")
+        }
+        lines.append("Shared from Skysplit for iOS")
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: - Network Monitor
+
+    private func startNetworkMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let offline = path.status != .satisfied
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let wasOffline = self.isOffline
+                self.isOffline = offline
+                if wasOffline && !offline {
+                    self.refresh(force: false)
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "io.github.brunoalumn.skysplit.ios.network"))
+        networkMonitor = monitor
+    }
+
+    // MARK: - Deterministic Demo Seeder (-demo / SKYSPLIT_DEMO=1)
+
+    static let demoCities: [City] = [
+        City(id: 3117735, name: "Madrid", region: "Madrid", country: "Spain", countryCode: "ES", latitude: 40.4165, longitude: -3.7026, timeZoneID: "Europe/Madrid"),
+        City(id: 5391959, name: "San Francisco", region: "California", country: "United States", countryCode: "US", latitude: 37.7749, longitude: -122.4194, timeZoneID: "America/Los_Angeles"),
+        City(id: 1850147, name: "Tokyo", region: "Tokyo", country: "Japan", countryCode: "JP", latitude: 35.6895, longitude: 139.6917, timeZoneID: "Asia/Tokyo"),
+        City(id: 3143244, name: "Oslo", region: "Oslo", country: "Norway", countryCode: "NO", latitude: 59.9139, longitude: 10.7522, timeZoneID: "Europe/Oslo"),
+        City(id: 2657896, name: "Zurich", region: "Zurich", country: "Switzerland", countryCode: "CH", latitude: 47.3769, longitude: 8.5417, timeZoneID: "Europe/Zurich"),
+    ]
+
+    private func loadDemoData() {
+        cities = Self.demoCities
+        let madrid = Self.demoCities[0]
+        city = madrid
+        aemetAPIKey = "demo-aemet-key"
+
+        let now = Date()
+        cityGlances = [
+            3117735: CityGlance(temperature: Envelope(median: 19.2, min: 17.8, max: 20.6, count: 7), confidence: .high, rainOutlook: RainAgreement(rainyModels: 5, totalModels: 7), rainStart: now.addingTimeInterval(5 * 3600), symbolName: "cloud.sun.fill", fetchedAt: now),
+            5391959: CityGlance(temperature: Envelope(median: 15.6, min: 14.2, max: 17.5, count: 6), confidence: .medium, rainOutlook: RainAgreement(rainyModels: 1, totalModels: 6), rainStart: nil, symbolName: "cloud.sun.fill", fetchedAt: now),
+            1850147: CityGlance(temperature: Envelope(median: 22.4, min: 21.6, max: 23.1, count: 6), confidence: .high, rainOutlook: RainAgreement(rainyModels: 0, totalModels: 6), rainStart: nil, symbolName: "sun.max.fill", fetchedAt: now),
+            3143244: CityGlance(temperature: Envelope(median: 8.1, min: 5.4, max: 10.2, count: 6), confidence: .low, rainOutlook: RainAgreement(rainyModels: 4, totalModels: 6), rainStart: now.addingTimeInterval(2 * 3600), symbolName: "cloud.rain.fill", fetchedAt: now),
+            2657896: CityGlance(temperature: Envelope(median: 13.8, min: 12.6, max: 15.1, count: 6), confidence: .high, rainOutlook: RainAgreement(rainyModels: 2, totalModels: 6), rainStart: now.addingTimeInterval(8 * 3600), symbolName: "cloud.sun.fill", fetchedAt: now),
+        ]
+
+        seedDemoWeather(for: madrid)
+        if tab == .radar {
+            radar.activate(for: madrid, isDemo: true)
+        }
+    }
+
+    private func seedDemoWeather(for targetCity: City) {
+        let now = Date()
+        let baseStart = TimeGrid.starting(at: now, hours: 168).start
+
+        let baseTemp: Double
+        switch targetCity.id {
+        case 5391959: baseTemp = 15.5
+        case 1850147: baseTemp = 22.0
+        case 3143244: baseTemp = 8.0
+        case 2657896: baseTemp = 13.5
+        default: baseTemp = 19.0
+        }
+
+        let modelSpecs: [(model: WeatherModel, tempBias: Double, phaseShift: Double, windBias: Double, rainFactor: Double, rainShift: Int)] = [
+            (.ecmwf, 0.2, 0.0, 0.0, 1.0, 0),
+            (.gfs, 1.3, 0.35, 1.2, 1.35, 1),
+            (.icon, -0.6, -0.25, -0.4, 0.85, 0),
+            (.meteoFrance, 0.5, 0.15, 0.3, 1.1, -1),
+            (.metNorway, -0.3, -0.1, 0.5, 0.9, 0),
+            (.gem, -1.1, 0.45, 0.9, 0.65, 2),
+            (.aemet, 0.1, -0.05, -0.2, 1.05, 0),
+        ]
+
+        var seededForecasts: [String: ModelForecast] = [:]
+        var seededStatuses: [String: ModelStatus] = [:]
+
+        for spec in modelSpecs {
+            if spec.model.source == .aemet && !AEMET.isInSpain(city: targetCity) { continue }
+            var points: [ForecastPoint] = []
+            points.reserveCapacity(168)
+            for h in 0..<168 {
+                let t = baseStart.addingTimeInterval(Double(h) * secondsPerHour)
+                let dayWave = sin(Double(h - 3) / 24.0 * 2.0 * .pi + spec.phaseShift)
+                let synoptic = cos(Double(h) / 56.0 * .pi) * 2.2
+                let divergence = (h >= 12 && h <= 36) ? (spec.tempBias * 1.45) : spec.tempBias
+                let temp = baseTemp + dayWave * 5.2 + synoptic + divergence
+                let wind = max(1.2, 4.1 + sin(Double(h) / 14.0 + spec.phaseShift) * 2.4 + spec.windBias)
+                let gust = wind * 1.55 + 1.4
+
+                // Afternoon passing shower around hours 5–9 and a second pulse around hours 28–33.
+                let shower1 = (h >= 5 + spec.rainShift && h <= 8 + spec.rainShift)
+                let shower2 = (h >= 28 + spec.rainShift && h <= 32 + spec.rainShift)
+                let precip: Double
+                if shower1 {
+                    let peak = 1.0 - abs(Double(h - (6 + spec.rainShift))) * 0.28
+                    precip = max(0, peak * 2.6 * spec.rainFactor)
+                } else if shower2 {
+                    let peak = 1.0 - abs(Double(h - (30 + spec.rainShift))) * 0.25
+                    precip = max(0, peak * 1.8 * spec.rainFactor)
+                } else {
+                    precip = 0
+                }
+                let baseCloud: Double = (shower1 || shower2) ? 84.0 : 34.0
+                let clouds = min(100.0, max(8.0, baseCloud + cos(Double(h) / 9.0 + spec.phaseShift) * 22.0))
+                let pressure = 1018.5 - Double(min(h, 24)) * 0.26 + sin(Double(h) / 18.0) * 1.8 + spec.tempBias * 0.4
+                let rainHum: Double = precip > 0.1 ? 26.0 : 0.0
+                let humidity = min(96.0, max(28.0, 56.0 + rainHum - dayWave * 14.0))
+                let dewPoint = temp - ((100.0 - humidity) / 5.0)
+                let uv = max(0.0, dayWave * 6.8 * (1.0 - clouds / 150.0))
+                let code: Int = precip >= 1.5 ? 63 : (precip >= 0.2 ? 61 : (clouds > 70 ? 3 : (clouds > 35 ? 2 : 1)))
+                let apparent = temp - (wind > 5.0 ? 1.1 : 0.3)
+                let windDir = (235.0 + Double(h) * 2.5).truncatingRemainder(dividingBy: 360.0)
+                let precipProb: Double = precip > 0.1 ? min(95.0, 45.0 + precip * 18.0) : max(5.0, clouds * 0.15)
+
+                let point = ForecastPoint(
+                    time: t,
+                    temperature: temp,
+                    apparentTemperature: apparent,
+                    dewPoint: dewPoint,
+                    humidity: humidity,
+                    surfacePressure: pressure,
+                    uvIndex: uv,
+                    windSpeed: wind,
+                    windGusts: gust,
+                    windDirection: windDir,
+                    precipitation: precip,
+                    precipitationProbability: precipProb,
+                    cloudCover: clouds,
+                    weatherCode: code
+                )
+                points.append(point)
+            }
+            let fc = ModelForecast(modelID: spec.model.id, fetchedAt: now, points: points)
+            seededForecasts[spec.model.id] = fc
+            seededStatuses[spec.model.id] = .loaded(fetchedAt: now, isStale: false)
+        }
+
+        forecasts = seededForecasts
+        statuses = seededStatuses
+        lastUpdated = now
+        isRefreshing = false
+        failure = nil
+
+        // Demo Air Quality
+        var aqPoints: [AirQualityPoint] = []
+        aqPoints.reserveCapacity(24)
+        for h in 0..<24 {
+            let dh = Double(h)
+            let eaqi = 26 + Int(sin(dh / 5.0) * 6.0)
+            let usaqi = 38 + Int(sin(dh / 5.0) * 9.0)
+            let pm25 = 6.4 + sin(dh / 6.0) * 1.4
+            let pm10 = 14.2 + cos(dh / 6.0) * 2.5
+            let o3 = 64.0 + sin(dh / 4.0) * 12.0
+            aqPoints.append(AirQualityPoint(
+                time: baseStart.addingTimeInterval(dh * secondsPerHour),
+                europeanAQI: eaqi,
+                usAQI: usaqi,
+                pm25: pm25,
+                pm10: pm10,
+                ozone: o3,
+                alderPollen: 4,
+                birchPollen: 12,
+                grassPollen: 28,
+                mugwortPollen: 2,
+                olivePollen: 18,
+                ragweedPollen: 1
+            ))
+        }
+        airQuality = AirQualityForecast(fetchedAt: now, points: aqPoints)
+
+        // Demo 21-day accuracy history
+        let history = Self.makeDemoAccuracyHistory(now: now)
+        currentHistory = history
+        accuracy = AccuracyEngine.report(history, now: now)
+        refreshAccuracyTrend()
+
+        rebuild()
+    }
+
+    private static func makeDemoAccuracyHistory(now: Date) -> AccuracyHistory {
+        let models: [(id: String, temperature: Double, warm: Double, misses: Int, alarms: Int, wind: Double, windy: Double)] = [
+            ("ecmwf_ifs025", 0.7, 0.1, 0, 1, 0.8, 0.2),
+            ("icon_seamless", 0.9, -0.7, 1, 0, 0.9, 0.1),
+            ("metno", 1.0, 0.0, 1, 1, 1.1, -0.2),
+            ("meteofrance_seamless", 1.1, 0.2, 1, 1, 1.0, 0.3),
+            ("gfs_seamless", 1.35, 0.9, 0, 3, 1.6, 1.3),
+        ]
+        let today = AccuracyEngine.day(of: now)
+        var history = AccuracyHistory()
+        for (mIdx, model) in models.enumerated() {
+            for day in 0..<21 {
+                let progress = Double(20 - day) / 20.0
+                let drift: Double
+                switch mIdx {
+                case 0: drift = -0.18 * progress
+                case 1: drift = 0.06 * sin(Double(day) * 0.7)
+                case 2: drift = -0.08 * progress + 0.08 * sin(Double(day) * 0.9)
+                case 3: drift = 0.14 * cos(Double(day) * 0.5)
+                default: drift = 0.22 * progress - 0.10
+                }
+                for (index, lead) in AccuracyEngine.leadHours.enumerated() {
+                    let count = 10
+                    let factor = 1 + 0.18 * Double(index)
+                    let isQuiet = model.misses + model.alarms == 1 && day % 2 == 1
+                    let misses = isQuiet ? 0 : model.misses + (index == 2 ? 1 : 0)
+                    let alarms = isQuiet ? 0 : model.alarms
+                    let dayTempErr = max(0.25, model.temperature + drift)
+                    let dayWindErr = max(0.3, model.wind + drift * 0.6)
+                    history.buckets.append(AccuracyBucket(
+                        modelID: model.id,
+                        day: today - day,
+                        leadHours: lead,
+                        sampleCount: count,
+                        temperatureCount: count,
+                        temperatureErrorSum: dayTempErr * factor * Double(count),
+                        windCount: count,
+                        windErrorSum: dayWindErr * factor * Double(count),
+                        rainCount: count,
+                        rainHits: count - misses - alarms,
+                        temperatureBiasSum: model.warm * Double(count),
+                        windBiasSum: model.windy * Double(count),
+                        rainFalseAlarms: alarms
+                    ))
+                }
+            }
+        }
+        history.buckets.append(AccuracyBucket(
+            modelID: "gem_seamless", day: today, leadHours: 6, sampleCount: 3,
+            temperatureCount: 3, temperatureErrorSum: 3.6, windCount: 3, windErrorSum: 3.0, rainCount: 3, rainHits: 2
+        ))
+        return history
+    }
+}
