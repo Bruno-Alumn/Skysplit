@@ -8,10 +8,13 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import ipaddress
+import json
 import logging
 import math
+import re
 from statistics import median
 from typing import Any
+import unicodedata
 from urllib.parse import quote, urlsplit
 
 import aiohttp
@@ -22,6 +25,8 @@ from .const import (
     AGREEMENT_MEDIUM,
     DEFAULT_PORT,
     DEFAULT_TIMEOUT_SECONDS,
+    MAX_PEERS,
+    MAX_RESPONSE_BYTES,
     MET_NORWAY_FORECAST_URL,
     MET_NORWAY_MODEL,
     MODE_MESH,
@@ -32,6 +37,7 @@ from .const import (
     OPEN_METEO_HOURLY_VARS,
     OPEN_METEO_MODELS,
     USER_AGENT,
+    VALID_HA_WEATHER_CONDITIONS,
     derive_ha_condition,
     eaqi_category,
     metno_symbol_to_wmo,
@@ -39,6 +45,30 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+_MAX_RAW_PEER_TOKENS = 32
+_FORBIDDEN_PEER_SCHEMES: frozenset[str] = frozenset(
+    {
+        "javascript",
+        "vbscript",
+        "data",
+        "file",
+        "ftp",
+        "ftps",
+        "gopher",
+        "mailto",
+        "tel",
+        "about",
+        "blob",
+        "ws",
+        "wss",
+        "ssh",
+        "ldap",
+        "ldaps",
+    }
+)
+_HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", re.IGNORECASE)
+_WHITESPACE_RE = re.compile(r"\s+")
 
 # Canonical SyncModelID -> display names for readable fallback formatting.
 CANONICAL_MODEL_NAMES: dict[str, tuple[str, str]] = {
@@ -175,19 +205,96 @@ class SkysplitWeatherData:
     daily: list[dict[str, Any]] = field(default_factory=list)
 
 
+def _round_half_away_from_zero_2(value: float) -> float:
+    """Round to 2 decimals half-away-from-zero for exact Android/macOS coordKey parity."""
+    return math.copysign(math.floor(abs(value) * 100.0 + 0.5) / 100.0, value)
+
+
 def canonical_coord_key(latitude: float, longitude: float) -> str:
     """Format canonical `%.2f,%.2f` coordinate key matching Android/macOS."""
-    lat = round(float(latitude), 2)
-    lon = round(float(longitude), 2)
+    if isinstance(latitude, bool) or isinstance(longitude, bool):
+        raise ValueError("Coordinates must be finite numbers, not booleans")
+    raw_lat = float(latitude)
+    raw_lon = float(longitude)
+    if not (math.isfinite(raw_lat) and math.isfinite(raw_lon)):
+        raise ValueError("Coordinates must be finite numbers")
+    if not (-90.0 <= raw_lat <= 90.0 and -180.0 <= raw_lon <= 180.0):
+        raise ValueError("Coordinates out of valid bounds")
+
+    lat = _round_half_away_from_zero_2(raw_lat)
+    lon = _round_half_away_from_zero_2(raw_lon)
     if abs(lat) < 0.005:
         lat = 0.0
     if abs(lat) >= 89.995:
+        lat = 90.0 if lat > 0 else -90.0
         lon = 0.0
     if abs(lon) < 0.005:
         lon = 0.0
     if abs(lon) >= 179.995:
         lon = 180.0
     return f"{lat:.2f},{lon:.2f}"
+
+
+def normalize_coord_key(
+    raw_coord_key: Any = None,
+    *,
+    latitude: Any = None,
+    longitude: Any = None,
+) -> str | None:
+    """Normalize coordinates or a raw `lat,lon` string into a canonical `coordKey`."""
+    lat = _safe_float(latitude)
+    lon = _safe_float(longitude)
+    if lat is not None and lon is not None and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+        return canonical_coord_key(lat, lon)
+
+    text = _safe_str(raw_coord_key)
+    if text and "," in text:
+        parts = text.split(",")
+        if len(parts) == 2:
+            p_lat = _safe_float(parts[0].strip())
+            p_lon = _safe_float(parts[1].strip())
+            if (
+                p_lat is not None
+                and p_lon is not None
+                and -90.0 <= p_lat <= 90.0
+                and -180.0 <= p_lon <= 180.0
+            ):
+                return canonical_coord_key(p_lat, p_lon)
+    return None
+
+
+def normalize_unique_id_component(
+    *,
+    coord_key: Any = None,
+    latitude: Any = None,
+    longitude: Any = None,
+    fallback: Any = None,
+) -> str:
+    """Build a canonical, collision-safe unique_id suffix from coordKey or folded city ID/name."""
+    normalized_coord = normalize_coord_key(coord_key, latitude=latitude, longitude=longitude)
+    if normalized_coord is not None:
+        return normalized_coord
+    raw = _safe_str(fallback) or _safe_str(coord_key) or "skysplit"
+    folded = _WHITESPACE_RE.sub(" ", unicodedata.normalize("NFKC", raw)).strip().casefold()
+    return folded or "skysplit"
+
+
+def _is_valid_hostname(hostname: str) -> bool:
+    """Validate an IPv4 address or RFC-1123 DNS hostname."""
+    if not hostname or len(hostname) > 253:
+        return False
+    try:
+        ipaddress.IPv4Address(hostname)
+        return True
+    except ValueError:
+        pass
+    if hostname.startswith(".") or hostname.endswith(".") or ".." in hostname:
+        return False
+    labels = hostname.split(".")
+    if labels[-1].isdigit():
+        # Reject malformed numeric dotted quads like 999.999.999.999 or bare numbers.
+        return False
+    return all(bool(_HOSTNAME_LABEL_RE.match(label)) for label in labels)
 
 
 def normalize_peer_url(raw: str, default_port: int = DEFAULT_PORT) -> str:
@@ -200,30 +307,52 @@ def normalize_peer_url(raw: str, default_port: int = DEFAULT_PORT) -> str:
       - ``https://macbook.tailnet.ts.net``
       - ``[fd7a:115c:a1e0::1]:47836`` or ``fd7a:115c:a1e0::1``
 
-    Rejects non-http(s) schemes, embedded credentials, query/fragment components,
-    control characters, and invalid ports.
+    Rejects non-http(s) schemes, embedded credentials, query/fragment/backslash
+    components, control characters, zone IDs, and invalid hostnames or ports.
     """
     text = (raw or "").strip()
     if not text:
         raise SkysplitInvalidPeerError("Empty peer host")
-    if any(ord(ch) < 32 or ch.isspace() for ch in text):
+    if any(
+        ord(ch) < 32 or ord(ch) == 127 or ch.isspace() or unicodedata.category(ch).startswith("C")
+        for ch in text
+    ):
         raise SkysplitInvalidPeerError("Peer host contains whitespace or control characters")
+    if any(ch in text for ch in ("@", "?", "#", "\\", "%")):
+        raise SkysplitInvalidPeerError("Peer host contains disallowed URL characters")
 
     has_scheme = "://" in text
     if not has_scheme:
         # Handle bare IPv6 address without brackets (e.g. "fd7a:115c:a1e0::1").
         if text.count(":") >= 2 and not text.startswith("["):
             try:
-                ipaddress.IPv6Address(text)
-                candidate = f"http://[{text}]:{default_port}"
+                addr = ipaddress.IPv6Address(text)
+                candidate = f"http://[{addr.compressed}]:{default_port}"
             except ValueError as err:
-                raise SkysplitInvalidPeerError(f"Invalid IPv6 peer host: {text}") from err
+                raise SkysplitInvalidPeerError("Invalid IPv6 peer host") from err
+        elif text.startswith("["):
+            candidate = f"http://{text}"
+        elif ":" in text:
+            host_part, sep, port_part = text.partition(":")
+            if (
+                not host_part
+                or not port_part
+                or ":" in port_part
+                or not (port_part.isascii() and port_part.isdigit())
+                or host_part.lower() in _FORBIDDEN_PEER_SCHEMES
+            ):
+                raise SkysplitInvalidPeerError("Unsupported URL scheme or invalid host:port")
+            candidate = f"http://{text}"
         else:
             candidate = f"http://{text}"
     else:
         candidate = text
 
-    parsed = urlsplit(candidate)
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError as err:
+        raise SkysplitInvalidPeerError("Malformed peer URL") from err
+
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
         raise SkysplitInvalidPeerError(f"Unsupported URL scheme: {scheme}")
@@ -249,15 +378,25 @@ def normalize_peer_url(raw: str, default_port: int = DEFAULT_PORT) -> str:
     if port is None and not has_scheme:
         port = default_port
 
-    # Format IPv6 hosts in brackets.
-    host_display = f"[{hostname}]" if ":" in hostname else hostname
+    # Validate IPv6 vs IPv4/DNS hostname strictly.
+    if ":" in hostname or "[" in parsed.netloc or "]" in parsed.netloc:
+        try:
+            ipv6_addr = ipaddress.IPv6Address(hostname)
+        except ValueError as err:
+            raise SkysplitInvalidPeerError("Invalid IPv6 hostname in peer URL") from err
+        host_display = f"[{ipv6_addr.compressed}]"
+    else:
+        if not _is_valid_hostname(hostname):
+            raise SkysplitInvalidPeerError("Invalid hostname in peer URL")
+        host_display = hostname.lower()
+
     if port is not None:
         return f"{scheme}://{host_display}:{port}"
     return f"{scheme}://{host_display}"
 
 
 def parse_peer_urls(raw_peers: str | Sequence[str]) -> list[str]:
-    """Parse comma/newline/semicolon-separated peer hosts into normalized unique URLs."""
+    """Parse comma/newline/semicolon-separated peer hosts into normalized unique URLs (max 8)."""
     if isinstance(raw_peers, str):
         tokens = [
             part.strip()
@@ -270,6 +409,8 @@ def parse_peer_urls(raw_peers: str | Sequence[str]) -> list[str]:
 
     if not tokens:
         raise SkysplitInvalidPeerError("At least one peer host is required")
+    if len(tokens) > _MAX_RAW_PEER_TOKENS:
+        raise SkysplitInvalidPeerError(f"Too many peer entries (max {MAX_PEERS})")
 
     normalized: list[str] = []
     seen: set[str] = set()
@@ -278,6 +419,8 @@ def parse_peer_urls(raw_peers: str | Sequence[str]) -> list[str]:
         if url not in seen:
             seen.add(url)
             normalized.append(url)
+            if len(normalized) > MAX_PEERS:
+                raise SkysplitInvalidPeerError(f"At most {MAX_PEERS} peers may be configured")
     return normalized
 
 
@@ -295,15 +438,20 @@ def _safe_int(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
     try:
-        return int(round(float(value)))
+        val = float(value)
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(val):
+        return None
+    return int(round(val))
 
 
 def _safe_bool(value: Any, default: bool = False) -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            return default
         return bool(value)
     if isinstance(value, str):
         low = value.strip().lower()
@@ -319,6 +467,39 @@ def _safe_str(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text if text else None
+
+
+def validate_iso_datetime(value: Any) -> str | None:
+    """Validate an ISO-8601 date or datetime string, returning the stripped value or None."""
+    text = _safe_str(value)
+    if not text or len(text) > 64:
+        return None
+    try:
+        datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return text
+
+
+def _reject_non_finite_constant(constant: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant not allowed: {constant}")
+
+
+def _loads_strict_json(raw: bytes | bytearray | str) -> Any:
+    """Parse strict RFC 8259 JSON, rejecting NaN, Infinity, and -Infinity."""
+    text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+    return json.loads(text, parse_constant=_reject_non_finite_constant)
+
+
+def _contains_non_finite(obj: Any) -> bool:
+    """Return True if a parsed JSON structure contains any NaN or Infinity float."""
+    if isinstance(obj, float):
+        return not math.isfinite(obj)
+    if isinstance(obj, dict):
+        return any(_contains_non_finite(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(_contains_non_finite(item) for item in obj)
+    return False
 
 
 def _iso_utc(epoch_seconds: float | int) -> str:
@@ -381,7 +562,9 @@ def _resolve_mesh_condition(
         return mapped
     explicit = _safe_str(explicit_condition)
     if explicit is not None:
-        return explicit.lower()
+        low = explicit.lower()
+        if low in VALID_HA_WEATHER_CONDITIONS:
+            return low
     return derive_ha_condition(
         None,
         is_day=is_day,
@@ -402,15 +585,22 @@ def parse_mesh_weather_payload(
     if not isinstance(payload, dict):
         raise SkysplitApiError("Invalid weather payload: expected JSON object")
 
+    current_obj = payload.get("current")
+    if not isinstance(current_obj, dict):
+        raise SkysplitApiError("Invalid weather payload: missing current weather object")
+
     city_obj = payload.get("city") if isinstance(payload.get("city"), dict) else {}
-    current_obj = payload.get("current") if isinstance(payload.get("current"), dict) else {}
 
     lat = _safe_float(city_obj.get("latitude"))
+    if lat is not None and not (-90.0 <= lat <= 90.0):
+        lat = None
     lon = _safe_float(city_obj.get("longitude"))
+    if lon is not None and not (-180.0 <= lon <= 180.0):
+        lon = None
     city_name = _safe_str(city_obj.get("name")) or "Skysplit"
-    coord_key = _safe_str(city_obj.get("coordKey"))
-    if not coord_key and lat is not None and lon is not None:
-        coord_key = canonical_coord_key(lat, lon)
+    coord_key = normalize_coord_key(city_obj.get("coordKey"), latitude=lat, longitude=lon)
+    if not coord_key:
+        coord_key = _safe_str(city_obj.get("coordKey"))
     city_id = _safe_str(city_obj.get("id")) or coord_key or city_name.lower()
 
     is_day = _safe_bool(current_obj.get("isDay"), default=True)
@@ -530,7 +720,7 @@ def parse_mesh_weather_payload(
 
     raw_advisories = payload.get("advisories") if isinstance(payload.get("advisories"), list) else []
     advisories: list[dict[str, Any]] = []
-    for adv in raw_advisories:
+    for adv in raw_advisories[:25]:
         if not isinstance(adv, dict):
             continue
         title = _safe_str(adv.get("title"))
@@ -583,10 +773,12 @@ def parse_mesh_weather_payload(
 
     raw_hourly = payload.get("hourly") if isinstance(payload.get("hourly"), list) else []
     hourly: list[dict[str, Any]] = []
-    for item in raw_hourly[:48]:
+    for item in raw_hourly:
+        if len(hourly) >= 48:
+            break
         if not isinstance(item, dict):
             continue
-        dt_str = _safe_str(item.get("datetime"))
+        dt_str = validate_iso_datetime(item.get("datetime"))
         if not dt_str:
             continue
         h_is_day = _safe_bool(item.get("isDay"), default=True)
@@ -626,10 +818,12 @@ def parse_mesh_weather_payload(
 
     raw_daily = payload.get("daily") if isinstance(payload.get("daily"), list) else []
     daily: list[dict[str, Any]] = []
-    for item in raw_daily[:7]:
+    for item in raw_daily:
+        if len(daily) >= 7:
+            break
         if not isinstance(item, dict):
             continue
-        dt_str = _safe_str(item.get("datetime"))
+        dt_str = validate_iso_datetime(item.get("datetime"))
         if not dt_str:
             continue
         d_wmo = _safe_int(item.get("wmoCode"))
@@ -662,7 +856,7 @@ def parse_mesh_weather_payload(
 
     return SkysplitWeatherData(
         mode=MODE_MESH,
-        updated_at=_safe_str(payload.get("updatedAt")) or _now_iso_utc(),
+        updated_at=validate_iso_datetime(payload.get("updatedAt")) or _now_iso_utc(),
         source_device=_safe_str(payload.get("sourceDevice")),
         source_platform=_safe_str(payload.get("sourcePlatform")),
         active_peer=active_peer,
@@ -1322,7 +1516,41 @@ class SkysplitApiClient:
                     return status, None
                 if status >= 400:
                     raise SkysplitConnectionError(f"HTTP {status} from upstream")
-                data = await resp.json(content_type=None)
+                if status != 200:
+                    raise SkysplitConnectionError(f"Unexpected HTTP {status} from upstream")
+
+                resp_headers = getattr(resp, "headers", None)
+                if resp_headers:
+                    raw_len = resp_headers.get("Content-Length") or resp_headers.get("content-length")
+                    if raw_len is not None:
+                        try:
+                            if int(raw_len) > MAX_RESPONSE_BYTES:
+                                raise SkysplitConnectionError("Response body exceeds 2 MB cap")
+                        except (TypeError, ValueError):
+                            pass
+
+                content = getattr(resp, "content", None)
+                if content is not None and hasattr(content, "iter_chunked"):
+                    buf = bytearray()
+                    async for chunk in content.iter_chunked(65536):
+                        if not isinstance(chunk, (bytes, bytearray)):
+                            raise SkysplitConnectionError("Invalid response body stream")
+                        buf.extend(chunk)
+                        if len(buf) > MAX_RESPONSE_BYTES:
+                            raise SkysplitConnectionError("Response body exceeds 2 MB cap")
+                    data = _loads_strict_json(buf)
+                elif hasattr(resp, "read"):
+                    raw_bytes = await resp.read()
+                    if not isinstance(raw_bytes, (bytes, bytearray)):
+                        raise SkysplitConnectionError("Invalid response body bytes")
+                    if len(raw_bytes) > MAX_RESPONSE_BYTES:
+                        raise SkysplitConnectionError("Response body exceeds 2 MB cap")
+                    data = _loads_strict_json(raw_bytes)
+                else:
+                    data = await resp.json(content_type=None)
+                    if _contains_non_finite(data):
+                        raise SkysplitConnectionError("Response contains non-finite JSON numbers")
+
                 return status, data
         except SkysplitApiError:
             raise
@@ -1448,11 +1676,30 @@ class SkysplitApiClient:
                             if acc_status == 200 and isinstance(acc_data, dict):
                                 cities_acc = acc_data.get("cities")
                                 if isinstance(cities_acc, list) and cities_acc:
-                                    first_city = cities_acc[0]
-                                    if isinstance(first_city, dict):
+                                    city_obj = data.get("city") if isinstance(data.get("city"), dict) else {}
+                                    target_ck = normalize_coord_key(
+                                        city_obj.get("coordKey"),
+                                        latitude=city_obj.get("latitude"),
+                                        longitude=city_obj.get("longitude"),
+                                    )
+                                    target_name = (_safe_str(city_obj.get("name")) or "").casefold()
+                                    matched_city: dict[str, Any] | None = None
+                                    for item in cities_acc:
+                                        if not isinstance(item, dict):
+                                            continue
+                                        item_ck = normalize_coord_key(item.get("coordKey"))
+                                        item_name = (_safe_str(item.get("cityName")) or "").casefold()
+                                        if target_ck and item_ck == target_ck:
+                                            matched_city = item
+                                            break
+                                        if target_name and item_name == target_name:
+                                            matched_city = item
+                                    if matched_city is None and len(cities_acc) == 1 and isinstance(cities_acc[0], dict):
+                                        matched_city = cities_acc[0]
+                                    if matched_city is not None:
                                         accuracy_override = {
                                             "meshActive": acc_data.get("meshActive", False),
-                                            **first_city,
+                                            **matched_city,
                                         }
                         except SkysplitApiError:
                             pass
@@ -1478,8 +1725,19 @@ class SkysplitApiClient:
         longitude: float,
     ) -> SkysplitWeatherData:
         """Fetch multi-model forecasts directly from Open-Meteo + MET Norway + Open-Meteo AQ."""
-        lat_str = f"{round(float(latitude), 4):.4f}"
-        lon_str = f"{round(float(longitude), 4):.4f}"
+        if isinstance(latitude, bool) or isinstance(longitude, bool):
+            raise ValueError("Invalid boolean coordinates")
+        lat_val = float(latitude)
+        lon_val = float(longitude)
+        if not (
+            math.isfinite(lat_val)
+            and math.isfinite(lon_val)
+            and -90.0 <= lat_val <= 90.0
+            and -180.0 <= lon_val <= 180.0
+        ):
+            raise ValueError("Coordinates out of valid bounds")
+        lat_str = f"{round(lat_val, 4):.4f}"
+        lon_str = f"{round(lon_val, 4):.4f}"
 
         async def _fetch_om_model(model_id: str, model_name: str, short_name: str) -> dict[str, Any]:
             url = (

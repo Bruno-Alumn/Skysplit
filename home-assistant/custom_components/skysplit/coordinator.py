@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import logging
+import math
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -13,6 +14,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import (
     SkysplitApiClient,
     SkysplitApiError,
+    SkysplitInvalidPeerError,
     SkysplitWeatherData,
     parse_peer_urls,
 )
@@ -68,10 +70,13 @@ class SkysplitDataUpdateCoordinator(DataUpdateCoordinator[SkysplitWeatherData]):
             CONF_POLL_INTERVAL,
             entry.data.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL_MINUTES),
         )
-        try:
-            minutes = int(raw)
-        except (TypeError, ValueError):
+        if isinstance(raw, bool):
             minutes = DEFAULT_POLL_INTERVAL_MINUTES
+        else:
+            try:
+                minutes = int(raw)
+            except (TypeError, ValueError):
+                minutes = DEFAULT_POLL_INTERVAL_MINUTES
         return max(MIN_POLL_INTERVAL_MINUTES, min(MAX_POLL_INTERVAL_MINUTES, minutes))
 
     @property
@@ -84,6 +89,16 @@ class SkysplitDataUpdateCoordinator(DataUpdateCoordinator[SkysplitWeatherData]):
             return []
         raw = self.entry.options.get(CONF_PEERS, self.entry.data.get(CONF_PEERS, ""))
         return parse_peer_urls(raw)
+
+    @property
+    def configured_peer_count(self) -> int:
+        """Return count of valid configured peers without raising on corrupt config."""
+        if self.mode != MODE_MESH:
+            return 0
+        try:
+            return len(self.peers)
+        except SkysplitInvalidPeerError:
+            return 0
 
     @property
     def city_query(self) -> str | None:
@@ -101,8 +116,19 @@ class SkysplitDataUpdateCoordinator(DataUpdateCoordinator[SkysplitWeatherData]):
                 self.active_peer = data.active_peer
             else:
                 city_name = str(self.entry.data.get(CONF_CITY_NAME, "Skysplit"))
-                latitude = float(self.entry.data[CONF_LATITUDE])
-                longitude = float(self.entry.data[CONF_LONGITUDE])
+                raw_lat = self.entry.data[CONF_LATITUDE]
+                raw_lon = self.entry.data[CONF_LONGITUDE]
+                if isinstance(raw_lat, bool) or isinstance(raw_lon, bool):
+                    raise ValueError("Invalid boolean coordinates")
+                latitude = float(raw_lat)
+                longitude = float(raw_lon)
+                if not (
+                    math.isfinite(latitude)
+                    and math.isfinite(longitude)
+                    and -90.0 <= latitude <= 90.0
+                    and -180.0 <= longitude <= 180.0
+                ):
+                    raise ValueError("Coordinates out of valid bounds")
                 data = await self.client.async_get_weather_standalone(
                     city_name=city_name,
                     latitude=latitude,
@@ -115,6 +141,12 @@ class SkysplitDataUpdateCoordinator(DataUpdateCoordinator[SkysplitWeatherData]):
             self.using_stale_data = False
             return data
 
+        except SkysplitInvalidPeerError as err:
+            self.consecutive_failures += 1
+            self.last_error = str(err)
+            self.using_stale_data = False
+            self.active_peer = None
+            raise UpdateFailed(f"Invalid Skysplit peer configuration: {err}") from err
         except SkysplitApiError as err:
             self.consecutive_failures += 1
             self.last_error = str(err)
@@ -128,17 +160,19 @@ class SkysplitDataUpdateCoordinator(DataUpdateCoordinator[SkysplitWeatherData]):
                 )
                 return self.data
             self.using_stale_data = False
+            self.active_peer = None
             raise UpdateFailed(f"Error updating Skysplit weather: {err}") from err
         except (KeyError, ValueError, TypeError) as err:
             self.consecutive_failures += 1
             self.last_error = str(err)
+            self.using_stale_data = False
             raise UpdateFailed(f"Invalid Skysplit configuration: {err}") from err
 
     def diagnostics_summary(self) -> dict[str, Any]:
         """Return safe coordinator runtime state for diagnostics."""
         return {
             "mode": self.mode,
-            "configured_peer_count": len(self.peers) if self.mode == MODE_MESH else 0,
+            "configured_peer_count": self.configured_peer_count,
             "has_active_peer": self.active_peer is not None,
             "consecutive_failures": self.consecutive_failures,
             "using_stale_data": self.using_stale_data,

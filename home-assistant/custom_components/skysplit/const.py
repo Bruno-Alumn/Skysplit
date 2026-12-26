@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Final
+import math
+import re
+from typing import Any, Final
+import unicodedata
 
 DOMAIN: Final = "skysplit"
 INTEGRATION_NAME: Final = "Skysplit"
@@ -13,6 +16,33 @@ DEFAULT_POLL_INTERVAL_MINUTES: Final = 10
 MIN_POLL_INTERVAL_MINUTES: Final = 2
 MAX_POLL_INTERVAL_MINUTES: Final = 120
 DEFAULT_TIMEOUT_SECONDS: Final = 15
+MAX_PEERS: Final = 8
+MAX_RESPONSE_BYTES: Final = 2 * 1024 * 1024  # 2 MiB hard cap per HTTP response
+MAX_STATE_LENGTH: Final = 255  # Home Assistant hard state string limit
+MAX_CONCISE_STATE_LENGTH: Final = 120
+
+# Official Home Assistant weather entity condition strings.
+VALID_HA_WEATHER_CONDITIONS: Final[frozenset[str]] = frozenset(
+    {
+        "clear-night",
+        "cloudy",
+        "exceptional",
+        "fog",
+        "hail",
+        "lightning",
+        "lightning-rainy",
+        "partlycloudy",
+        "pouring",
+        "rainy",
+        "snowy",
+        "snowy-rainy",
+        "sunny",
+        "windy",
+        "windy-variant",
+    }
+)
+
+_WHITESPACE_RE = re.compile(r"\s+")
 
 MODE_MESH: Final = "mesh"
 MODE_STANDALONE: Final = "standalone"
@@ -99,13 +129,63 @@ WMO_CODE_TO_CONDITION: Final[dict[int, str]] = {
 }
 
 
+def _finite_number(value: Any) -> float | None:
+    """Return a finite float or None, rejecting booleans and NaN/Infinity."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+def truncate_state(
+    value: str | None,
+    max_length: int = MAX_CONCISE_STATE_LENGTH,
+) -> str | None:
+    """Clean control characters and bound a state string strictly <= HA's 255-char limit."""
+    if value is None:
+        return None
+    cleaned_chars = [
+        " " if (ord(ch) < 32 or ord(ch) == 127 or unicodedata.category(ch).startswith("C")) else ch
+        for ch in str(value)
+    ]
+    cleaned = _WHITESPACE_RE.sub(" ", "".join(cleaned_chars)).strip()
+    if not cleaned:
+        return None
+    limit = max(1, min(int(max_length), MAX_STATE_LENGTH))
+    if len(cleaned) <= limit:
+        return cleaned
+    if limit == 1:
+        return "…"
+    return cleaned[: limit - 1].rstrip() + "…"
+
+
+def sanitize_attributes(obj: Any) -> Any:
+    """Recursively replace non-finite floats (NaN/Infinity) with None for safe HA serialization."""
+    if isinstance(obj, bool):
+        return obj
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: sanitize_attributes(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [sanitize_attributes(item) for item in obj]
+    if isinstance(obj, tuple):
+        return [sanitize_attributes(item) for item in obj]
+    return obj
+
+
 def wmo_to_ha_condition(wmo_code: int | None, is_day: bool = True) -> str | None:
     """Convert a WMO weather code into a Home Assistant weather condition."""
-    if wmo_code is None:
+    if wmo_code is None or isinstance(wmo_code, bool):
+        return None
+    if isinstance(wmo_code, float) and not math.isfinite(wmo_code):
         return None
     try:
         code = int(wmo_code)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
     condition = WMO_CODE_TO_CONDITION.get(code)
@@ -130,20 +210,25 @@ def derive_ha_condition(
     if mapped is not None:
         return mapped
 
-    if precipitation_mm is not None and precipitation_mm >= 0.1:
-        if temperature_c is not None and temperature_c <= 0.5:
+    precip = _finite_number(precipitation_mm)
+    temp = _finite_number(temperature_c)
+    wind = _finite_number(wind_speed_ms)
+    cloud = _finite_number(cloud_cover_pct)
+
+    if precip is not None and precip >= 0.1:
+        if temp is not None and temp <= 0.5:
             return "snowy"
-        if precipitation_mm >= 2.5:
+        if precip >= 2.5:
             return "pouring"
         return "rainy"
 
-    if wind_speed_ms is not None and wind_speed_ms >= 10.8:
+    if wind is not None and wind >= 10.8:
         return "windy"
 
-    if cloud_cover_pct is not None:
-        if cloud_cover_pct < 25.0:
+    if cloud is not None:
+        if cloud < 25.0:
             return "sunny" if is_day else "clear-night"
-        if cloud_cover_pct < 75.0:
+        if cloud < 75.0:
             return "partlycloudy"
         return "cloudy"
 
@@ -184,9 +269,9 @@ def metno_symbol_to_wmo(symbol_code: str | None) -> int | None:
 
 def eaqi_category(eaqi: int | float | None) -> str | None:
     """Classify European Air Quality Index (EEA scale)."""
-    if eaqi is None:
+    val = _finite_number(eaqi)
+    if val is None or val < 0:
         return None
-    val = float(eaqi)
     if val <= 20:
         return "Good"
     if val <= 40:

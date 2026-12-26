@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from homeassistant.components.weather import (
@@ -21,8 +22,32 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, INTEGRATION_NAME, INTEGRATION_VERSION
+from .api import validate_iso_datetime
+from .const import (
+    DOMAIN,
+    INTEGRATION_NAME,
+    INTEGRATION_VERSION,
+    VALID_HA_WEATHER_CONDITIONS,
+    sanitize_attributes,
+)
 from .coordinator import SkysplitDataUpdateCoordinator
+
+
+def _finite_float(value: float | None) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _valid_condition(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    low = value.strip().lower()
+    return low if low in VALID_HA_WEATHER_CONDITIONS else None
 
 
 async def async_setup_entry(
@@ -69,48 +94,52 @@ class SkysplitWeatherEntity(
         )
 
     @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.data is not None
+
+    @property
     def condition(self) -> str | None:
-        return self.coordinator.data.current.condition if self.coordinator.data else None
+        return _valid_condition(self.coordinator.data.current.condition) if self.coordinator.data else None
 
     @property
     def native_temperature(self) -> float | None:
-        return self.coordinator.data.current.temperature_c if self.coordinator.data else None
+        return _finite_float(self.coordinator.data.current.temperature_c) if self.coordinator.data else None
 
     @property
     def native_apparent_temperature(self) -> float | None:
         return (
-            self.coordinator.data.current.apparent_temperature_c
+            _finite_float(self.coordinator.data.current.apparent_temperature_c)
             if self.coordinator.data
             else None
         )
 
     @property
     def humidity(self) -> float | None:
-        return self.coordinator.data.current.humidity_pct if self.coordinator.data else None
+        return _finite_float(self.coordinator.data.current.humidity_pct) if self.coordinator.data else None
 
     @property
     def native_wind_speed(self) -> float | None:
-        return self.coordinator.data.current.wind_speed_ms if self.coordinator.data else None
+        return _finite_float(self.coordinator.data.current.wind_speed_ms) if self.coordinator.data else None
 
     @property
     def wind_bearing(self) -> float | None:
-        return self.coordinator.data.current.wind_direction_deg if self.coordinator.data else None
+        return _finite_float(self.coordinator.data.current.wind_direction_deg) if self.coordinator.data else None
 
     @property
     def native_wind_gust_speed(self) -> float | None:
-        return self.coordinator.data.current.wind_gust_ms if self.coordinator.data else None
+        return _finite_float(self.coordinator.data.current.wind_gust_ms) if self.coordinator.data else None
 
     @property
     def native_pressure(self) -> float | None:
-        return self.coordinator.data.current.pressure_hpa if self.coordinator.data else None
+        return _finite_float(self.coordinator.data.current.pressure_hpa) if self.coordinator.data else None
 
     @property
     def cloud_coverage(self) -> float | None:
-        return self.coordinator.data.current.cloud_cover_pct if self.coordinator.data else None
+        return _finite_float(self.coordinator.data.current.cloud_cover_pct) if self.coordinator.data else None
 
     @property
     def uv_index(self) -> float | None:
-        return self.coordinator.data.current.uv_index if self.coordinator.data else None
+        return _finite_float(self.coordinator.data.current.uv_index) if self.coordinator.data else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -136,7 +165,7 @@ class SkysplitWeatherEntity(
         }
         if data.solar is not None:
             attrs["solar"] = data.solar
-        return attrs
+        return sanitize_attributes(attrs)
 
     async def async_forecast_hourly(self) -> list[Forecast] | None:
         """Return 48-hour multi-model consensus forecast."""
@@ -145,24 +174,27 @@ class SkysplitWeatherEntity(
             return None
         forecasts: list[Forecast] = []
         for item in data.hourly:
+            dt_str = validate_iso_datetime(item.get("datetime"))
+            if not dt_str:
+                continue
             entry: dict[str, Any] = {
-                "datetime": item["datetime"],
-                "condition": item.get("condition"),
-                "native_temperature": item.get("temperature_c"),
-                "native_apparent_temperature": item.get("apparent_temperature_c"),
-                "native_precipitation": item.get("precipitation_mm"),
-                "precipitation_probability": item.get("precipitation_probability_pct"),
-                "native_wind_speed": item.get("wind_speed_ms"),
-                "wind_bearing": item.get("wind_direction_deg"),
-                "humidity": item.get("humidity_pct"),
-                "cloud_coverage": item.get("cloud_cover_pct"),
-                "native_pressure": item.get("pressure_hpa"),
-                "uv_index": item.get("uv_index"),
-                "is_daytime": item.get("is_day"),
-                "temperature_spread_c": item.get("temperature_spread_c"),
+                "datetime": dt_str,
+                "condition": _valid_condition(item.get("condition")),
+                "native_temperature": _finite_float(item.get("temperature_c")),
+                "native_apparent_temperature": _finite_float(item.get("apparent_temperature_c")),
+                "native_precipitation": _finite_float(item.get("precipitation_mm")),
+                "precipitation_probability": _finite_float(item.get("precipitation_probability_pct")),
+                "native_wind_speed": _finite_float(item.get("wind_speed_ms")),
+                "wind_bearing": _finite_float(item.get("wind_direction_deg")),
+                "humidity": _finite_float(item.get("humidity_pct")),
+                "cloud_coverage": _finite_float(item.get("cloud_cover_pct")),
+                "native_pressure": _finite_float(item.get("pressure_hpa")),
+                "uv_index": _finite_float(item.get("uv_index")),
+                "is_daytime": item.get("is_day") if isinstance(item.get("is_day"), bool) else None,
+                "temperature_spread_c": _finite_float(item.get("temperature_spread_c")),
             }
             forecasts.append(Forecast(**{k: v for k, v in entry.items() if v is not None}))
-        return forecasts
+        return forecasts or None
 
     async def async_forecast_daily(self) -> list[Forecast] | None:
         """Return 7-day multi-model consensus forecast."""
@@ -171,17 +203,20 @@ class SkysplitWeatherEntity(
             return None
         forecasts: list[Forecast] = []
         for item in data.daily:
+            dt_str = validate_iso_datetime(item.get("datetime"))
+            if not dt_str:
+                continue
             entry: dict[str, Any] = {
-                "datetime": item["datetime"],
-                "condition": item.get("condition"),
-                "native_temperature": item.get("temperature_max_c"),
-                "native_templow": item.get("temperature_min_c"),
-                "native_precipitation": item.get("precipitation_mm"),
-                "precipitation_probability": item.get("precipitation_probability_pct"),
-                "native_wind_speed": item.get("wind_speed_ms"),
-                "wind_bearing": item.get("wind_direction_deg"),
-                "uv_index": item.get("uv_index_max"),
-                "temperature_spread_c": item.get("temperature_spread_c"),
+                "datetime": dt_str,
+                "condition": _valid_condition(item.get("condition")),
+                "native_temperature": _finite_float(item.get("temperature_max_c")),
+                "native_templow": _finite_float(item.get("temperature_min_c")),
+                "native_precipitation": _finite_float(item.get("precipitation_mm")),
+                "precipitation_probability": _finite_float(item.get("precipitation_probability_pct")),
+                "native_wind_speed": _finite_float(item.get("wind_speed_ms")),
+                "wind_bearing": _finite_float(item.get("wind_direction_deg")),
+                "uv_index": _finite_float(item.get("uv_index_max")),
+                "temperature_spread_c": _finite_float(item.get("temperature_spread_c")),
             }
             forecasts.append(Forecast(**{k: v for k, v in entry.items() if v is not None}))
-        return forecasts
+        return forecasts or None

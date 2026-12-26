@@ -317,19 +317,34 @@ def _install_stubs() -> None:
             self.name = name
             self.update_interval = update_interval
             self.data: T | None = None
+            self.last_update_success: bool = True
 
         async def _async_update_data(self) -> T:
             raise NotImplementedError
 
         async def async_refresh(self) -> None:
-            self.data = await self._async_update_data()
+            try:
+                self.data = await self._async_update_data()
+                self.last_update_success = True
+            except UpdateFailed:
+                self.last_update_success = False
+                raise
 
         async def async_config_entry_first_refresh(self) -> None:
-            self.data = await self._async_update_data()
+            try:
+                self.data = await self._async_update_data()
+                self.last_update_success = True
+            except UpdateFailed:
+                self.last_update_success = False
+                raise
 
     class CoordinatorEntity(Generic[T]):
         def __init__(self, coordinator: T) -> None:
             self.coordinator = coordinator
+
+        @property
+        def available(self) -> bool:
+            return bool(getattr(self.coordinator, "last_update_success", True))
 
     ha_uc.DataUpdateCoordinator = DataUpdateCoordinator
     ha_uc.CoordinatorEntity = CoordinatorEntity
@@ -482,10 +497,33 @@ from custom_components.skysplit.weather import (  # noqa: E402
 # Fake async HTTP session helper
 # ---------------------------------------------------------------------------
 
+class _FakeContentStream:
+    """Async chunked byte stream emulating aiohttp.StreamReader."""
+
+    def __init__(self, raw: bytes, chunk_size: int = 65536) -> None:
+        self._raw = raw
+        self._chunk_size = chunk_size
+
+    async def iter_chunked(self, n: int) -> Any:
+        step = min(self._chunk_size, n) if n > 0 else self._chunk_size
+        for i in range(0, len(self._raw), step):
+            yield self._raw[i : i + step]
+
+
 class _FakeResponse:
-    def __init__(self, status: int, payload: Any) -> None:
+    def __init__(
+        self,
+        status: int,
+        payload: Any,
+        *,
+        raw_body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         self.status = status
         self._payload = payload
+        self.headers = dict(headers or {})
+        self._raw_body = raw_body
+        self.content = _FakeContentStream(raw_body) if raw_body is not None else None
 
     async def __aenter__(self) -> _FakeResponse:
         return self
@@ -493,9 +531,18 @@ class _FakeResponse:
     async def __aexit__(self, *_args: Any) -> None:
         return None
 
+    async def read(self) -> bytes:
+        if isinstance(self._payload, Exception):
+            raise self._payload
+        if self._raw_body is not None:
+            return self._raw_body
+        return json.dumps(self._payload).encode("utf-8")
+
     async def json(self, content_type: Any = None) -> Any:
         if isinstance(self._payload, Exception):
             raise self._payload
+        if self._raw_body is not None:
+            return json.loads(self._raw_body.decode("utf-8"))
         return self._payload
 
 
@@ -523,6 +570,8 @@ class _FakeSession:
             handler = handler(url, headers)
             if isinstance(handler, Exception):
                 raise handler
+        if isinstance(handler, _FakeResponse):
+            return handler
         status, payload = handler
         return _FakeResponse(status, payload)
 
@@ -1688,6 +1737,538 @@ class TestAccuracyEndpointAndMetadata(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manifest["version"], "1.0.0")
         self.assertEqual(manifest["requirements"], [])
         self.assertEqual(strings, en_trans)
+
+
+class TestAdversarialHardening(unittest.IsolatedAsyncioTestCase):
+    """Pass 10 adversarial regression tests for failover, security, lifecycle, and HA limits."""
+
+    async def test_multi_peer_failover_adversarial_responses(self) -> None:
+        """Peer 1 returning 500/404/403/truncated/non-object/NaN/Inf/>2MB/empty fails over to Peer 2."""
+        peer1 = "http://100.64.0.10:47836"
+        peer2 = "http://100.64.0.20:47836"
+        good = _mesh_weather_fixture()
+        oversized_bytes = b'{"pad":"' + (b"x" * (2 * 1024 * 1024 + 64)) + b'"}'
+
+        bad_responses: list[tuple[str, Any]] = [
+            ("http_500", _FakeResponse(500, {"error": "internal"})),
+            ("http_404", _FakeResponse(404, {"error": "city_not_found"})),
+            ("http_403", _FakeResponse(403, {"error": "forbidden"})),
+            ("truncated_json", _FakeResponse(200, None, raw_body=b'{"city":{"name":"Mad')),
+            ("non_json_html", _FakeResponse(200, None, raw_body=b"<html>502 Bad Gateway</html>")),
+            ("json_list", _FakeResponse(200, None, raw_body=b"[1, 2, 3]")),
+            ("json_string", _FakeResponse(200, None, raw_body=b'"hello"')),
+            ("json_null", _FakeResponse(200, None, raw_body=b"null")),
+            ("json_empty_object", _FakeResponse(200, None, raw_body=b"{}")),
+            (
+                "json_nan_number",
+                _FakeResponse(
+                    200,
+                    None,
+                    raw_body=b'{"city":{"name":"Madrid"},"current":{"temperatureC":NaN}}',
+                ),
+            ),
+            (
+                "json_infinity_number",
+                _FakeResponse(
+                    200,
+                    None,
+                    raw_body=b'{"city":{"name":"Madrid"},"current":{"temperatureC":Infinity}}',
+                ),
+            ),
+            (
+                "oversized_content_length",
+                _FakeResponse(
+                    200,
+                    good,
+                    headers={"Content-Length": str(3 * 1024 * 1024)},
+                ),
+            ),
+            (
+                "oversized_stream_body",
+                _FakeResponse(200, None, raw_body=oversized_bytes),
+            ),
+            ("timeout", asyncio.TimeoutError()),
+        ]
+
+        for label, bad_resp in bad_responses:
+            with self.subTest(case=label):
+                session = _FakeSession(
+                    {
+                        f"{peer1}/api/v1/weather?city=40.42%2C-3.70": bad_resp,
+                        f"{peer2}/api/v1/weather?city=40.42%2C-3.70": (200, good),
+                    }
+                )
+                client = SkysplitApiClient(session)
+                data = await client.async_get_weather_mesh([peer1, peer2], city="40.42,-3.70")
+                self.assertEqual(data.active_peer, peer2)
+                self.assertEqual(data.city_name, "Madrid")
+
+    def test_peer_url_adversarial_validation_and_cap(self) -> None:
+        """Reject injection vectors, enforce IPv6 bracketing, and cap peer count at 8."""
+        # Valid IPv6 variants
+        self.assertEqual(
+            normalize_peer_url("fd7a:115c:a1e0::1"),
+            "http://[fd7a:115c:a1e0::1]:47836",
+        )
+        self.assertEqual(
+            normalize_peer_url("[fd7a:115c:a1e0::1]:47836"),
+            "http://[fd7a:115c:a1e0::1]:47836",
+        )
+        self.assertEqual(
+            normalize_peer_url("[fd7a:115c:a1e0::1]"),
+            "http://[fd7a:115c:a1e0::1]:47836",
+        )
+        self.assertEqual(
+            normalize_peer_url("http://[fd7a:115c:a1e0::1]:47836/"),
+            "http://[fd7a:115c:a1e0::1]:47836",
+        )
+
+        # Exactly 8 peers allowed; 9 peers rejected
+        eight = [f"100.64.0.{i}" for i in range(1, 9)]
+        self.assertEqual(len(parse_peer_urls(eight)), 8)
+        nine = [f"100.64.0.{i}" for i in range(1, 10)]
+        with self.assertRaises(SkysplitInvalidPeerError):
+            parse_peer_urls(nine)
+
+        # Reject dangerous schemes, credentials, control chars, query/fragment, bad IPv6
+        for bad in (
+            "javascript:alert(1)",
+            "javascript:80",
+            "file:///etc/passwd",
+            "file:/etc/passwd",
+            "ftp://100.64.0.1:47836",
+            "data:text/html,<h1>x</h1>",
+            "ws://100.64.0.1:47836",
+            "http://user:pass@100.64.0.1:47836",
+            "user:pass@100.64.0.1:47836",
+            "http://@100.64.0.1:47836",
+            "http://100.64.0.1:47836#",
+            "http://100.64.0.1:47836?",
+            "http://100.64.0.1:47836#frag",
+            "http://100.64.0.1:47836?a=1",
+            "http://100.64.0.1\\@evil.com:47836",
+            "100.64.0.1\x00:47836",
+            "100.64.0.1\x7f:47836",
+            "100.64.0.1\t:47836",
+            "http://[not-an-ipv6]:47836",
+            "fe80::1%eth0",
+            "[fe80::1%eth0]:47836",
+            "100.64.0.1:0",
+            "999.999.999.999:47836",
+            "-badhost.local:47836",
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(SkysplitInvalidPeerError):
+                    normalize_peer_url(bad)
+
+    async def test_unique_id_normalization_and_standalone_bounds(self) -> None:
+        """Canonical coordKey/folded-name deduplication and strict lat/lon bounds."""
+        peer = "http://100.64.0.1:47836"
+        # Mesh city with non-canonical coordKey spacing/precision normalizes to canonical coordKey
+        session = _FakeSession(
+            {
+                f"{peer}/api/v1/health": (200, {"status": "ok"}),
+                f"{peer}/api/v1/cities": (
+                    200,
+                    {
+                        "activeCityId": "c1",
+                        "cities": [
+                            {
+                                "id": "c1",
+                                "coordKey": " 40.4168 , -3.7038 ",
+                                "name": "Madrid",
+                                "latitude": 40.4168,
+                                "longitude": -3.7038,
+                            },
+                            {
+                                "id": "  MÁLAGA  ",
+                                "name": "Málaga",
+                            },
+                        ],
+                    },
+                ),
+            }
+        )
+        flow = SkysplitConfigFlow()
+        flow.hass = HomeAssistant(session=session)
+        await flow.async_step_mesh({CONF_PEERS: peer, CONF_POLL_INTERVAL: 10})
+        res_coord = await flow.async_step_mesh_city({CONF_CITY_ID: "c1"})
+        self.assertEqual(res_coord["unique_id"], "mesh:40.42,-3.70")
+
+        # Duplicate with folded fallback id aborts cleanly
+        flow2 = SkysplitConfigFlow()
+        flow2.hass = HomeAssistant(session=session)
+        flow2._existing_unique_ids.add("mesh:málaga")
+        await flow2.async_step_mesh({CONF_PEERS: peer, CONF_POLL_INTERVAL: 10})
+        with self.assertRaises(AbortFlow) as ctx:
+            await flow2.async_step_mesh_city({CONF_CITY_ID: "  MÁLAGA  "})
+        self.assertEqual(ctx.exception.reason, "already_configured")
+
+        # Standalone bounds reject NaN, Inf, bool, out-of-range
+        st_flow = SkysplitConfigFlow()
+        st_flow.hass = HomeAssistant()
+        for bad_lat, bad_lon in (
+            (float("nan"), 0.0),
+            (0.0, float("inf")),
+            (float("-inf"), 0.0),
+            (90.0001, 0.0),
+            (-90.0001, 0.0),
+            (0.0, 180.0001),
+            (0.0, -180.0001),
+            (True, 0.0),
+            (0.0, False),
+        ):
+            with self.subTest(lat=bad_lat, lon=bad_lon):
+                res = await st_flow.async_step_standalone(
+                    {CONF_CITY_NAME: "Test", CONF_LATITUDE: bad_lat, CONF_LONGITUDE: bad_lon}
+                )
+                self.assertEqual(res["errors"]["base"], "invalid_coordinates")
+
+        # Antimeridian/signed-zero duplicates collapse to the same unique_id
+        st_flow._existing_unique_ids.add("standalone:0.00,0.00")
+        with self.assertRaises(AbortFlow):
+            await st_flow.async_step_standalone(
+                {CONF_CITY_NAME: "Null Island", CONF_LATITUDE: -0.001, CONF_LONGITUDE: -0.002}
+            )
+
+    async def test_options_update_reload_and_clean_unload(self) -> None:
+        """OptionsFlow rejects >8 peers, update listener triggers reload, unload removes DOMAIN."""
+        peer1 = "http://100.64.0.1:47836"
+        peer2 = "http://100.64.0.2:47836"
+        session = _FakeSession(
+            {
+                f"{peer1}/api/v1/weather?city=40.42%2C-3.70": (200, _mesh_weather_fixture()),
+                f"{peer2}/api/v1/health": (200, {"status": "ok"}),
+                f"{peer2}/api/v1/weather?city=40.42%2C-3.70": (200, _mesh_weather_fixture()),
+            }
+        )
+        hass = HomeAssistant(session=session)
+        entry = ConfigEntry(
+            entry_id="reload_entry",
+            title="Skysplit Madrid",
+            data={
+                CONF_MODE: MODE_MESH,
+                CONF_PEERS: peer1,
+                CONF_CITY_ID: "40.42,-3.70",
+                CONF_CITY_NAME: "Madrid",
+                CONF_POLL_INTERVAL: 10,
+            },
+        )
+        self.assertTrue(await async_setup_entry(hass, entry))
+        self.assertEqual(len(entry._update_listeners), 1)
+        self.assertEqual(len(entry._unload_callbacks), 1)
+
+        # OptionsFlow rejects >8 peers before saving
+        opt_flow = SkysplitConfigFlow.async_get_options_flow(entry)
+        opt_flow.hass = hass
+        too_many = ", ".join(f"100.64.0.{i}" for i in range(1, 10))
+        res_too_many = await opt_flow.async_step_init(
+            {CONF_PEERS: too_many, CONF_POLL_INTERVAL: 15}
+        )
+        self.assertEqual(res_too_many["errors"]["base"], "invalid_peers")
+
+        # Valid options update saves and invoking update listener triggers async_reload
+        res_ok = await opt_flow.async_step_init({CONF_PEERS: peer2, CONF_POLL_INTERVAL: 25})
+        self.assertEqual(res_ok["type"], "create_entry")
+        entry.options = dict(res_ok["data"])
+        await entry._update_listeners[0](hass, entry)
+        self.assertEqual(hass.config_entries.reloaded, ["reload_entry"])
+
+        # Unload cleans up entry cleanly from hass.data[DOMAIN]
+        self.assertTrue(await async_unload_entry(hass, entry))
+        self.assertNotIn("reload_entry", hass.data[DOMAIN])
+        self.assertEqual(hass.data[DOMAIN], {})
+
+        # Re-setup with updated options picks up peer2 and new 25m poll interval
+        self.assertTrue(await async_setup_entry(hass, entry))
+        reloaded_coord = hass.data[DOMAIN]["reload_entry"]
+        self.assertEqual(reloaded_coord.active_peer, peer2)
+        self.assertEqual(reloaded_coord.update_interval, timedelta(minutes=25))
+        self.assertTrue(await async_unload_entry(hass, entry))
+        self.assertNotIn("reload_entry", hass.data[DOMAIN])
+
+        # Setup failure rolls back coordinator registration cleanly
+        async def _boom(_entry: Any, _platforms: list[str]) -> None:
+            raise RuntimeError("platform setup failed")
+
+        hass.config_entries.async_forward_entry_setups = _boom
+        with self.assertRaises(RuntimeError):
+            await async_setup_entry(hass, entry)
+        self.assertNotIn("reload_entry", hass.data[DOMAIN])
+
+    async def test_entity_255_char_state_limit_and_invalid_condition(self) -> None:
+        """String sensors strictly bound native_value <= 120 chars (<= 255) with full detail in attrs."""
+        fixture = _mesh_weather_fixture()
+        long_outdoor = "Sunny & mild outdoor window with low wind " + ("details " * 50) + "\nline2"
+        long_rain = "Heavy convective shower band approaching from west " + ("details " * 50)
+        long_leader = "Super-Verbose-Ensemble-Model-Name-" + ("X" * 300)
+        fixture["outdoorWindow"]["summary"] = long_outdoor
+        fixture["rainApproaching"]["summary"] = long_rain
+        fixture["accuracy"]["leaderModelName"] = long_leader
+        # Oversized invalid explicit condition when wmoCode is omitted must not leak into weather.condition
+        fixture["current"]["wmoCode"] = None
+        fixture["current"]["condition"] = "invalid_condition_" + ("Z" * 300)
+        fixture["current"]["cloudCoverPct"] = 10.0
+        fixture["current"]["isDay"] = True
+
+        peer = "http://100.64.0.1:47836"
+        session = _FakeSession({f"{peer}/api/v1/weather?city=3117735": (200, fixture)})
+        hass = HomeAssistant(session=session)
+        entry = ConfigEntry(
+            entry_id="state_limit_entry",
+            title="Skysplit Madrid",
+            data={
+                CONF_MODE: MODE_MESH,
+                CONF_PEERS: peer,
+                CONF_CITY_ID: "3117735",
+                CONF_CITY_NAME: "Madrid",
+            },
+        )
+        coord = SkysplitDataUpdateCoordinator(hass, entry, SkysplitApiClient(session))
+        await coord.async_config_entry_first_refresh()
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coord
+
+        weather_list: list[SkysplitWeatherEntity] = []
+        await async_setup_weather(hass, entry, weather_list.extend)
+        weather = weather_list[0]
+        # Falls back to metric-derived valid HA condition ("sunny"), not invalid 300-char string
+        self.assertEqual(weather.condition, "sunny")
+
+        sensors: list[Any] = []
+        await async_setup_sensors(hass, entry, sensors.extend)
+        by_key = {s.entity_description.key: s for s in sensors}
+
+        for key in ("best_outdoor_window", "rain_approaching", "most_accurate_model"):
+            val = by_key[key].native_value
+            self.assertIsInstance(val, str)
+            self.assertLessEqual(len(val), 120)
+            self.assertLessEqual(len(val), 255)
+            self.assertNotIn("\n", val)
+            self.assertTrue(val.endswith("…"))
+
+        # Full untruncated detail preserved in extra_state_attributes
+        self.assertEqual(by_key["best_outdoor_window"].extra_state_attributes["summary"], long_outdoor.strip())
+        self.assertEqual(by_key["rain_approaching"].extra_state_attributes["summary"], long_rain.strip())
+        self.assertEqual(
+            by_key["most_accurate_model"].extra_state_attributes["leader_model_name"],
+            long_leader.strip(),
+        )
+
+    async def test_partial_forecasts_invalid_iso_nan_and_availability_transitions(self) -> None:
+        """Invalid ISO timestamps skipped, NaN/Inf sanitized, and entity availability transitions cleanly."""
+        fixture = _mesh_weather_fixture()
+        fixture["updatedAt"] = "not-a-timestamp"
+        fixture["current"]["wmoCode"] = None
+        fixture["current"].pop("isDay", None)
+        fixture["current"]["condition"] = None
+        fixture["current"]["cloudCoverPct"] = None
+        fixture["current"]["precipitationMm"] = None
+        fixture["current"]["windSpeedMs"] = None
+        fixture["hourly"] = [
+            {"datetime": "not-an-iso-date", "temperatureC": 10.0},
+            {"datetime": "2026-99-99T99:99:99Z", "temperatureC": 11.0},
+            {"datetime": "2026-12-26T13:00:00Z", "temperatureC": 14.5},
+        ]
+        fixture["daily"] = [
+            {"datetime": "invalid-day", "temperatureMaxC": 20.0},
+        ]
+
+        # Test programmatic NaN/Inf resilience in const helpers & _safe_int
+        from custom_components.skysplit.api import _safe_int
+        from custom_components.skysplit.const import eaqi_category
+
+        self.assertIsNone(_safe_int(float("inf")))
+        self.assertIsNone(_safe_int(float("-inf")))
+        self.assertIsNone(_safe_int(float("nan")))
+        self.assertIsNone(wmo_to_ha_condition(True))
+        self.assertIsNone(wmo_to_ha_condition(False))
+        self.assertIsNone(eaqi_category(float("nan")))
+        self.assertIsNone(eaqi_category(float("inf")))
+        self.assertIsNone(eaqi_category(True))
+        self.assertIsNone(derive_ha_condition(None, cloud_cover_pct=float("nan"), precipitation_mm=float("nan")))
+
+        peer = "http://100.64.0.1:47836"
+        state = {"fail": False}
+
+        def _handler(_url: str, _headers: Any) -> Any:
+            if state["fail"]:
+                return asyncio.TimeoutError()
+            return (200, fixture)
+
+        session = _FakeSession({f"{peer}/api/v1/weather?city=3117735": _handler})
+        hass = HomeAssistant(session=session)
+        entry = ConfigEntry(
+            entry_id="avail_entry",
+            title="Skysplit Madrid",
+            data={
+                CONF_MODE: MODE_MESH,
+                CONF_PEERS: peer,
+                CONF_CITY_ID: "3117735",
+                CONF_CITY_NAME: "Madrid",
+            },
+        )
+        coord = SkysplitDataUpdateCoordinator(hass, entry, SkysplitApiClient(session))
+        await coord.async_config_entry_first_refresh()
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coord
+
+        # Inject programmatic NaN into coordinator data to verify entity-level sanitization
+        coord.data.current.pressure_trend_3h_hpa = float("nan")
+        coord.data.current.uv_index = float("inf")
+
+        weather_list: list[SkysplitWeatherEntity] = []
+        await async_setup_weather(hass, entry, weather_list.extend)
+        sensors: list[Any] = []
+        await async_setup_sensors(hass, entry, sensors.extend)
+        bs_list: list[Any] = []
+        await async_setup_binary_sensors(hass, entry, bs_list.extend)
+
+        weather = weather_list[0]
+        by_key = {s.entity_description.key: s for s in sensors}
+        self.assertIsNone(weather.uv_index)
+        self.assertIsNone(by_key["pressure_trend_3h"].native_value)
+        self.assertIsNone(by_key["pressure_trend_3h"].extra_state_attributes["direction"])
+
+        # Strict JSON serialization (allow_nan=False) must succeed for all entity attributes
+        json.dumps(weather.extra_state_attributes, allow_nan=False)
+        for s in sensors:
+            json.dumps(s.extra_state_attributes, allow_nan=False)
+        for b in bs_list:
+            json.dumps(b.extra_state_attributes, allow_nan=False)
+
+        # Hourly only keeps the single valid ISO entry; daily with only invalid timestamps returns None
+        hourly = await weather.async_forecast_hourly()
+        self.assertEqual(len(hourly), 1)
+        self.assertEqual(hourly[0]["datetime"], "2026-12-26T13:00:00Z")
+        self.assertIsNone(await weather.async_forecast_daily())
+
+        # Availability transitions: fresh -> stale (1, 2) -> unavailable (3) -> recovered
+        all_entities: list[Any] = [weather, *sensors, *bs_list]
+        self.assertTrue(all(e.available for e in all_entities))
+
+        state["fail"] = True
+        await coord.async_refresh()
+        self.assertTrue(coord.using_stale_data)
+        self.assertTrue(all(e.available for e in all_entities))
+
+        await coord.async_refresh()
+        self.assertTrue(coord.using_stale_data)
+        self.assertTrue(all(e.available for e in all_entities))
+
+        with self.assertRaises(UpdateFailed):
+            await coord.async_refresh()
+        self.assertFalse(coord.using_stale_data)
+        self.assertTrue(all(not e.available for e in all_entities))
+
+        state["fail"] = False
+        await coord.async_refresh()
+        self.assertFalse(coord.using_stale_data)
+        self.assertTrue(all(e.available for e in all_entities))
+
+    async def test_diagnostics_deep_redaction_lists_errors_and_coords(self) -> None:
+        """Diagnostics redacts URLs, IPs, IPv6, ts.net hosts, coords, and tokens everywhere."""
+        peer = "http://100.64.9.9:47836"
+        session = _FakeSession({f"{peer}/api/v1/weather?city=40.42%2C-3.70": (200, _mesh_weather_fixture())})
+        hass = HomeAssistant(session=session)
+        entry = ConfigEntry(
+            entry_id="diag_deep",
+            title="Skysplit Madrid",
+            data={
+                CONF_MODE: MODE_MESH,
+                CONF_PEERS: f"{peer}, http://[fd7a:115c:a1e0::42]:47836",
+                CONF_CITY_ID: "40.42,-3.70",
+                CONF_CITY_NAME: "Madrid",
+            },
+            options={
+                "extra_list": [
+                    "http://secret-peer.tailnet.ts.net:47836/api/v1/weather",
+                    "fd7a:115c:a1e0::42",
+                    "100.64.9.9:47836",
+                    "Bearer super_secret_jwt_token",
+                    {"active_peer": "http://100.64.7.7:47836", "coords": "40.42,-3.70"},
+                ]
+            },
+        )
+        coord = SkysplitDataUpdateCoordinator(hass, entry, SkysplitApiClient(session))
+        await coord.async_config_entry_first_refresh()
+        coord.last_error = (
+            "Failed http://100.64.9.9:47836/api/v1/weather?city=40.42,-3.70 "
+            "on pixel.tailnet.ts.net and fd7a:115c:a1e0::42"
+        )
+        coord.data.current.uv_index = float("nan")
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coord
+
+        diag = await async_get_config_entry_diagnostics(hass, entry)
+        serialized = json.dumps(diag, allow_nan=False)
+
+        for secret in (
+            "100.64.9.9",
+            "100.64.7.7",
+            "fd7a:115c:a1e0::42",
+            "secret-peer.tailnet.ts.net",
+            "pixel.tailnet.ts.net",
+            "40.42,-3.70",
+            "super_secret_jwt_token",
+            "MacBook Pro",
+        ):
+            self.assertNotIn(secret, serialized, msg=f"Diagnostics leaked {secret!r}")
+
+        # Safe diagnostic metadata must remain intact
+        self.assertEqual(diag["coordinator"]["mode"], MODE_MESH)
+        self.assertEqual(diag["coordinator"]["configured_peer_count"], 2)
+        self.assertTrue(diag["coordinator"]["has_active_peer"])
+        self.assertEqual(diag["weather"]["source_platform"], "macos")
+        # ISO timestamps must NOT be mangled by IPv6 scrubber
+        self.assertEqual(diag["weather"]["updated_at"], "2026-12-26T10:00:00Z")
+        self.assertEqual(diag["weather"]["solar"]["sunrise"], "2026-12-26T07:36:00Z")
+
+    async def test_corrupt_peers_defensive_diagnostics_and_sensor_attrs(self) -> None:
+        """Corrupt peer config must not crash diagnostics_summary or connected_peers attributes."""
+        peer = "http://100.64.9.9:47836"
+        session = _FakeSession({f"{peer}/api/v1/weather?city=40.42%2C-3.70": (200, _mesh_weather_fixture())})
+        hass = HomeAssistant(session=session)
+        entry = ConfigEntry(
+            entry_id="corrupt_peers_entry",
+            title="Skysplit Madrid",
+            data={
+                CONF_MODE: MODE_MESH,
+                CONF_PEERS: peer,
+                CONF_CITY_ID: "40.42,-3.70",
+                CONF_CITY_NAME: "Madrid",
+            },
+        )
+        coord = SkysplitDataUpdateCoordinator(hass, entry, SkysplitApiClient(session))
+        await coord.async_config_entry_first_refresh()
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coord
+
+        # Corrupt options after initial setup
+        entry.options = {CONF_PEERS: "javascript:alert(1)"}
+        sensors: list[Any] = []
+        await async_setup_sensors(hass, entry, sensors.extend)
+        connected_sensor = next(s for s in sensors if s.entity_description.key == "connected_peers")
+        self.assertEqual(connected_sensor.extra_state_attributes["configured_peers_count"], 0)
+        self.assertEqual(coord.diagnostics_summary()["configured_peer_count"], 0)
+        diag = await async_get_config_entry_diagnostics(hass, entry)
+        self.assertEqual(diag["coordinator"]["configured_peer_count"], 0)
+
+        # Next refresh immediately raises UpdateFailed on invalid peers
+        with self.assertRaises(UpdateFailed):
+            await coord.async_refresh()
+        self.assertFalse(connected_sensor.available)
+
+    def test_canonical_coord_key_parity_and_bounds(self) -> None:
+        """Half-away-from-zero parity with Android/macOS and strict finite/range checks."""
+        self.assertEqual(canonical_coord_key(40.145, -3.145), "40.15,-3.15")
+        self.assertEqual(canonical_coord_key(-89.999, 45.0), "-90.00,0.00")
+        self.assertEqual(canonical_coord_key(0.0, 179.995), "0.00,180.00")
+        for bad_lat, bad_lon in (
+            (float("nan"), 0.0),
+            (0.0, float("inf")),
+            (90.5, 0.0),
+            (0.0, -181.0),
+            (True, 0.0),
+        ):
+            with self.assertRaises(ValueError):
+                canonical_coord_key(bad_lat, bad_lon)
 
 
 if __name__ == "__main__":

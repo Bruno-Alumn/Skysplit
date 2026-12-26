@@ -15,9 +15,11 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import (
     SkysplitApiClient,
+    SkysplitApiError,
     SkysplitConnectionError,
     SkysplitInvalidPeerError,
     canonical_coord_key,
+    normalize_unique_id_component,
     parse_peer_urls,
 )
 from .const import (
@@ -30,16 +32,20 @@ from .const import (
     CONF_POLL_INTERVAL,
     DEFAULT_POLL_INTERVAL_MINUTES,
     DOMAIN,
+    MAX_CONCISE_STATE_LENGTH,
     MAX_POLL_INTERVAL_MINUTES,
     MIN_POLL_INTERVAL_MINUTES,
     MODE_MESH,
     MODE_STANDALONE,
+    truncate_state,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
 
 def _clamp_poll_interval(value: Any) -> int:
+    if isinstance(value, bool):
+        return DEFAULT_POLL_INTERVAL_MINUTES
     try:
         minutes = int(value)
     except (TypeError, ValueError):
@@ -48,6 +54,8 @@ def _clamp_poll_interval(value: Any) -> int:
 
 
 def _validate_coordinates(latitude: Any, longitude: Any) -> tuple[float, float] | None:
+    if isinstance(latitude, bool) or isinstance(longitude, bool):
+        return None
     try:
         lat = float(latitude)
         lon = float(longitude)
@@ -129,7 +137,7 @@ class SkysplitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         peers,
                         preferred_peer=active_peer,
                     )
-                except SkysplitConnectionError:
+                except SkysplitApiError:
                     errors["base"] = "cannot_connect"
                 except Exception:  # pragma: no cover - defensive catch
                     _LOGGER.exception("Unexpected error connecting to Skysplit mesh peer")
@@ -165,6 +173,8 @@ class SkysplitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> FlowResult:
         """Step 3A: Choose which saved city from the Skysplit Mesh peer to track."""
         city_map = {str(city["id"]): city for city in self._mesh_cities}
+        if not city_map:
+            return await self.async_step_mesh()
         city_options: dict[str, str] = {}
         for cid, city in city_map.items():
             label = city["name"]
@@ -179,19 +189,18 @@ class SkysplitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
         if user_input is not None:
-            selected_id = str(user_input.get(CONF_CITY_ID, default_city_id))
+            selected_id = str(user_input.get(CONF_CITY_ID, default_city_id)).strip()
             selected = city_map.get(selected_id, city_map[default_city_id])
-            coord_key = selected.get("coord_key")
-            if not coord_key:
-                lat = selected.get("latitude")
-                lon = selected.get("longitude")
-                if lat is not None and lon is not None:
-                    coord_key = canonical_coord_key(lat, lon)
-            portable_city_id = coord_key or selected["id"]
+            portable_city_id = normalize_unique_id_component(
+                coord_key=selected.get("coord_key"),
+                latitude=selected.get("latitude"),
+                longitude=selected.get("longitude"),
+                fallback=selected.get("id") or selected.get("name"),
+            )
             await self.async_set_unique_id(f"mesh:{portable_city_id}")
             self._abort_if_unique_id_configured()
 
-            city_name = selected["name"]
+            city_name = truncate_state(selected["name"], MAX_CONCISE_STATE_LENGTH) or "Skysplit"
             return self.async_create_entry(
                 title=f"Skysplit {city_name}",
                 data={
@@ -226,7 +235,8 @@ class SkysplitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         default_interval = DEFAULT_POLL_INTERVAL_MINUTES
 
         if user_input is not None:
-            city_name = str(user_input.get(CONF_CITY_NAME, "")).strip()
+            raw_city_name = user_input.get(CONF_CITY_NAME, "")
+            city_name = truncate_state(str(raw_city_name), MAX_CONCISE_STATE_LENGTH) or ""
             default_name = city_name or default_name
             default_interval = _clamp_poll_interval(user_input.get(CONF_POLL_INTERVAL))
             coords = _validate_coordinates(
@@ -310,8 +320,11 @@ class SkysplitOptionsFlow(config_entries.OptionsFlow):
                     client = SkysplitApiClient(async_get_clientsession(self.hass))
                     try:
                         await client.async_check_health(peers)
-                    except SkysplitConnectionError:
+                    except SkysplitApiError:
                         errors["base"] = "cannot_connect"
+                    except Exception:  # pragma: no cover - defensive catch
+                        _LOGGER.exception("Unexpected error validating updated Skysplit peers")
+                        errors["base"] = "unknown"
                     else:
                         return self.async_create_entry(
                             title="",

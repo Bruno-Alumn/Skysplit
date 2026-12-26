@@ -36,7 +36,7 @@
     },
     "error": {
       "cannot_connect": "Unable to connect to any Skysplit peer. Check hostnames, port 47836, and Tailscale connectivity.",
-      "invalid_peers": "Enter at least one valid peer host or URL (http/https only).",
+      "invalid_peers": "Enter 1 to 8 valid peer hosts or URLs (http/https only, no credentials or query strings).",
       "no_cities": "Connected to Skysplit peer, but no saved cities were returned.",
       "invalid_coordinates": "Latitude must be between -90 and 90, and longitude between -180 and 180.",
       "invalid_city_name": "Enter a non-empty city name.",
@@ -59,7 +59,8 @@
     },
     "error": {
       "cannot_connect": "Unable to reach any of the configured Skysplit peers.",
-      "invalid_peers": "Enter at least one valid peer host or URL (http/https only)."
+      "invalid_peers": "Enter 1 to 8 valid peer hosts or URLs (http/https only, no credentials or query strings).",
+      "unknown": "Unexpected error occurred."
     }
   },
   "selector": {

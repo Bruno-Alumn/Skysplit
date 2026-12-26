@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import math
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -25,7 +26,10 @@ from .const import (
     DOMAIN,
     INTEGRATION_NAME,
     INTEGRATION_VERSION,
+    MAX_CONCISE_STATE_LENGTH,
     MODE_MESH,
+    sanitize_attributes,
+    truncate_state,
 )
 from .coordinator import SkysplitDataUpdateCoordinator
 
@@ -40,11 +44,17 @@ class SkysplitSensorEntityDescription(SensorEntityDescription):
 
 
 def _pressure_trend_direction(delta: float | None) -> str | None:
-    if delta is None:
+    if delta is None or isinstance(delta, bool):
         return None
-    if delta >= 1.0:
+    try:
+        val = float(delta)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val):
+        return None
+    if val >= 1.0:
         return "rising"
-    if delta <= -1.0:
+    if val <= -1.0:
         return "falling"
     return "steady"
 
@@ -52,7 +62,9 @@ def _pressure_trend_direction(delta: float | None) -> str | None:
 def _rain_approaching_state(data: SkysplitWeatherData) -> str:
     rain = data.rain_approaching
     if rain.summary:
-        return rain.summary
+        bounded = truncate_state(rain.summary, MAX_CONCISE_STATE_LENGTH)
+        if bounded:
+            return bounded
     if rain.approaching:
         if rain.minutes_until_rain == 0:
             return "Raining now"
@@ -111,6 +123,7 @@ SENSOR_DESCRIPTIONS: tuple[SkysplitSensorEntityDescription, ...] = (
         attrs_fn=lambda data, _coord: (
             {
                 "leader_model_id": data.accuracy.leader_model_id,
+                "leader_model_name": data.accuracy.leader_model_name,
                 "leader_score": data.accuracy.leader_score,
                 "mesh_active": data.accuracy.mesh_active,
                 "total_samples": data.accuracy.total_samples,
@@ -205,6 +218,7 @@ SENSOR_DESCRIPTIONS: tuple[SkysplitSensorEntityDescription, ...] = (
         value_fn=lambda data: data.outdoor_window.summary if data.outdoor_window else None,
         attrs_fn=lambda data, _coord: (
             {
+                "summary": data.outdoor_window.summary,
                 "start_time": data.outdoor_window.start_time,
                 "end_time": data.outdoor_window.end_time,
                 "score": data.outdoor_window.score,
@@ -223,7 +237,7 @@ SENSOR_DESCRIPTIONS: tuple[SkysplitSensorEntityDescription, ...] = (
         value_fn=lambda data: data.peer_count,
         attrs_fn=lambda data, coord: {
             "active_peer": data.active_peer,
-            "configured_peers_count": len(coord.peers),
+            "configured_peers_count": coord.configured_peer_count,
             "source_device": data.source_device,
             "source_platform": data.source_platform,
         },
@@ -274,13 +288,28 @@ class SkysplitSensorEntity(
         )
 
     @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.data is not None
+
+    @property
     def native_value(self) -> Any:
         if not self.coordinator.data:
             return None
-        return self.entity_description.value_fn(self.coordinator.data)
+        val = self.entity_description.value_fn(self.coordinator.data)
+        if val is None or isinstance(val, bool):
+            return None
+        if isinstance(val, float):
+            return val if math.isfinite(val) else None
+        if isinstance(val, str):
+            if self.entity_description.options is not None:
+                return val if val in self.entity_description.options else None
+            return truncate_state(val, MAX_CONCISE_STATE_LENGTH)
+        return val
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         if not self.coordinator.data or not self.entity_description.attrs_fn:
             return {}
-        return self.entity_description.attrs_fn(self.coordinator.data, self.coordinator)
+        return sanitize_attributes(
+            self.entity_description.attrs_fn(self.coordinator.data, self.coordinator)
+        )

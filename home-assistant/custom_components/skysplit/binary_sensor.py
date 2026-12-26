@@ -24,6 +24,7 @@ from .const import (
     INTEGRATION_NAME,
     INTEGRATION_VERSION,
     SEVERE_ALERT_LEVELS,
+    sanitize_attributes,
 )
 from .coordinator import SkysplitDataUpdateCoordinator
 
@@ -147,6 +148,10 @@ class SkysplitBinarySensorEntity(
         )
 
     @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.data is not None
+
+    @property
     def is_on(self) -> bool | None:
         if not self.coordinator.data:
             return None
@@ -156,4 +161,4 @@ class SkysplitBinarySensorEntity(
     def extra_state_attributes(self) -> dict[str, Any]:
         if not self.coordinator.data:
             return {}
-        return self.entity_description.attrs_fn(self.coordinator.data)
+        return sanitize_attributes(self.entity_description.attrs_fn(self.coordinator.data))
