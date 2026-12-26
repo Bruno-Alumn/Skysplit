@@ -181,8 +181,14 @@ class SkysplitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             selected_id = str(user_input.get(CONF_CITY_ID, default_city_id))
             selected = city_map.get(selected_id, city_map[default_city_id])
-            coord_key = selected.get("coord_key") or selected["id"]
-            await self.async_set_unique_id(f"mesh:{coord_key}")
+            coord_key = selected.get("coord_key")
+            if not coord_key:
+                lat = selected.get("latitude")
+                lon = selected.get("longitude")
+                if lat is not None and lon is not None:
+                    coord_key = canonical_coord_key(lat, lon)
+            portable_city_id = coord_key or selected["id"]
+            await self.async_set_unique_id(f"mesh:{portable_city_id}")
             self._abort_if_unique_id_configured()
 
             city_name = selected["name"]
@@ -191,7 +197,7 @@ class SkysplitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 data={
                     CONF_MODE: MODE_MESH,
                     CONF_PEERS: ", ".join(self._mesh_peers),
-                    CONF_CITY_ID: selected["id"],
+                    CONF_CITY_ID: portable_city_id,
                     CONF_CITY_NAME: city_name,
                     CONF_POLL_INTERVAL: self._mesh_poll_interval,
                 },

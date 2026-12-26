@@ -35,6 +35,7 @@ from .const import (
     derive_ha_condition,
     eaqi_category,
     metno_symbol_to_wmo,
+    wmo_to_ha_condition,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -364,6 +365,33 @@ def _normalize_agreement(raw: Any, temp_spread: float | None = None) -> str | No
     return AGREEMENT_LOW
 
 
+def _resolve_mesh_condition(
+    wmo_code: int | None,
+    explicit_condition: Any,
+    *,
+    is_day: bool = True,
+    precipitation_mm: float | None = None,
+    cloud_cover_pct: float | None = None,
+    wind_speed_ms: float | None = None,
+    temperature_c: float | None = None,
+) -> str | None:
+    """Resolve HA condition: WMO code first, then explicit peer `condition`, then metric fallback."""
+    mapped = wmo_to_ha_condition(wmo_code, is_day=is_day)
+    if mapped is not None:
+        return mapped
+    explicit = _safe_str(explicit_condition)
+    if explicit is not None:
+        return explicit.lower()
+    return derive_ha_condition(
+        None,
+        is_day=is_day,
+        precipitation_mm=precipitation_mm,
+        cloud_cover_pct=cloud_cover_pct,
+        wind_speed_ms=wind_speed_ms,
+        temperature_c=temperature_c,
+    )
+
+
 def parse_mesh_weather_payload(
     payload: dict[str, Any],
     *,
@@ -392,16 +420,15 @@ def parse_mesh_weather_payload(
     cloud_pct = _safe_float(current_obj.get("cloudCoverPct"))
     wind_ms = _safe_float(current_obj.get("windSpeedMs"))
 
-    condition = derive_ha_condition(
+    condition = _resolve_mesh_condition(
         wmo_code,
+        current_obj.get("condition"),
         is_day=is_day,
         precipitation_mm=precip_mm,
         cloud_cover_pct=cloud_pct,
         wind_speed_ms=wind_ms,
         temperature_c=temp_c,
     )
-    if condition is None:
-        condition = _safe_str(current_obj.get("condition"))
 
     raw_models = current_obj.get("models") if isinstance(current_obj.get("models"), list) else []
     models: list[dict[str, Any]] = []
@@ -568,14 +595,15 @@ def parse_mesh_weather_payload(
         h_precip = _safe_float(item.get("precipitationMm"))
         h_cloud = _safe_float(item.get("cloudCoverPct"))
         h_wind = _safe_float(item.get("windSpeedMs"))
-        h_cond = derive_ha_condition(
+        h_cond = _resolve_mesh_condition(
             h_wmo,
+            item.get("condition"),
             is_day=h_is_day,
             precipitation_mm=h_precip,
             cloud_cover_pct=h_cloud,
             wind_speed_ms=h_wind,
             temperature_c=h_temp,
-        ) or _safe_str(item.get("condition"))
+        )
         hourly.append(
             {
                 "datetime": dt_str,
@@ -608,13 +636,14 @@ def parse_mesh_weather_payload(
         d_precip = _safe_float(item.get("precipitationMm"))
         d_wind = _safe_float(item.get("windSpeedMs"))
         d_tmax = _safe_float(item.get("temperatureMaxC"))
-        d_cond = derive_ha_condition(
+        d_cond = _resolve_mesh_condition(
             d_wmo,
+            item.get("condition"),
             is_day=True,
             precipitation_mm=d_precip,
             wind_speed_ms=d_wind,
             temperature_c=d_tmax,
-        ) or _safe_str(item.get("condition"))
+        )
         daily.append(
             {
                 "datetime": dt_str,

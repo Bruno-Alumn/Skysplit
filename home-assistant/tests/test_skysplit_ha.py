@@ -866,6 +866,93 @@ class TestMeshApiAndFailover(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data.city_name, "Madrid")
         self.assertEqual(len(session.calls), 2)
 
+    async def test_cross_platform_failover_queries_by_coord_key(self) -> None:
+        """Failover from Mac UUID peer to Android UUID peer succeeds via canonical coordKey."""
+        mac_peer = "http://macbook.tailnet.ts.net:47836"
+        android_peer = "http://pixel.tailnet.ts.net:47836"
+        lisbon_fixture = _mesh_weather_fixture()
+        lisbon_fixture["sourceDevice"] = "Pixel 9"
+        lisbon_fixture["sourcePlatform"] = "android"
+        lisbon_fixture["city"] = {
+            "id": "android-local-uuid-999",
+            "coordKey": "38.72,-9.14",
+            "name": "Lisbon",
+            "country": "Portugal",
+            "latitude": 38.7223,
+            "longitude": -9.1393,
+            "timezone": "Europe/Lisbon",
+        }
+        # Step 1: Config flow discovers city on Mac peer with Mac-local UUID.
+        setup_session = _FakeSession(
+            {
+                f"{mac_peer}/api/v1/health": (200, {"status": "ok", "service": "skysplit"}),
+                f"{mac_peer}/api/v1/cities": (
+                    200,
+                    {
+                        "activeCityId": "mac-local-uuid-111",
+                        "cities": [
+                            {
+                                "id": "mac-local-uuid-111",
+                                "coordKey": "38.72,-9.14",
+                                "name": "Lisbon",
+                                "country": "Portugal",
+                                "isActive": True,
+                            }
+                        ],
+                    },
+                ),
+            }
+        )
+        flow = SkysplitConfigFlow()
+        flow.hass = HomeAssistant(session=setup_session)
+        await flow.async_step_mesh({CONF_PEERS: f"{mac_peer}, {android_peer}", CONF_POLL_INTERVAL: 10})
+        created = await flow.async_step_mesh_city({CONF_CITY_ID: "mac-local-uuid-111"})
+        self.assertEqual(created["data"][CONF_CITY_ID], "38.72,-9.14")
+
+        # Step 2: Mac goes to sleep; Android rejects Mac's UUID but accepts coordKey `38.72,-9.14`.
+        poll_session = _FakeSession(
+            {
+                f"{mac_peer}/api/v1/weather?city=38.72%2C-9.14": asyncio.TimeoutError(),
+                f"{android_peer}/api/v1/weather?city=38.72%2C-9.14": (200, lisbon_fixture),
+                f"{android_peer}/api/v1/weather?city=mac-local-uuid-111": (
+                    404,
+                    {"error": "city_not_found"},
+                ),
+            }
+        )
+        hass = HomeAssistant(session=poll_session)
+        entry = ConfigEntry(entry_id="cross_uuid", title=created["title"], data=created["data"])
+        coordinator = SkysplitDataUpdateCoordinator(hass, entry, SkysplitApiClient(poll_session))
+        await coordinator.async_config_entry_first_refresh()
+        self.assertEqual(coordinator.active_peer, android_peer)
+        self.assertEqual(coordinator.data.city_name, "Lisbon")
+        self.assertEqual(coordinator.data.source_platform, "android")
+
+    def test_mesh_explicit_condition_precedence_when_wmo_omitted(self) -> None:
+        """Explicit peer `condition` takes precedence over metric fallback when `wmoCode` is null."""
+        fixture = _mesh_weather_fixture()
+        # Current: wmoCode omitted, heavy cloudCover (would be 'cloudy'), explicit 'fog' must win.
+        fixture["current"]["wmoCode"] = None
+        fixture["current"]["cloudCoverPct"] = 95.0
+        fixture["current"]["condition"] = "fog"
+        # Hourly[0]: wmoCode omitted, dry low clouds (would be 'partlycloudy'), explicit 'lightning-rainy' must win.
+        fixture["hourly"][0]["wmoCode"] = None
+        fixture["hourly"][0]["cloudCoverPct"] = 40.0
+        fixture["hourly"][0]["condition"] = "lightning-rainy"
+        # Daily[0]: wmoCode omitted, precip > 0 (would be 'rainy'), explicit 'snowy-rainy' must win.
+        fixture["daily"][0]["wmoCode"] = None
+        fixture["daily"][0]["precipitationMm"] = 1.5
+        fixture["daily"][0]["condition"] = "snowy-rainy"
+        # Daily[1]: wmoCode IS present (0 -> 'sunny') and must still take precedence over explicit 'cloudy'.
+        fixture["daily"][1]["wmoCode"] = 0
+        fixture["daily"][1]["condition"] = "cloudy"
+
+        parsed = parse_mesh_weather_payload(fixture)
+        self.assertEqual(parsed.current.condition, "fog")
+        self.assertEqual(parsed.hourly[0]["condition"], "lightning-rainy")
+        self.assertEqual(parsed.daily[0]["condition"], "snowy-rainy")
+        self.assertEqual(parsed.daily[1]["condition"], "sunny")
+
     async def test_weather_fetches_accuracy_fallback_when_omitted(self) -> None:
         peer = "http://macbook.tailnet.ts.net:47836"
         fixture = _mesh_weather_fixture()
@@ -1447,7 +1534,7 @@ class TestConfigAndOptionsFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res4["type"], "create_entry")
         self.assertEqual(res4["title"], "Skysplit Lisbon")
         self.assertEqual(res4["unique_id"], "mesh:38.72,-9.14")
-        self.assertEqual(res4["data"][CONF_CITY_ID], "2267057")
+        self.assertEqual(res4["data"][CONF_CITY_ID], "38.72,-9.14")
         self.assertEqual(res4["data"][CONF_POLL_INTERVAL], 15)
 
     async def test_mesh_config_flow_error_paths(self) -> None:
