@@ -77,6 +77,9 @@ final class IOSTailscaleSyncService: ObservableObject {
     @Published private(set) var aemetKey = ""
     @Published private(set) var localAddress: String?
     @Published private(set) var listener = ListenerStatus.off
+    @Published private(set) var homeAssistantListener = ListenerStatus.off
+    @Published private(set) var lastAccuracyMeshSync: Date?
+    @Published private(set) var accuracyMeshCityCount = 0
     @Published private(set) var peers: [SyncPeer] = []
     @Published private(set) var activity: [String: PeerActivity] = [:]
     @Published private(set) var lastSynced: [String: Date]
@@ -84,6 +87,16 @@ final class IOSTailscaleSyncService: ObservableObject {
     @Published private(set) var failure: String?
 
     let deviceName: String
+
+    /// Copyable Home Assistant local/tailnet endpoint (`http://<tailscale-ip>:47836`), or loopback when offline.
+    var homeAssistantEndpointURL: String? {
+        guard isEnabled else { return nil }
+        if let address = localAddress, !address.isEmpty {
+            let formattedHost = address.contains(":") ? "[\(address)]" : address
+            return "http://\(formattedHost):\(HomeAssistantAPI.defaultPort)"
+        }
+        return "http://127.0.0.1:\(HomeAssistantAPI.defaultPort)"
+    }
 
     private let store: IOSWeatherStore
     private let preferences: Preferences
@@ -94,6 +107,7 @@ final class IOSTailscaleSyncService: ObservableObject {
     private var apiKeys: [String: String] = [:]
     private var session: SyncSession?
     private let syncListener = SyncListener()
+    private let homeAssistantServer = HomeAssistantServer()
     private var browser: NWBrowser?
     private var services: [(name: String, domain: String)] = []
     private var observation: AnyCancellable?
@@ -116,6 +130,7 @@ final class IOSTailscaleSyncService: ObservableObject {
         self.syncsAPIKeys = preferences.syncsAPIKeys
         self.record = preferences.syncRecord
         self.lastSynced = preferences.syncLastSynced
+        self.store.setAccuracyMeshEnabled(isEnabled)
     }
 
     deinit {
@@ -123,6 +138,7 @@ final class IOSTailscaleSyncService: ObservableObject {
         syncAllTask?.cancel()
         browser?.cancel()
         syncListener.stop()
+        homeAssistantServer.stop()
     }
 
     func start() {
@@ -147,8 +163,10 @@ final class IOSTailscaleSyncService: ObservableObject {
         guard enabled != isEnabled else { return }
         isEnabled = enabled
         preferences.isSyncEnabled = enabled
+        store.setAccuracyMeshEnabled(enabled)
         guard isLive else {
             listener = enabled ? .listening : .off
+            homeAssistantListener = enabled ? .listening : .off
             return
         }
         if enabled {
@@ -156,6 +174,34 @@ final class IOSTailscaleSyncService: ObservableObject {
         } else {
             deactivate()
         }
+    }
+
+    func handleSceneActive() {
+        guard isLive else { return }
+        localAddress = TailscaleNetwork.localTailscaleIP()
+        guard isEnabled else { return }
+        if session == nil {
+            rebuildSession()
+        }
+        startListener()
+        startHomeAssistantServer()
+    }
+
+    func handleSceneBackground() {
+        guard isLive else { return }
+        stopBrowser()
+        syncListener.stop { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.listener = .off
+            }
+        }
+        listener = .off
+        homeAssistantServer.stop { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.homeAssistantListener = .off
+            }
+        }
+        homeAssistantListener = .off
     }
 
     func setSyncsAPIKeys(_ enabled: Bool) {
@@ -267,51 +313,41 @@ final class IOSTailscaleSyncService: ObservableObject {
 
         let endpoint = endpointFor(peer)
         let nowMs = SyncCrypto.milliseconds()
-        _ = SyncReconciler.healPoisonedTimestamps(in: &record, now: nowMs)
-        let includeKeysByPassphrase = syncsAPIKeys && !passphrase.isEmpty
-        let allowsAPIKeys = syncsAPIKeys
-        let localSnapshot = store.syncSettings
-        let currentKeys = apiKeys
-
-        final class ExchangeState: @unchecked Sendable {
-            private let lock = NSLock()
-            var record: SyncRecord
-            var envelope: SyncEnvelope?
-            init(record: SyncRecord) { self.record = record }
-            func withLock<T>(_ body: (ExchangeState) throws -> T) rethrows -> T {
-                lock.lock()
-                defer { lock.unlock() }
-                return try body(self)
-            }
-        }
-        let state = ExchangeState(record: record)
+        let bundleWithKeys = await outgoingBundleWithAccuracy(now: nowMs, withKeys: syncsAPIKeys)
+        let bundleWithoutKeys = bundleWithKeys.withoutAPIKeys()
+        let requestEnvelope = SyncEnvelope(
+            ts: nowMs,
+            from: deviceName,
+            type: SyncEnvelope.exchange,
+            bundle: nil
+        )
+        let isKeysEnabled = syncsAPIKeys
+        let hasPassphrase = !passphrase.isEmpty
 
         do {
             let response = try await SyncClient.exchangeWithVerifiedPeer(with: endpoint) { connectedHost in
-                let allowKeys = includeKeysByPassphrase
-                    || (allowsAPIKeys && connectedHost.map(TailscaleNetwork.isTailscaleAddress) == true)
-                return try state.withLock { box in
-                    let outgoing = SyncReconciler.outgoing(
-                        record: &box.record,
-                        local: localSnapshot,
-                        apiKeys: allowKeys ? currentKeys : nil,
-                        now: nowMs
-                    )
-                    let req = try session.request(type: SyncEnvelope.exchange, bundle: outgoing, now: nowMs)
-                    box.envelope = req.envelope
-                    return req.frame
-                }
+                let isTailscaleUp = TailscaleNetwork.localTailscaleIP() != nil
+                let allowKeysForSocket = Self.allowsAPIKeys(
+                    isOn: isKeysEnabled,
+                    hasPassphrase: hasPassphrase,
+                    host: connectedHost,
+                    isTailscaleUp: isTailscaleUp
+                )
+                var envelope = requestEnvelope
+                envelope.bundle = allowKeysForSocket ? bundleWithKeys : bundleWithoutKeys
+                return try session.seal(envelope)
             }
-            let (updatedRecord, requestEnvelope) = state.withLock { ($0.record, $0.envelope) }
-            record = updatedRecord
-            guard let requestEnvelope else {
-                activity[peer.id] = .failed("No reply")
-                return
-            }
-            let reply = try session.reply(response.reply, to: requestEnvelope, now: SyncCrypto.milliseconds())
-            if let remoteBundle = reply.bundle {
-                applyMergedBundle(remoteBundle, remoteHost: response.connectedHost)
-            }
+            let receivedMs = SyncCrypto.milliseconds()
+            let reply = try session.reply(response.reply, to: requestEnvelope, now: receivedMs)
+            guard isEnabled else { return }
+            let acceptKeys = allowsKeys(forVerifiedPeerIP: response.connectedHost)
+            let peerLabel = reply.from.isEmpty ? peer.name : reply.from
+            _ = await take(
+                reply.bundle ?? SyncBundle(),
+                now: receivedMs,
+                withKeys: acceptKeys,
+                peerLabel: peerLabel
+            )
             let finishedAt = Date()
             lastSynced[peer.id] = finishedAt
             preferences.syncLastSynced = lastSynced
@@ -337,8 +373,11 @@ final class IOSTailscaleSyncService: ObservableObject {
     }
 
     private func activate() {
+        store.setAccuracyMeshEnabled(true)
+        localAddress = TailscaleNetwork.localTailscaleIP()
         rebuildSession()
         startListener()
+        startHomeAssistantServer()
         startBrowser()
     }
 
@@ -349,8 +388,15 @@ final class IOSTailscaleSyncService: ObservableObject {
                 self?.listener = .off
             }
         }
+        homeAssistantServer.stop { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.homeAssistantListener = .off
+            }
+        }
         session = nil
         listener = .off
+        homeAssistantListener = .off
+        store.setAccuracyMeshEnabled(false)
     }
 
     private func rebuildSession() {
@@ -363,18 +409,19 @@ final class IOSTailscaleSyncService: ObservableObject {
     }
 
     private func startListener() {
+        guard isEnabled, isLive, session != nil else { return }
         listener = .starting
         syncListener.start(
             port: SyncCrypto.port,
             serviceName: deviceName,
             onState: { [weak self] state in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.isEnabled else { return }
                     switch state {
                     case .ready:
                         self.listener = .listening
                     case let .failed(message):
-                        self.listener = .failed(message)
+                        self.listener = .failed(NetworkSecurity.redactSecrets(message, knownSecrets: [self.passphrase, self.aemetKey]))
                     case .stopped:
                         self.listener = .off
                     }
@@ -387,41 +434,144 @@ final class IOSTailscaleSyncService: ObservableObject {
         )
     }
 
-    private func handleIncomingFrame(_ frame: String, remoteHost: String?) async -> String? {
-        guard var currentSession = session else { return nil }
-        let nowMs = SyncCrypto.milliseconds()
-        let reply = currentSession.answer(frame, now: nowMs) { remoteBundle, _ in
-            let allowKeys = syncsAPIKeys && (!passphrase.isEmpty || remoteHost.map(TailscaleNetwork.isTailscaleAddress) == true)
-            _ = SyncReconciler.healPoisonedTimestamps(in: &record, now: nowMs)
-            let localBundle = SyncReconciler.outgoing(
-                record: &record,
-                local: store.syncSettings,
-                apiKeys: allowKeys ? apiKeys : nil,
-                now: nowMs
-            )
-            let safeRemote = allowKeys ? remoteBundle : remoteBundle.withoutAPIKeys()
-            let merged = SyncBundle.merge(local: localBundle, remote: safeRemote, now: nowMs)
-            applyMergedBundle(merged, remoteHost: remoteHost)
-            return allowKeys ? merged : merged.withoutAPIKeys()
-        }
-        session = currentSession
-        return reply
+    private func startHomeAssistantServer() {
+        guard isEnabled, isLive else { return }
+        homeAssistantListener = .starting
+        homeAssistantServer.start(
+            port: HomeAssistantAPI.defaultPort,
+            onState: { [weak self] state in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    guard self.isEnabled else {
+                        self.homeAssistantListener = .off
+                        return
+                    }
+                    switch state {
+                    case .ready:
+                        self.homeAssistantListener = .listening
+                    case let .failed(message):
+                        self.homeAssistantListener = .failed(NetworkSecurity.redactSecrets(message, knownSecrets: [self.passphrase, self.aemetKey]))
+                    case .stopped:
+                        self.homeAssistantListener = .off
+                    }
+                }
+            },
+            provider: { [weak self] in
+                guard let self else { return HomeAssistantSnapshot(platform: "ios") }
+                return await self.buildHomeAssistantSnapshot()
+            }
+        )
     }
 
-    private func applyMergedBundle(_ merged: SyncBundle, remoteHost: String?) {
-        let allowKeys = syncsAPIKeys && (!passphrase.isEmpty || remoteHost.map(TailscaleNetwork.isTailscaleAddress) == true)
-        let safeBundle = allowKeys ? merged : merged.withoutAPIKeys()
+    private func buildHomeAssistantSnapshot() async -> HomeAssistantSnapshot {
+        let onlinePeers = peers.filter { $0.isOnline != false }.count
+        return await store.homeAssistantSnapshot(
+            deviceName: deviceName,
+            peerCount: onlinePeers,
+            meshActive: isEnabled && listener == .listening
+        )
+    }
+
+    private nonisolated static func allowsAPIKeys(
+        isOn: Bool,
+        hasPassphrase: Bool,
+        host: String?,
+        isTailscaleUp: Bool
+    ) -> Bool {
+        guard isOn else { return false }
+        if hasPassphrase { return true }
+        guard isTailscaleUp, let host else { return false }
+        return TailscaleNetwork.isTailscaleIP(host)
+    }
+
+    private func allowsKeys(forVerifiedPeerIP verifiedPeerIP: String?) -> Bool {
+        let currentLocal = TailscaleNetwork.localTailscaleIP()
+        if localAddress != currentLocal {
+            localAddress = currentLocal
+        }
+        return Self.allowsAPIKeys(
+            isOn: syncsAPIKeys,
+            hasPassphrase: !passphrase.isEmpty,
+            host: verifiedPeerIP,
+            isTailscaleUp: currentLocal != nil
+        )
+    }
+
+    private func outgoingBundleWithAccuracy(now: Int64, withKeys: Bool) async -> SyncBundle {
+        _ = SyncReconciler.healPoisonedTimestamps(in: &record, now: now)
+        var bundle = SyncReconciler.outgoing(
+            record: &record,
+            local: store.syncSettings,
+            apiKeys: withKeys ? apiKeys : nil,
+            now: now
+        )
+        preferences.syncRecord = record
+        let nowDate = Date(timeIntervalSince1970: Double(now) / 1000.0)
+        bundle.accuracy = await store.exportSyncAccuracy(now: nowDate)
+        return bundle
+    }
+
+    private func handleIncomingFrame(_ frame: String, remoteHost: String?) async -> String? {
+        guard isEnabled, var currentSession = session else { return nil }
+        let nowMs = SyncCrypto.milliseconds()
+        guard let request = try? currentSession.receive(frame, now: nowMs) else { return nil }
+        // Persist replay-guard admission immediately across await suspension.
+        session = currentSession
+
+        let replyEnvelope: SyncEnvelope
+        switch request.type {
+        case SyncEnvelope.ping:
+            replyEnvelope = SyncEnvelope(
+                id: SyncEnvelope.replyPrefix + request.id,
+                ts: nowMs,
+                from: deviceName,
+                type: SyncEnvelope.pong
+            )
+        case SyncEnvelope.exchange:
+            let allowKeys = allowsKeys(forVerifiedPeerIP: remoteHost)
+            let label = request.from.isEmpty ? (remoteHost ?? "Tailscale peer") : request.from
+            let outcome = await take(
+                request.bundle ?? SyncBundle(),
+                now: nowMs,
+                withKeys: allowKeys,
+                peerLabel: label
+            )
+            guard isEnabled else { return nil }
+            replyEnvelope = SyncEnvelope(
+                id: SyncEnvelope.replyPrefix + request.id,
+                ts: SyncCrypto.milliseconds(),
+                from: deviceName,
+                type: SyncEnvelope.acknowledgement,
+                bundle: allowKeys ? outcome.bundle : outcome.bundle.withoutAPIKeys()
+            )
+        default:
+            return nil
+        }
+
+        return try? currentSession.seal(replyEnvelope)
+    }
+
+    private func take(
+        _ remote: SyncBundle,
+        now: Int64,
+        withKeys: Bool,
+        peerLabel: String?
+    ) async -> (bundle: SyncBundle, accuracyChanged: Bool) {
+        let localBundle = await outgoingBundleWithAccuracy(now: now, withKeys: withKeys)
+        let safeRemote = withKeys ? remote : remote.withoutAPIKeys()
+        let merged = SyncBundle.merge(local: localBundle, remote: safeRemote, now: now)
+
         let outcome = SyncReconciler.incorporate(
-            safeBundle,
+            merged,
             record: &record,
             local: store.syncSettings,
             existingAPIKeys: apiKeys
         )
-        preferences.syncRecord = record
-
         isApplyingRemoteSync = true
         store.applySyncedSettings(outcome.settings)
         isApplyingRemoteSync = false
+        SyncReconciler.adopt(store.syncSettings, in: &record)
+        preferences.syncRecord = record
 
         if let newKeys = outcome.apiKeys {
             apiKeys = newKeys
@@ -429,6 +579,28 @@ final class IOSTailscaleSyncService: ObservableObject {
             _ = secrets.saveAPIKeys(newKeys)
             store.updateAEMETKey(aemetKey.isEmpty ? nil : aemetKey)
         }
+
+        var accuracyChanged = false
+        if let mergedAccuracy = merged.accuracy, !mergedAccuracy.isEmpty {
+            let nowDate = Date(timeIntervalSince1970: Double(now) / 1000.0)
+            accuracyChanged = await store.mergeSyncAccuracy(
+                mergedAccuracy,
+                peerName: peerLabel,
+                now: nowDate
+            )
+            lastAccuracyMeshSync = nowDate
+            accuracyMeshCityCount = mergedAccuracy.cities.count
+        }
+        return (merged, accuracyChanged)
+    }
+
+    static func relativeAge(_ date: Date, now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        if seconds < 60 { return "just now" }
+        if seconds < 3600 { return "\(Int(seconds / 60)) min ago" }
+        if seconds < 86_400 { return "\(Int(seconds / 3600)) h ago" }
+        let days = Int(seconds / 86_400)
+        return days == 1 ? "yesterday" : "\(days) days ago"
     }
 
     private func handleStoreChange() {
@@ -504,15 +676,20 @@ final class IOSTailscaleSyncService: ObservableObject {
     private func loadDemoPeers() {
         isEnabled = true
         listener = .listening
+        homeAssistantListener = .listening
         localAddress = "100.84.22.14"
         aemetKey = "demo-aemet-key"
         let now = Date()
+        let meshSyncedAt = now.addingTimeInterval(-180)
+        lastAccuracyMeshSync = meshSyncedAt
+        accuracyMeshCityCount = 5
+        store.seedDemoAccuracyMeshStatus(peerName: "MacBook Pro", cityCount: 5, syncedAt: meshSyncedAt)
         peers = [
             SyncPeer(id: "ts:100.84.22.3", name: "MacBook Pro", route: .host("100.84.22.3"), origin: .tailscale, os: "macOS", isOnline: true, manualEntry: "100.84.22.3"),
             SyncPeer(id: "ts:100.84.22.9", name: "Pixel 9 Pro", route: .host("100.84.22.9"), origin: .tailscale, os: "Android", isOnline: true, manualEntry: "100.84.22.9"),
         ]
         lastSynced = [
-            "ts:100.84.22.3": now.addingTimeInterval(-180),
+            "ts:100.84.22.3": meshSyncedAt,
             "ts:100.84.22.9": now.addingTimeInterval(-420),
         ]
     }

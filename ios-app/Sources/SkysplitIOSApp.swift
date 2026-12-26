@@ -52,8 +52,10 @@ struct SkysplitIOSApp: App {
                     switch phase {
                     case .active:
                         store.handleSceneActive()
+                        sync.handleSceneActive()
                     case .background:
                         store.handleSceneBackground()
+                        sync.handleSceneBackground()
                     default:
                         break
                     }

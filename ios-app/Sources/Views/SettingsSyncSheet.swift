@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import SwiftUI
+import UIKit
 
 /// Units, Display preferences, Outdoor preset, and encrypted Tailscale Sync management sheet.
 struct SettingsSyncSheet: View {
@@ -12,11 +13,13 @@ struct SettingsSyncSheet: View {
     @State private var passphraseDraft = ""
     @State private var aemetKeyDraft = ""
     @State private var newPeerHost = ""
+    @State private var hasCopiedHAEndpoint = false
 
     var body: some View {
         NavigationStack {
             Form {
                 tailscaleSyncSection
+                homeAssistantSection
                 peersSection
                 unitsSection
                 featuresSection
@@ -36,6 +39,13 @@ struct SettingsSyncSheet: View {
             }
             .onDisappear {
                 sync.endDiscovery()
+            }
+            .task(id: hasCopiedHAEndpoint) {
+                guard hasCopiedHAEndpoint else { return }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if !Task.isCancelled {
+                    hasCopiedHAEndpoint = false
+                }
             }
         }
     }
@@ -127,7 +137,68 @@ struct SettingsSyncSheet: View {
         } header: {
             Text("Tailscale Sync")
         } footer: {
-            Text("End-to-end encrypted with AES-256-GCM over TCP port 47835. Syncs saved cities, enabled models, units, and optional AEMET API key with Skysplit on Mac and Android.")
+            Text("End-to-end encrypted with AES-256-GCM over TCP port 47835. Syncs saved cities, enabled models, 30-day accuracy history, units, and optional AEMET API key with Skysplit on Mac and Android.")
+        }
+    }
+
+    // MARK: - Home Assistant Local API & Accuracy Mesh
+
+    private var homeAssistantSection: some View {
+        Section {
+            HStack {
+                Text("Local API Status")
+                Spacer()
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(homeAssistantStatusColor)
+                        .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                    Text(homeAssistantListenerText)
+                        .foregroundStyle(sync.homeAssistantListener == .listening ? IOSTheme.color(for: .high, scheme: scheme) : .secondary)
+                }
+            }
+
+            HStack {
+                Text("Accuracy Mesh")
+                Spacer()
+                Text(accuracyMeshStatusText)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(sync.isEnabled ? IOSTheme.color(for: .high, scheme: scheme) : .secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule().fill(
+                            (sync.isEnabled ? IOSTheme.color(for: .high, scheme: scheme) : Color.secondary)
+                                .opacity(scheme == .dark ? 0.18 : 0.12)
+                        )
+                    )
+            }
+
+            if let endpoint = sync.homeAssistantEndpointURL {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Endpoint URL")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(endpoint)
+                            .font(.system(.subheadline, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                    }
+                    Spacer(minLength: 6)
+                    Button(hasCopiedHAEndpoint ? "Copied" : "Copy") {
+                        UIPasteboard.general.string = endpoint
+                        hasCopiedHAEndpoint = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        } header: {
+            Text("Home Assistant API")
+        } footer: {
+            Text(homeAssistantFooterText)
         }
     }
 
@@ -255,6 +326,43 @@ struct SettingsSyncSheet: View {
         case .listening: return "Listening · :47835"
         case let .failed(msg): return msg
         }
+    }
+
+    private var homeAssistantListenerText: String {
+        switch sync.homeAssistantListener {
+        case .off: return "Off"
+        case .starting: return "Starting…"
+        case .listening: return "Listening · :\(HomeAssistantAPI.defaultPort)"
+        case let .failed(msg): return msg
+        }
+    }
+
+    private var homeAssistantStatusColor: Color {
+        switch sync.homeAssistantListener {
+        case .listening: return IOSTheme.color(for: .high, scheme: scheme)
+        case .failed: return IOSTheme.warning(scheme)
+        case .off, .starting: return .secondary.opacity(0.5)
+        }
+    }
+
+    private var accuracyMeshStatusText: String {
+        guard sync.isEnabled else { return "Mesh off" }
+        if sync.accuracyMeshCityCount > 0 {
+            let count = sync.accuracyMeshCityCount
+            return "Mesh · \(count == 1 ? "1 city" : "\(count) cities")"
+        }
+        return "Mesh active"
+    }
+
+    private var homeAssistantFooterText: String {
+        if !sync.isEnabled {
+            return "Turn Tailscale Sync on to merge verified accuracy across devices and expose the read-only Home Assistant JSON API on port \(HomeAssistantAPI.defaultPort)."
+        }
+        if let lastMesh = sync.lastAccuracyMeshSync {
+            let age = IOSTailscaleSyncService.relativeAge(lastMesh, now: Date())
+            return "Read-only GET endpoints (/api/v1/health, /cities, /weather, /accuracy) accessible only on loopback, Tailscale, and private LAN with zero secrets. Accuracy mesh merged \(age)."
+        }
+        return "Read-only GET endpoints (/api/v1/health, /cities, /weather, /accuracy) accessible only on loopback, Tailscale, and private LAN with zero secrets. Pauses cleanly when Skysplit moves to the background."
     }
 
     private func peerSubtitle(_ peer: SyncPeer) -> String {

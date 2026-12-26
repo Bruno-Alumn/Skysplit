@@ -105,7 +105,61 @@ struct AccuracyView: View {
                 }
             }
             .tint(IOSTheme.accent(scheme))
+
+            if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
+                accuracyMeshStatusBadge
+            }
         }
+    }
+
+    // MARK: - Tailscale Accuracy Mesh Badge
+
+    private var accuracyMeshStatusBadge: some View {
+        let tint = store.accuracyMeshLastSyncedAt != nil
+            ? IOSTheme.color(for: .high, scheme: scheme)
+            : IOSTheme.accent(scheme)
+        return HStack(spacing: 10) {
+            Image(systemName: "network")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Tailscale Accuracy Mesh")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(accuracyMeshDetail)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+            Text(store.accuracyMeshLastSyncedAt != nil ? "Synced" : "Active")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(tint.opacity(scheme == .dark ? 0.18 : 0.12)))
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(IOSTheme.elevated(scheme))
+        )
+        .accessibilityElement(children: .combine)
+    }
+
+    private var accuracyMeshDetail: String {
+        if let syncedAt = store.accuracyMeshLastSyncedAt {
+            let age = IOSTailscaleSyncService.relativeAge(syncedAt, now: Date())
+            let cityPart = store.accuracyMeshCityCount > 0
+                ? " · \(store.accuracyMeshCityCount == 1 ? "1 city" : "\(store.accuracyMeshCityCount) cities")"
+                : ""
+            if let peer = store.accuracyMeshPeerName, !peer.isEmpty {
+                return "Merged with \(peer) \(age)\(cityPart)"
+            }
+            return "Last mesh merge \(age)\(cityPart)"
+        }
+        return "Merging verified hours automatically across your Tailscale devices without double-counting."
     }
 
     // MARK: - Leader Callout
