@@ -6,7 +6,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.util.LruCache
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
 import kotlinx.coroutines.CancellationException
@@ -105,7 +104,7 @@ class TileDiskStore(
         return try {
             val payload = DataInputStream(FileInputStream(file)).use { input ->
                 val expiresAt = input.readLong()
-                if (expiresAt < nowMillis) {
+                if (expiresAt < nowMillis || expiresAt - nowMillis > MAX_REASONABLE_TTL_MILLIS) {
                     null
                 } else {
                     input.readBytes()
@@ -240,6 +239,7 @@ class TileDiskStore(
         const val OSM_TTL_MILLIS: Long = 7L * 24L * 3_600_000L
         const val RADAR_TTL_MILLIS: Long = 20L * 60_000L
         const val MAX_SINGLE_TILE_BYTES: Long = 2L * 1024L * 1024L
+        private const val MAX_REASONABLE_TTL_MILLIS: Long = OSM_TTL_MILLIS + 24L * 3_600_000L
         private const val HEADER_BYTES: Long = 8L
         private const val ORPHAN_TMP_AGE_MILLIS: Long = 5L * 60_000L
         private const val TILE_EXT = ".tile"
@@ -253,18 +253,90 @@ class TileDiskStore(
 }
 
 /**
+ * Pure thread-safe in-memory LRU cache enforcing BOTH a byte budget and an entry-count budget,
+ * plus a single-entry cap (`maxBytes / 2`) so neither tiny 1×1 transparent sentinels nor huge
+ * high-DPI tiles can bloat or thrash the decoded tile cache.
+ */
+internal class BoundedTileMemoryCache<V : Any>(
+    val maxBytes: Int,
+    val maxEntries: Int,
+    private val sizeOf: (V) -> Int,
+) {
+    private val lock = Any()
+    private val safeMaxBytes = maxBytes.coerceAtLeast(1)
+    private val safeMaxEntries = maxEntries.coerceAtLeast(1)
+    private val maxSingleEntryBytes = (safeMaxBytes / 2).coerceAtLeast(1)
+    private val entries = LinkedHashMap<String, Entry<V>>(64, 0.75f, true)
+    private var currentBytes: Long = 0L
+
+    private class Entry<V>(val value: V, val bytes: Int)
+
+    fun get(key: String): V? = synchronized(lock) {
+        entries[key]?.value
+    }
+
+    fun put(key: String, value: V): Boolean {
+        val bytes = sizeOf(value).coerceAtLeast(1)
+        if (bytes > maxSingleEntryBytes) {
+            remove(key)
+            return false
+        }
+        synchronized(lock) {
+            val previous = entries.put(key, Entry(value, bytes))
+            if (previous != null) {
+                currentBytes -= previous.bytes.toLong()
+            }
+            currentBytes += bytes.toLong()
+            trimLocked(targetBytes = safeMaxBytes.toLong(), targetEntries = safeMaxEntries)
+            return true
+        }
+    }
+
+    fun remove(key: String): V? = synchronized(lock) {
+        val removed = entries.remove(key) ?: return null
+        currentBytes = (currentBytes - removed.bytes.toLong()).coerceAtLeast(0L)
+        removed.value
+    }
+
+    fun trimToSize(targetBytes: Int) = synchronized(lock) {
+        trimLocked(targetBytes = targetBytes.coerceAtLeast(0).toLong(), targetEntries = safeMaxEntries)
+    }
+
+    fun evictAll() = synchronized(lock) {
+        entries.clear()
+        currentBytes = 0L
+    }
+
+    fun sizeBytes(): Long = synchronized(lock) { currentBytes }
+
+    fun entryCount(): Int = synchronized(lock) { entries.size }
+
+    private fun trimLocked(targetBytes: Long, targetEntries: Int) {
+        val iter = entries.entries.iterator()
+        while (iter.hasNext() && (currentBytes > targetBytes || entries.size > targetEntries)) {
+            val eldest = iter.next()
+            iter.remove()
+            currentBytes = (currentBytes - eldest.value.bytes.toLong()).coerceAtLeast(0L)
+        }
+    }
+}
+
+/**
  * Bounded two-tier tile cache for OSM base tiles and RainViewer precipitation tiles:
- * - In-memory ~16 MB [LruCache]
+ * - In-memory ~16 MB + 180-entry [BoundedTileMemoryCache] (dual byte & count bounds)
  * - 20 MB disk LRU under `cacheDir/radar_tiles/` (OSM 7 days, radar 20 min)
  * - Deduplicated in-flight requests so the same tile URL is never fetched twice simultaneously
  * - 1×1 transparent sentinel bitmap for empty radar tiles (skipped by `RadarMapCanvas`)
+ * - HTTP 404/410 expired RainViewer frame tracking to prevent dead-tile retry loops
  */
 class TileCache internal constructor(
     cacheDir: File,
     private val httpClient: OkHttpClient = SkysplitHttp.client,
     memoryLimitBytes: Int = DEFAULT_MEMORY_BYTES,
+    maxMemoryEntries: Int = DEFAULT_MAX_MEMORY_ENTRIES,
     diskLimitBytes: Long = TileDiskStore.DEFAULT_MAX_BYTES,
     private val retryPolicy: HttpRetryPolicy = HttpRetryPolicy.SINGLE_RETRY,
+    private val prefetchSettleDelayMillis: Long = DEFAULT_PREFETCH_SETTLE_DELAY_MILLIS,
 ) {
     private val safeHttpClient: OkHttpClient = ValidatedHttp.noRedirectClient(httpClient)
     constructor(
@@ -284,11 +356,11 @@ class TileCache internal constructor(
         maxBytes = diskLimitBytes,
     )
 
-    private val memory = object : LruCache<String, Bitmap>(memoryLimitBytes) {
-        override fun sizeOf(key: String, value: Bitmap): Int {
-            return value.allocationByteCount.coerceAtLeast(1)
-        }
-    }
+    private val memory = BoundedTileMemoryCache<Bitmap>(
+        maxBytes = memoryLimitBytes,
+        maxEntries = maxMemoryEntries,
+        sizeOf = { bmp -> bmp.allocationByteCount.coerceAtLeast(1) },
+    )
 
     private val emptySentinel: Bitmap by lazy {
         createBitmap(1, 1)
@@ -299,9 +371,18 @@ class TileCache internal constructor(
         val waiters: AtomicInteger = AtomicInteger(0),
     )
 
+    private data class FailureRecord(
+        val failedAtMillis: Long,
+        val backoffMillis: Long,
+    )
+
     private val inFlightLock = Any()
+    private val requestBatchLock = Any()
+    private val requestGeneration = AtomicLong(0L)
     private val inFlight = ConcurrentHashMap<String, InFlightEntry>()
-    private val failures = ConcurrentHashMap<String, Long>()
+    private val failures = ConcurrentHashMap<String, FailureRecord>()
+    private val expiredFrames = ConcurrentHashMap<String, Long>()
+    private val frameNotFoundUrls = ConcurrentHashMap<String, MutableSet<String>>()
     private val concurrencyLimit = Semaphore(MAX_CONCURRENT_REQUESTS)
     private val prefetchLimit = Semaphore(MAX_CONCURRENT_PREFETCH)
     private val activeVisibleLoads = MutableStateFlow(0)
@@ -331,13 +412,27 @@ class TileCache internal constructor(
     /** Number of currently tracked in-flight downloads (visible in tests for cancellation-leak verification). */
     internal fun inFlightCount(): Int = inFlight.size
 
-    /** Clears transient offline/rate-limit backoffs when the user explicitly taps Retry. */
+    /** Returns true when a RainViewer tile's frame path has been marked expired via HTTP 404/410. */
+    internal fun isFrameExpired(url: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val frameKey = extractRainViewerFrameKey(url) ?: return false
+        val expiredAt = expiredFrames[frameKey] ?: return false
+        val elapsed = nowMillis - expiredAt
+        if (elapsed !in 0L until EXPIRED_FRAME_TTL_MILLIS) {
+            expiredFrames.remove(frameKey, expiredAt)
+            return false
+        }
+        return true
+    }
+
+    /** Clears transient offline/rate-limit backoffs and expired-frame tombstones when refreshing Radar. */
     fun resetBackoff() {
         consecutiveNetworkFailures.set(0)
         offlineBackoffUntilMillis.set(0L)
         rainViewerBackoffUntilMillis.set(0L)
         osmBackoffUntilMillis.set(0L)
         failures.clear()
+        expiredFrames.clear()
+        frameNotFoundUrls.clear()
     }
 
     /**
@@ -345,8 +440,11 @@ class TileCache internal constructor(
      * or leaving the Radar tab) without touching decoded bitmaps in cache.
      */
     fun cancelPendingLoads() {
-        prefetchJob.getAndSet(null)?.cancel()
-        visibleJob.getAndSet(null)?.cancel()
+        synchronized(requestBatchLock) {
+            requestGeneration.incrementAndGet()
+            prefetchJob.getAndSet(null)?.cancel()
+            visibleJob.getAndSet(null)?.cancel()
+        }
     }
 
     /**
@@ -360,9 +458,6 @@ class TileCache internal constructor(
         optionalUrls: List<String> = emptyList(),
         onTileLoaded: () -> Unit,
     ) {
-        // Cancel any previous prefetch batch immediately so stale prefetch cannot compete with new viewport tiles.
-        prefetchJob.getAndSet(null)?.cancel()
-
         val now = System.currentTimeMillis()
         val pendingVisible = visibleUrls
             .distinct()
@@ -373,59 +468,66 @@ class TileCache internal constructor(
             .filterNot { it in visibleSet || shouldSkip(it, now) }
             .take(MAX_PREFETCH_BATCH_SIZE)
 
-        val previousVisibleJob = visibleJob.get()
-        if (pendingVisible.isNotEmpty()) {
-            val batchParent = SupervisorJob(scope.coroutineContext[Job])
-            val batchScope = CoroutineScope(scope.coroutineContext + batchParent)
-            // Attach/increment refcounts for the new visible batch BEFORE cancelling the previous batch
-            // so tiles still in the viewport keep their in-flight downloads alive without restarting.
-            val entries = ArrayList<Pair<String, InFlightEntry>>(pendingVisible.size)
-            for (url in pendingVisible) {
-                entries.add(url to acquireInFlight(scope, url))
-            }
-            activeVisibleLoads.update { it + entries.size }
-            for ((url, entry) in entries) {
-                val released = AtomicBoolean(false)
-                val childJob = batchScope.launch(Dispatchers.IO) {
-                    try {
-                        val loaded = awaitAcquiredEntry(url, entry, released)
-                        if (loaded != null) onTileLoaded()
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Exception) {
-                        // Failures are recorded inside fetchAndDecode.
+        synchronized(requestBatchLock) {
+            val gen = requestGeneration.incrementAndGet()
+            // Cancel any previous prefetch batch immediately so stale prefetch cannot compete with new viewport tiles.
+            prefetchJob.getAndSet(null)?.cancel()
+
+            if (pendingVisible.isNotEmpty()) {
+                val batchParent = SupervisorJob(scope.coroutineContext[Job])
+                val batchScope = CoroutineScope(scope.coroutineContext + batchParent)
+                // Attach/increment refcounts for the new visible batch BEFORE cancelling the previous batch
+                // so tiles still in the viewport keep their in-flight downloads alive without restarting.
+                val entries = ArrayList<Pair<String, InFlightEntry>>(pendingVisible.size)
+                for (url in pendingVisible) {
+                    entries.add(url to acquireInFlight(scope, url))
+                }
+                activeVisibleLoads.update { it + entries.size }
+                for ((url, entry) in entries) {
+                    val released = AtomicBoolean(false)
+                    val childJob = batchScope.launch(Dispatchers.IO) {
+                        try {
+                            val loaded = awaitAcquiredEntry(url, entry, released)
+                            if (loaded != null) onTileLoaded()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            // Failures are recorded inside fetchAndDecode.
+                        }
+                    }
+                    childJob.invokeOnCompletion {
+                        // Guarantee waiter release even if cancelled before Dispatchers.IO starts executing.
+                        releaseInFlightOnce(url, entry, released)
+                        activeVisibleLoads.update { (it - 1).coerceAtLeast(0) }
                     }
                 }
-                childJob.invokeOnCompletion {
-                    // Guarantee waiter release even if cancelled before Dispatchers.IO starts executing.
-                    releaseInFlightOnce(url, entry, released)
-                    activeVisibleLoads.update { (it - 1).coerceAtLeast(0) }
-                }
+                visibleJob.getAndSet(batchParent)?.cancel()
+            } else {
+                visibleJob.getAndSet(null)?.cancel()
             }
-            val replaced = visibleJob.getAndSet(batchParent)
-            replaced?.cancel()
-            if (previousVisibleJob != null && previousVisibleJob !== replaced) {
-                previousVisibleJob.cancel()
-            }
-        } else {
-            visibleJob.getAndSet(null)?.cancel()
-        }
 
-        if (pendingOptional.isNotEmpty()) {
-            val job = scope.launch(Dispatchers.IO) {
-                activeVisibleLoads.first { it == 0 }
-                for (url in pendingOptional) {
-                    launch {
-                        prefetchLimit.withPermit {
-                            activeVisibleLoads.first { it == 0 }
-                            if (shouldSkip(url, System.currentTimeMillis())) return@withPermit
-                            val loaded = loadTile(scope, url)
-                            if (loaded != null) onTileLoaded()
+            if (pendingOptional.isNotEmpty()) {
+                val job = scope.launch(Dispatchers.IO) {
+                    if (prefetchSettleDelayMillis > 0L) {
+                        delay(prefetchSettleDelayMillis)
+                    }
+                    if (requestGeneration.get() != gen) return@launch
+                    activeVisibleLoads.first { it == 0 }
+                    if (requestGeneration.get() != gen) return@launch
+                    for (url in pendingOptional) {
+                        launch {
+                            prefetchLimit.withPermit {
+                                activeVisibleLoads.first { it == 0 }
+                                if (requestGeneration.get() != gen) return@withPermit
+                                if (shouldSkip(url, System.currentTimeMillis())) return@withPermit
+                                val loaded = loadTile(scope, url)
+                                if (loaded != null) onTileLoaded()
+                            }
                         }
                     }
                 }
+                prefetchJob.getAndSet(job)?.cancel()
             }
-            prefetchJob.getAndSet(job)?.cancel()
         }
     }
 
@@ -450,16 +552,35 @@ class TileCache internal constructor(
     fun trimMemory(level: Int) {
         when {
             level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> memory.evictAll()
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> memory.trimToSize(memory.maxSize() / 2)
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> memory.trimToSize(memory.maxBytes / 2)
         }
     }
 
     private fun shouldSkip(url: String, nowMillis: Long): Boolean {
         if (url.isBlank()) return true
         if (getCached(url) != null) return true
-        val failedAt = failures[url]
-        if (failedAt != null && nowMillis - failedAt < FAILURE_BACKOFF_MILLIS) return true
+        if (isFrameExpired(url, nowMillis)) return true
+        val record = failures[url]
+        if (record != null) {
+            val elapsed = nowMillis - record.failedAtMillis
+            if (elapsed in 0L until record.backoffMillis) {
+                return true
+            }
+            // Expired or backward clock jump -> clear stale failure record
+            failures.remove(url, record)
+        }
         return false
+    }
+
+    private fun isBackoffActive(target: AtomicLong, nowMillis: Long, maxReasonableMillis: Long): Boolean {
+        val until = target.get()
+        if (until <= 0L) return false
+        val remaining = until - nowMillis
+        if (remaining <= 0L || remaining > maxReasonableMillis) {
+            target.compareAndSet(until, 0L)
+            return false
+        }
+        return true
     }
 
     private fun acquireInFlight(scope: CoroutineScope, url: String): InFlightEntry {
@@ -530,13 +651,13 @@ class TileCache internal constructor(
         }
 
         // 2. Skip network download while global offline or provider rate-limit backoff is active
-        if (now < offlineBackoffUntilMillis.get()) {
+        if (isBackoffActive(offlineBackoffUntilMillis, now, OFFLINE_BACKOFF_MILLIS * 2L)) {
             return null
         }
-        if (isOsm && now < osmBackoffUntilMillis.get()) {
+        if (isOsm && isBackoffActive(osmBackoffUntilMillis, now, MAX_TILE_RATE_LIMIT_BACKOFF_MILLIS)) {
             return null
         }
-        if (!isOsm && now < rainViewerBackoffUntilMillis.get()) {
+        if (!isOsm && isBackoffActive(rainViewerBackoffUntilMillis, now, MAX_TILE_RATE_LIMIT_BACKOFF_MILLIS)) {
             return null
         }
 
@@ -544,9 +665,10 @@ class TileCache internal constructor(
         return concurrencyLimit.withPermit {
             getCached(url)?.let { return@withPermit it }
             val attemptNow = System.currentTimeMillis()
-            if (attemptNow < offlineBackoffUntilMillis.get()) return@withPermit null
-            if (isOsm && attemptNow < osmBackoffUntilMillis.get()) return@withPermit null
-            if (!isOsm && attemptNow < rainViewerBackoffUntilMillis.get()) return@withPermit null
+            if (isFrameExpired(url, attemptNow)) return@withPermit null
+            if (isBackoffActive(offlineBackoffUntilMillis, attemptNow, OFFLINE_BACKOFF_MILLIS * 2L)) return@withPermit null
+            if (isOsm && isBackoffActive(osmBackoffUntilMillis, attemptNow, MAX_TILE_RATE_LIMIT_BACKOFF_MILLIS)) return@withPermit null
+            if (!isOsm && isBackoffActive(rainViewerBackoffUntilMillis, attemptNow, MAX_TILE_RATE_LIMIT_BACKOFF_MILLIS)) return@withPermit null
             if (!isOsm) {
                 awaitRainViewerSlot()
             }
@@ -560,6 +682,12 @@ class TileCache internal constructor(
                     disk.write(url, bytes, ttl)
                     memory.put(url, decoded)
                     failures.remove(url)
+                    if (!isOsm) {
+                        extractRainViewerFrameKey(url)?.let { frameKey ->
+                            frameNotFoundUrls.remove(frameKey)
+                            expiredFrames.remove(frameKey)
+                        }
+                    }
                     decoded
                 } else {
                     recordUrlFailure(url)
@@ -572,21 +700,30 @@ class TileCache internal constructor(
                 null
             } catch (e: HttpStatusException) {
                 val failNow = System.currentTimeMillis()
-                if (e.code == 429 || e.code == 503) {
-                    val retryMs = RetryAfterParser.resolveCooldownMillis(
-                        header = e.retryAfterHeader,
-                        nowMillis = failNow,
-                        defaultMillis = RAINVIEWER_RATE_LIMIT_BACKOFF_MILLIS,
-                        minMillis = MIN_TILE_RATE_LIMIT_BACKOFF_MILLIS,
-                        maxMillis = MAX_TILE_RATE_LIMIT_BACKOFF_MILLIS,
-                    )
-                    if (isOsm) {
-                        bumpAtomicMax(osmBackoffUntilMillis, failNow + retryMs)
-                    } else {
-                        bumpAtomicMax(rainViewerBackoffUntilMillis, failNow + retryMs)
+                when (e.code) {
+                    429, 503 -> {
+                        val retryMs = RetryAfterParser.resolveCooldownMillis(
+                            header = e.retryAfterHeader,
+                            nowMillis = failNow,
+                            defaultMillis = RAINVIEWER_RATE_LIMIT_BACKOFF_MILLIS,
+                            minMillis = MIN_TILE_RATE_LIMIT_BACKOFF_MILLIS,
+                            maxMillis = MAX_TILE_RATE_LIMIT_BACKOFF_MILLIS,
+                        )
+                        if (isOsm) {
+                            bumpAtomicMax(osmBackoffUntilMillis, failNow + retryMs)
+                        } else {
+                            bumpAtomicMax(rainViewerBackoffUntilMillis, failNow + retryMs)
+                        }
+                        recordUrlFailure(url, failNow)
                     }
+                    404, 410 -> {
+                        recordUrlFailure(url, failNow, backoffMillis = EXPIRED_TILE_BACKOFF_MILLIS)
+                        if (!isOsm) {
+                            recordRainViewerTileGone(url, statusCode = e.code, nowMillis = failNow)
+                        }
+                    }
+                    else -> recordUrlFailure(url, failNow)
                 }
-                recordUrlFailure(url, failNow)
                 null
             } catch (e: IOException) {
                 val failNow = System.currentTimeMillis()
@@ -616,23 +753,63 @@ class TileCache internal constructor(
         }
     }
 
-    private fun recordUrlFailure(url: String, nowMillis: Long = System.currentTimeMillis()) {
-        failures[url] = nowMillis
+    private fun recordRainViewerTileGone(url: String, statusCode: Int, nowMillis: Long) {
+        val frameKey = extractRainViewerFrameKey(url) ?: return
+        if (statusCode == 410) {
+            markFrameExpired(frameKey, nowMillis)
+            return
+        }
+        val set = frameNotFoundUrls.computeIfAbsent(frameKey) { ConcurrentHashMap.newKeySet() }
+        set.add(url)
+        if (set.size >= EXPIRED_FRAME_404_THRESHOLD) {
+            markFrameExpired(frameKey, nowMillis)
+            frameNotFoundUrls.remove(frameKey)
+        } else if (frameNotFoundUrls.size > MAX_TRACKED_EXPIRED_FRAMES) {
+            frameNotFoundUrls.keys.firstOrNull { it != frameKey }?.let { frameNotFoundUrls.remove(it) }
+        }
+    }
+
+    private fun markFrameExpired(frameKey: String, nowMillis: Long) {
+        expiredFrames[frameKey] = nowMillis
+        if (expiredFrames.size > MAX_TRACKED_EXPIRED_FRAMES) {
+            val iter = expiredFrames.entries.iterator()
+            while (iter.hasNext()) {
+                val elapsed = nowMillis - iter.next().value
+                if (elapsed !in 0L until EXPIRED_FRAME_TTL_MILLIS) {
+                    iter.remove()
+                }
+            }
+            if (expiredFrames.size > MAX_TRACKED_EXPIRED_FRAMES) {
+                val oldest = expiredFrames.entries.sortedBy { it.value }.take(expiredFrames.size - MAX_TRACKED_EXPIRED_FRAMES)
+                for (entry in oldest) {
+                    expiredFrames.remove(entry.key, entry.value)
+                }
+            }
+        }
+    }
+
+    private fun recordUrlFailure(
+        url: String,
+        nowMillis: Long = System.currentTimeMillis(),
+        backoffMillis: Long = FAILURE_BACKOFF_MILLIS,
+    ) {
+        failures[url] = FailureRecord(failedAtMillis = nowMillis, backoffMillis = backoffMillis)
         pruneExpiredFailures(nowMillis)
     }
 
     private fun pruneExpiredFailures(nowMillis: Long = System.currentTimeMillis()) {
         if (failures.size <= MAX_FAILURE_ENTRIES) return
-        val cutoff = nowMillis - FAILURE_BACKOFF_MILLIS
         val iter = failures.entries.iterator()
         while (iter.hasNext()) {
-            if (iter.next().value < cutoff) {
+            val record = iter.next().value
+            val elapsed = nowMillis - record.failedAtMillis
+            if (elapsed !in 0L until record.backoffMillis) {
                 iter.remove()
             }
         }
         // Hard-cap even if > MAX_FAILURE_ENTRIES unique URLs failed within the backoff window.
         if (failures.size > MAX_FAILURE_ENTRIES) {
-            val oldest = failures.entries.sortedBy { it.value }.take(failures.size - MAX_FAILURE_ENTRIES)
+            val oldest = failures.entries.sortedBy { it.value.failedAtMillis }.take(failures.size - MAX_FAILURE_ENTRIES)
             for (entry in oldest) {
                 failures.remove(entry.key, entry.value)
             }
@@ -715,7 +892,7 @@ class TileCache internal constructor(
         val bitmap = try {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         } catch (_: OutOfMemoryError) {
-            memory.trimToSize(memory.maxSize() / 2)
+            memory.trimToSize(memory.maxBytes / 2)
             null
         } catch (_: Exception) {
             null
@@ -751,12 +928,18 @@ class TileCache internal constructor(
 
     companion object {
         const val DEFAULT_MEMORY_BYTES: Int = 16 * 1024 * 1024
+        const val DEFAULT_MAX_MEMORY_ENTRIES: Int = 180
         internal const val MAX_TILE_DIMENSION_PX: Int = 1024
         internal const val MAX_DECODED_TILE_BYTES: Long = 4L * 1024L * 1024L
+        private const val DEFAULT_PREFETCH_SETTLE_DELAY_MILLIS: Long = 120L
         private const val MAX_CONCURRENT_REQUESTS: Int = 6
         private const val MAX_CONCURRENT_PREFETCH: Int = 2
         private const val MAX_PREFETCH_BATCH_SIZE: Int = 32
         private const val FAILURE_BACKOFF_MILLIS: Long = 30_000L
+        private const val EXPIRED_TILE_BACKOFF_MILLIS: Long = 5L * 60_000L
+        private const val EXPIRED_FRAME_TTL_MILLIS: Long = 10L * 60_000L
+        private const val EXPIRED_FRAME_404_THRESHOLD: Int = 3
+        private const val MAX_TRACKED_EXPIRED_FRAMES: Int = 64
         private const val OFFLINE_FAILURE_THRESHOLD: Int = 2
         private const val OFFLINE_BACKOFF_MILLIS: Long = 10_000L
         private const val RAINVIEWER_RATE_LIMIT_BACKOFF_MILLIS: Long = 30_000L
@@ -765,6 +948,22 @@ class TileCache internal constructor(
         private const val MAX_FAILURE_ENTRIES: Int = 256
         private const val RAINVIEWER_MAX_PER_MIN: Int = 90
         private const val RATE_WINDOW_MILLIS: Long = 60_000L
+
+        /**
+         * Extracts the canonical RainViewer frame path prefix (scheme + host + frame path before
+         * `/<tileSize>/<z>/<x>/<y>/<color>/<options>.png`) so HTTP 404/410 responses on expired
+         * frames can stop further requests for that frame cleanly.
+         */
+        internal fun extractRainViewerFrameKey(url: String): String? {
+            val parsed = url.toHttpUrlOrNull() ?: return null
+            if (!parsed.isHttps || !HostAllowlist.RAINVIEWER.isAllowed(parsed.host)) return null
+            val segments = parsed.pathSegments
+            // RainViewer tile URLs end with 6 fixed segments: <size>/<z>/<x>/<y>/<scheme>/<options>.png
+            if (segments.size < 7) return null
+            val frameSegments = segments.subList(0, segments.size - 6)
+            if (frameSegments.any { it.isBlank() }) return null
+            return "${parsed.scheme}://${parsed.host}/${frameSegments.joinToString("/")}"
+        }
 
         internal fun isAllowedDecodedDimensions(width: Int, height: Int, isOsm: Boolean): Boolean {
             if (width !in 1..MAX_TILE_DIMENSION_PX || height !in 1..MAX_TILE_DIMENSION_PX) {

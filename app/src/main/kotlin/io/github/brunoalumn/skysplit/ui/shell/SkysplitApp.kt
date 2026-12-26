@@ -275,6 +275,7 @@ private fun SkysplitTopBar(
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     var lastStepDirection by remember { mutableIntStateOf(1) }
     val latestActiveCity by rememberUpdatedState(activeCity)
+    val latestSwitchableCities by rememberUpdatedState(switchableCities)
     val latestOnStepCity by rememberUpdatedState(onStepCity)
     val swipeThresholdPx = with(density) { 40.dp.toPx() }
     val maxNudgePx = with(density) { 14.dp.toPx() }
@@ -322,7 +323,7 @@ private fun SkysplitTopBar(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .pointerInput(canSwitchCities, activeIndex, switchableCities, isRtl) {
+                    .pointerInput(canSwitchCities, isRtl) {
                         if (!canSwitchCities) return@pointerInput
                         var totalDrag = 0f
                         detectHorizontalDragGestures(
@@ -350,7 +351,7 @@ private fun SkysplitTopBar(
                                 dragOffsetPx = 0f
                                 totalDrag = 0f
                                 if (delta != 0) {
-                                    val target = CityGlanceEngine.stepCity(switchableCities, latestActiveCity, delta)
+                                    val target = CityGlanceEngine.stepCity(latestSwitchableCities, latestActiveCity, delta)
                                     if (target != null) {
                                         lastStepDirection = delta
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

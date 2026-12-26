@@ -560,6 +560,7 @@ fun HourlyMatrixSection(
                             }
                         },
                 ) {
+                    if (size.width <= 1f || size.height <= 1f || precomputedColumns.isEmpty()) return@Canvas
                     val headerPx = headerHeight.toPx()
                     val rowPx = rowHeight.toPx()
                     val gapPx = consensusGap.toPx()
@@ -590,16 +591,19 @@ fun HourlyMatrixSection(
 
                         // Selected column subtle highlight + outline
                         if (colIdx == selectedColIndex) {
+                            val padPx = 1.dp.toPx()
+                            val boxW = (colWidthPx - padPx * 2f).coerceAtLeast(1f)
+                            val boxH = (size.height - padPx * 2f).coerceAtLeast(1f)
                             drawRoundRect(
                                 color = colors.wash,
-                                topLeft = Offset(colLeft + 1.dp.toPx(), 1.dp.toPx()),
-                                size = Size(colWidthPx - 2.dp.toPx(), size.height - 2.dp.toPx()),
+                                topLeft = Offset(colLeft + padPx, padPx),
+                                size = Size(boxW, boxH),
                                 cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
                             )
                             drawRoundRect(
                                 color = colors.ink.copy(alpha = 0.65f),
-                                topLeft = Offset(colLeft + 1.dp.toPx(), 1.dp.toPx()),
-                                size = Size(colWidthPx - 2.dp.toPx(), size.height - 2.dp.toPx()),
+                                topLeft = Offset(colLeft + padPx, padPx),
+                                size = Size(boxW, boxH),
                                 cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
                                 style = selectedStroke,
                             )
@@ -716,7 +720,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPrecomputedMatr
     // Colored underline tick beneath value (keeps paper pure white / OLED black)
     val accentColor = cell.accentColor
     if (accentColor != null) {
-        val tickW = (colWidthPx * 0.44f).coerceAtLeast(12.dp.toPx())
+        val minTickW = minOf(12.dp.toPx(), colWidthPx)
+        val tickW = (colWidthPx * 0.44f).coerceIn(minTickW, colWidthPx)
         val tickH = if (isConsensus) 2.2.dp.toPx() else 1.75.dp.toPx()
         val tickY = rowTop + rowHeightPx - tickH - 2.dp.toPx()
         drawRoundRect(

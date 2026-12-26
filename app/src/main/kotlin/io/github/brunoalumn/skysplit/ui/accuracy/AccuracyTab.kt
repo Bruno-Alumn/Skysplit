@@ -87,6 +87,64 @@ private const val MIN_CHECKS_FOR_RANKING = 6
 private const val MIN_CHECKS_FOR_LEADER = 12
 private const val MIN_LEAD_POINTS_FOR_HIGHLIGHT = 5.0
 
+internal data class RankedAccuracyEntry(
+    val score: ModelAccuracyScore,
+    val displayRank: Int?,
+    val metricChecks: Int,
+    val isRankable: Boolean,
+)
+
+/**
+ * Sorts accuracy rows for [selectedMetric], placing rankable models (`sampleCountFor(selectedMetric) >= 6`
+ * with a finite score) first with sequential 1-based [RankedAccuracyEntry.displayRank]s, followed by
+ * unrankable/preliminary models with `displayRank = null` (never fabricating ranks or leaking overall
+ * ranks onto metric-specific tabs).
+ */
+internal fun rankAccuracyScores(
+    scores: List<ModelAccuracyScore>,
+    selectedMetric: AccuracyMetric,
+): List<RankedAccuracyEntry> {
+    if (scores.isEmpty()) return emptyList()
+    val sorted = scores.sortedWith(
+        compareByDescending<ModelAccuracyScore> {
+            val s = it.scoreFor(selectedMetric)
+            s != null && s.isFinite() && it.sampleCountFor(selectedMetric) >= MIN_CHECKS_FOR_RANKING
+        }
+            .thenByDescending { it.scoreFor(selectedMetric)?.isFinite() == true }
+            .thenByDescending { it.scoreFor(selectedMetric)?.takeIf { v -> v.isFinite() } ?: Double.NEGATIVE_INFINITY }
+            .thenByDescending { it.sampleCountFor(selectedMetric) }
+            .thenBy { it.model.ordinal },
+    )
+    var nextRank = 1
+    return sorted.map { item ->
+        val checks = item.sampleCountFor(selectedMetric)
+        val finiteScore = item.scoreFor(selectedMetric)?.isFinite() == true
+        val rankable = finiteScore && checks >= MIN_CHECKS_FOR_RANKING
+        val displayRank = if (rankable) nextRank++ else null
+        RankedAccuracyEntry(
+            score = item,
+            displayRank = displayRank,
+            metricChecks = checks,
+            isRankable = rankable,
+        )
+    }
+}
+
+internal fun findAccuracyLeaderHighlight(
+    ranked: List<RankedAccuracyEntry>,
+    selectedMetric: AccuracyMetric,
+): Pair<ModelAccuracyScore, Double>? {
+    if (ranked.size < 2) return null
+    val first = ranked[0]
+    val second = ranked[1]
+    if (!first.isRankable || !second.isRankable) return null
+    if (first.metricChecks < MIN_CHECKS_FOR_LEADER) return null
+    val firstScore = first.score.scoreFor(selectedMetric)?.takeIf { it.isFinite() } ?: return null
+    val secondScore = second.score.scoreFor(selectedMetric)?.takeIf { it.isFinite() } ?: return null
+    val lead = firstScore - secondScore
+    return if (lead >= MIN_LEAD_POINTS_FOR_HIGHLIGHT) first.score to lead else null
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccuracyTab(
@@ -109,40 +167,17 @@ fun AccuracyTab(
         }
     }
 
-    val rankedScores = remember(summary, selectedMetric) {
-        summary?.scores
-            .orEmpty()
-            .sortedWith(
-                compareByDescending<ModelAccuracyScore> { it.scoreFor(selectedMetric) != null }
-                    .thenByDescending { it.scoreFor(selectedMetric) ?: Double.NEGATIVE_INFINITY }
-                    .thenByDescending { it.sampleCount },
-            )
+    val rankedEntries = remember(summary, selectedMetric) {
+        rankAccuracyScores(summary?.scores.orEmpty(), selectedMetric)
     }
 
-    val maxChecks = remember(rankedScores) {
-        rankedScores.maxOfOrNull { it.sampleCount } ?: 0
+    val maxChecks = remember(rankedEntries) {
+        rankedEntries.maxOfOrNull { it.metricChecks } ?: 0
     }
-    val isWarming = summary == null || rankedScores.isEmpty() || maxChecks < MIN_CHECKS_FOR_RANKING
+    val isWarming = summary == null || rankedEntries.isEmpty() || maxChecks < MIN_CHECKS_FOR_RANKING
 
-    val leaderHighlight = remember(rankedScores, selectedMetric, isWarming) {
-        if (isWarming || rankedScores.size < 2) {
-            null
-        } else {
-            val first = rankedScores[0]
-            val second = rankedScores[1]
-            val firstScore = first.scoreFor(selectedMetric)
-            val secondScore = second.scoreFor(selectedMetric)
-            if (
-                firstScore != null &&
-                secondScore != null &&
-                first.sampleCount >= MIN_CHECKS_FOR_LEADER &&
-                (firstScore - secondScore) >= MIN_LEAD_POINTS_FOR_HIGHLIGHT
-            ) {
-                first to (firstScore - secondScore)
-            } else {
-                null
-            }
-        }
+    val leaderHighlight = remember(rankedEntries, selectedMetric, isWarming) {
+        if (isWarming) null else findAccuracyLeaderHighlight(rankedEntries, selectedMetric)
     }
 
     Box(
@@ -346,9 +381,12 @@ fun AccuracyTab(
             }
 
             // Accuracy-weighted consensus toggle + live median vs weighted comparison
+            val overallRankedCount = remember(summary) {
+                summary?.scores?.count { it.rank != null } ?: 0
+            }
             AccuracyWeightedConsensusCard(
                 enabled = settings.weightConsensusByAccuracy,
-                rankedCount = rankedScores.count { it.rank != null },
+                rankedCount = overallRankedCount,
                 comparison = state.comparisonData,
                 settings = settings,
                 onToggle = actions::setWeightConsensusByAccuracy,
@@ -364,7 +402,7 @@ fun AccuracyTab(
             }
 
             // Ranked rows (full ranking when ready, or preliminary preview if 1..5 checks exist)
-            if (rankedScores.isNotEmpty()) {
+            if (rankedEntries.isNotEmpty()) {
                 if (isWarming) {
                     Text(
                         text = "Preliminary readings",
@@ -375,14 +413,14 @@ fun AccuracyTab(
                 }
 
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    rankedScores.forEachIndexed { index, score ->
-                        key(score.model) {
+                    rankedEntries.forEachIndexed { index, entry ->
+                        key(entry.score.model) {
                             if (index > 0) {
                                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                             }
                             AccuracyModelRow(
-                                rank = if (isWarming) null else (score.rank ?: (index + 1)),
-                                score = score,
+                                rank = if (isWarming) null else entry.displayRank,
+                                score = entry.score,
                                 selectedMetric = selectedMetric,
                                 settings = settings,
                             )
@@ -622,7 +660,9 @@ private fun AccuracyModelRow(
     val modelColor = colors.modelColor(score.model)
     val metricScore = score.scoreFor(selectedMetric)?.takeIf { it.isFinite() }
     val normalizedBar = ((metricScore ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
-    val biasNote = resolveBiasNote(score, selectedMetric, settings)
+    val biasNote = remember(score, selectedMetric, settings) {
+        resolveBiasNote(score, selectedMetric, settings)
+    }
     val spokenRow = remember(rank, score, selectedMetric, settings) {
         buildAccuracyRowA11ySummary(rank, score, selectedMetric, settings)
     }
@@ -692,23 +732,25 @@ private fun AccuracyModelRow(
         }
 
         // Key quantitative metrics & check count (wraps cleanly up to 2x font scale)
-        val metricPills = buildList {
-            if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.TEMPERATURE) {
-                score.temperatureMaeC?.takeIf { it.isFinite() }?.let { maeC ->
-                    add("Temp MAE ±${formatTempDelta(maeC, settings.tempUnit)}")
+        val metricPills = remember(score, selectedMetric, settings) {
+            buildList {
+                if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.TEMPERATURE) {
+                    score.temperatureMaeC?.takeIf { it.isFinite() }?.let { maeC ->
+                        add("Temp MAE ±${formatTempDelta(maeC, settings.tempUnit)}")
+                    }
                 }
-            }
-            if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.RAIN) {
-                score.rainHitRatePct?.takeIf { it.isFinite() }?.let { hitPct ->
-                    add("Rain ${hitPct.coerceIn(0.0, 100.0).roundToInt()}% hits")
+                if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.RAIN) {
+                    score.rainHitRatePct?.takeIf { it.isFinite() }?.let { hitPct ->
+                        add("Rain ${hitPct.coerceIn(0.0, 100.0).roundToInt()}% hits")
+                    }
                 }
-            }
-            if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.WIND) {
-                score.windMaeMs?.takeIf { it.isFinite() }?.let { maeMs ->
-                    add("Wind ±${formatWindDelta(maeMs, settings.windUnit)}")
+                if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.WIND) {
+                    score.windMaeMs?.takeIf { it.isFinite() }?.let { maeMs ->
+                        add("Wind ±${formatWindDelta(maeMs, settings.windUnit)}")
+                    }
                 }
+                add(Formatters.formatCount(score.sampleCountFor(selectedMetric), "check", "checks"))
             }
-            add(Formatters.formatCount(score.sampleCount, "check", "checks"))
         }
 
         FlowRow(
@@ -735,7 +777,9 @@ private fun AccuracyModelRow(
         }
 
         // Optional lead-time breakdown (6h / 12h / 24h)
-        val validLeads = score.leadScores.filter { it.score?.isFinite() == true && it.sampleCount > 0 }
+        val validLeads = remember(score.leadScores) {
+            score.leadScores.filter { it.score?.isFinite() == true && it.sampleCount > 0 }
+        }
         if (validLeads.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -912,8 +956,8 @@ private fun AccuracyTrendSparklineCard(
     selectedMetric: AccuracyMetric,
 ) {
     val colors = LocalSkysplitColors.current
-    val firstDay = trend.days.first()
-    val lastDay = trend.days.last()
+    val firstDay = remember(trend.days) { trend.days.minOrNull() ?: 0 }
+    val lastDay = remember(trend.days) { trend.days.maxOrNull() ?: firstDay }
     val spanDays = (lastDay - firstDay).coerceAtLeast(1)
 
     val allScores = remember(trend) {
@@ -1013,8 +1057,9 @@ private fun AccuracyTrendSparklineCard(
                     .weight(1f)
                     .fillMaxHeight(),
             ) {
-                val padY = 6.dp.toPx()
-                val padX = 4.dp.toPx()
+                if (size.width <= 1f || size.height <= 1f) return@Canvas
+                val padY = 6.dp.toPx().coerceAtMost(size.height * 0.25f)
+                val padX = 4.dp.toPx().coerceAtMost(size.width * 0.25f)
                 val w = (size.width - padX * 2f).coerceAtLeast(1f)
                 val h = (size.height - padY * 2f).coerceAtLeast(1f)
                 val scoreSpan = (domainMax - domainMin).coerceAtLeast(1.0)
@@ -1073,9 +1118,9 @@ private fun AccuracyTrendSparklineCard(
                             color = lineColor,
                             style = pathStroke,
                         )
-                    }
-                    lastOffset?.let { end ->
-                        drawCircle(color = lineColor, radius = dotRadius, center = end)
+                        lastOffset?.let { end ->
+                            drawCircle(color = lineColor, radius = dotRadius, center = end)
+                        }
                     }
                 }
             }

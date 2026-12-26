@@ -174,6 +174,9 @@ fun RadarTab(
     val latestActions by rememberUpdatedState(actions)
     val latestRadarState by rememberUpdatedState(state.radarState)
     var resumePlayingOnForeground by rememberSaveable { mutableStateOf(false) }
+    var isScrubbingTimeline by remember { mutableStateOf(false) }
+    var lastAutoRefreshMillis by remember { mutableLongStateOf(0L) }
+    var clockTickMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(state.radarState.isPlaying, state.radarState.frames.size) {
         if (state.radarState.isPlaying && state.radarState.frames.size < 2) {
@@ -194,6 +197,20 @@ fun RadarTab(
                     latestActions.requestRadarTiles(emptyList(), emptyList())
                 }
                 Lifecycle.Event.ON_RESUME -> {
+                    val now = System.currentTimeMillis()
+                    clockTickMillis = now
+                    val currentRadar = latestRadarState
+                    if (!currentRadar.isLoading &&
+                        RadarMath.shouldAutoRefreshManifest(
+                            frames = currentRadar.frames,
+                            nowMillis = now,
+                            lastRefreshAttemptMillis = lastAutoRefreshMillis,
+                            cooldownMillis = RadarMath.EXPIRED_FRAME_REFRESH_DEBOUNCE_MILLIS,
+                        )
+                    ) {
+                        lastAutoRefreshMillis = now
+                        latestActions.refreshRadar()
+                    }
                     if (resumePlayingOnForeground) {
                         resumePlayingOnForeground = false
                         if (latestRadarState.frames.size >= 2) {
@@ -243,15 +260,31 @@ fun RadarTab(
         }
     }
 
-    // Lightweight 60-second RESUMED-only minute tick keeps relative radar timestamps & rain nowcast fresh.
-    var clockTickMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // Lightweight 60-second RESUMED-only minute tick keeps relative radar timestamps fresh and
+    // auto-refreshes expired RainViewer manifests (debounced so delayed upstream feeds never loop).
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                clockTickMillis = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                clockTickMillis = now
+                val currentRadar = latestRadarState
+                if (!currentRadar.isLoading &&
+                    RadarMath.shouldAutoRefreshManifest(
+                        frames = currentRadar.frames,
+                        nowMillis = now,
+                        lastRefreshAttemptMillis = lastAutoRefreshMillis,
+                    )
+                ) {
+                    lastAutoRefreshMillis = now
+                    latestActions.refreshRadar()
+                }
                 delay(60_000L)
             }
         }
+    }
+
+    val isManifestExpired = remember(state.radarState.frames, clockTickMillis) {
+        RadarMath.isManifestExpired(state.radarState.frames, clockTickMillis)
     }
 
     val use24Hour = remember(state.settings.clockFormat, context) {
@@ -401,6 +434,7 @@ fun RadarTab(
                             cameraZoom = nextZoom
                         },
                         onDoubleTapZoom = { fx, fy -> animateZoomBy(1.5f, fx, fy) },
+                        isScrubbing = isScrubbingTimeline,
                         modifier = Modifier.fillMaxSize(),
                     )
                     RadarWindLayer(
@@ -521,6 +555,13 @@ fun RadarTab(
                         message = state.radarState.errorMessage,
                         onRetry = actions::refreshRadar,
                     )
+                } else if (isManifestExpired && !state.radarState.isLoading) {
+                    RadarStaleInline(
+                        onRefresh = {
+                            lastAutoRefreshMillis = System.currentTimeMillis()
+                            actions.refreshRadar()
+                        },
+                    )
                 }
 
                 Box(
@@ -537,7 +578,14 @@ fun RadarTab(
                             resumePlayingOnForeground = false
                             actions.setRadarPlaying(!state.radarState.isPlaying)
                         },
-                        onSeekFrame = actions::seekRadarFrame,
+                        onSeekFrame = { idx ->
+                            if (state.radarState.isPlaying) {
+                                resumePlayingOnForeground = false
+                                actions.setRadarPlaying(false)
+                            }
+                            actions.seekRadarFrame(idx)
+                        },
+                        onScrubbingChange = { isScrubbingTimeline = it },
                         onCycleSpeed = actions::cycleRadarSpeed,
                     )
                 }
@@ -571,6 +619,7 @@ fun RadarTab(
                         cameraZoom = nextZoom
                     },
                     onDoubleTapZoom = { fx, fy -> animateZoomBy(1.5f, fx, fy) },
+                    isScrubbing = isScrubbingTimeline,
                     modifier = Modifier.fillMaxSize(),
                 )
                 RadarWindLayer(
@@ -655,6 +704,20 @@ fun RadarTab(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         )
                     }
+                } else if (isManifestExpired && !state.radarState.isLoading) {
+                    GlassSurface(
+                        backdrop = mapBackdrop,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        RadarStaleInline(
+                            onRefresh = {
+                                lastAutoRefreshMillis = System.currentTimeMillis()
+                                actions.refreshRadar()
+                            },
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                    }
                 }
 
                 GlassSurface(
@@ -674,7 +737,14 @@ fun RadarTab(
                                 resumePlayingOnForeground = false
                                 actions.setRadarPlaying(!state.radarState.isPlaying)
                             },
-                            onSeekFrame = actions::seekRadarFrame,
+                            onSeekFrame = { idx ->
+                                if (state.radarState.isPlaying) {
+                                    resumePlayingOnForeground = false
+                                    actions.setRadarPlaying(false)
+                                }
+                                actions.seekRadarFrame(idx)
+                            },
+                            onScrubbingChange = { isScrubbingTimeline = it },
                             onCycleSpeed = actions::cycleRadarSpeed,
                         )
                         RadarLegendAndAttributionRow(
@@ -1010,6 +1080,7 @@ private fun RadarCityPinsOverlay(
         val pillBorder = if (colors.isDark) Color.White.copy(alpha = 0.20f) else Color(0xFF0D1014).copy(alpha = 0.16f)
 
         placed.forEach { pin ->
+            if (!pin.screenX.isFinite() || !pin.screenY.isFinite()) return@forEach
             key(pin.id) {
                 val payload = pin.payload
                 val label = payload.city.name
@@ -1119,6 +1190,7 @@ private fun RadarScrubberControls(
     radarState: RadarState,
     onTogglePlay: () -> Unit,
     onSeekFrame: (Int) -> Unit,
+    onScrubbingChange: (Boolean) -> Unit,
     onCycleSpeed: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
@@ -1203,7 +1275,10 @@ private fun RadarScrubberControls(
             Slider(
                 state = sliderState,
                 onValueChange = { value ->
-                    isDraggingSlider = true
+                    if (!isDraggingSlider) {
+                        isDraggingSlider = true
+                        onScrubbingChange(true)
+                    }
                     sliderState.value = value
                     if (canScrub) {
                         val idx = value.roundToInt().coerceIn(0, frameCount - 1)
@@ -1214,6 +1289,7 @@ private fun RadarScrubberControls(
                 },
                 onValueChangeFinished = {
                     isDraggingSlider = false
+                    onScrubbingChange(false)
                     if (canScrub) {
                         val snapped = sliderState.value.roundToInt().coerceIn(0, frameCount - 1)
                         sliderState.value = snapped.toFloat()
@@ -1582,6 +1658,51 @@ private fun RadarErrorInline(
             )
             Text(
                 text = "Retry",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RadarStaleInline(
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Radar frames expired · showing last loaded",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.caution,
+            modifier = Modifier
+                .padding(end = 12.dp)
+                .semantics { contentDescription = "Radar frames expired, showing last loaded" },
+        )
+        Row(
+            modifier = Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clip(CircleShape)
+                .border(1.dp, colors.strongLine, CircleShape)
+                .clickable(role = Role.Button, onClick = onRefresh)
+                .semantics(mergeDescendants = true) { contentDescription = "Refresh expired radar frames" }
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RefreshGlyph(
+                color = colors.ink,
+                size = 16.dp,
+            )
+            Text(
+                text = "Refresh",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                 color = colors.ink,
             )

@@ -1,7 +1,9 @@
 package io.github.brunoalumn.skysplit.ui.radar
 
+import io.github.brunoalumn.skysplit.data.network.BoundedTileMemoryCache
 import io.github.brunoalumn.skysplit.data.network.HttpRetryPolicy
 import io.github.brunoalumn.skysplit.data.network.TileCache
+import io.github.brunoalumn.skysplit.data.network.TileDiskStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -14,12 +16,16 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class TileCacheStabilityTest {
 
@@ -83,6 +89,175 @@ class TileCacheStabilityTest {
             assertEquals(0, cache.inFlightCount())
         } finally {
             gate.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `BoundedTileMemoryCache enforces byte budget, entry-count cap for 4-byte sentinels, and single-entry half-budget cap`() {
+        val cache = BoundedTileMemoryCache<Int>(
+            maxBytes = 1_000,
+            maxEntries = 10,
+            sizeOf = { it },
+        )
+
+        // 1. Entry-count cap bounds 4-byte transparent sentinels even though bytes << maxBytes
+        for (i in 0 until 25) {
+            assertTrue(cache.put("empty_$i", 4))
+        }
+        assertEquals(10, cache.entryCount(), "Tiny 4-byte sentinels must stay capped at maxEntries")
+        assertEquals(40L, cache.sizeBytes())
+        assertNull(cache.get("empty_0"), "Oldest sentinel should be evicted by LRU count cap")
+        assertEquals(4, cache.get("empty_24"))
+
+        // 2. Single-entry cap rejects an oversized tile (> maxBytes / 2 = 500) without thrashing cache
+        assertFalse(cache.put("giant_tile", 600))
+        assertNull(cache.get("giant_tile"))
+        assertEquals(10, cache.entryCount(), "Rejected oversized tile must not evict existing entries")
+
+        // 3. Byte budget evicts LRU tiles when large valid tiles arrive
+        cache.evictAll()
+        assertTrue(cache.put("a", 400))
+        assertTrue(cache.put("b", 400))
+        // Touch "a" so "b" becomes LRU
+        assertEquals(400, cache.get("a"))
+        assertTrue(cache.put("c", 400))
+        assertEquals(800L, cache.sizeBytes())
+        assertNotNull(cache.get("a"))
+        assertNull(cache.get("b"), "LRU entry b should be evicted to respect maxBytes")
+        assertNotNull(cache.get("c"))
+
+        // 4. trimToSize shrinks under memory pressure
+        cache.trimToSize(400)
+        assertTrue(cache.sizeBytes() <= 400L)
+        assertEquals(1, cache.entryCount())
+    }
+
+    @Test
+    fun `TileCache marks expired RainViewer frames on HTTP 410 and repeated 404s and stops dead-frame loops`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        // Verify canonical frame key extraction
+        val frame410Tile1 = "https://tilecache.rainviewer.com/v2/radar/1700000100/512/7/64/42/2/1_1.png"
+        val frame410Tile2 = "https://tilecache.rainviewer.com/v2/radar/1700000100/512/7/65/42/2/1_1.png"
+        val frame404Prefix = "https://tilecache.rainviewer.com/v2/radar/1700000200"
+        assertEquals("https://tilecache.rainviewer.com/v2/radar/1700000100", TileCache.extractRainViewerFrameKey(frame410Tile1))
+        assertNull(TileCache.extractRainViewerFrameKey("https://tile.openstreetmap.org/7/64/42.png"))
+
+        val hitCounter = AtomicInteger(0)
+        val goneHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                hitCounter.incrementAndGet()
+                val code = if (url.contains("1700000100")) 410 else 404
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message(if (code == 410) "Gone" else "Not Found")
+                    .body(ByteArray(0).toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val cache = TileCache(
+            cacheDir = File(tempDir, "expired_rv"),
+            httpClient = goneHttp,
+            retryPolicy = HttpRetryPolicy(maxRetries = 0, baseDelayMillis = 1L),
+            prefetchSettleDelayMillis = 0L,
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            // 1. HTTP 410 marks the entire RainViewer frame expired immediately
+            cache.requestTiles(scope, visibleUrls = listOf(frame410Tile1), onTileLoaded = {})
+            for (attempt in 0 until 40) {
+                if (cache.inFlightCount() == 0 && cache.isFrameExpired(frame410Tile1)) break
+                delay(20L)
+            }
+            assertTrue(cache.isFrameExpired(frame410Tile1))
+            assertTrue(cache.isFrameExpired(frame410Tile2))
+
+            // Requesting another tile of that expired frame hits the network 0 times
+            val hitsBeforeSecondTile = hitCounter.get()
+            cache.requestTiles(scope, visibleUrls = listOf(frame410Tile2), onTileLoaded = {})
+            delay(80L)
+            assertEquals(hitsBeforeSecondTile, hitCounter.get(), "Expired 410 frame must not trigger further tile fetches")
+
+            // 2. Repeated 404s across 3 distinct tiles of a frame also mark that frame expired
+            val t404 = (1..3).map { x -> "$frame404Prefix/512/7/${60 + x}/42/2/1_1.png" }
+            cache.requestTiles(scope, visibleUrls = t404, onTileLoaded = {})
+            for (attempt in 0 until 40) {
+                if (cache.inFlightCount() == 0 && cache.isFrameExpired(t404[0])) break
+                delay(20L)
+            }
+            assertTrue(cache.isFrameExpired("$frame404Prefix/512/7/99/42/2/1_1.png"))
+
+            // 3. resetBackoff (called on refreshRadar) clears expired-frame tombstones
+            cache.resetBackoff()
+            assertFalse(cache.isFrameExpired(frame410Tile1))
+            assertFalse(cache.isFrameExpired(t404[0]))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `TileDiskStore rejects corrupt far-future expiry timestamps on clock rollback`(@TempDir tempDir: File) {
+        val store = TileDiskStore(File(tempDir, "disk_clock"))
+        val url = "https://tile.openstreetmap.org/7/64/42.png"
+        val tFuture = 2_000_000_000_000L
+        val tRollback = 1_700_000_000_000L
+        store.write(url, byteArrayOf(1, 2, 3, 4), ttlMillis = TileDiskStore.OSM_TTL_MILLIS, nowMillis = tFuture)
+        assertNull(store.read(url, nowMillis = tRollback), "Corrupt/far-future expiry after clock rollback must be rejected")
+    }
+
+    @Test
+    fun `rapid frame scrubbing cancels intermediate prefetch batches before touching the network`(
+        @TempDir tempDir: File,
+    ) = runBlocking {
+        val fetchedUrls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val http = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                fetchedUrls.add(chain.request().url.toString())
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(byteArrayOf(0x00, 0x01).toResponseBody("image/png".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val cache = TileCache(
+            cacheDir = File(tempDir, "scrub_prefetch"),
+            httpClient = http,
+            retryPolicy = HttpRetryPolicy(maxRetries = 0, baseDelayMillis = 1L),
+            prefetchSettleDelayMillis = 120L,
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            // Scrub rapidly across 5 frames (10ms apart, faster than 120ms settle delay)
+            for (frame in 1..5) {
+                cache.requestTiles(
+                    scope = scope,
+                    visibleUrls = emptyList(),
+                    optionalUrls = listOf("https://tilecache.rainviewer.com/v2/radar/170000${frame}000/512/7/64/42/2/1_1.png"),
+                    onTileLoaded = {},
+                )
+                delay(10L)
+            }
+            // Wait past settle delay for only the final frame's prefetch to execute
+            delay(260L)
+            assertTrue(
+                fetchedUrls.none { it.contains("1700001000") || it.contains("1700002000") || it.contains("1700003000") || it.contains("1700004000") },
+                "Intermediate scrubbed prefetch frames must be cancelled before hitting network: $fetchedUrls",
+            )
+            assertTrue(
+                fetchedUrls.any { it.contains("1700005000") },
+                "Final settled frame prefetch should execute: $fetchedUrls",
+            )
+        } finally {
             scope.cancel()
         }
     }

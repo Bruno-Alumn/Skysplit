@@ -82,6 +82,7 @@ internal fun RadarMapCanvas(
     onTransform: (newCenter: GeoPoint, newZoom: Float) -> Unit,
     onDoubleTapZoom: (focalOffsetFromCenterPxX: Float, focalOffsetFromCenterPxY: Float) -> Unit,
     modifier: Modifier = Modifier,
+    isScrubbing: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
@@ -215,11 +216,17 @@ internal fun RadarMapCanvas(
     val activeFrame: RadarFrame? = radarState.activeFrame
 
     // Smooth GPU-friendly crossfade between outgoing and incoming radar frames.
+    // While rapidly scrubbing across uncached frames, retain the last frame that actually has a
+    // cached tile in the viewport so precipitation does not flash blank mid-drag.
     var previousFrame by remember { mutableStateOf<RadarFrame?>(null) }
     var lastFramePath by remember { mutableStateOf<String?>(null) }
     val crossfadeAnim = remember { Animatable(1f) }
+    val latestPlaybackSpeed by rememberUpdatedState(radarState.playbackSpeed)
+    val latestRadarFrames by rememberUpdatedState(radarState.frames)
+    val latestRadarHost by rememberUpdatedState(radarState.host)
+    val latestRadarTileSet by rememberUpdatedState(radarTileSet)
 
-    LaunchedEffect(activeFrame?.path, radarState.playbackSpeed, isLifecycleResumed) {
+    LaunchedEffect(activeFrame?.path, isLifecycleResumed) {
         val nextPath = activeFrame?.path
         if (!isLifecycleResumed) {
             lastFramePath = nextPath
@@ -228,9 +235,17 @@ internal fun RadarMapCanvas(
             return@LaunchedEffect
         }
         if (nextPath != null && lastFramePath != null && nextPath != lastFramePath) {
-            previousFrame = radarState.frames.firstOrNull { it.path == lastFramePath }
+            val candidatePrev = latestRadarFrames.firstOrNull { it.path == lastFramePath }
+            val candidateHasCachedTile = candidatePrev != null && latestRadarHost.isNotBlank() &&
+                latestRadarTileSet.visible.any { tile ->
+                    val url = RadarMath.rainViewerTileUrl(latestRadarHost, candidatePrev.path, tile.coord)
+                    latestGetCachedTile(url) != null
+                }
+            if (candidateHasCachedTile || previousFrame == null) {
+                previousFrame = candidatePrev
+            }
             lastFramePath = nextPath
-            val durationMs = if (radarState.playbackSpeed >= 2) 110 else 185
+            val durationMs = if (latestPlaybackSpeed >= 2) 110 else 185
             crossfadeAnim.snapTo(0f)
             crossfadeAnim.animateTo(
                 targetValue = 1f,
@@ -335,11 +350,14 @@ internal fun RadarMapCanvas(
         }
     }
 
-    LaunchedEffect(isLifecycleResumed, resumeGeneration, visibleUrls, prefetchUrls) {
+    LaunchedEffect(isLifecycleResumed, resumeGeneration, visibleUrls, prefetchUrls, isScrubbing) {
         if (!isLifecycleResumed) {
             latestOnRequestTiles(emptyList(), emptyList())
-        } else if (visibleUrls.isNotEmpty() || prefetchUrls.isNotEmpty()) {
-            latestOnRequestTiles(visibleUrls, prefetchUrls)
+        } else {
+            val effectivePrefetch = if (isScrubbing) emptyList() else prefetchUrls
+            if (visibleUrls.isNotEmpty() || effectivePrefetch.isNotEmpty()) {
+                latestOnRequestTiles(visibleUrls, effectivePrefetch)
+            }
         }
     }
 
@@ -382,7 +400,7 @@ internal fun RadarMapCanvas(
                         val panDelta = event.calculatePan()
                         val centroid = event.calculateCentroid(useCurrent = true)
 
-                        val hasZoom = abs(zoomFactor - 1f) > 0.0005f
+                        val hasZoom = zoomFactor.isFinite() && zoomFactor > 0f && abs(zoomFactor - 1f) > 0.0005f
                         val hasPan = panDelta != Offset.Zero
 
                         if (hasZoom || hasPan) {

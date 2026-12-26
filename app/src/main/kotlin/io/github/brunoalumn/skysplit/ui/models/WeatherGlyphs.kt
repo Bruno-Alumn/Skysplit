@@ -215,24 +215,32 @@ fun LocationPinGlyph(
     size: Dp = 16.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.10f).coerceAtLeast(1.3f)
-        path.rewind()
-        path.moveTo(w * 0.5f, h * 0.90f)
-        path.cubicTo(w * 0.22f, h * 0.62f, w * 0.16f, h * 0.44f, w * 0.16f, h * 0.36f)
-        path.cubicTo(w * 0.16f, h * 0.17f, w * 0.31f, h * 0.08f, w * 0.50f, h * 0.08f)
-        path.cubicTo(w * 0.69f, h * 0.08f, w * 0.84f, h * 0.17f, w * 0.84f, h * 0.36f)
-        path.cubicTo(w * 0.84f, h * 0.44f, w * 0.78f, h * 0.62f, w * 0.50f, h * 0.90f)
-        path.close()
-        if (filled) {
-            drawPath(path, color = color)
-        } else {
-            drawPath(path, color = color, style = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
-            drawCircle(color = color, radius = w * 0.12f, center = Offset(w * 0.5f, h * 0.36f))
-        }
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.10f).coerceAtLeast(1.3f)
+                val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    path.rewind()
+                    path.moveTo(w * 0.5f, h * 0.90f)
+                    path.cubicTo(w * 0.22f, h * 0.62f, w * 0.16f, h * 0.44f, w * 0.16f, h * 0.36f)
+                    path.cubicTo(w * 0.16f, h * 0.17f, w * 0.31f, h * 0.08f, w * 0.50f, h * 0.08f)
+                    path.cubicTo(w * 0.69f, h * 0.08f, w * 0.84f, h * 0.17f, w * 0.84f, h * 0.36f)
+                    path.cubicTo(w * 0.84f, h * 0.44f, w * 0.78f, h * 0.62f, w * 0.50f, h * 0.90f)
+                    path.close()
+                    if (filled) {
+                        drawPath(path, color = color)
+                    } else {
+                        drawPath(path, color = color, style = stroke)
+                        drawCircle(color = color, radius = w * 0.12f, center = Offset(w * 0.5f, h * 0.36f))
+                    }
+                }
+            },
+    )
 }
 
 @Composable
@@ -242,16 +250,24 @@ fun ChevronDownGlyph(
     size: Dp = 14.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.12f).coerceAtLeast(1.4f)
-        path.rewind()
-        path.moveTo(w * 0.22f, h * 0.36f)
-        path.lineTo(w * 0.50f, h * 0.66f)
-        path.lineTo(w * 0.78f, h * 0.36f)
-        drawPath(path, color, style = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.12f).coerceAtLeast(1.4f)
+                val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    path.rewind()
+                    path.moveTo(w * 0.22f, h * 0.36f)
+                    path.lineTo(w * 0.50f, h * 0.66f)
+                    path.lineTo(w * 0.78f, h * 0.36f)
+                    drawPath(path, color, style = stroke)
+                }
+            },
+    )
 }
 
 @Composable
@@ -262,20 +278,25 @@ fun ChevronRightGlyph(
 ) {
     val path = remember { Path() }
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    Canvas(
+    Box(
         modifier = modifier
             .size(size)
-            .graphicsLayer { if (isRtl) scaleX = -1f },
-    ) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.12f).coerceAtLeast(1.3f)
-        path.rewind()
-        path.moveTo(w * 0.36f, h * 0.22f)
-        path.lineTo(w * 0.66f, h * 0.50f)
-        path.lineTo(w * 0.36f, h * 0.78f)
-        drawPath(path, color, style = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
+            .graphicsLayer { if (isRtl) scaleX = -1f }
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.12f).coerceAtLeast(1.3f)
+                val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    path.rewind()
+                    path.moveTo(w * 0.36f, h * 0.22f)
+                    path.lineTo(w * 0.66f, h * 0.50f)
+                    path.lineTo(w * 0.36f, h * 0.78f)
+                    drawPath(path, color, style = stroke)
+                }
+            },
+    )
 }
 
 @Composable
@@ -284,27 +305,35 @@ fun SettingsGearGlyph(
     modifier: Modifier = Modifier,
     size: Dp = 20.dp,
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val center = Offset(w * 0.5f, w * 0.5f)
-        val strokePx = (w * 0.085f).coerceAtLeast(1.4f)
-        drawCircle(color, radius = w * 0.14f, center = center, style = Stroke(strokePx))
-        drawCircle(color, radius = w * 0.30f, center = center, style = Stroke(strokePx))
-        val inner = w * 0.31f
-        val outer = w * 0.43f
-        for (i in 0 until 8) {
-            val a = i * (PI / 4.0)
-            val c = cos(a).toFloat()
-            val s = sin(a).toFloat()
-            drawLine(
-                color = color,
-                start = Offset(center.x + c * inner, center.y + s * inner),
-                end = Offset(center.x + c * outer, center.y + s * outer),
-                strokeWidth = strokePx,
-                cap = StrokeCap.Round,
-            )
-        }
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val center = Offset(w * 0.5f, w * 0.5f)
+                val strokePx = (w * 0.085f).coerceAtLeast(1.4f)
+                val stroke = Stroke(strokePx)
+                val inner = w * 0.31f
+                val outer = w * 0.43f
+                onDrawBehind {
+                    if (w <= 0f) return@onDrawBehind
+                    drawCircle(color, radius = w * 0.14f, center = center, style = stroke)
+                    drawCircle(color, radius = w * 0.30f, center = center, style = stroke)
+                    for (i in 0 until 8) {
+                        val a = i * (PI / 4.0)
+                        val c = cos(a).toFloat()
+                        val s = sin(a).toFloat()
+                        drawLine(
+                            color = color,
+                            start = Offset(center.x + c * inner, center.y + s * inner),
+                            end = Offset(center.x + c * outer, center.y + s * outer),
+                            strokeWidth = strokePx,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+            },
+    )
 }
 
 @Composable
@@ -314,25 +343,35 @@ fun RefreshGlyph(
     size: Dp = 18.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val strokePx = (w * 0.095f).coerceAtLeast(1.4f)
-        val pad = w * 0.18f
-        drawArc(
-            color = color,
-            startAngle = -50f,
-            sweepAngle = 290f,
-            useCenter = false,
-            topLeft = Offset(pad, pad),
-            size = Size(w - pad * 2, w - pad * 2),
-            style = Stroke(strokePx, cap = StrokeCap.Round),
-        )
-        path.rewind()
-        path.moveTo(w * 0.66f, w * 0.14f)
-        path.lineTo(w * 0.79f, w * 0.28f)
-        path.lineTo(w * 0.60f, w * 0.32f)
-        drawPath(path, color, style = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val strokePx = (w * 0.095f).coerceAtLeast(1.4f)
+                val arcStroke = Stroke(strokePx, cap = StrokeCap.Round)
+                val arrowStroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val pad = w * 0.18f
+                val arcSize = Size((w - pad * 2f).coerceAtLeast(0f), (w - pad * 2f).coerceAtLeast(0f))
+                onDrawBehind {
+                    if (w <= 0f) return@onDrawBehind
+                    drawArc(
+                        color = color,
+                        startAngle = -50f,
+                        sweepAngle = 290f,
+                        useCenter = false,
+                        topLeft = Offset(pad, pad),
+                        size = arcSize,
+                        style = arcStroke,
+                    )
+                    path.rewind()
+                    path.moveTo(w * 0.66f, w * 0.14f)
+                    path.lineTo(w * 0.79f, w * 0.28f)
+                    path.lineTo(w * 0.60f, w * 0.32f)
+                    drawPath(path, color, style = arrowStroke)
+                }
+            },
+    )
 }
 
 private val SLIDER_ROWS = floatArrayOf(0.26f, 0.50f, 0.74f)
@@ -373,24 +412,32 @@ fun ShareGlyph(
     size: Dp = 16.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.10f).coerceAtLeast(1.3f)
-        drawLine(color, Offset(w * 0.5f, h * 0.62f), Offset(w * 0.5f, h * 0.14f), strokePx, StrokeCap.Round)
-        path.rewind()
-        path.moveTo(w * 0.30f, h * 0.32f)
-        path.lineTo(w * 0.50f, h * 0.12f)
-        path.lineTo(w * 0.70f, h * 0.32f)
-        drawPath(path, color, style = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.10f).coerceAtLeast(1.3f)
+                val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    drawLine(color, Offset(w * 0.5f, h * 0.62f), Offset(w * 0.5f, h * 0.14f), strokePx, StrokeCap.Round)
+                    path.rewind()
+                    path.moveTo(w * 0.30f, h * 0.32f)
+                    path.lineTo(w * 0.50f, h * 0.12f)
+                    path.lineTo(w * 0.70f, h * 0.32f)
+                    drawPath(path, color, style = stroke)
 
-        path.rewind()
-        path.moveTo(w * 0.22f, h * 0.48f)
-        path.lineTo(w * 0.22f, h * 0.84f)
-        path.lineTo(w * 0.78f, h * 0.84f)
-        path.lineTo(w * 0.78f, h * 0.48f)
-        drawPath(path, color, style = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
+                    path.rewind()
+                    path.moveTo(w * 0.22f, h * 0.48f)
+                    path.lineTo(w * 0.22f, h * 0.84f)
+                    path.lineTo(w * 0.78f, h * 0.84f)
+                    path.lineTo(w * 0.78f, h * 0.48f)
+                    drawPath(path, color, style = stroke)
+                }
+            },
+    )
 }
 
 @Composable
@@ -448,22 +495,27 @@ fun SplitGlyph(
 ) {
     val path = remember { Path() }
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    Canvas(
+    Box(
         modifier = modifier
             .size(size)
-            .graphicsLayer { if (isRtl) scaleX = -1f },
-    ) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.11f).coerceAtLeast(1.3f)
-        drawLine(color, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.46f, h * 0.50f), strokePx, StrokeCap.Round)
-        path.rewind()
-        path.moveTo(w * 0.46f, h * 0.50f)
-        path.lineTo(w * 0.84f, h * 0.22f)
-        path.moveTo(w * 0.46f, h * 0.50f)
-        path.lineTo(w * 0.84f, h * 0.78f)
-        drawPath(path, color, style = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
+            .graphicsLayer { if (isRtl) scaleX = -1f }
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.11f).coerceAtLeast(1.3f)
+                val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    drawLine(color, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.46f, h * 0.50f), strokePx, StrokeCap.Round)
+                    path.rewind()
+                    path.moveTo(w * 0.46f, h * 0.50f)
+                    path.lineTo(w * 0.84f, h * 0.22f)
+                    path.moveTo(w * 0.46f, h * 0.50f)
+                    path.lineTo(w * 0.84f, h * 0.78f)
+                    drawPath(path, color, style = stroke)
+                }
+            },
+    )
 }
 
 @Composable
@@ -473,19 +525,28 @@ fun OutdoorGlyph(
     size: Dp = 14.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.11f).coerceAtLeast(1.3f)
-        drawCircle(color, radius = w * 0.14f, center = Offset(w * 0.30f, h * 0.30f), style = Stroke(strokePx))
-        path.rewind()
-        path.moveTo(w * 0.12f, h * 0.82f)
-        path.lineTo(w * 0.46f, h * 0.44f)
-        path.lineTo(w * 0.64f, h * 0.62f)
-        path.lineTo(w * 0.76f, h * 0.48f)
-        path.lineTo(w * 0.90f, h * 0.82f)
-        drawPath(path, color, style = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.11f).coerceAtLeast(1.3f)
+                val circleStroke = Stroke(strokePx)
+                val mountainStroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    drawCircle(color, radius = w * 0.14f, center = Offset(w * 0.30f, h * 0.30f), style = circleStroke)
+                    path.rewind()
+                    path.moveTo(w * 0.12f, h * 0.82f)
+                    path.lineTo(w * 0.46f, h * 0.44f)
+                    path.lineTo(w * 0.64f, h * 0.62f)
+                    path.lineTo(w * 0.76f, h * 0.48f)
+                    path.lineTo(w * 0.90f, h * 0.82f)
+                    drawPath(path, color, style = mountainStroke)
+                }
+            },
+    )
 }
 
 @Composable
@@ -520,21 +581,28 @@ fun TabModelsGlyph(
     size: Dp = 20.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.085f).coerceAtLeast(1.4f)
-        val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        path.rewind()
-        path.moveTo(w * 0.14f, h * 0.64f)
-        path.cubicTo(w * 0.34f, h * 0.28f, w * 0.62f, h * 0.44f, w * 0.86f, h * 0.26f)
-        drawPath(path, color, style = stroke)
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.085f).coerceAtLeast(1.4f)
+                val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    path.rewind()
+                    path.moveTo(w * 0.14f, h * 0.64f)
+                    path.cubicTo(w * 0.34f, h * 0.28f, w * 0.62f, h * 0.44f, w * 0.86f, h * 0.26f)
+                    drawPath(path, color, style = stroke)
 
-        path.rewind()
-        path.moveTo(w * 0.14f, h * 0.76f)
-        path.cubicTo(w * 0.36f, h * 0.54f, w * 0.64f, h * 0.72f, w * 0.86f, h * 0.50f)
-        drawPath(path, color.copy(alpha = 0.55f), style = stroke)
-    }
+                    path.rewind()
+                    path.moveTo(w * 0.14f, h * 0.76f)
+                    path.cubicTo(w * 0.36f, h * 0.54f, w * 0.64f, h * 0.72f, w * 0.86f, h * 0.50f)
+                    drawPath(path, color.copy(alpha = 0.55f), style = stroke)
+                }
+            },
+    )
 }
 
 @Composable
@@ -543,21 +611,29 @@ fun TabRadarGlyph(
     modifier: Modifier = Modifier,
     size: Dp = 20.dp,
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val center = Offset(w * 0.5f, w * 0.5f)
-        val strokePx = (w * 0.085f).coerceAtLeast(1.4f)
-        drawCircle(color, radius = w * 0.38f, center = center, style = Stroke(strokePx))
-        drawCircle(color.copy(alpha = 0.55f), radius = w * 0.20f, center = center, style = Stroke(strokePx))
-        drawCircle(color, radius = w * 0.06f, center = center)
-        drawLine(
-            color = color,
-            start = center,
-            end = Offset(center.x + w * 0.26f, center.y - w * 0.26f),
-            strokeWidth = strokePx,
-            cap = StrokeCap.Round,
-        )
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val center = Offset(w * 0.5f, w * 0.5f)
+                val strokePx = (w * 0.085f).coerceAtLeast(1.4f)
+                val stroke = Stroke(strokePx)
+                onDrawBehind {
+                    if (w <= 0f) return@onDrawBehind
+                    drawCircle(color, radius = w * 0.38f, center = center, style = stroke)
+                    drawCircle(color.copy(alpha = 0.55f), radius = w * 0.20f, center = center, style = stroke)
+                    drawCircle(color, radius = w * 0.06f, center = center)
+                    drawLine(
+                        color = color,
+                        start = center,
+                        end = Offset(center.x + w * 0.26f, center.y - w * 0.26f),
+                        strokeWidth = strokePx,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            },
+    )
 }
 
 @Composable
@@ -583,23 +659,31 @@ fun SearchGlyph(
     modifier: Modifier = Modifier,
     size: Dp = 18.dp,
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val strokePx = (w * 0.10f).coerceAtLeast(1.4f)
-        drawCircle(
-            color = color,
-            radius = w * 0.27f,
-            center = Offset(w * 0.43f, w * 0.43f),
-            style = Stroke(strokePx),
-        )
-        drawLine(
-            color = color,
-            start = Offset(w * 0.63f, w * 0.63f),
-            end = Offset(w * 0.85f, w * 0.85f),
-            strokeWidth = strokePx,
-            cap = StrokeCap.Round,
-        )
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val strokePx = (w * 0.10f).coerceAtLeast(1.4f)
+                val stroke = Stroke(strokePx)
+                onDrawBehind {
+                    if (w <= 0f) return@onDrawBehind
+                    drawCircle(
+                        color = color,
+                        radius = w * 0.27f,
+                        center = Offset(w * 0.43f, w * 0.43f),
+                        style = stroke,
+                    )
+                    drawLine(
+                        color = color,
+                        start = Offset(w * 0.63f, w * 0.63f),
+                        end = Offset(w * 0.85f, w * 0.85f),
+                        strokeWidth = strokePx,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            },
+    )
 }
 
 @Composable
@@ -608,17 +692,25 @@ fun TargetLocationGlyph(
     modifier: Modifier = Modifier,
     size: Dp = 18.dp,
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val c = w * 0.5f
-        val strokePx = (w * 0.095f).coerceAtLeast(1.4f)
-        drawCircle(color, radius = w * 0.27f, center = Offset(c, c), style = Stroke(strokePx))
-        drawCircle(color, radius = w * 0.09f, center = Offset(c, c))
-        drawLine(color, Offset(c, w * 0.10f), Offset(c, w * 0.22f), strokePx, StrokeCap.Round)
-        drawLine(color, Offset(c, w * 0.78f), Offset(c, w * 0.90f), strokePx, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.10f, c), Offset(w * 0.22f, c), strokePx, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.78f, c), Offset(w * 0.90f, c), strokePx, StrokeCap.Round)
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val c = w * 0.5f
+                val strokePx = (w * 0.095f).coerceAtLeast(1.4f)
+                val stroke = Stroke(strokePx)
+                onDrawBehind {
+                    if (w <= 0f) return@onDrawBehind
+                    drawCircle(color, radius = w * 0.27f, center = Offset(c, c), style = stroke)
+                    drawCircle(color, radius = w * 0.09f, center = Offset(c, c))
+                    drawLine(color, Offset(c, w * 0.10f), Offset(c, w * 0.22f), strokePx, StrokeCap.Round)
+                    drawLine(color, Offset(c, w * 0.78f), Offset(c, w * 0.90f), strokePx, StrokeCap.Round)
+                    drawLine(color, Offset(w * 0.10f, c), Offset(w * 0.22f, c), strokePx, StrokeCap.Round)
+                    drawLine(color, Offset(w * 0.78f, c), Offset(w * 0.90f, c), strokePx, StrokeCap.Round)
+                }
+            },
+    )
 }
 
 @Composable
@@ -629,27 +721,34 @@ fun VisibilityGlyph(
     size: Dp = 18.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.095f).coerceAtLeast(1.4f)
-        val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        path.rewind()
-        path.moveTo(w * 0.12f, h * 0.50f)
-        path.cubicTo(w * 0.28f, h * 0.22f, w * 0.72f, h * 0.22f, w * 0.88f, h * 0.50f)
-        path.cubicTo(w * 0.72f, h * 0.78f, w * 0.28f, h * 0.78f, w * 0.12f, h * 0.50f)
-        drawPath(path, color, style = stroke)
-        drawCircle(color, radius = w * 0.11f, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
-        if (!visible) {
-            drawLine(
-                color = color,
-                start = Offset(w * 0.20f, h * 0.82f),
-                end = Offset(w * 0.80f, h * 0.18f),
-                strokeWidth = strokePx,
-                cap = StrokeCap.Round,
-            )
-        }
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.095f).coerceAtLeast(1.4f)
+                val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    path.rewind()
+                    path.moveTo(w * 0.12f, h * 0.50f)
+                    path.cubicTo(w * 0.28f, h * 0.22f, w * 0.72f, h * 0.22f, w * 0.88f, h * 0.50f)
+                    path.cubicTo(w * 0.72f, h * 0.78f, w * 0.28f, h * 0.78f, w * 0.12f, h * 0.50f)
+                    drawPath(path, color, style = stroke)
+                    drawCircle(color, radius = w * 0.11f, center = Offset(w * 0.50f, h * 0.50f), style = stroke)
+                    if (!visible) {
+                        drawLine(
+                            color = color,
+                            start = Offset(w * 0.20f, h * 0.82f),
+                            end = Offset(w * 0.80f, h * 0.18f),
+                            strokeWidth = strokePx,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+            },
+    )
 }
 
 @Composable
@@ -690,27 +789,34 @@ fun WindFlowGlyph(
     size: Dp = 20.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.09f).coerceAtLeast(1.4f)
-        val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        path.rewind()
-        path.moveTo(w * 0.14f, h * 0.40f)
-        path.lineTo(w * 0.64f, h * 0.40f)
-        path.cubicTo(w * 0.78f, h * 0.40f, w * 0.80f, h * 0.20f, w * 0.66f, h * 0.20f)
-        path.cubicTo(w * 0.58f, h * 0.20f, w * 0.54f, h * 0.26f, w * 0.54f, h * 0.30f)
-        drawPath(path, color, style = stroke)
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.09f).coerceAtLeast(1.4f)
+                val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    path.rewind()
+                    path.moveTo(w * 0.14f, h * 0.40f)
+                    path.lineTo(w * 0.64f, h * 0.40f)
+                    path.cubicTo(w * 0.78f, h * 0.40f, w * 0.80f, h * 0.20f, w * 0.66f, h * 0.20f)
+                    path.cubicTo(w * 0.58f, h * 0.20f, w * 0.54f, h * 0.26f, w * 0.54f, h * 0.30f)
+                    drawPath(path, color, style = stroke)
 
-        path.rewind()
-        path.moveTo(w * 0.14f, h * 0.58f)
-        path.lineTo(w * 0.74f, h * 0.58f)
-        path.cubicTo(w * 0.88f, h * 0.58f, w * 0.88f, h * 0.78f, w * 0.74f, h * 0.78f)
-        path.cubicTo(w * 0.66f, h * 0.78f, w * 0.63f, h * 0.72f, w * 0.63f, h * 0.68f)
-        drawPath(path, color, style = stroke)
+                    path.rewind()
+                    path.moveTo(w * 0.14f, h * 0.58f)
+                    path.lineTo(w * 0.74f, h * 0.58f)
+                    path.cubicTo(w * 0.88f, h * 0.58f, w * 0.88f, h * 0.78f, w * 0.74f, h * 0.78f)
+                    path.cubicTo(w * 0.66f, h * 0.78f, w * 0.63f, h * 0.72f, w * 0.63f, h * 0.68f)
+                    drawPath(path, color, style = stroke)
 
-        drawLine(color.copy(alpha = 0.7f), Offset(w * 0.20f, h * 0.74f), Offset(w * 0.46f, h * 0.74f), strokePx, StrokeCap.Round)
-    }
+                    drawLine(color.copy(alpha = 0.7f), Offset(w * 0.20f, h * 0.74f), Offset(w * 0.46f, h * 0.74f), strokePx, StrokeCap.Round)
+                }
+            },
+    )
 }
 
 @Composable
@@ -757,30 +863,37 @@ fun WarningTriangleGlyph(
     size: Dp = 16.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.105f).coerceAtLeast(1.3f)
-        val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        path.rewind()
-        path.moveTo(w * 0.50f, h * 0.12f)
-        path.lineTo(w * 0.89f, h * 0.84f)
-        path.lineTo(w * 0.11f, h * 0.84f)
-        path.close()
-        drawPath(path, color = color, style = stroke)
-        drawLine(
-            color = color,
-            start = Offset(w * 0.50f, h * 0.38f),
-            end = Offset(w * 0.50f, h * 0.59f),
-            strokeWidth = strokePx,
-            cap = StrokeCap.Round,
-        )
-        drawCircle(
-            color = color,
-            radius = strokePx * 0.58f,
-            center = Offset(w * 0.50f, h * 0.72f),
-        )
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.105f).coerceAtLeast(1.3f)
+                val stroke = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    path.rewind()
+                    path.moveTo(w * 0.50f, h * 0.12f)
+                    path.lineTo(w * 0.89f, h * 0.84f)
+                    path.lineTo(w * 0.11f, h * 0.84f)
+                    path.close()
+                    drawPath(path, color = color, style = stroke)
+                    drawLine(
+                        color = color,
+                        start = Offset(w * 0.50f, h * 0.38f),
+                        end = Offset(w * 0.50f, h * 0.59f),
+                        strokeWidth = strokePx,
+                        cap = StrokeCap.Round,
+                    )
+                    drawCircle(
+                        color = color,
+                        radius = strokePx * 0.58f,
+                        center = Offset(w * 0.50f, h * 0.72f),
+                    )
+                }
+            },
+    )
 }
 
 /**
@@ -796,69 +909,76 @@ fun MoonPhaseGlyph(
     size: Dp = 15.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val r = (minOf(w, h) * 0.44f).coerceAtLeast(2f)
-        val cx = w * 0.5f
-        val cy = h * 0.5f
-        val strokePx = (w * 0.085f).coerceAtLeast(1.1f)
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val r = (minOf(w, h) * 0.44f).coerceAtLeast(2f)
+                val cx = w * 0.5f
+                val cy = h * 0.5f
+                val strokePx = (w * 0.085f).coerceAtLeast(1.1f)
+                val ringStroke = Stroke(width = strokePx)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    val safePhase = if (phaseFraction.isFinite()) phaseFraction else 0.0
+                    val phase = ((safePhase % 1.0) + 1.0) % 1.0
+                    val litFraction = ((1.0 - cos(phase * 2.0 * PI)) * 0.5).coerceIn(0.0, 1.0)
 
-        val safePhase = if (phaseFraction.isFinite()) phaseFraction else 0.0
-        val phase = ((safePhase % 1.0) + 1.0) % 1.0
-        val litFraction = ((1.0 - cos(phase * 2.0 * PI)) * 0.5).coerceIn(0.0, 1.0)
+                    // Subtle dark base ring
+                    drawCircle(
+                        color = ringColor.copy(alpha = 0.22f),
+                        radius = r,
+                        center = Offset(cx, cy),
+                    )
 
-        // Subtle dark base ring
-        drawCircle(
-            color = ringColor.copy(alpha = 0.22f),
-            radius = r,
-            center = Offset(cx, cy),
-        )
+                    if (litFraction >= 0.985) {
+                        drawCircle(color = litColor, radius = r, center = Offset(cx, cy))
+                    } else if (litFraction > 0.015) {
+                        // Build lit lune: outer semicircle on the lit limb + elliptical terminator arc.
+                        val waxing = phase < 0.5
+                        val terminatorRx = (r * kotlin.math.abs(cos(phase * 2.0 * PI)).toFloat()).coerceAtLeast(0.01f)
+                        val isGibbous = litFraction > 0.5
 
-        if (litFraction >= 0.985) {
-            drawCircle(color = litColor, radius = r, center = Offset(cx, cy))
-        } else if (litFraction > 0.015) {
-            // Build lit lune: outer semicircle on the lit limb + elliptical terminator arc.
-            val waxing = phase < 0.5
-            val terminatorRx = (r * kotlin.math.abs(cos(phase * 2.0 * PI)).toFloat()).coerceAtLeast(0.01f)
-            val isGibbous = litFraction > 0.5
+                        path.rewind()
+                        val outer = Rect(cx - r, cy - r, cx + r, cy + r)
+                        val termRect = Rect(cx - terminatorRx, cy - r, cx + terminatorRx, cy + r)
 
-            path.rewind()
-            val outer = Rect(cx - r, cy - r, cx + r, cy + r)
-            val termRect = Rect(cx - terminatorRx, cy - r, cx + terminatorRx, cy + r)
+                        if (waxing) {
+                            // Lit limb on right (-90° -> +90°)
+                            path.arcTo(outer, startAngleDegrees = -90f, sweepAngleDegrees = 180f, forceMoveTo = true)
+                            if (isGibbous) {
+                                // Bulge left from bottom (+90°) to top (-90°)
+                                path.arcTo(termRect, startAngleDegrees = 90f, sweepAngleDegrees = 180f, forceMoveTo = false)
+                            } else {
+                                // Curve right from bottom (+90°) to top (-90°)
+                                path.arcTo(termRect, startAngleDegrees = 90f, sweepAngleDegrees = -180f, forceMoveTo = false)
+                            }
+                        } else {
+                            // Lit limb on left (+90° -> +270°)
+                            path.arcTo(outer, startAngleDegrees = 90f, sweepAngleDegrees = 180f, forceMoveTo = true)
+                            if (isGibbous) {
+                                // Bulge right from top (-90°) to bottom (+90°)
+                                path.arcTo(termRect, startAngleDegrees = -90f, sweepAngleDegrees = 180f, forceMoveTo = false)
+                            } else {
+                                // Curve left from top (-90°) to bottom (+90°)
+                                path.arcTo(termRect, startAngleDegrees = -90f, sweepAngleDegrees = -180f, forceMoveTo = false)
+                            }
+                        }
+                        path.close()
+                        drawPath(path, color = litColor)
+                    }
 
-            if (waxing) {
-                // Lit limb on right (-90° -> +90°)
-                path.arcTo(outer, startAngleDegrees = -90f, sweepAngleDegrees = 180f, forceMoveTo = true)
-                if (isGibbous) {
-                    // Bulge left from bottom (+90°) to top (-90°)
-                    path.arcTo(termRect, startAngleDegrees = 90f, sweepAngleDegrees = 180f, forceMoveTo = false)
-                } else {
-                    // Curve right from bottom (+90°) to top (-90°)
-                    path.arcTo(termRect, startAngleDegrees = 90f, sweepAngleDegrees = -180f, forceMoveTo = false)
+                    drawCircle(
+                        color = ringColor.copy(alpha = 0.65f),
+                        radius = r,
+                        center = Offset(cx, cy),
+                        style = ringStroke,
+                    )
                 }
-            } else {
-                // Lit limb on left (+90° -> +270°)
-                path.arcTo(outer, startAngleDegrees = 90f, sweepAngleDegrees = 180f, forceMoveTo = true)
-                if (isGibbous) {
-                    // Bulge right from top (-90°) to bottom (+90°)
-                    path.arcTo(termRect, startAngleDegrees = -90f, sweepAngleDegrees = 180f, forceMoveTo = false)
-                } else {
-                    // Curve left from top (-90°) to bottom (+90°)
-                    path.arcTo(termRect, startAngleDegrees = -90f, sweepAngleDegrees = -180f, forceMoveTo = false)
-                }
-            }
-            path.close()
-            drawPath(path, color = litColor)
-        }
-
-        drawCircle(
-            color = ringColor.copy(alpha = 0.65f),
-            radius = r,
-            center = Offset(cx, cy),
-            style = Stroke(width = strokePx),
-        )
-    }
+            },
+    )
 }
 
 /**
@@ -873,28 +993,23 @@ fun RangeRingsGlyph(
     val dashEffect = remember {
         androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.5f, 3.5f), 0f)
     }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val center = Offset(w * 0.5f, w * 0.5f)
-        val strokePx = (w * 0.085f).coerceAtLeast(1.3f)
-        drawCircle(
-            color = color,
-            radius = w * 0.42f,
-            center = center,
-            style = Stroke(width = strokePx, pathEffect = dashEffect),
-        )
-        drawCircle(
-            color = color.copy(alpha = 0.8f),
-            radius = w * 0.24f,
-            center = center,
-            style = Stroke(width = strokePx * 0.9f),
-        )
-        drawCircle(
-            color = color,
-            radius = w * 0.075f,
-            center = center,
-        )
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val center = Offset(w * 0.5f, w * 0.5f)
+                val strokePx = (w * 0.085f).coerceAtLeast(1.3f)
+                val outerStroke = Stroke(width = strokePx, pathEffect = dashEffect)
+                val innerStroke = Stroke(width = strokePx * 0.9f)
+                onDrawBehind {
+                    if (w <= 0f) return@onDrawBehind
+                    drawCircle(color = color, radius = w * 0.42f, center = center, style = outerStroke)
+                    drawCircle(color = color.copy(alpha = 0.8f), radius = w * 0.24f, center = center, style = innerStroke)
+                    drawCircle(color = color, radius = w * 0.075f, center = center)
+                }
+            },
+    )
 }
 
 /**
@@ -947,45 +1062,46 @@ fun CityPinsGlyph(
     size: Dp = 20.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val strokePx = (w * 0.085f).coerceAtLeast(1.3f)
-        // Primary left-center pin outline
-        val cx = w * 0.44f
-        val cy = h * 0.38f
-        val r = w * 0.22f
-        path.rewind()
-        path.moveTo(cx, h * 0.84f)
-        path.cubicTo(cx - r * 1.15f, h * 0.62f, cx - r * 1.15f, cy - r * 0.2f, cx - r, cy)
-        path.cubicTo(cx - r, cy - r * 1.05f, cx + r, cy - r * 1.05f, cx + r, cy)
-        path.cubicTo(cx + r * 1.15f, cy - r * 0.2f, cx + r * 1.15f, h * 0.62f, cx, h * 0.84f)
-        path.close()
-        drawPath(
-            path = path,
-            color = color,
-            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-        drawCircle(
-            color = color,
-            radius = w * 0.075f,
-            center = Offset(cx, cy),
-        )
-        // Secondary subtle pin dot to suggest multiple cities
-        drawCircle(
-            color = color.copy(alpha = 0.72f),
-            radius = w * 0.11f,
-            center = Offset(w * 0.78f, h * 0.34f),
-            style = Stroke(width = strokePx * 0.85f),
-        )
-        drawLine(
-            color = color.copy(alpha = 0.72f),
-            start = Offset(w * 0.78f, h * 0.45f),
-            end = Offset(w * 0.78f, h * 0.62f),
-            strokeWidth = strokePx * 0.85f,
-            cap = StrokeCap.Round,
-        )
-    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.085f).coerceAtLeast(1.3f)
+                val pinStroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val secondaryStroke = Stroke(width = strokePx * 0.85f)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    // Primary left-center pin outline
+                    val cx = w * 0.44f
+                    val cy = h * 0.38f
+                    val r = w * 0.22f
+                    path.rewind()
+                    path.moveTo(cx, h * 0.84f)
+                    path.cubicTo(cx - r * 1.15f, h * 0.62f, cx - r * 1.15f, cy - r * 0.2f, cx - r, cy)
+                    path.cubicTo(cx - r, cy - r * 1.05f, cx + r, cy - r * 1.05f, cx + r, cy)
+                    path.cubicTo(cx + r * 1.15f, cy - r * 0.2f, cx + r * 1.15f, h * 0.62f, cx, h * 0.84f)
+                    path.close()
+                    drawPath(path = path, color = color, style = pinStroke)
+                    drawCircle(color = color, radius = w * 0.075f, center = Offset(cx, cy))
+                    // Secondary subtle pin dot to suggest multiple cities
+                    drawCircle(
+                        color = color.copy(alpha = 0.72f),
+                        radius = w * 0.11f,
+                        center = Offset(w * 0.78f, h * 0.34f),
+                        style = secondaryStroke,
+                    )
+                    drawLine(
+                        color = color.copy(alpha = 0.72f),
+                        start = Offset(w * 0.78f, h * 0.45f),
+                        end = Offset(w * 0.78f, h * 0.62f),
+                        strokeWidth = strokePx * 0.85f,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            },
+    )
 }
 
 /**

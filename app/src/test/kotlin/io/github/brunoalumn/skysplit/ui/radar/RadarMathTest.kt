@@ -537,4 +537,148 @@ class RadarMathTest {
         assertEquals("Storm cells moving toward northeast at 36 km/h", trackSpoken)
         assertFalse(trackSpoken.contains("→") || trackSpoken.contains("·"))
     }
+
+    @Test
+    fun `polar clamping, extreme zoom guards, South Pole tile pixel, and antimeridian city pins stay finite and on-screen`() {
+        // 1. Polar latitudes clamp cleanly to ±85.05112878 without Infinity/NaN
+        for (extremeLat in listOf(-95.0, -90.0, -RadarMath.MAX_MERCATOR_LAT, RadarMath.MAX_MERCATOR_LAT, 90.0, 95.0)) {
+            val world = RadarMath.latLonToWorldTile(extremeLat, 0.0, 7.0)
+            assertTrue(world.x.isFinite() && world.y.isFinite(), "Non-finite world tile for lat=$extremeLat: $world")
+            assertTrue(world.y in 0.0..128.0, "Out-of-range y=${world.y} for lat=$extremeLat")
+            val restored = RadarMath.worldTileToLatLon(world.x, world.y, 7.0)
+            assertTrue(restored.latitude in -RadarMath.MAX_MERCATOR_LAT..RadarMath.MAX_MERCATOR_LAT)
+            assertTrue(restored.latitude.isFinite() && restored.longitude.isFinite())
+        }
+
+        // 2. South Pole maps to the bottom edge (py = tileSizePx - 1) of the southernmost tile, not py = 0
+        val (southCoord, _, southPy) = RadarMath.geoToTilePixel(GeoPoint(-90.0, 0.0), tileZoom = 7, tileSizePx = 512)
+        assertEquals(127, southCoord.y)
+        assertEquals(511, southPy, "South Pole must map to bottom pixel of southernmost tile")
+        val (northCoord, _, northPy) = RadarMath.geoToTilePixel(GeoPoint(90.0, 0.0), tileZoom = 7, tileSizePx = 512)
+        assertEquals(0, northCoord.y)
+        assertEquals(0, northPy)
+
+        // 3. Non-finite or huge zoom / tile coords never produce Infinity or NaN
+        val hugeZoomTile = RadarMath.latLonToWorldTile(48.85, 2.35, 1000.0)
+        assertTrue(hugeZoomTile.x.isFinite() && hugeZoomTile.y.isFinite(), "Huge zoom overflowed: $hugeZoomTile")
+        val nanZoomTile = RadarMath.latLonToWorldTile(48.85, 2.35, Double.NaN)
+        assertTrue(nanZoomTile.x.isFinite() && nanZoomTile.y.isFinite(), "NaN zoom leaked: $nanZoomTile")
+        val nanInverse = RadarMath.worldTileToLatLon(Double.NaN, Double.POSITIVE_INFINITY, Double.NaN)
+        assertTrue(nanInverse.latitude.isFinite() && nanInverse.longitude.isFinite())
+
+        // 4. placeCityPins never lets NaN coordinates slip past bounds checks
+        val fiji = GeoPoint(-18.1416, 178.4419)
+        val tonga = GeoPoint(-21.1790, -175.1982)
+        val chukotka = GeoPoint(64.7337, 177.5089)
+        val aleutians = GeoPoint(51.8800, -176.6581)
+        val nanPlaced = RadarMath.placeCityPins(
+            candidates = listOf(RadarCityPinCandidate("tonga", tonga, "Tonga")),
+            activeMarkerPoint = fiji,
+            center = fiji,
+            zoom = 5.0,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 1920f,
+            tileDrawSizePx = Float.NaN,
+            minSpacingX = 120f,
+            minSpacingY = 60f,
+        )
+        assertTrue(nanPlaced.isEmpty(), "Non-finite tileDrawSizePx must not place pins: $nanPlaced")
+        val nanSpacingPlaced = RadarMath.placeCityPins(
+            candidates = listOf(RadarCityPinCandidate("tonga", tonga, "Tonga")),
+            activeMarkerPoint = fiji,
+            center = fiji,
+            zoom = 5.0,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 1920f,
+            tileDrawSizePx = 768f,
+            minSpacingX = Float.NaN,
+            minSpacingY = 60f,
+        )
+        assertTrue(nanSpacingPlaced.isEmpty(), "Non-finite spacing must be rejected cleanly")
+
+        // 5. Antimeridian city pins: centered on Fiji (178.44°E), Tonga (-175.20°W) renders ON-SCREEN to the east
+        val pacificPins = RadarMath.placeCityPins(
+            candidates = listOf(RadarCityPinCandidate("tonga", tonga, "Nuku'alofa")),
+            activeMarkerPoint = fiji,
+            center = fiji,
+            zoom = 5.0,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 1920f,
+            tileDrawSizePx = 768f,
+            minSpacingX = 120f,
+            minSpacingY = 60f,
+        )
+        assertEquals(1, pacificPins.size, "Tonga must render on-screen across the antimeridian from Fiji")
+        assertTrue(pacificPins[0].screenX > 540f, "Tonga lies east of Fiji across ±180°: x=${pacificPins[0].screenX}")
+
+        // Centered on Anadyr/Chukotka (177.51°E), Aleutians/Adak (-176.66°W) and Provideniya (-173.23°W) wrap cleanly across ±180°
+        val beringPins = RadarMath.placeCityPins(
+            candidates = listOf(
+                RadarCityPinCandidate("adak", aleutians, "Adak"),
+                RadarCityPinCandidate("provideniya", GeoPoint(64.4244, -173.2267), "Provideniya"),
+            ),
+            activeMarkerPoint = chukotka,
+            center = chukotka,
+            zoom = 3.0,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 1920f,
+            tileDrawSizePx = 768f,
+            minSpacingX = 120f,
+            minSpacingY = 60f,
+        )
+        assertEquals(2, beringPins.size, "Aleutians & Provideniya must render on-screen across the antimeridian from Chukotka")
+        assertTrue(beringPins.all { it.screenX > 540f }, "Both cross-dateline cities lie east of Anadyr: $beringPins")
+    }
+
+    @Test
+    fun `isManifestExpired and shouldAutoRefreshManifest detect 30m expiry and enforce cooldown safely`() {
+        val baseSec = 1_700_000_000L
+        val frames = listOf(
+            RadarFrame(epochSeconds = baseSec - 600L, path = "/v2/radar/p1", isForecast = false),
+            RadarFrame(epochSeconds = baseSec, path = "/v2/radar/p2", isForecast = false),
+            RadarFrame(epochSeconds = baseSec + 600L, path = "/v2/radar/f1", isForecast = true),
+        )
+        // Empty manifest is not "expired" (handled by initial empty fetch)
+        assertFalse(RadarMath.isManifestExpired(emptyList(), baseSec * 1000L + 60 * 60_000L))
+
+        // 24 min past latest observed frame -> live ("Now") and NOT expired
+        val at24m = baseSec * 1000L + 24L * 60_000L
+        assertFalse(RadarMath.isManifestExpired(frames, at24m))
+        assertTrue(RadarMath.formatRadarTimestamp(frames, 1, at24m, "UTC", use24Hour = true)!!.isNow)
+
+        // 26 min past latest observed frame -> no longer "Now" ("Latest"), still under 30m expiry
+        val at26m = baseSec * 1000L + 26L * 60_000L
+        assertFalse(RadarMath.isManifestExpired(frames, at26m))
+        assertFalse(RadarMath.formatRadarTimestamp(frames, 1, at26m, "UTC", use24Hour = true)!!.isNow)
+
+        // 30 min past latest observed frame -> expired!
+        val at30m = baseSec * 1000L + 30L * 60_000L
+        assertTrue(RadarMath.isManifestExpired(frames, at30m))
+        assertTrue(RadarMath.shouldAutoRefreshManifest(frames, nowMillis = at30m, lastRefreshAttemptMillis = 0L))
+
+        // Within cooldown (2 min after attempt) -> debounced (no refresh loop)
+        assertFalse(
+            RadarMath.shouldAutoRefreshManifest(
+                frames = frames,
+                nowMillis = at30m + 2L * 60_000L,
+                lastRefreshAttemptMillis = at30m,
+            ),
+        )
+        // Past 5-min cooldown -> refreshes again
+        assertTrue(
+            RadarMath.shouldAutoRefreshManifest(
+                frames = frames,
+                nowMillis = at30m + 5L * 60_000L,
+                lastRefreshAttemptMillis = at30m,
+            ),
+        )
+        // Backward clock jump (now < lastRefreshAttemptMillis) recovers cleanly instead of locking forever
+        assertTrue(
+            RadarMath.shouldAutoRefreshManifest(
+                frames = frames,
+                nowMillis = at30m,
+                lastRefreshAttemptMillis = at30m + 60_000L,
+            ),
+        )
+    }
 }

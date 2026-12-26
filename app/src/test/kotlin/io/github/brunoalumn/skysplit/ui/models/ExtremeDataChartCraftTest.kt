@@ -604,4 +604,113 @@ class ExtremeDataChartCraftTest {
             Locale.setDefault(original)
         }
     }
+
+    @Test
+    fun `computeChartScale handles extreme magnitudes above Int MAX_VALUE without integer-rounding overflow`() {
+        val huge = computeChartScale(listOf(0.0, 1.0e12), MetricKind.TEMP)
+        assertTrue(huge.lower.isFinite() && huge.upper.isFinite() && huge.upper >= 1.0e12)
+        assertEquals(0, huge.decimals, "Integer step above Int.MAX_VALUE must not overflow roundToInt() into decimals=2")
+        assertTrue(huge.ticks.size in 2..8)
+    }
+
+    @Test
+    fun `tiny-height and ultra-narrow chart and rain capsule layouts never crash or return invalid bounds`() {
+        // Zero and tiny heights return null instead of pushing plotBottom below canvasHeight
+        assertNull(computeChartVerticalLayout(canvasHeightPx = 0f, topPadPx = 18f, bottomPadPx = 36f))
+        assertNull(computeChartVerticalLayout(canvasHeightPx = 40f, topPadPx = 18f, bottomPadPx = 36f))
+        assertNull(computeChartVerticalLayout(canvasHeightPx = Float.NaN, topPadPx = 18f, bottomPadPx = 36f))
+        val validLayout = computeChartVerticalLayout(canvasHeightPx = 200f, topPadPx = 18f, bottomPadPx = 36f)
+        assertEquals(18f to 164f, validLayout)
+
+        // Ultra-narrow split-screen rain column (2.8px wide) & tiny height (6px) never throw coerceIn IAE
+        val narrowCapsule = computeRainCapsuleMetrics(
+            colWidthPx = 2.8f,
+            canvasHeightPx = 6f,
+            gapPx = 0.7f,
+            verticalPadPx = 2.4f,
+            minDropHPx = 12f,
+            minDropWPx = 7.5f,
+            mm = 3.0,
+        )
+        assertTrue(narrowCapsule != null)
+        assertTrue(narrowCapsule!!.widthPx > 0f && narrowCapsule.widthPx <= 2.8f)
+        assertTrue(narrowCapsule.heightPx > 0f && narrowCapsule.heightPx <= 6f)
+
+        // Flat-zero precipitation and zero-size canvases return null cleanly
+        assertNull(computeRainCapsuleMetrics(colWidthPx = 12f, canvasHeightPx = 22f, gapPx = 1f, verticalPadPx = 4f, minDropHPx = 4f, minDropWPx = 2.5f, mm = 0.0))
+        assertNull(computeRainCapsuleMetrics(colWidthPx = 0f, canvasHeightPx = 22f, gapPx = 1f, verticalPadPx = 4f, minDropHPx = 4f, minDropWPx = 2.5f, mm = 5.0))
+        assertNull(computeRainCapsuleMetrics(colWidthPx = 12f, canvasHeightPx = 0f, gapPx = 1f, verticalPadPx = 4f, minDropHPx = 4f, minDropWPx = 2.5f, mm = 5.0))
+    }
+
+    @Test
+    fun `AccuracyTab ranking places rankable metric models first, never fabricates ranks under 6 checks, and uses metric check counts for leader`() {
+        // Model A has overall rank=1 (20 temp checks) but ONLY 3 rain checks (not rankable on RAIN!)
+        val ecmwf = io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore(
+            model = WeatherModel.ECMWF,
+            rank = 1,
+            overallScore = 92.0,
+            temperatureScore = 94.0,
+            rainScore = 99.0, // High preliminary score on only 3 rain checks
+            sampleCount = 20,
+            temperatureSampleCount = 20,
+            rainSampleCount = 3,
+        )
+        // Model B has overall rank=2, 14 rain checks, score 86 -> should be #1 on RAIN
+        val gfs = io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore(
+            model = WeatherModel.GFS,
+            rank = 2,
+            overallScore = 84.0,
+            temperatureScore = 82.0,
+            rainScore = 86.0,
+            sampleCount = 20,
+            temperatureSampleCount = 20,
+            rainSampleCount = 14,
+        )
+        // Model C has overall rank=3, 10 rain checks, score 78 -> should be #2 on RAIN
+        val icon = io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore(
+            model = WeatherModel.ICON,
+            rank = 3,
+            overallScore = 80.0,
+            temperatureScore = 79.0,
+            rainScore = 78.0,
+            sampleCount = 16,
+            temperatureSampleCount = 16,
+            rainSampleCount = 10,
+        )
+
+        val rainRanked = io.github.brunoalumn.skysplit.ui.accuracy.rankAccuracyScores(
+            scores = listOf(ecmwf, gfs, icon),
+            selectedMetric = io.github.brunoalumn.skysplit.core.model.AccuracyMetric.RAIN,
+        )
+        assertEquals(WeatherModel.GFS, rainRanked[0].score.model)
+        assertEquals(1, rainRanked[0].displayRank)
+        assertTrue(rainRanked[0].isRankable)
+        assertEquals(WeatherModel.ICON, rainRanked[1].score.model)
+        assertEquals(2, rainRanked[1].displayRank)
+        assertTrue(rainRanked[1].isRankable)
+        // ECMWF (only 3 rain checks) must sort AFTER rankable models and have displayRank == null
+        assertEquals(WeatherModel.ECMWF, rainRanked[2].score.model)
+        assertNull(rainRanked[2].displayRank, "Unrankable model (< 6 rain checks) must not receive a fabricated rank")
+        assertFalse(rainRanked[2].isRankable)
+
+        // Leader highlight on RAIN must crown GFS (14 rain checks, +8 pts over ICON), NOT ECMWF!
+        val rainLeader = io.github.brunoalumn.skysplit.ui.accuracy.findAccuracyLeaderHighlight(
+            rainRanked,
+            io.github.brunoalumn.skysplit.core.model.AccuracyMetric.RAIN,
+        )
+        assertEquals(WeatherModel.GFS, rainLeader?.first?.model)
+        assertEquals(8.0, rainLeader!!.second, 1e-6)
+
+        // If only 1 model is rankable on RAIN, no leader highlight should be shown
+        val singleRankable = io.github.brunoalumn.skysplit.ui.accuracy.rankAccuracyScores(
+            scores = listOf(ecmwf, gfs),
+            selectedMetric = io.github.brunoalumn.skysplit.core.model.AccuracyMetric.RAIN,
+        )
+        assertNull(
+            io.github.brunoalumn.skysplit.ui.accuracy.findAccuracyLeaderHighlight(
+                singleRankable,
+                io.github.brunoalumn.skysplit.core.model.AccuracyMetric.RAIN,
+            ),
+        )
+    }
 }

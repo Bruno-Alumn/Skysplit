@@ -9,13 +9,13 @@ import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.asinh
 import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
-import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sinh
@@ -119,6 +119,10 @@ object RadarMath {
     const val RAINVIEWER_COLOR_SCHEME: Int = 2
     const val RAINVIEWER_OPTIONS: String = "1_1"
     const val MAX_LIVE_AGE_MILLIS: Long = 25L * 60_000L
+    const val MAX_MANIFEST_EXPIRED_AGE_MILLIS: Long = 30L * 60_000L
+    const val MANIFEST_AUTO_REFRESH_COOLDOWN_MILLIS: Long = 5L * 60_000L
+    const val EXPIRED_FRAME_REFRESH_DEBOUNCE_MILLIS: Long = 30_000L
+    private const val MAX_SAFE_WORLD_ZOOM: Double = 22.0
 
     private const val OSM_TILE_HOST = "https://tile.openstreetmap.org"
     private val CARDINAL_DIRECTIONS = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
@@ -219,13 +223,14 @@ object RadarMath {
         tileZoom: Int = RAINVIEWER_MAX_ZOOM,
         tileSizePx: Int = RAINVIEWER_TILE_SIZE,
     ): Triple<TileCoord, Int, Int> {
+        val safeTileSize = tileSizePx.coerceAtLeast(1)
         val z = tileZoom.coerceIn(MIN_ZOOM.toInt(), MAX_ZOOM.toInt())
         val tileCount = 1 shl z
         val world = latLonToWorldTile(point.latitude, point.longitude, z.toDouble())
         val tx = floor(world.x).toInt().let { ((it % tileCount) + tileCount) % tileCount }
         val ty = floor(world.y).toInt().coerceIn(0, tileCount - 1)
-        val px = ((world.x - floor(world.x)) * tileSizePx).toInt().coerceIn(0, tileSizePx - 1)
-        val py = ((world.y - floor(world.y)) * tileSizePx).toInt().coerceIn(0, tileSizePx - 1)
+        val px = ((world.x - floor(world.x)) * safeTileSize).toInt().coerceIn(0, safeTileSize - 1)
+        val py = ((world.y - ty) * safeTileSize).toInt().coerceIn(0, safeTileSize - 1)
         return Triple(TileCoord(z = z, x = tx, y = ty), px, py)
     }
 
@@ -291,12 +296,13 @@ object RadarMath {
      * at [zoom], where both x and y lie in `[0, 2^zoom]`.
      */
     fun latLonToWorldTile(latitude: Double, longitude: Double, zoom: Double): TilePoint {
+        val safeZoom = if (zoom.isFinite()) zoom.coerceIn(0.0, MAX_SAFE_WORLD_ZOOM) else DEFAULT_ZOOM.toDouble()
         val clampedLat = clampLatitude(latitude)
         val wrappedLon = wrapLongitude(longitude)
-        val n = 2.0.pow(zoom)
-        val x = ((wrappedLon + 180.0) / 360.0) * n
+        val n = 2.0.pow(safeZoom)
+        val x = (((wrappedLon + 180.0) / 360.0) * n).coerceIn(0.0, n)
         val latRad = Math.toRadians(clampedLat)
-        val y = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / PI) / 2.0 * n
+        val y = (1.0 - asinh(tan(latRad)) / PI) / 2.0 * n
         return TilePoint(x = x, y = y.coerceIn(0.0, n))
     }
 
@@ -305,9 +311,12 @@ object RadarMath {
      * back to geographic latitude/longitude.
      */
     fun worldTileToLatLon(tileX: Double, tileY: Double, zoom: Double): GeoPoint {
-        val n = 2.0.pow(zoom)
-        val wrappedX = ((tileX % n) + n) % n
-        val clampedY = tileY.coerceIn(0.0, n)
+        val safeZoom = if (zoom.isFinite()) zoom.coerceIn(0.0, MAX_SAFE_WORLD_ZOOM) else DEFAULT_ZOOM.toDouble()
+        val n = 2.0.pow(safeZoom)
+        val safeX = if (tileX.isFinite()) tileX else 0.0
+        val safeY = if (tileY.isFinite()) tileY else n / 2.0
+        val wrappedX = ((safeX % n) + n) % n
+        val clampedY = safeY.coerceIn(0.0, n)
         val lon = wrapLongitude(wrappedX / n * 360.0 - 180.0)
         val latRad = atan(sinh(PI * (1.0 - 2.0 * clampedY / n)))
         val lat = clampLatitude(Math.toDegrees(latRad))
@@ -397,6 +406,7 @@ object RadarMath {
 
         val screenX = viewportWidthPx / 2f + (dx * tileDrawSizePx).toFloat()
         val screenY = viewportHeightPx / 2f + (dy * tileDrawSizePx).toFloat()
+        if (!screenX.isFinite() || !screenY.isFinite()) return 0f to 0f
         return screenX to screenY
     }
 
@@ -566,6 +576,40 @@ object RadarMath {
 
     private fun isSafeFramePath(path: String): Boolean =
         path.startsWith("/") && path.length > 1 && !path.contains("..") && !path.any { it.isWhitespace() }
+
+    /**
+     * Returns true once the latest observed RainViewer frame (or latest frame if forecast-only)
+     * has aged past [maxAgeMillis] (30 minutes by default), signaling stale/expired radar tiles.
+     */
+    fun isManifestExpired(
+        frames: List<RadarFrame>,
+        nowMillis: Long,
+        maxAgeMillis: Long = MAX_MANIFEST_EXPIRED_AGE_MILLIS,
+    ): Boolean {
+        if (frames.isEmpty() || maxAgeMillis <= 0L) return false
+        val referenceFrame = frames.lastOrNull { !it.isForecast } ?: frames.last()
+        val ageMillis = nowMillis - referenceFrame.epochSeconds * 1000L
+        return ageMillis >= maxAgeMillis
+    }
+
+    /**
+     * Returns true when an expired RainViewer manifest should trigger an automatic debounced
+     * refresh without looping if the upstream feed remains delayed or offline.
+     */
+    fun shouldAutoRefreshManifest(
+        frames: List<RadarFrame>,
+        nowMillis: Long,
+        lastRefreshAttemptMillis: Long,
+        maxAgeMillis: Long = MAX_MANIFEST_EXPIRED_AGE_MILLIS,
+        cooldownMillis: Long = MANIFEST_AUTO_REFRESH_COOLDOWN_MILLIS,
+    ): Boolean {
+        if (!isManifestExpired(frames, nowMillis, maxAgeMillis)) return false
+        if (lastRefreshAttemptMillis > 0L) {
+            val elapsed = nowMillis - lastRefreshAttemptMillis
+            if (elapsed in 0L until cooldownMillis.coerceAtLeast(0L)) return false
+        }
+        return true
+    }
 
     fun formatRadarTimestamp(
         frames: List<RadarFrame>,
@@ -911,11 +955,28 @@ object RadarMath {
         topInsetPx: Float = 72f,
         bottomInsetPx: Float = 140f,
     ): List<PlacedRadarCityPin<T>> {
-        if (candidates.isEmpty() || viewportWidthPx <= 0f || viewportHeightPx <= 0f) return emptyList()
+        if (candidates.isEmpty() ||
+            !viewportWidthPx.isFinite() ||
+            !viewportHeightPx.isFinite() ||
+            !tileDrawSizePx.isFinite() ||
+            !minSpacingX.isFinite() ||
+            !minSpacingY.isFinite() ||
+            !edgeInsetPx.isFinite() ||
+            !topInsetPx.isFinite() ||
+            !bottomInsetPx.isFinite() ||
+            !zoom.isFinite() ||
+            viewportWidthPx <= 0f ||
+            viewportHeightPx <= 0f ||
+            tileDrawSizePx <= 0f ||
+            minSpacingX < 0f ||
+            minSpacingY < 0f
+        ) {
+            return emptyList()
+        }
 
         val activePos = activeMarkerPoint?.let {
             geoToScreenOffset(it, center, zoom, viewportWidthPx, viewportHeightPx, tileDrawSizePx)
-        }
+        }?.takeIf { it.first.isFinite() && it.second.isFinite() }
         val placed = ArrayList<PlacedRadarCityPin<T>>(candidates.size)
         val minX = edgeInsetPx
         val maxX = viewportWidthPx - edgeInsetPx
@@ -924,6 +985,7 @@ object RadarMath {
         if (minX >= maxX || minY >= maxY) return emptyList()
 
         for (candidate in candidates) {
+            if (!candidate.point.latitude.isFinite() || !candidate.point.longitude.isFinite()) continue
             val (sx, sy) = geoToScreenOffset(
                 point = candidate.point,
                 center = center,
@@ -932,7 +994,7 @@ object RadarMath {
                 viewportHeightPx = viewportHeightPx,
                 tileDrawSizePx = tileDrawSizePx,
             )
-            if (sx < minX || sx > maxX || sy < minY || sy > maxY) continue
+            if (!sx.isFinite() || !sy.isFinite() || sx !in minX..maxX || sy !in minY..maxY) continue
             if (activePos != null &&
                 abs(sx - activePos.first) < minSpacingX * 0.72f &&
                 abs(sy - activePos.second) < minSpacingY * 1.15f

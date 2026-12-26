@@ -77,6 +77,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 internal const val CHART_TIME_GAP_MILLIS = 90L * 60L * 1000L
@@ -94,6 +95,22 @@ internal data class ChartPlotBounds(
 
 internal fun chartPlotLeftPx(yAxisWidthPx: Float, canvasWidthPx: Float): Float =
     yAxisWidthPx.coerceAtMost((canvasWidthPx * 0.45f).coerceAtLeast(0f)).coerceAtLeast(0f)
+
+/**
+ * Computes safe vertical plot bounds `(plotTop, plotBottom)` within `[0, canvasHeightPx]`,
+ * returning `null` when the canvas height is too small to fit padding + a drawable plot area.
+ */
+internal fun computeChartVerticalLayout(
+    canvasHeightPx: Float,
+    topPadPx: Float,
+    bottomPadPx: Float,
+): Pair<Float, Float>? {
+    if (!canvasHeightPx.isFinite() || !topPadPx.isFinite() || !bottomPadPx.isFinite()) return null
+    val safeTop = topPadPx.coerceAtLeast(0f)
+    val safeBottom = canvasHeightPx - bottomPadPx.coerceAtLeast(0f)
+    if (safeBottom - safeTop < 2f) return null
+    return safeTop to safeBottom
+}
 
 internal fun chartPlotBounds(
     canvasWidthPx: Float,
@@ -429,8 +446,8 @@ internal fun computeChartScale(
         ticks.add(if (abs(t) < 1e-6) 0.0 else t)
     }
     val decimals = when {
-        abs(step - step.roundToInt()) < 1e-6 -> 0
-        abs(step * 10.0 - (step * 10.0).roundToInt()) < 1e-6 -> 1
+        abs(step - round(step)) < 1e-6 -> 0
+        abs(step * 10.0 - round(step * 10.0)) < 1e-6 -> 1
         else -> 2
     }
     return ChartScale(cleanLo, cleanHi, ticks, decimals)
@@ -668,6 +685,7 @@ fun MultiModelChart(
     val bandPath = remember { Path() }
     val linePath = remember { Path() }
     val diamondPath = remember { Path() }
+    val scrubDiamondPath = remember { Path() }
 
     val gustDashStroke = remember(density) {
         with(density) {
@@ -879,13 +897,15 @@ fun MultiModelChart(
             val n = chartData.count
             if (n == 0 || size.width <= 1f || size.height <= 1f) return@Canvas
 
+            val vertical = computeChartVerticalLayout(size.height, topPadPx, bottomPadPx) ?: return@Canvas
             val bounds = chartPlotBounds(size.width, yAxisWidthPx, rightPadPx, isRtl)
             val plotLeft = bounds.plotLeft
-            val plotTop = topPadPx
+            val plotTop = vertical.first
             val plotRight = bounds.plotRight
-            val plotBottom = (size.height - bottomPadPx).coerceAtLeast(plotTop + 1f)
+            val plotBottom = vertical.second
             val plotWidth = bounds.plotWidth
             val plotHeight = plotBottom - plotTop
+            if (plotWidth <= 1f || plotHeight <= 1f) return@Canvas
 
             val scale = chartData.scale
             val span = (scale.upper - scale.lower).coerceAtLeast(0.001)
@@ -1031,7 +1051,8 @@ fun MultiModelChart(
                         val hFrac = (mm / maxRainNorm).coerceIn(0.15, 1.0).toFloat()
                         (plotBottom - maxOverlayHeight * hFrac).coerceIn(plotTop, plotBottom)
                     }
-                    val h = (plotBottom - topY).coerceIn(2.dp.toPx(), plotHeight)
+                    val minBarH = minOf(2.dp.toPx(), plotHeight)
+                    val h = (plotBottom - topY).coerceIn(minBarH, plotHeight)
                     drawRoundRect(
                         color = capsuleColor,
                         topLeft = Offset(x, plotBottom - h),
@@ -1041,11 +1062,30 @@ fun MultiModelChart(
                 }
             }
 
-            // 5. Subtle min–max model spread envelope band (segmented cleanly across missing hours & time gaps)
+            // 5. Subtle min–max model spread envelope band (segmented cleanly across missing hours & time gaps,
+            //    with a sleek vertical spread capsule for single-hour / isolated multi-model runs matching macOS)
             val bandColor = colors.ink.copy(alpha = if (colors.isDark) 0.10f else 0.065f)
+            val isolatedBandStrokePx = 5.dp.toPx()
             var runStart = -1
             fun flushBand(endExclusive: Int) {
-                if (runStart < 0 || endExclusive - runStart < 2) {
+                val runLen = endExclusive - runStart
+                if (runStart < 0 || runLen <= 0) {
+                    runStart = -1
+                    return
+                }
+                if (runLen == 1) {
+                    val hi = chartData.envMax[runStart]
+                    val lo = chartData.envMin[runStart]
+                    if (abs(hi - lo) > 1e-6) {
+                        val cx = xFor(runStart)
+                        drawLine(
+                            color = bandColor,
+                            start = Offset(cx, yFor(hi)),
+                            end = Offset(cx, yFor(lo)),
+                            strokeWidth = isolatedBandStrokePx,
+                            cap = StrokeCap.Round,
+                        )
+                    }
                     runStart = -1
                     return
                 }
@@ -1245,11 +1285,34 @@ fun MultiModelChart(
                 val focusColor = colors.modelColor(chartData.models[focusedModelIdx])
                 drawSegmentedSeries(chartData.modelSeries[focusedModelIdx], focusColor, focusedModelStroke, 3.2.dp.toPx())
             }
+        }
 
-            // 8. Gentle fade-out scrim for hours AFTER the scrubbed finger + scrub hairline & dots
-            val scrubIdx = activeLocalIndex?.takeIf { it in 0 until n }
-            if (scrubIdx != null) {
-                val sx = xFor(scrubIdx)
+        // 8. Dedicated lightweight scrub overlay Canvas — redraws independently on every scrub drag
+        //    without invalidating or repainting the static base chart grid, labels, or model paths.
+        val scrubIdx = activeLocalIndex?.takeIf { it in 0 until chartData.count }
+        if (scrubIdx != null) {
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val n = chartData.count
+                if (n == 0 || scrubIdx !in 0 until n || size.width <= 1f || size.height <= 1f) return@Canvas
+                val vertical = computeChartVerticalLayout(size.height, topPadPx, bottomPadPx) ?: return@Canvas
+                val bounds = chartPlotBounds(size.width, yAxisWidthPx, rightPadPx, isRtl)
+                val plotLeft = bounds.plotLeft
+                val plotTop = vertical.first
+                val plotRight = bounds.plotRight
+                val plotBottom = vertical.second
+                val plotWidth = bounds.plotWidth
+                val plotHeight = plotBottom - plotTop
+                if (plotWidth <= 1f || plotHeight <= 1f) return@Canvas
+
+                val scale = chartData.scale
+                val span = (scale.upper - scale.lower).coerceAtLeast(0.001)
+                fun yFor(value: Double): Float {
+                    val frac = ((value - scale.lower) / span).toFloat()
+                    return (plotBottom - plotHeight * frac).coerceIn(plotTop, plotBottom)
+                }
+
+                val focusedModelIdx = focusedModel?.let { chartData.models.indexOf(it) }?.takeIf { it >= 0 }
+                val sx = chartXForIndex(scrubIdx, n, plotLeft, plotWidth, isRtl)
                 if (n > 1 && scrubIdx < n - 1) {
                     val scrimLeft = if (isRtl) plotLeft else sx
                     val scrimWidth = if (isRtl) (sx - plotLeft).coerceAtLeast(0f) else (plotRight - sx).coerceAtLeast(0f)
@@ -1333,14 +1396,14 @@ fun MultiModelChart(
                             cap = StrokeCap.Round,
                         )
                         val r = 4.dp.toPx()
-                        diamondPath.rewind()
-                        diamondPath.moveTo(sx, gy - r)
-                        diamondPath.lineTo(sx + r, gy)
-                        diamondPath.lineTo(sx, gy + r)
-                        diamondPath.lineTo(sx - r, gy)
-                        diamondPath.close()
-                        drawPath(diamondPath, color = colors.paper)
-                        drawPath(diamondPath, color = gustTint, style = scrubGustStroke)
+                        scrubDiamondPath.rewind()
+                        scrubDiamondPath.moveTo(sx, gy - r)
+                        scrubDiamondPath.lineTo(sx + r, gy)
+                        scrubDiamondPath.lineTo(sx, gy + r)
+                        scrubDiamondPath.lineTo(sx - r, gy)
+                        scrubDiamondPath.close()
+                        drawPath(scrubDiamondPath, color = colors.paper)
+                        drawPath(scrubDiamondPath, color = gustTint, style = scrubGustStroke)
                     }
                 }
             }

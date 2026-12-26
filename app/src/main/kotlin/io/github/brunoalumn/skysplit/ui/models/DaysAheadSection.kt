@@ -600,7 +600,7 @@ private fun DailyEnvelopeSparkline(
                 )
 
                 onDrawBehind {
-                    if (w <= 20f || h <= 20f) return@onDrawBehind
+                    if (w <= 20f || h <= padTop + axisBottomH + 8f) return@onDrawBehind
 
                     val axisLabelW = maxOf(topLabel.size.width, bottomLabel.size.width) + 8.dp.toPx()
                     val padRight = 6.dp.toPx()
@@ -652,14 +652,17 @@ private fun DailyEnvelopeSparkline(
 
                     // Baseline rain / snow micro-capsules
                     if (maxPrecip >= 0.08) {
-                        val maxBarH = plotH * 0.34f
-                        val barW = (stepX * 0.52f).coerceIn(2.dp.toPx(), 6.dp.toPx())
+                        val maxBarH = (plotH * 0.34f).coerceAtLeast(1f)
+                        val minBarH = minOf(3.dp.toPx(), maxBarH)
+                        val maxBarW = minOf(6.dp.toPx(), plotW).coerceAtLeast(1f)
+                        val minBarW = minOf(2.dp.toPx(), maxBarW)
+                        val barW = (stepX * 0.52f).coerceIn(minBarW, maxBarW)
                         for (i in 0 until n) {
                             val pt = sparkline[i]
                             val mm = pt.precipMedianMm
                             if (!mm.isFinite() || mm < 0.08) continue
                             val intensity = sqrt((mm / maxOf(maxPrecip, 2.5)).coerceIn(0.0, 1.0)).toFloat()
-                            val bh = (maxBarH * (0.22f + 0.78f * intensity)).coerceIn(3.dp.toPx(), maxBarH)
+                            val bh = (maxBarH * (0.22f + 0.78f * intensity)).coerceIn(minBarH, maxBarH)
                             val cx = xFor(i)
                             val barColor = if (pt.snowFraction.isFinite() && pt.snowFraction >= 0.5) snowColor else colors.rainColor
                             drawRoundRect(
@@ -928,7 +931,7 @@ private fun DayPrecipitationSplitBlock(
                 val rainShare = day.rainShare.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
                 val snowShare = day.snowShare.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
                 val rainW = usableW * rainShare
-                val snowW = usableW * snowShare
+                val snowW = (usableW * snowShare).coerceAtMost((usableW - rainW).coerceAtLeast(0f))
 
                 val rainLeft = if (isRtl) (w - rainW).coerceAtLeast(0f) else 0f
                 if (rainW > 0.5f) {
@@ -1087,12 +1090,13 @@ private fun ThermalRangeBar(
     Box(
         modifier = modifier.drawWithCache {
             val w = size.width
-            val cy = size.height / 2f
+            val h = size.height
+            val cy = h / 2f
             val trackH = 2.dp.toPx()
             val barH = 6.dp.toPx()
-            val minBarW = 7.dp.toPx()
+            val minBarW = minOf(7.dp.toPx(), w.coerceAtLeast(0f))
 
-            val cachedBar = if (globalRange != null && finiteRange && gradientColors != null) {
+            val cachedBar = if (w > 1f && h > 1f && globalRange != null && finiteRange && gradientColors != null) {
                 val minT = globalRange.first
                 val span = (globalRange.second - minT).coerceAtLeast(0.5)
                 fun frac(c: Double): Float = ((c - minT) / span).toFloat().coerceIn(0f, 1f)
@@ -1117,6 +1121,7 @@ private fun ThermalRangeBar(
             }
 
             onDrawBehind {
+                if (w <= 1f || h <= 1f) return@onDrawBehind
                 // Subtle baseline track
                 drawRoundRect(
                     color = colors.hairline,

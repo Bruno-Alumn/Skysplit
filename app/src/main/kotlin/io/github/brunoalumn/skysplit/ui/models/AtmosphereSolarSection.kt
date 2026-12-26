@@ -625,7 +625,7 @@ private fun SolarDaylightArcBlock(
                     )
 
                     onDrawBehind {
-                        if (w <= 2f || h <= 2f || elevationSamples.size < 2) return@onDrawBehind
+                        if (w <= 2f || h <= padTop + padBottom + 4f || elevationSamples.size < 2) return@onDrawBehind
 
                         val padX = 8.dp.toPx()
                         val plotW = (w - padX * 2f).coerceAtLeast(1f)
@@ -1505,7 +1505,7 @@ private fun BarometricPressureChartBlock(
                     )
 
                     onDrawBehind {
-                        if (w <= 20f || h <= 20f) return@onDrawBehind
+                        if (w <= 20f || h <= padTop + axisBottomH + 8f) return@onDrawBehind
 
                         val bounds = chartPlotBounds(w, axisLabelWidthPx, padRightPx, isRtl)
                         val plotLeft = bounds.plotLeft

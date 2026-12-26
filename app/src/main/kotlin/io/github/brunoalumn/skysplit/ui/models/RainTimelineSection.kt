@@ -61,6 +61,41 @@ import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import kotlin.math.floor
 import kotlin.math.sqrt
 
+internal data class RainCapsuleMetrics(
+    val widthPx: Float,
+    val heightPx: Float,
+    val alpha: Float,
+)
+
+/**
+ * Computes bounded raindrop capsule dimensions safe even on ultra-narrow split-screen/cover
+ * columns or tiny heights where `minDropWPx > dropMaxW` or `minDropHPx > maxH`.
+ */
+internal fun computeRainCapsuleMetrics(
+    colWidthPx: Float,
+    canvasHeightPx: Float,
+    gapPx: Float,
+    verticalPadPx: Float,
+    minDropHPx: Float,
+    minDropWPx: Float,
+    mm: Double,
+): RainCapsuleMetrics? {
+    if (!colWidthPx.isFinite() || !canvasHeightPx.isFinite() || colWidthPx <= 1f || canvasHeightPx <= 1f) {
+        return null
+    }
+    if (!mm.isFinite() || mm < 0.095) return null
+    val maxH = (canvasHeightPx - verticalPadPx).coerceAtLeast(1f)
+    val cellInnerW = (colWidthPx - gapPx * 2f).coerceAtLeast(1f)
+    val dropMaxW = minOf(cellInnerW, maxH * 1.4f).coerceAtLeast(1f)
+    val intensity = sqrt((mm / 6.0).coerceIn(0.0, 1.0)).toFloat()
+    val safeMinH = minOf(minDropHPx.coerceAtLeast(1f), maxH)
+    val safeMinW = minOf(minDropWPx.coerceAtLeast(1f), dropMaxW)
+    val dropH = (maxH * (0.28f + 0.72f * intensity)).coerceIn(safeMinH, maxH)
+    val dropW = (dropMaxW * (0.62f + 0.38f * intensity)).coerceIn(safeMinW, dropMaxW)
+    val alpha = (0.38f + 0.62f * intensity).coerceIn(0.35f, 1f)
+    return RainCapsuleMetrics(widthPx = dropW, heightPx = dropH, alpha = alpha)
+}
+
 internal fun rainStripCellLeftPx(
     hourIndex: Int,
     hourCount: Int,
@@ -326,7 +361,7 @@ private fun PrecipitationTotalsSplitBar(
                 val rainShare = totals.rainShare.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
                 val snowShare = totals.snowShare.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
                 val rainW = usableW * rainShare
-                val snowW = usableW * snowShare
+                val snowW = (usableW * snowShare).coerceAtMost((usableW - rainW).coerceAtLeast(0f))
 
                 val rainLeft = if (isRtl) (w - rainW).coerceAtLeast(0f) else 0f
                 if (rainW > 0.5f) {
@@ -564,11 +599,15 @@ private fun RainStripsBlock(
                                         }
                                     },
                             ) {
+                                if (size.width <= 1f || size.height <= 1f) return@Canvas
                                 val colW = size.width / hourCount
-                                val gapX = 1.dp.toPx()
-                                val maxH = (size.height - 4.dp.toPx()).coerceAtLeast(4f)
-                                val cellInnerW = (colW - gapX * 2f).coerceAtLeast(2f)
-                                val dropMaxW = minOf(cellInnerW, maxH * 1.4f).coerceAtLeast(2f)
+                                val gapX = 1.dp.toPx().coerceAtMost(colW * 0.25f)
+                                val verticalPadPx = 4.dp.toPx().coerceAtMost(size.height * 0.4f)
+                                val maxH = (size.height - verticalPadPx).coerceAtLeast(1f)
+                                val cellInnerW = (colW - gapX * 2f).coerceAtLeast(1f)
+                                val dropMaxW = minOf(cellInnerW, maxH * 1.4f).coerceAtLeast(1f)
+                                val minDropHPx = 4.dp.toPx()
+                                val minDropWPx = 2.5.dp.toPx()
                                 val dryColor = colors.ink.copy(alpha = if (colors.isDark) 0.14f else 0.09f)
 
                                 for (i in 0 until hourCount) {
@@ -577,33 +616,41 @@ private fun RainStripsBlock(
                                     val cx = cellLeft + cellInnerW / 2f
 
                                     if (mm == null || !mm.isFinite()) {
+                                        val missPad = 3.dp.toPx().coerceAtMost(size.height * 0.25f)
                                         drawRoundRect(
                                             color = colors.strongLine.copy(alpha = 0.6f),
-                                            topLeft = Offset(cx - dropMaxW / 2f, 3.dp.toPx()),
-                                            size = Size(dropMaxW, (size.height - 6.dp.toPx()).coerceAtLeast(2f)),
+                                            topLeft = Offset(cx - dropMaxW / 2f, missPad),
+                                            size = Size(dropMaxW, (size.height - missPad * 2f).coerceAtLeast(1f)),
                                             cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
                                             style = missingStroke,
                                         )
                                     } else if (mm < 0.095) {
                                         // Quiet dry dash
-                                        val dryH = 2.dp.toPx()
+                                        val dryH = minOf(2.dp.toPx(), maxH)
+                                        val dryBottomPad = 3.dp.toPx().coerceAtMost((size.height - dryH).coerceAtLeast(0f))
                                         drawRoundRect(
                                             color = dryColor,
-                                            topLeft = Offset(cx - dropMaxW / 2f, size.height - dryH - 3.dp.toPx()),
+                                            topLeft = Offset(cx - dropMaxW / 2f, (size.height - dryH - dryBottomPad).coerceAtLeast(0f)),
                                             size = Size(dropMaxW, dryH),
                                             cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
                                         )
                                     } else {
                                         // Raindrop capsule scaling cleanly in height & opacity with mm/h (clamped for 200+ mm deluge)
-                                        val intensity = sqrt((mm / 6.0).coerceIn(0.0, 1.0)).toFloat()
-                                        val dropH = (maxH * (0.28f + 0.72f * intensity)).coerceIn(4.dp.toPx(), maxH)
-                                        val dropW = (dropMaxW * (0.62f + 0.38f * intensity)).coerceIn(2.5.dp.toPx(), dropMaxW)
-                                        val alpha = (0.38f + 0.62f * intensity).coerceIn(0.35f, 1f)
+                                        val capsule = computeRainCapsuleMetrics(
+                                            colWidthPx = colW,
+                                            canvasHeightPx = size.height,
+                                            gapPx = gapX,
+                                            verticalPadPx = verticalPadPx,
+                                            minDropHPx = minDropHPx,
+                                            minDropWPx = minDropWPx,
+                                            mm = mm,
+                                        ) ?: continue
+                                        val bottomPad = 2.dp.toPx().coerceAtMost((size.height - capsule.heightPx).coerceAtLeast(0f))
                                         drawRoundRect(
-                                            color = colors.rainColor.copy(alpha = alpha),
-                                            topLeft = Offset(cx - dropW / 2f, size.height - dropH - 2.dp.toPx()),
-                                            size = Size(dropW, dropH),
-                                            cornerRadius = CornerRadius(dropW / 2f, dropW / 2f),
+                                            color = colors.rainColor.copy(alpha = capsule.alpha),
+                                            topLeft = Offset(cx - capsule.widthPx / 2f, (size.height - capsule.heightPx - bottomPad).coerceAtLeast(0f)),
+                                            size = Size(capsule.widthPx, capsule.heightPx),
+                                            cornerRadius = CornerRadius(capsule.widthPx / 2f, capsule.widthPx / 2f),
                                         )
                                     }
                                 }
@@ -633,6 +680,7 @@ private fun RainStripsBlock(
                     .weight(1f)
                     .height(axisHeightDp),
             ) {
+                if (size.width <= 1f || size.height <= 1f) return@Canvas
                 val colW = size.width / hourCount
                 val gapPx = 4.dp.toPx()
                 var lastDrawnEdge = if (isRtl) Float.POSITIVE_INFINITY else Float.NEGATIVE_INFINITY

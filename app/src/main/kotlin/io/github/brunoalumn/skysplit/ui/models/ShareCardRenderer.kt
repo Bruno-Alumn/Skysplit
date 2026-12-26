@@ -456,7 +456,8 @@ object ShareCardRenderer {
                     val hFrac = (mm / maxRainNorm).coerceIn(0.15, 1.0).toFloat()
                     (plot.bottom - maxOverlayH * hFrac).coerceIn(plot.top, plot.bottom)
                 }
-                val h = (plot.bottom - topY).coerceIn(4f, plot.height())
+                val minBarH = minOf(4f, plot.height())
+                val h = (plot.bottom - topY).coerceIn(minBarH, plot.height())
                 barRect.set(left, plot.bottom - h, left + barW, plot.bottom)
                 canvas.drawRoundRect(barRect, cornerR, cornerR, barPaint)
             }
@@ -468,9 +469,26 @@ object ShareCardRenderer {
             color = colors.ink.copy(alpha = if (colors.isDark) 0.12f else 0.08f).toArgb()
             style = Paint.Style.FILL
         }
+        val bandCapsulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.ink.copy(alpha = if (colors.isDark) 0.12f else 0.08f).toArgb()
+            style = Paint.Style.STROKE
+            strokeWidth = 14f
+            strokeCap = Paint.Cap.ROUND
+        }
         var bandStart = -1
         fun flushPosterBand(endExclusive: Int) {
-            if (bandStart < 0 || endExclusive - bandStart < 2) {
+            val runLen = endExclusive - bandStart
+            if (bandStart < 0 || runLen <= 0) {
+                bandStart = -1
+                return
+            }
+            if (runLen == 1) {
+                val hi = data.envMax[bandStart]
+                val lo = data.envMin[bandStart]
+                if (kotlin.math.abs(hi - lo) > 1e-6) {
+                    val cx = xFor(bandStart)
+                    canvas.drawLine(cx, yFor(hi), cx, yFor(lo), bandCapsulePaint)
+                }
                 bandStart = -1
                 return
             }
