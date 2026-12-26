@@ -86,6 +86,12 @@ object ConsensusEngine {
     const val DIVERGENCE_GUST_TOLERANCE_HOURS = 2
     const val DIVERGENCE_CALM_GUSTS_MS = 25.0 / 3.6
 
+    /** Minimum outlier deviation floors for MAD-gated accuracy-weighted consensus (parity with Swift Core). */
+    const val DEFAULT_WEIGHTED_OUTLIER_DELTA = 6.0
+    const val PERCENT_WEIGHTED_OUTLIER_DELTA = 25.0
+    const val UV_WEIGHTED_OUTLIER_DELTA = 3.0
+    const val SNOW_RATIO_WEIGHTED_OUTLIER_DELTA = 0.4
+
     private const val EPSILON = 1e-6
     private const val DEG_TO_RAD = PI / 180.0
     private const val KMH_PER_MS = 3.6
@@ -333,7 +339,7 @@ object ConsensusEngine {
                 envelopeFromBuffer(tempBuf, tempN)
             }
             val humidityEnv = if (useWeights && humidityRankedN >= 2) {
-                weightedEnvelopeFromBuffer(humidityBuf, humidityWBuf, humidityN)
+                weightedEnvelopeFromBuffer(humidityBuf, humidityWBuf, humidityN, PERCENT_WEIGHTED_OUTLIER_DELTA)
             } else {
                 envelopeFromBuffer(humidityBuf, humidityN)
             }
@@ -349,7 +355,7 @@ object ConsensusEngine {
                 null
             }
             val rawUv = if (useWeights && uvRankedN >= 2) {
-                weightedMeanFromBuffer(uvBuf, uvWBuf, uvN)
+                weightedMeanFromBuffer(uvBuf, uvWBuf, uvN, UV_WEIGHTED_OUTLIER_DELTA)
             } else {
                 medianFromBuffer(uvBuf, uvN)
             }
@@ -388,12 +394,12 @@ object ConsensusEngine {
                         envelopeFromBuffer(precipBuf, precipN)
                     },
                     precipitationProbabilityPct = if (useWeights && probRankedN >= 2) {
-                        weightedMeanFromBuffer(probBuf, probWBuf, probN)
+                        weightedMeanFromBuffer(probBuf, probWBuf, probN, PERCENT_WEIGHTED_OUTLIER_DELTA)
                     } else {
                         medianFromBuffer(probBuf, probN)
                     },
                     cloudCoverPct = if (useWeights && cloudRankedN >= 2) {
-                        weightedEnvelopeFromBuffer(cloudBuf, cloudWBuf, cloudN)
+                        weightedEnvelopeFromBuffer(cloudBuf, cloudWBuf, cloudN, PERCENT_WEIGHTED_OUTLIER_DELTA)
                     } else {
                         envelopeFromBuffer(cloudBuf, cloudN)
                     },
@@ -1199,7 +1205,7 @@ object ConsensusEngine {
             // of per-wet-model snow ratios instead of unweighted sum across models.
             val snowRatio = (
                 if (useWeights && snowRatioRankedN >= 2) {
-                    weightedMeanFromBuffer(snowRatioBuf, snowRatioWBuf, snowRatioN)
+                    weightedMeanFromBuffer(snowRatioBuf, snowRatioWBuf, snowRatioN, SNOW_RATIO_WEIGHTED_OUTLIER_DELTA)
                 } else {
                     medianFromBuffer(snowRatioBuf, snowRatioN)
                 }
@@ -1860,11 +1866,35 @@ object ConsensusEngine {
         )
     }
 
-    private fun weightedMeanFromBuffer(values: DoubleArray, weights: DoubleArray, count: Int): Double? {
+    internal fun weightedMean(
+        pairs: List<Pair<Double, Double>>,
+        minOutlierDelta: Double = DEFAULT_WEIGHTED_OUTLIER_DELTA,
+    ): Double? {
+        if (pairs.isEmpty()) return null
+        val values = DoubleArray(pairs.size) { pairs[it].first }
+        val weights = DoubleArray(pairs.size) { pairs[it].second }
+        return weightedMeanFromBuffer(values, weights, pairs.size, minOutlierDelta)
+    }
+
+    internal fun weightedEnvelope(
+        pairs: List<Pair<Double, Double>>,
+        minOutlierDelta: Double = DEFAULT_WEIGHTED_OUTLIER_DELTA,
+    ): MetricEnvelope? {
+        if (pairs.isEmpty()) return null
+        val values = DoubleArray(pairs.size) { pairs[it].first }
+        val weights = DoubleArray(pairs.size) { pairs[it].second }
+        return weightedEnvelopeFromBuffer(values, weights, pairs.size, minOutlierDelta)
+    }
+
+    private fun weightedMeanFromBuffer(
+        values: DoubleArray,
+        weights: DoubleArray,
+        count: Int,
+        minOutlierDelta: Double = DEFAULT_WEIGHTED_OUTLIER_DELTA,
+    ): Double? {
         if (count <= 0) return null
         var validCount = 0
-        var weightedSum = 0.0
-        var weightTotal = 0.0
+        var posWeightCount = 0
         for (i in 0 until count) {
             val v = values[i]
             if (!v.isFinite()) continue
@@ -1873,12 +1903,64 @@ object ConsensusEngine {
             weights[validCount] = w
             validCount++
             if (w.isFinite() && w > 0.0) {
-                weightedSum += v * w
-                weightTotal += w
+                posWeightCount++
             }
         }
         if (validCount <= 0) return null
         if (validCount == 1) return values[0]
+
+        // MAD-gated outlier suppression (exact parity with Swift Core): when >= 3 positive-weight models
+        // contribute, exclude rogue extreme outliers (|v - median| > max(3.5 * 1.4826 * MAD, minOutlierDelta))
+        // as long as >= 2 inliers remain.
+        if (posWeightCount >= 3) {
+            val posVals = DoubleArray(posWeightCount)
+            val posWeights = DoubleArray(posWeightCount)
+            var p = 0
+            for (i in 0 until validCount) {
+                val w = weights[i]
+                if (w.isFinite() && w > 0.0) {
+                    posVals[p] = values[i]
+                    posWeights[p] = w
+                    p++
+                }
+            }
+            val sortedVals = posVals.copyOf()
+            val unweightedMed = medianFromBuffer(sortedVals, posWeightCount)
+            if (unweightedMed != null && unweightedMed.isFinite()) {
+                val devs = DoubleArray(posWeightCount) { idx -> kotlin.math.abs(posVals[idx] - unweightedMed) }
+                val mad = medianFromBuffer(devs, posWeightCount) ?: 0.0
+                val safeMinDelta = if (minOutlierDelta.isFinite() && minOutlierDelta > 0.0) {
+                    minOutlierDelta
+                } else {
+                    DEFAULT_WEIGHTED_OUTLIER_DELTA
+                }
+                val cutoff = maxOf(3.5 * 1.4826 * mad, safeMinDelta)
+                var inlierCount = 0
+                var inlierWeightedSum = 0.0
+                var inlierWeightTotal = 0.0
+                for (i in 0 until posWeightCount) {
+                    if (kotlin.math.abs(posVals[i] - unweightedMed) <= cutoff + 1e-9) {
+                        inlierCount++
+                        inlierWeightedSum += posVals[i] * posWeights[i]
+                        inlierWeightTotal += posWeights[i]
+                    }
+                }
+                if (inlierCount >= 2 && inlierWeightTotal > 0.0 && inlierWeightTotal.isFinite()) {
+                    val result = inlierWeightedSum / inlierWeightTotal
+                    if (result.isFinite()) return result
+                }
+            }
+        }
+
+        var weightedSum = 0.0
+        var weightTotal = 0.0
+        for (i in 0 until validCount) {
+            val w = weights[i]
+            if (w.isFinite() && w > 0.0) {
+                weightedSum += values[i] * w
+                weightTotal += w
+            }
+        }
         if (weightTotal > 0.0 && weightTotal.isFinite()) {
             val result = weightedSum / weightTotal
             if (result.isFinite()) return result
@@ -1886,7 +1968,12 @@ object ConsensusEngine {
         return medianFromBuffer(values, validCount)
     }
 
-    private fun weightedEnvelopeFromBuffer(values: DoubleArray, weights: DoubleArray, count: Int): MetricEnvelope? {
+    private fun weightedEnvelopeFromBuffer(
+        values: DoubleArray,
+        weights: DoubleArray,
+        count: Int,
+        minOutlierDelta: Double = DEFAULT_WEIGHTED_OUTLIER_DELTA,
+    ): MetricEnvelope? {
         if (count <= 0) return null
         var validCount = 0
         for (i in 0 until count) {
@@ -1902,7 +1989,7 @@ object ConsensusEngine {
             val v = values[0]
             return MetricEnvelope(median = v, min = v, max = v, spread = 0.0, count = 1, unweightedMedian = v)
         }
-        val weighted = weightedMeanFromBuffer(values, weights, validCount)
+        val weighted = weightedMeanFromBuffer(values, weights, validCount, minOutlierDelta)
         values.sort(0, validCount)
         val min = values[0]
         val max = values[validCount - 1]

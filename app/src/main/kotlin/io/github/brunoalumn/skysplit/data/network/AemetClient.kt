@@ -153,6 +153,13 @@ class AemetClient(
             AemetParsers.parseHourlyForecast(hourlyText, timeZone = timeZone, fetchedAtMillis = nowMillis)
         } catch (ce: CancellationException) {
             throw ce
+        } catch (_: CaptivePortalException) {
+            ModelForecast(
+                model = WeatherModel.AEMET,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = ForecastClient.CAPTIVE_PORTAL_ERROR,
+            )
         } catch (e: AemetEnvelopeException) {
             if (e.estado == 429) {
                 recordRateLimit(retryAfterHeader = null, nowMillis = nowMillis)
@@ -232,6 +239,7 @@ class AemetClient(
                 url = geoUrl,
                 apiKey = null,
                 allowlist = HostAllowlist.AEMET_GEOLOCATION,
+                expectJson = false,
             )
             AemetParsers.parseGeolocationMunicipalityId(html)
         } catch (ce: CancellationException) {
@@ -314,6 +322,9 @@ class AemetClient(
                 parsed
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (e: CaptivePortalException) {
+                // Never poison maestro cooldown when a captive portal intercepts OpenData traffic.
+                throw e
             } catch (e: AemetEnvelopeException) {
                 // Propagate auth & rate-limit errors immediately; cool down on other envelope failures.
                 if (e.estado != 401 && e.estado != 403 && e.estado != 429) {
@@ -376,24 +387,29 @@ class AemetClient(
         url: String,
         apiKey: String?,
         allowlist: HostAllowlist,
+        expectJson: Boolean = true,
     ): String {
         val headers = LinkedHashMap<String, String>(2).apply {
-            put("Accept", "application/json, text/html;q=0.9, */*;q=0.8")
+            put(
+                "Accept",
+                if (expectJson) "application/json" else "text/html, application/xhtml+xml;q=0.9, */*;q=0.8",
+            )
             if (!apiKey.isNullOrBlank()) {
                 put("api_key", apiKey)
             }
         }
-        val (bytes, charset) = retryPolicy.execute {
-            ValidatedHttp.getBytesAndCharset(
+        val response = retryPolicy.execute {
+            ValidatedHttp.getResponse(
                 client = safeHttpClient,
                 url = url,
                 allowlist = allowlist,
                 redirectAllowlist = allowlist,
                 headers = headers,
                 maxBytes = MAX_AEMET_RESPONSE_BYTES,
+                rejectCaptivePortalHtml = expectJson,
             )
         }
-        return AemetParsers.decodeResponseBytes(bytes, charset)
+        return AemetParsers.decodeResponseBytes(response.bytes, response.charset)
     }
 
     companion object {

@@ -43,6 +43,8 @@ import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
 import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.data.ForecastSwrMerger
+import io.github.brunoalumn.skysplit.data.SwrMergeResult
 import io.github.brunoalumn.skysplit.data.network.AemetClient
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
 import io.github.brunoalumn.skysplit.data.store.AppStore
@@ -262,6 +264,22 @@ internal object SkysplitBackgroundPolicy {
         }
         return !missingGlobalEnabled
     }
+
+    /**
+     * Merges a background forecast fetch against any existing cached baseline via [ForecastSwrMerger]
+     * so partial provider failures or captive-portal interceptions never clobber valid cached models.
+     */
+    fun mergeBackgroundFetch(
+        baseline: Map<WeatherModel, ModelForecast>,
+        fetched: Map<WeatherModel, ModelForecast>,
+        nowMillis: Long,
+        aemetApiKey: String = "",
+    ): SwrMergeResult = ForecastSwrMerger.merge(
+        baseline = baseline,
+        fetched = fetched,
+        nowMillis = nowMillis,
+        knownSecrets = if (aemetApiKey.isNotBlank()) listOf(aemetApiKey.trim()) else emptyList(),
+    )
 
     /**
      * Returns true when a background forecast fetch was attempted (e.g. waking from Doze offline)
@@ -1210,18 +1228,34 @@ class SkysplitBackgroundWorker(
                     freshCache!!.forecasts.associateBy { it.model }
                 } else {
                     attemptedForecastFetch = true
-                    client.fetchForecasts(
+                    val baselineMap = (
+                        freshCache ?: store.readForecastCache(
+                            cityId = activeCity.id,
+                            maxAgeMillis = AppStore.EXTENDED_OFFLINE_CACHE_AGE_MILLIS,
+                            nowMillis = alertCheckNowMillis,
+                        )
+                        )?.forecasts?.associateBy { it.model }.orEmpty()
+                    val fetched = client.fetchForecasts(
                         city = activeCity,
                         models = persisted.settings.enabledModels,
                         nowMillis = alertCheckNowMillis,
                         aemetApiKey = aemetApiKey,
-                    ).also { fetched ->
-                        val hasValid = fetched.values.any { it.error == null && it.points.isNotEmpty() }
-                        if (hasValid) {
-                            store.writeForecastCache(activeCity.id, fetched.values, alertCheckNowMillis)
-                            updatedForecastCache = true
-                        }
+                    )
+                    val mergeResult = SkysplitBackgroundPolicy.mergeBackgroundFetch(
+                        baseline = baselineMap,
+                        fetched = fetched,
+                        nowMillis = alertCheckNowMillis,
+                        aemetApiKey = aemetApiKey,
+                    )
+                    if (mergeResult.refreshedModelCount > 0) {
+                        store.writeForecastCache(
+                            activeCity.id,
+                            mergeResult.mergedForecasts.values,
+                            mergeResult.cacheTimestampMillis,
+                        )
+                        updatedForecastCache = true
                     }
+                    mergeResult.mergedForecasts
                 }
                 val validForecasts = forecasts.values.filter {
                     it.model in persisted.settings.enabledModels && it.error == null && it.points.isNotEmpty()

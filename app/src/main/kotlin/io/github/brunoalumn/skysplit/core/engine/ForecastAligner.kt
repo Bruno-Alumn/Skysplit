@@ -51,22 +51,63 @@ object ForecastAligner {
     /**
      * Builds an hourly UTC grid from the current hour through the end of the local day
      * [daysAfterToday] days after today in [timeZone] (e.g. `daysAfterToday = 6` covers 7 local days).
+     *
+     * Resolves the target local midnight to the **earliest** valid UTC instant of that local calendar
+     * day (matching Swift `Calendar.startOfDay(for:)`) across spring-forward and fall-back midnight-DST
+     * transitions (e.g. `America/Santiago`, `America/Havana`).
      */
     fun buildLocalDaysGrid(nowMillis: Long, daysAfterToday: Int, timeZone: TimeZone): LongArray {
         val start = floorToHour(nowMillis)
-        val calendar = Calendar.getInstance(timeZone).apply {
+        val nowCal = Calendar.getInstance(timeZone).apply {
             timeInMillis = nowMillis
-            add(Calendar.DAY_OF_YEAR, daysAfterToday.coerceAtLeast(0) + 1)
-            // Reset time-of-day AFTER advancing days so midnight-DST spring-forward days
-            // (e.g. America/Santiago, America/Havana) don't carry a shifted 01:00 hour forward.
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
         }
-        val endMillis = calendar.timeInMillis
+        val utcDayCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(
+                nowCal.get(Calendar.YEAR),
+                nowCal.get(Calendar.MONTH),
+                nowCal.get(Calendar.DAY_OF_MONTH),
+                0,
+                0,
+                0,
+            )
+            add(Calendar.DAY_OF_YEAR, daysAfterToday.coerceAtLeast(0) + 1)
+        }
+        val endMillis = startOfLocalDayMillis(
+            year = utcDayCal.get(Calendar.YEAR),
+            month = utcDayCal.get(Calendar.MONTH),
+            dayOfMonth = utcDayCal.get(Calendar.DAY_OF_MONTH),
+            timeZone = timeZone,
+        )
         val spanHours = ceil((endMillis - start).toDouble() / HOUR_MILLIS.toDouble()).toInt().coerceAtLeast(0)
         return LongArray(spanHours) { index -> start + index * HOUR_MILLIS }
+    }
+
+    internal fun startOfLocalDayMillis(
+        year: Int,
+        month: Int,
+        dayOfMonth: Int,
+        timeZone: TimeZone,
+    ): Long {
+        val cal = Calendar.getInstance(timeZone).apply {
+            clear()
+            set(year, month, dayOfMonth, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        var candidate = cal.timeInMillis
+        val dstStep = timeZone.dstSavings.takeIf { it > 0 }?.toLong() ?: HOUR_MILLIS
+        val probe = Calendar.getInstance(timeZone)
+        // On fall-back midnight DST transitions where 00:00 occurs twice, Java Calendar may pick
+        // the second (standard-time) midnight. Step back if an earlier instant belongs to the same local day.
+        val earlier = candidate - dstStep
+        probe.timeInMillis = earlier
+        if (probe.get(Calendar.YEAR) == year &&
+            probe.get(Calendar.MONTH) == month &&
+            probe.get(Calendar.DAY_OF_MONTH) == dayOfMonth
+        ) {
+            candidate = earlier
+        }
+        return candidate
     }
 
     /**

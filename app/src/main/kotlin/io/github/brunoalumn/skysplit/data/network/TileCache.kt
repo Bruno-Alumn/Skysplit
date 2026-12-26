@@ -125,6 +125,7 @@ class TileDiskStore(
 
     fun write(url: String, bytes: ByteArray, ttlMillis: Long, nowMillis: Long = System.currentTimeMillis()) {
         if (bytes.isEmpty() || ttlMillis <= 0L) return
+        if (ResponseValidation.isCaptivePortalHtml(contentType = null, bytes = bytes)) return
         val maxPayload = (maxBytes - HEADER_BYTES).coerceAtMost(MAX_SINGLE_TILE_BYTES)
         if (bytes.size.toLong() > maxPayload) return
         synchronized(ioLock) {
@@ -641,13 +642,17 @@ class TileCache internal constructor(
         // 1. Disk cache lookup (always works offline even while network backoff is active)
         val diskBytes = disk.read(url, now)
         if (diskBytes != null) {
-            val decoded = decodeTileBitmap(diskBytes, isOsm)
-            if (decoded != null) {
-                memory.put(url, decoded)
-                failures.remove(url)
-                return decoded
+            if (!ResponseValidation.isValidRasterImage(diskBytes)) {
+                disk.remove(url)
+            } else {
+                val decoded = decodeTileBitmap(diskBytes, isOsm)
+                if (decoded != null) {
+                    memory.put(url, decoded)
+                    failures.remove(url)
+                    return decoded
+                }
+                disk.remove(url)
             }
-            disk.remove(url)
         }
 
         // 2. Skip network download while global offline or provider rate-limit backoff is active
@@ -695,6 +700,14 @@ class TileCache internal constructor(
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (_: CaptivePortalException) {
+                // Reject captive-portal HTML 200 without resetting offline counters or poisoning 429 cooldowns.
+                recordUrlFailure(url)
+                null
+            } catch (_: InvalidTilePayloadException) {
+                // Reject non-image payloads without caching or poisoning provider rate limits.
+                recordUrlFailure(url)
+                null
             } catch (_: RedirectSecurityException) {
                 recordUrlFailure(url)
                 null
@@ -860,20 +873,26 @@ class TileCache internal constructor(
 
     private suspend fun downloadBytes(url: String, isOsm: Boolean): ByteArray {
         val allowlist = if (isOsm) HostAllowlist.OSM_TILES else HostAllowlist.RAINVIEWER
-        val (bytes, _) = retryPolicy.execute {
-            ValidatedHttp.getBytesAndCharset(
+        val response = retryPolicy.execute {
+            ValidatedHttp.getResponse(
                 client = safeHttpClient,
                 url = url,
                 allowlist = allowlist,
                 redirectAllowlist = allowlist,
+                headers = mapOf("Accept" to "image/png, image/webp, image/jpeg, image/*;q=0.8"),
                 maxBytes = TileDiskStore.MAX_SINGLE_TILE_BYTES,
+                rejectCaptivePortalHtml = true,
             )
         }
-        return bytes
+        if (!ResponseValidation.isValidRasterImage(response.bytes)) {
+            throw InvalidTilePayloadException()
+        }
+        return response.bytes
     }
 
     private fun decodeTileBitmap(bytes: ByteArray, isOsm: Boolean): Bitmap? {
         if (bytes.isEmpty() || bytes.size.toLong() > TileDiskStore.MAX_SINGLE_TILE_BYTES) return null
+        if (!ResponseValidation.isValidRasterImage(bytes)) return null
         val boundsOptions = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }

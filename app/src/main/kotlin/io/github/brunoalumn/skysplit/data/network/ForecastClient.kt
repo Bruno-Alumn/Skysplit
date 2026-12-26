@@ -175,13 +175,23 @@ class ForecastClient(
                 allowlist = allowlist,
                 acceptHeader = "application/json",
             )
-            rateLimitedUntilByHost.remove(host)
-            when (model) {
+            val parsed = when (model) {
                 WeatherModel.MET_NORWAY -> ForecastParsers.parseMetNorwayForecast(body, nowMillis)
                 else -> ForecastParsers.parseOpenMeteoForecast(body, model, nowMillis)
             }
+            if (parsed.error == null) {
+                rateLimitedUntilByHost.remove(host)
+            }
+            parsed
         } catch (ce: CancellationException) {
             throw ce
+        } catch (_: CaptivePortalException) {
+            ModelForecast(
+                model = model,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = CAPTIVE_PORTAL_ERROR,
+            )
         } catch (_: RedirectSecurityException) {
             ModelForecast(
                 model = model,
@@ -306,8 +316,10 @@ class ForecastClient(
             }
             throw e
         }
+        val parsed = ForecastParsers.parseOpenMeteoGeocodingOrNull(body)
+            ?: throw IOException("Invalid city search response")
         rateLimitedUntilByHost.remove(host)
-        return ForecastParsers.parseOpenMeteoGeocoding(body)
+        return parsed
     }
 
     /**
@@ -337,8 +349,10 @@ class ForecastClient(
             }
             throw e
         }
+        val parsed = ForecastParsers.parseOpenMeteoObservationsOrNull(body)
+            ?: throw IOException("Invalid observations response")
         rateLimitedUntilByHost.remove(host)
-        ForecastParsers.parseOpenMeteoObservations(body)
+        parsed
     }
 
     /**
@@ -365,8 +379,9 @@ class ForecastClient(
             }
             throw e
         }
+        val manifest = ForecastParsers.parseRainViewerManifest(body)
         rateLimitedUntilByHost.remove(host)
-        ForecastParsers.parseRainViewerManifest(body)
+        manifest
     }
 
     /**
@@ -388,8 +403,11 @@ class ForecastClient(
                 allowlist = HostAllowlist.OPEN_METEO_AIR_QUALITY,
                 acceptHeader = "application/json",
             )
-            rateLimitedUntilByHost.remove(host)
-            ForecastParsers.parseOpenMeteoAirQuality(body, cityId = city.id, fetchedAtMillis = nowMillis)
+            val parsed = ForecastParsers.parseOpenMeteoAirQuality(body, cityId = city.id, fetchedAtMillis = nowMillis)
+            if (parsed != null) {
+                rateLimitedUntilByHost.remove(host)
+            }
+            parsed
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: HttpStatusException) {
@@ -431,12 +449,12 @@ class ForecastClient(
                 allowlist = allowlist,
                 acceptHeader = accept,
             )
-            rateLimitedUntilByHost.remove(host)
             val warnings = when (endpoint.provider) {
-                OfficialWarningProvider.NWS -> ForecastParsers.parseNwsWarnings(body, nowMillis)
-                OfficialWarningProvider.MET_NORWAY -> ForecastParsers.parseMetNorwayAlerts(body, nowMillis)
-                OfficialWarningProvider.BRIGHT_SKY_DWD -> ForecastParsers.parseBrightSkyAlerts(body, nowMillis)
-            }
+                OfficialWarningProvider.NWS -> ForecastParsers.parseNwsWarningsOrNull(body, nowMillis)
+                OfficialWarningProvider.MET_NORWAY -> ForecastParsers.parseMetNorwayAlertsOrNull(body, nowMillis)
+                OfficialWarningProvider.BRIGHT_SKY_DWD -> ForecastParsers.parseBrightSkyAlertsOrNull(body, nowMillis)
+            } ?: return@withContext null
+            rateLimitedUntilByHost.remove(host)
             OfficialWarningsCache(
                 cityId = city.id,
                 fetchedAtMillis = nowMillis,
@@ -473,6 +491,7 @@ class ForecastClient(
                 redirectAllowlist = allowlist,
                 headers = headers,
                 maxBytes = maxBytes,
+                rejectCaptivePortalHtml = true,
             )
         }
     }
@@ -501,6 +520,7 @@ class ForecastClient(
     }
 
     companion object {
+        const val CAPTIVE_PORTAL_ERROR: String = "Network sign-in required"
         internal const val DEFAULT_MAX_RESPONSE_BYTES: Long = 4L * 1024L * 1024L
         internal const val MAX_MANIFEST_RESPONSE_BYTES: Long = 1L * 1024L * 1024L
         internal const val DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS: Long = 60_000L
@@ -871,11 +891,14 @@ object ForecastParsers {
         )
     }
 
-    fun parseOpenMeteoObservations(jsonText: String): List<HourlyObservation> {
+    fun parseOpenMeteoObservations(jsonText: String): List<HourlyObservation> =
+        parseOpenMeteoObservationsOrNull(jsonText).orEmpty()
+
+    internal fun parseOpenMeteoObservationsOrNull(jsonText: String): List<HourlyObservation>? {
         val dto = try {
             json.decodeFromString(OpenMeteoResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
         } catch (_: Exception) {
-            return emptyList()
+            return null
         }
         if (dto.error == true) return emptyList()
         val hourly = dto.hourly ?: return emptyList()
@@ -1232,10 +1255,13 @@ object ForecastParsers {
         val timezone: String? = null,
     )
 
-    fun parseOpenMeteoGeocoding(jsonText: String): List<City> {
+    fun parseOpenMeteoGeocoding(jsonText: String): List<City> =
+        parseOpenMeteoGeocodingOrNull(jsonText).orEmpty()
+
+    internal fun parseOpenMeteoGeocodingOrNull(jsonText: String): List<City>? {
         val dto = runCatching {
             json.decodeFromString(GeocodingResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
-        }.getOrNull() ?: return emptyList()
+        }.getOrNull() ?: return null
         if (dto.error == true) return emptyList()
         val raw = dto.results.orEmpty().mapNotNull { place ->
             if (place == null) return@mapNotNull null
@@ -1428,10 +1454,17 @@ object ForecastParsers {
         val expires: String? = null,
     )
 
-    fun parseNwsWarnings(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> {
+    fun parseNwsWarnings(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> =
+        parseNwsWarningsOrNull(jsonText, nowMillis).orEmpty()
+
+    internal fun parseNwsWarningsOrNull(
+        jsonText: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): List<WeatherAdvisory>? {
         val dto = runCatching {
             json.decodeFromString(GeoJsonAlertsResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
-        }.getOrNull() ?: return emptyList()
+        }.getOrNull() ?: return null
+        if (dto.features == null) return null
 
         return dto.features.orEmpty().mapNotNull { feature ->
             val p = feature?.properties ?: return@mapNotNull null
@@ -1467,10 +1500,17 @@ object ForecastParsers {
         }.distinctBy { it.id }
     }
 
-    fun parseMetNorwayAlerts(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> {
+    fun parseMetNorwayAlerts(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> =
+        parseMetNorwayAlertsOrNull(jsonText, nowMillis).orEmpty()
+
+    internal fun parseMetNorwayAlertsOrNull(
+        jsonText: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): List<WeatherAdvisory>? {
         val dto = runCatching {
             json.decodeFromString(GeoJsonAlertsResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
-        }.getOrNull() ?: return emptyList()
+        }.getOrNull() ?: return null
+        if (dto.features == null) return null
 
         return dto.features.orEmpty().mapNotNull { feature ->
             val p = feature?.properties ?: return@mapNotNull null
@@ -1504,10 +1544,17 @@ object ForecastParsers {
         }.distinctBy { it.id }
     }
 
-    fun parseBrightSkyAlerts(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> {
+    fun parseBrightSkyAlerts(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> =
+        parseBrightSkyAlertsOrNull(jsonText, nowMillis).orEmpty()
+
+    internal fun parseBrightSkyAlertsOrNull(
+        jsonText: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): List<WeatherAdvisory>? {
         val dto = runCatching {
             json.decodeFromString(BrightSkyAlertsResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
-        }.getOrNull() ?: return emptyList()
+        }.getOrNull() ?: return null
+        if (dto.alerts == null) return null
 
         return dto.alerts.orEmpty().mapNotNull { alert ->
             if (alert == null) return@mapNotNull null

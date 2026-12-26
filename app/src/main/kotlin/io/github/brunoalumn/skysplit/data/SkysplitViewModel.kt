@@ -60,6 +60,7 @@ import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.data.location.LocationProvider
 import io.github.brunoalumn.skysplit.data.network.AemetClient
+import io.github.brunoalumn.skysplit.data.network.CaptivePortalException
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
 import io.github.brunoalumn.skysplit.data.network.ForecastEndpoints
 import io.github.brunoalumn.skysplit.data.network.HttpStatusException
@@ -727,6 +728,15 @@ internal object ForecastSwrMerger {
         hasVisibleComparison: Boolean,
     ): String? {
         if (result.allFetchedFailed) {
+            val allCaptivePortal = result.failedModels.isNotEmpty() &&
+                result.failedModels.values.all { it == ForecastClient.CAPTIVE_PORTAL_ERROR }
+            if (allCaptivePortal) {
+                return if (hasVisibleComparison) {
+                    "Network sign-in required — showing cached forecast"
+                } else {
+                    "Network sign-in required. Sign in to Wi-Fi and retry."
+                }
+            }
             return if (hasVisibleComparison) {
                 "Offline — couldn't refresh"
             } else {
@@ -1733,6 +1743,21 @@ class SkysplitViewModel(
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (_: CaptivePortalException) {
+                connectivityRecoveryGate.markFailure()
+                _uiState.update { state ->
+                    state.copy(
+                        radarState = state.radarState.copy(
+                            isLoading = false,
+                            isPlaying = if (state.radarState.frames.size < 2) false else state.radarState.isPlaying,
+                            errorMessage = if (state.radarState.frames.isEmpty()) {
+                                "Network sign-in required for radar"
+                            } else {
+                                "Network sign-in required · showing last loaded radar"
+                            },
+                        ),
+                    )
+                }
             } catch (_: Exception) {
                 connectivityRecoveryGate.markFailure()
                 _uiState.update { state ->
@@ -3791,6 +3816,7 @@ class SkysplitViewModel(
         }
 
         internal fun classifyCitySearchError(error: Throwable): String = when (error) {
+            is CaptivePortalException -> "Network sign-in required. Sign in to Wi-Fi and retry."
             is HttpStatusException -> when (error.code) {
                 429 -> "Too many city searches. Wait a moment and retry."
                 in 500..599 -> "City search service is temporarily unavailable."

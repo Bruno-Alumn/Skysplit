@@ -179,7 +179,8 @@ fun CitySheet(
                             CircularProgressIndicator(
                                 modifier = Modifier
                                     .padding(end = 8.dp)
-                                    .size(16.dp),
+                                    .size(16.dp)
+                                    .semantics { contentDescription = "Searching cities" },
                                 strokeWidth = 1.5.dp,
                                 color = colors.softInk,
                             )

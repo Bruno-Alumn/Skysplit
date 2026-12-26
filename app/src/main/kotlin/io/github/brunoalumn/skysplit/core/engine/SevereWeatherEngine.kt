@@ -48,9 +48,12 @@ object SevereWeatherEngine {
     private val COLD_WORD_REGEX = Regex("""\b(cold|freeze|freezing|frost)\b""")
     private val ICE_WORD_REGEX = Regex("""\b(ice|icy|freezing|sleet|glaze|is)\b""")
 
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+
     /**
      * Evaluates active severe-weather advisories for [comparison] combined with [officialWarnings],
-     * filtering out expired or malformed warnings, deduplicating by ID (keeping highest severity)
+     * filtering out expired or malformed warnings, deduplicating by both ID and semantic key
+     * (`source|title|onset|expires`, preferring higher severity, later expiry, and richer description)
      * and suppressing consensus hazards already covered by an official warning, sorted by severity
      * (Extreme → Severe → Moderate, official warnings first).
      */
@@ -64,19 +67,26 @@ object SevereWeatherEngine {
         clockFormat: ClockFormat = ClockFormat.H24,
         locale: Locale = Locale.US,
     ): List<WeatherAdvisory> {
-        val activeOfficial = officialWarnings
-            .filter { w ->
-                w.title.isNotBlank() &&
-                    (w.expiresMillis == null || w.expiresMillis > nowMillis) &&
-                    (w.onsetMillis == null || w.expiresMillis == null || w.expiresMillis > w.onsetMillis) &&
-                    (w.expiresMillis != null || isWithinOpenEndedAge(nowMillis, w.onsetMillis))
+        val bestByKey = LinkedHashMap<String, WeatherAdvisory>(officialWarnings.size)
+        val idToKey = HashMap<String, String>(officialWarnings.size)
+        for (w in officialWarnings) {
+            if (w.title.isBlank()) continue
+            if (w.expiresMillis != null && w.expiresMillis <= nowMillis) continue
+            if (w.onsetMillis != null && w.expiresMillis != null && w.expiresMillis <= w.onsetMillis) continue
+            if (w.expiresMillis == null && !isWithinOpenEndedAge(nowMillis, w.onsetMillis)) continue
+
+            val cleanId = w.id.trim()
+            val semanticKey = officialSemanticKey(w)
+            val key = if (cleanId.isNotEmpty()) idToKey[cleanId] ?: semanticKey else semanticKey
+            val existing = bestByKey[key]
+            if (existing == null || isPreferredOfficial(candidate = w, existing = existing)) {
+                bestByKey[key] = w
             }
-            .sortedByDescending { it.severity.rank }
-            .distinctBy { w ->
-                w.id.trim().ifEmpty {
-                    "${w.source.trim().lowercase(Locale.ROOT)}|${w.title.trim().lowercase(Locale.ROOT)}|${w.onsetMillis}"
-                }
+            if (cleanId.isNotEmpty()) {
+                idToKey[cleanId] = key
             }
+        }
+        val activeOfficial = bestByKey.values.toList()
 
         val consensusAdvisories = if (comparison != null) {
             detectConsensusAdvisories(
@@ -441,6 +451,28 @@ object SevereWeatherEngine {
             "consensus:${advisory.kind.name}"
         }
         return "severe|$cleanCity|$subject"
+    }
+
+    private fun officialSemanticKey(warning: WeatherAdvisory): String {
+        val normSource = warning.source.trim().lowercase(Locale.ROOT)
+        val normTitle = WHITESPACE_REGEX.replace(warning.title.trim(), " ").lowercase(Locale.ROOT)
+        val onsetSec = warning.onsetMillis?.let { kotlin.math.round(it / 1000.0).toLong() } ?: Long.MIN_VALUE
+        val expiresSec = warning.expiresMillis?.let { kotlin.math.round(it / 1000.0).toLong() } ?: Long.MAX_VALUE
+        return "$normSource|$normTitle|$onsetSec|$expiresSec"
+    }
+
+    private fun isPreferredOfficial(candidate: WeatherAdvisory, existing: WeatherAdvisory): Boolean {
+        if (candidate.severity.rank != existing.severity.rank) {
+            return candidate.severity.rank > existing.severity.rank
+        }
+        val candExp = candidate.expiresMillis ?: Long.MIN_VALUE
+        val existExp = existing.expiresMillis ?: Long.MIN_VALUE
+        if (candExp != existExp) {
+            return candExp > existExp
+        }
+        val candDescLen = candidate.description?.trim()?.length ?: 0
+        val existDescLen = existing.description?.trim()?.length ?: 0
+        return candDescLen > existDescLen
     }
 
     private fun sanitizeDedupeSegment(raw: String): String =

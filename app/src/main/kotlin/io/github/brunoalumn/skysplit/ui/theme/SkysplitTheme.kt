@@ -63,7 +63,7 @@ val LightSkysplitColors = SkysplitColors(
     wash = Color(0xFFF5F5F6),
     strongWash = Color(0xFFECEDEE),
     positive = Color(0xFF1A8F5C),
-    caution = Color(0xFFC98500),
+    caution = Color(0xFF965E00),
     danger = Color(0xFFD6453A),
 )
 

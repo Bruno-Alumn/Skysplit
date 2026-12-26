@@ -36,6 +36,122 @@ import kotlin.math.roundToLong
 class RedirectSecurityException(message: String) : IOException(message)
 
 /**
+ * Thrown when an expected JSON or binary tile endpoint returns an HTTP 200 HTML captive-portal
+ * or proxy sign-in page. Never retried, never cached, and never poisons 429 cooldowns.
+ */
+class CaptivePortalException(message: String = "Network sign-in required") : IOException(message)
+
+/**
+ * Thrown when a radar/map tile endpoint returns non-raster bytes (e.g. JSON error, SVG, corrupt data).
+ * Never retried and never cached to disk.
+ */
+class InvalidTilePayloadException(message: String = "Invalid tile image payload") : IOException(message)
+
+/**
+ * Pure, deterministic HTTP payload validators parity-aligned with `mac-companion/Sources/Core/NetworkSecurity.swift`.
+ */
+object ResponseValidation {
+    private const val SNIFF_LIMIT_BYTES = 512
+
+    /**
+     * Detects HTTP 200 HTML captive-portal / proxy interception pages by inspecting `Content-Type`
+     * (`text/html`, `application/xhtml+xml`) and sniffing the leading payload bytes (after optional
+     * UTF-8 BOM and ASCII whitespace) for HTML document prefixes.
+     */
+    fun isCaptivePortalHtml(contentType: String?, bytes: ByteArray): Boolean {
+        val mediaType = contentType
+            ?.substringBefore(';')
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+        if (mediaType == "text/html" || mediaType == "application/xhtml+xml") {
+            return true
+        }
+        if (bytes.isEmpty()) return false
+
+        var offset = 0
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()
+        ) {
+            offset = 3
+        }
+        val limit = minOf(bytes.size, offset + SNIFF_LIMIT_BYTES)
+        while (offset < limit) {
+            val b = bytes[offset].toInt() and 0xFF
+            if (b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0C) {
+                offset++
+            } else {
+                break
+            }
+        }
+        if (offset >= limit) return false
+
+        // Fast reject: JSON objects/arrays and binary images never start with '<' (0x3C).
+        if (bytes[offset] != '<'.code.toByte()) return false
+
+        val snippet = String(bytes, offset, limit - offset, Charsets.ISO_8859_1)
+            .lowercase(Locale.ROOT)
+        if (snippet.startsWith("<!doctype html") ||
+            snippet.startsWith("<html") ||
+            snippet.startsWith("<head") ||
+            snippet.startsWith("<body") ||
+            snippet.startsWith("<script")
+        ) {
+            return true
+        }
+        if (snippet.startsWith("<!--") &&
+            ("<!doctype html" in snippet || "<html" in snippet)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Validates raster tile magic bytes for PNG (8 bytes), JPEG (3 bytes `FF D8 FF`),
+     * or WebP (12 bytes `RIFF....WEBP`). Rejects HTML, JSON, SVG/XML, empty, or truncated bytes.
+     */
+    fun isValidRasterImage(bytes: ByteArray): Boolean {
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte() &&
+            bytes[4] == 0x0D.toByte() &&
+            bytes[5] == 0x0A.toByte() &&
+            bytes[6] == 0x1A.toByte() &&
+            bytes[7] == 0x0A.toByte()
+        ) {
+            return true
+        }
+        // JPEG: FF D8 FF
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte()
+        ) {
+            return true
+        }
+        // WebP: RIFF....WEBP
+        if (bytes.size >= 12 &&
+            bytes[0] == 0x52.toByte() && // R
+            bytes[1] == 0x49.toByte() && // I
+            bytes[2] == 0x46.toByte() && // F
+            bytes[3] == 0x46.toByte() && // F
+            bytes[8] == 0x57.toByte() && // W
+            bytes[9] == 0x45.toByte() && // E
+            bytes[10] == 0x42.toByte() && // B
+            bytes[11] == 0x50.toByte() // P
+        ) {
+            return true
+        }
+        return false
+    }
+}
+
+/**
  * Scrubs API keys, tokens, passphrases, JWTs, and URL query strings from any error message,
  * diagnostic entry, or log line before persistence or UI display.
  */
@@ -366,6 +482,8 @@ class HttpRetryPolicy(
 
         internal fun isRetryableIoException(e: IOException): Boolean {
             if (e is RedirectSecurityException) return false
+            if (e is CaptivePortalException) return false
+            if (e is InvalidTilePayloadException) return false
             if (e is SSLException) return false
             if (e is UnknownHostException || e is NoRouteToHostException || e is ConnectException) return false
             return e is SocketTimeoutException ||
@@ -437,13 +555,20 @@ object ValidatedHttp {
     private fun hasSensitiveQueryParam(url: HttpUrl): Boolean =
         url.queryParameterNames.any { it.lowercase(Locale.ROOT) in SENSITIVE_QUERY_NAMES }
 
+    data class HttpBytesResponse(
+        val bytes: ByteArray,
+        val charset: Charset?,
+        val contentType: String?,
+    )
+
     /**
      * Executes a validated HTTPS GET with bounded, host-allowlisted redirects and returns
-     * bounded response bytes alongside any declared charset.
+     * bounded response bytes alongside any declared charset and content type.
      *
      * Sensitive headers (`api_key`, `Authorization`, `Cookie`) are NEVER forwarded across redirects.
+     * When [rejectCaptivePortalHtml] is true, HTTP 200 HTML portal interceptions throw [CaptivePortalException].
      */
-    suspend fun getBytesAndCharset(
+    suspend fun getResponse(
         client: OkHttpClient,
         url: String,
         allowlist: HostAllowlist,
@@ -451,7 +576,8 @@ object ValidatedHttp {
         headers: Map<String, String> = emptyMap(),
         maxBytes: Long,
         maxHops: Int = MAX_REDIRECT_HOPS,
-    ): Pair<ByteArray, Charset?> {
+        rejectCaptivePortalHtml: Boolean = false,
+    ): HttpBytesResponse {
         val safeClient = noRedirectClient(client)
         var currentUrl = validateUrl(url, allowlist)
         var currentHeaders = headers
@@ -466,7 +592,18 @@ object ValidatedHttp {
             }
             val result = safeClient.newCall(reqBuilder.build()).awaitOutcome(maxBytes)
             when (result) {
-                is HopOutcome.Success -> return result.bytes to result.charset
+                is HopOutcome.Success -> {
+                    if (rejectCaptivePortalHtml &&
+                        ResponseValidation.isCaptivePortalHtml(result.contentType, result.bytes)
+                    ) {
+                        throw CaptivePortalException()
+                    }
+                    return HttpBytesResponse(
+                        bytes = result.bytes,
+                        charset = result.charset,
+                        contentType = result.contentType,
+                    )
+                }
                 is HopOutcome.Redirect -> {
                     hops++
                     if (hops > maxHops) {
@@ -483,6 +620,29 @@ object ValidatedHttp {
         }
     }
 
+    suspend fun getBytesAndCharset(
+        client: OkHttpClient,
+        url: String,
+        allowlist: HostAllowlist,
+        redirectAllowlist: HostAllowlist = allowlist,
+        headers: Map<String, String> = emptyMap(),
+        maxBytes: Long,
+        maxHops: Int = MAX_REDIRECT_HOPS,
+        rejectCaptivePortalHtml: Boolean = false,
+    ): Pair<ByteArray, Charset?> {
+        val response = getResponse(
+            client = client,
+            url = url,
+            allowlist = allowlist,
+            redirectAllowlist = redirectAllowlist,
+            headers = headers,
+            maxBytes = maxBytes,
+            maxHops = maxHops,
+            rejectCaptivePortalHtml = rejectCaptivePortalHtml,
+        )
+        return response.bytes to response.charset
+    }
+
     suspend fun getString(
         client: OkHttpClient,
         url: String,
@@ -491,8 +651,9 @@ object ValidatedHttp {
         headers: Map<String, String> = emptyMap(),
         maxBytes: Long = ForecastClient.DEFAULT_MAX_RESPONSE_BYTES,
         maxHops: Int = MAX_REDIRECT_HOPS,
+        rejectCaptivePortalHtml: Boolean = true,
     ): String {
-        val (bytes, charset) = getBytesAndCharset(
+        val response = getResponse(
             client = client,
             url = url,
             allowlist = allowlist,
@@ -500,8 +661,9 @@ object ValidatedHttp {
             headers = headers,
             maxBytes = maxBytes,
             maxHops = maxHops,
+            rejectCaptivePortalHtml = rejectCaptivePortalHtml,
         )
-        return String(bytes, charset ?: Charsets.UTF_8).removePrefix("\uFEFF")
+        return String(response.bytes, response.charset ?: Charsets.UTF_8).removePrefix("\uFEFF")
     }
 
     /**
@@ -570,7 +732,7 @@ object ValidatedHttp {
     private fun isRedirectCode(code: Int): Boolean = code in REDIRECT_CODES
 
     private sealed class HopOutcome {
-        data class Success(val bytes: ByteArray, val charset: Charset?) : HopOutcome()
+        data class Success(val bytes: ByteArray, val charset: Charset?, val contentType: String?) : HopOutcome()
         data class Redirect(val location: String) : HopOutcome()
     }
 
@@ -613,7 +775,8 @@ object ValidatedHttp {
                         return
                     }
                     if (cont.isActive) {
-                        cont.resume(HopOutcome.Success(raw, res.body.contentType()?.charset()))
+                        val contentType = res.header("Content-Type") ?: res.body.contentType()?.toString()
+                        cont.resume(HopOutcome.Success(raw, res.body.contentType()?.charset(), contentType))
                     }
                 }
             }
