@@ -935,6 +935,11 @@ private fun TabletopModelsContent(
             ),
         ) {
             item(key = "tabletop_controls") {
+                OfflineOrPartialBanner(
+                    comparison = comparison,
+                    errorMessage = state.errorMessage,
+                    onRetry = callbacks.onRefresh,
+                )
                 if (severeAdvisories.isNotEmpty() && scrubbedHour == null) {
                     SevereAdvisoryStrip(
                         advisories = severeAdvisories,
@@ -1074,7 +1079,8 @@ private fun RainApproachingChip(
     }
 
     val rainHeadline = "${stringResource(R.string.rain_approaching)} $countdown"
-    Row(
+    val spokenDetail = detail.replace(" · ", ", ")
+    FlowRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
@@ -1083,16 +1089,15 @@ private fun RainApproachingChip(
             .border(1.dp, colors.rainColor.copy(alpha = if (colors.isDark) 0.36f else 0.24f), RoundedCornerShape(14.dp))
             .clickable(role = Role.Button, onClick = onOpenRadar)
             .semantics(mergeDescendants = true) {
-                contentDescription = "$rainHeadline, $detail. Tap to open Radar."
+                contentDescription = "$rainHeadline, $spokenDetail. Tap to open Radar."
             }
             .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 8.dp),
+            modifier = Modifier.padding(end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
@@ -1154,32 +1159,35 @@ private fun OfflineOrPartialBanner(
         else -> null
     } ?: return
 
-    Row(
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 12.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(colors.wash)
             .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = bannerText,
             style = MaterialTheme.typography.labelSmall,
             color = colors.softInk,
-            maxLines = 2,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .padding(end = 8.dp)
+                .semantics { contentDescription = bannerText.replace(" · ", ", ") },
         )
-        Spacer(modifier = Modifier.width(10.dp))
         Box(
             modifier = Modifier
                 .heightIn(min = 48.dp)
                 .widthIn(min = 48.dp)
                 .clip(CircleShape)
                 .clickable(role = Role.Button, onClick = onRetry)
+                .semantics { contentDescription = "Retry forecast refresh" }
                 .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -1210,6 +1218,9 @@ private fun ModelsSkeletonLoading(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .widthIn(max = 640.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Loading forecast"
+            }
             .padding(horizontal = 18.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -1280,7 +1291,10 @@ private fun ModelsEmptyState(
 ) {
     val colors = LocalSkysplitColors.current
     Box(
-        modifier = modifier.padding(horizontal = 28.dp, vertical = 32.dp),
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(start = 28.dp, end = 28.dp, top = 32.dp, bottom = 108.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -1309,7 +1323,8 @@ private fun ModelsEmptyState(
                     .heightIn(min = 48.dp)
                     .clip(CircleShape)
                     .background(colors.ink)
-                    .clickable(role = Role.Button, onClick = onChooseCity),
+                    .clickable(role = Role.Button, onClick = onChooseCity)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1324,7 +1339,8 @@ private fun ModelsEmptyState(
                     .heightIn(min = 48.dp)
                     .clip(CircleShape)
                     .border(1.dp, colors.strongLine, CircleShape)
-                    .clickable(role = Role.Button, onClick = onUseCurrentLocation),
+                    .clickable(role = Role.Button, onClick = onUseCurrentLocation)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1346,7 +1362,10 @@ private fun ModelsErrorState(
 ) {
     val colors = LocalSkysplitColors.current
     Box(
-        modifier = modifier.padding(horizontal = 28.dp, vertical = 32.dp),
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(start = 28.dp, end = 28.dp, top = 32.dp, bottom = 108.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(

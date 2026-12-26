@@ -136,8 +136,8 @@ class ExtremeDataChartCraftTest {
             // 0.20 mm = 0.00787 in -> rounds to 0.01 in
             assertEquals("0.01 in", formatMetricValue(0.20, MetricKind.RAIN, imperial, compact = false))
             assertEquals("0.01", formatMetricValue(0.20, MetricKind.RAIN, imperial, compact = true))
-            // 200 mm = 7.874 in -> "7.9 in"
-            assertEquals("7.9 in", formatMetricValue(200.0, MetricKind.RAIN, imperial, compact = false))
+            // 200 mm = 7.874 in -> "7.87 in" (matches Formatters.formatPrecipitation < 9.995 in -> 2 decimals)
+            assertEquals("7.87 in", formatMetricValue(200.0, MetricKind.RAIN, imperial, compact = false))
         } finally {
             Locale.setDefault(original)
         }
@@ -510,6 +510,96 @@ class ExtremeDataChartCraftTest {
             assertTrue(pressureSummary.contains("falling"), "Expected falling trend: $pressureSummary")
             assertTrue(pressureSummary.contains("Storm front"), "Expected storm front detail: $pressureSummary")
             assertFalse(pressureSummary.endsWith(" "), "No trailing whitespace expected")
+
+            // 5. ConsensusHero, InsightsSection, AccuracyTab spoken TalkBack clarity (zero raw symbols/abbreviations)
+            val heroHighLow = buildHeroHighLowA11ySummary(
+                highTempC = 22.0,
+                lowTempC = 11.0,
+                currentTempEnv = MetricEnvelope(18.0, 17.0, 19.0, 2.0, count = 4),
+                gustsMs = 10.0,
+                settings = settings,
+            )
+            assertTrue(heroHighLow.contains("High 22°") && heroHighLow.contains("low 11°"), "Got: $heroHighLow")
+            assertTrue(heroHighLow.contains("ranging from") && heroHighLow.contains("Gusts"), "Got: $heroHighLow")
+            assertFalse(heroHighLow.contains("·") || heroHighLow.contains("H 22"), "Raw punctuation leaked: $heroHighLow")
+
+            val agreementSpoken = buildAgreementBadgeA11ySummary(AgreementLevel.HIGH, "±0.8°")
+            assertTrue(agreementSpoken.contains("High agreement") && agreementSpoken.contains("±0.8°"), "Got: $agreementSpoken")
+            assertFalse(agreementSpoken.contains("·"), "Got: $agreementSpoken")
+
+            val dryRainBadge = buildRainOutlookBadgeA11ySummary(1, 6, null, false, "UTC", true)
+            assertEquals("5 of 6 models dry for 12 hours", dryRainBadge)
+            val wetRainBadge = buildRainOutlookBadgeA11ySummary(4, 6, baseEpoch + 3 * hourMs, false, "UTC", true)
+            assertTrue(wetRainBadge.contains("4 of 6 models see rain around"), "Got: $wetRainBadge")
+            assertFalse(wetRainBadge.contains("/") || wetRainBadge.contains("·"), "Got: $wetRainBadge")
+
+            val splitSpoken = buildBiggestSplitA11ySummary(
+                eyebrow = "Biggest split",
+                split = io.github.brunoalumn.skysplit.core.model.BiggestSplit(
+                    epochMillis = baseEpoch + 3 * hourMs,
+                    metric = MetricKind.TEMP,
+                    highestModel = WeatherModel.ECMWF,
+                    highestValue = 22.0,
+                    lowestModel = WeatherModel.GFS,
+                    lowestValue = 17.5,
+                    spread = 4.5,
+                ),
+                metric = MetricKind.TEMP,
+                settings = settings,
+                timeZoneId = "UTC",
+                use24Hour = true,
+            )
+            assertTrue(splitSpoken.contains("versus") && splitSpoken.contains("spread"), "Got: $splitSpoken")
+            assertFalse(splitSpoken.contains(" vs ") || splitSpoken.contains("·"), "Got: $splitSpoken")
+
+            val windowSpoken = buildOutdoorWindowA11ySummary(
+                eyebrow = "Best outdoor window",
+                window = io.github.brunoalumn.skysplit.core.model.OutdoorWindow(
+                    startMillis = baseEpoch + 10 * hourMs,
+                    endMillis = baseEpoch + 14 * hourMs,
+                    agreement = AgreementLevel.HIGH,
+                    preset = io.github.brunoalumn.skysplit.core.model.OutdoorPreset.RUNNING,
+                    summary = "",
+                ),
+                preset = io.github.brunoalumn.skysplit.core.model.OutdoorPreset.RUNNING,
+                timeZoneId = "UTC",
+                use24Hour = true,
+            )
+            assertTrue(windowSpoken.contains("4 hours") && windowSpoken.contains("High agreement"), "Got: $windowSpoken")
+            assertFalse(windowSpoken.contains("·") || windowSpoken.contains("–"), "Got: $windowSpoken")
+
+            assertEquals("northwest", compassDirectionSpoken(315.0))
+            assertEquals("northeast", compassDirectionSpoken(45.0))
+            assertEquals("", compassDirectionSpoken(Double.NaN))
+
+            // 6. AccuracyTab spoken row clarity + RTL sparkline coordinate mirroring
+            val accRowSpoken = io.github.brunoalumn.skysplit.ui.accuracy.buildAccuracyRowA11ySummary(
+                rank = 1,
+                score = io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore(
+                    model = WeatherModel.ECMWF,
+                    overallScore = 91.0,
+                    temperatureScore = 93.0,
+                    temperatureMaeC = 1.1,
+                    rainHitRatePct = 85.0,
+                    windMaeMs = 1.5,
+                    sampleCount = 14,
+                    rank = 1,
+                ),
+                selectedMetric = io.github.brunoalumn.skysplit.core.model.AccuracyMetric.OVERALL,
+                settings = settings,
+            )
+            assertTrue(accRowSpoken.contains("Rank 1, ${WeatherModel.ECMWF.displayName}, score 91 out of 100"), "Got: $accRowSpoken")
+            assertTrue(accRowSpoken.contains("Temperature mean error"), "Got: $accRowSpoken")
+            assertFalse(accRowSpoken.contains("MAE") || accRowSpoken.contains("·"), "Got: $accRowSpoken")
+
+            val ltrStart = io.github.brunoalumn.skysplit.ui.accuracy.accuracySparklineXForDay(10, 10, 5, 4f, 100f, isRtl = false)
+            val ltrEnd = io.github.brunoalumn.skysplit.ui.accuracy.accuracySparklineXForDay(15, 10, 5, 4f, 100f, isRtl = false)
+            val rtlStart = io.github.brunoalumn.skysplit.ui.accuracy.accuracySparklineXForDay(10, 10, 5, 4f, 100f, isRtl = true)
+            val rtlEnd = io.github.brunoalumn.skysplit.ui.accuracy.accuracySparklineXForDay(15, 10, 5, 4f, 100f, isRtl = true)
+            assertEquals(4f, ltrStart, 1e-4f)
+            assertEquals(104f, ltrEnd, 1e-4f)
+            assertEquals(104f, rtlStart, 1e-4f)
+            assertEquals(4f, rtlEnd, 1e-4f)
         } finally {
             Locale.setDefault(original)
         }

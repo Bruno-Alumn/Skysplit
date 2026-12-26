@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -119,6 +120,7 @@ private fun IdleConsensusHero(
     onToggleFocusedModel: (WeatherModel) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val density = LocalDensity.current
     val current = comparison.current
     val today = comparison.days.firstOrNull()
     val weatherCode = remember(current) { current?.let(::dominantWeatherCode) }
@@ -128,11 +130,12 @@ private fun IdleConsensusHero(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
     ) {
-        // Eyebrow label (+ optional accuracy-weighted consensus comparison badge)
-        Row(
+        // Eyebrow label (+ optional accuracy-weighted consensus comparison badge; wraps cleanly at 2x font)
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = stringResource(
@@ -143,7 +146,7 @@ private fun IdleConsensusHero(
                     letterSpacing = 0.9.sp,
                 ),
                 color = colors.softInk,
-                maxLines = 1,
+                maxLines = 2,
                 modifier = Modifier.semantics { heading() },
             )
             val weightedMedianTemp = current?.temperatureC?.takeIf { comparison.isAccuracyWeighted }
@@ -182,18 +185,38 @@ private fun IdleConsensusHero(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            val baseTempSp = if (compact) 46f else 56f
+            // Gently cap display numeral scaling above 1.35x so giant numerals never clip condition text on 320dp.
+            val clampedTempSp = if (density.fontScale > 1.35f) {
+                (baseTempSp * 1.35f / density.fontScale).sp
+            } else {
+                baseTempSp.sp
+            }
+            val clampedLineSp = if (density.fontScale > 1.35f) {
+                ((baseTempSp + 4f) * 1.35f / density.fontScale).sp
+            } else {
+                (baseTempSp + 4f).sp
+            }
+            val tempText = current?.temperatureC?.median
+                ?.let { formatTemperature(it, settings.tempUnit) }
+                ?: "--°"
+            val condText = weatherCodeLabel(weatherCode)
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = buildString {
+                        append(if (current?.temperatureC?.median != null) tempText else "Temperature unavailable")
+                        if (condText.isNotEmpty()) append(", $condText")
+                    }
+                },
             ) {
-                val tempText = current?.temperatureC?.median
-                    ?.let { formatTemperature(it, settings.tempUnit) }
-                    ?: "--°"
                 Text(
                     text = tempText,
                     style = MaterialTheme.typography.displayLarge.copy(
-                        fontSize = if (compact) 46.sp else 56.sp,
-                        lineHeight = if (compact) 50.sp else 60.sp,
+                        fontSize = clampedTempSp,
+                        lineHeight = clampedLineSp,
                         fontWeight = FontWeight.Light,
                     ),
                     color = colors.ink,
@@ -207,13 +230,12 @@ private fun IdleConsensusHero(
                         isDaylight = current?.isDaylight ?: true,
                         size = if (compact) 26.dp else 30.dp,
                     )
-                    val condText = weatherCodeLabel(weatherCode)
                     if (condText.isNotEmpty()) {
                         Text(
                             text = condText,
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.softInk,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -244,7 +266,7 @@ private fun IdleConsensusHero(
             }
         }
 
-        // Today H / L and model range subtitle
+        // Today H / L and model range subtitle (with natural TalkBack phrasing)
         val highLowLine = buildString {
             val hi = today?.highTempC?.median?.let { formatTemperature(it, settings.tempUnit) }
             val lo = today?.lowTempC?.median?.let { formatTemperature(it, settings.tempUnit) }
@@ -267,13 +289,27 @@ private fun IdleConsensusHero(
                 }
             }
         }
+        val highLowSpoken = remember(today, current, metric, settings) {
+            buildHeroHighLowA11ySummary(
+                highTempC = today?.highTempC?.median,
+                lowTempC = today?.lowTempC?.median,
+                currentTempEnv = current?.temperatureC,
+                gustsMs = if (metric == MetricKind.WIND) current?.windGustsMs?.median else null,
+                settings = settings,
+            )
+        }
         if (highLowLine.isNotEmpty()) {
             Text(
                 text = highLowLine,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.softInk,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics {
+                    if (highLowSpoken.isNotEmpty()) {
+                        contentDescription = highLowSpoken
+                    }
+                },
             )
         }
 
@@ -425,6 +461,18 @@ private fun PinnedScrubReadout(
                     else -> null
                 }
                 if (contextNote != null) {
+                    val spokenNote = when {
+                        metric == MetricKind.WIND -> {
+                            val dirSpoken = hour.windDirectionDeg?.takeIf { it.isFinite() }?.let { deg ->
+                                "From ${compassDirectionSpoken(deg)}"
+                            }
+                            val gustSpoken = hour.windGustsMs?.takeIf { it.median.isFinite() }?.let { gEnv ->
+                                "gusts ${formatMetricValue(gEnv.median, MetricKind.WIND, settings)}"
+                            }
+                            listOfNotNull(dirSpoken, gustSpoken).joinToString(", ")
+                        }
+                        else -> contextNote.replace(" · ", ", ")
+                    }
                     Text(
                         text = contextNote,
                         style = MaterialTheme.typography.labelSmall,
@@ -435,6 +483,9 @@ private fun PinnedScrubReadout(
                         },
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics {
+                            if (spokenNote.isNotEmpty()) contentDescription = spokenNote
+                        },
                     )
                 }
             }
@@ -516,7 +567,7 @@ private fun FocusedModelDeltaStrip(
                 text = valueSummary,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -625,13 +676,14 @@ private fun AgreementBadge(
     val tint = colors.agreementColor(level)
     val label = agreementLabel(level)
     val text = if (prefix != null) "$prefix · $label" else "$label ${stringResource(R.string.agreement_suffix)}"
+    val spoken = buildAgreementBadgeA11ySummary(level, prefix)
 
     Row(
         modifier = Modifier
             .clip(CircleShape)
             .background(tint.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
             .border(0.75.dp, tint.copy(alpha = if (colors.isDark) 0.36f else 0.24f), CircleShape)
-            .semantics(mergeDescendants = true) { contentDescription = text }
+            .semantics(mergeDescendants = true) { contentDescription = spoken }
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -648,6 +700,63 @@ private fun AgreementBadge(
             color = colors.ink,
             maxLines = 1,
         )
+    }
+}
+
+internal fun buildHeroHighLowA11ySummary(
+    highTempC: Double?,
+    lowTempC: Double?,
+    currentTempEnv: io.github.brunoalumn.skysplit.core.model.MetricEnvelope?,
+    gustsMs: Double?,
+    settings: AppSettings,
+): String = buildString {
+    val hi = highTempC?.takeIf { it.isFinite() }?.let { formatTemperature(it, settings.tempUnit) }
+    val lo = lowTempC?.takeIf { it.isFinite() }?.let { formatTemperature(it, settings.tempUnit) }
+    if (hi != null && lo != null) {
+        append("High $hi, low $lo")
+    }
+    if (currentTempEnv != null && currentTempEnv.count >= 2 && currentTempEnv.min.isFinite() && currentTempEnv.max.isFinite()) {
+        if (isNotEmpty()) append(". ")
+        append(
+            "${Formatters.formatCount(currentTempEnv.count, "model", "models")} ranging from " +
+                "${formatTemperature(currentTempEnv.min, settings.tempUnit, 1)} to " +
+                formatTemperature(currentTempEnv.max, settings.tempUnit, 1),
+        )
+    }
+    if (gustsMs != null && gustsMs.isFinite()) {
+        if (isNotEmpty()) append(". ")
+        append("Gusts ${formatMetricValue(gustsMs, MetricKind.WIND, settings)}")
+    }
+}
+
+internal fun buildAgreementBadgeA11ySummary(
+    level: AgreementLevel,
+    spreadPrefix: String?,
+): String {
+    val base = "${agreementLabel(level)} agreement"
+    return if (!spreadPrefix.isNullOrBlank()) "$base, $spreadPrefix" else base
+}
+
+internal fun buildRainOutlookBadgeA11ySummary(
+    rainyModels: Int,
+    totalModels: Int,
+    firstRainMillis: Long?,
+    isRainNow: Boolean,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    val isWet = rainyModels > 0 && rainyModels * 2 >= totalModels
+    val modelNoun = Formatters.pluralize(totalModels, "model", "models")
+    return if (!isWet) {
+        val dryCount = (totalModels - rainyModels).coerceAtLeast(0)
+        "$dryCount of $totalModels $modelNoun dry for 12 hours"
+    } else if (isRainNow || firstRainMillis == null) {
+        val verb = if (totalModels == 1) "sees" else "see"
+        "$rainyModels of $totalModels $modelNoun $verb rain now"
+    } else {
+        val verb = if (totalModels == 1) "sees" else "see"
+        val clock = formatClockTime(firstRainMillis, timeZoneId, use24Hour)
+        "$rainyModels of $totalModels $modelNoun $verb rain around $clock"
     }
 }
 
@@ -701,6 +810,14 @@ private fun RainOutlookBadge(
     } else {
         "${outlook.rainyModels}/${outlook.totalModels} rain · ${formatClockTime(outlook.firstRainMillis, timeZoneId, use24Hour)}"
     }
+    val spoken = buildRainOutlookBadgeA11ySummary(
+        rainyModels = outlook.rainyModels,
+        totalModels = outlook.totalModels,
+        firstRainMillis = outlook.firstRainMillis,
+        isRainNow = outlook.isRainNow,
+        timeZoneId = timeZoneId,
+        use24Hour = use24Hour,
+    )
 
     Row(
         modifier = Modifier
@@ -709,7 +826,7 @@ private fun RainOutlookBadge(
                 if (isWet) colors.rainColor.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
                 else colors.wash,
             )
-            .semantics(mergeDescendants = true) { contentDescription = label }
+            .semantics(mergeDescendants = true) { contentDescription = spoken }
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),

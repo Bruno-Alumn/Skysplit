@@ -121,11 +121,20 @@ fun InsightsSection(
         } else {
             "Close agreement on ${metric.label.lowercase()} for 48 h"
         }
+        val splitSpoken = buildBiggestSplitA11ySummary(
+            eyebrow = stringResource(R.string.biggest_split),
+            split = split,
+            metric = metric,
+            settings = settings,
+            timeZoneId = tzId,
+            use24Hour = use24Hour,
+        )
 
         InsightRow(
             eyebrow = stringResource(R.string.biggest_split),
             headline = splitValue,
             detail = splitDetail,
+            spokenDescription = splitSpoken,
             isSelected = splitHourIndex != null && selectedGlobalHourIndex == splitHourIndex,
             enabled = splitHourIndex != null,
             leadingGlyph = { SplitGlyph(color = colors.softInk, size = 14.dp) },
@@ -152,11 +161,19 @@ fun InsightsSection(
                 else -> "Too wet, windy, or uncertain for ${settings.outdoorPreset.label.lowercase()}"
             }
         }
+        val windowSpoken = buildOutdoorWindowA11ySummary(
+            eyebrow = stringResource(R.string.best_outdoor_window),
+            window = window,
+            preset = settings.outdoorPreset,
+            timeZoneId = tzId,
+            use24Hour = use24Hour,
+        )
 
         InsightRow(
             eyebrow = stringResource(R.string.best_outdoor_window),
             headline = windowValue,
             detail = windowDetail,
+            spokenDescription = windowSpoken,
             isSelected = windowStartIndex != null && selectedGlobalHourIndex == windowStartIndex,
             enabled = windowStartIndex != null,
             accentDotColor = window?.let { colors.agreementColor(it.agreement) },
@@ -244,6 +261,13 @@ private fun CustomOutdoorThresholdsCard(
         "${norm.daylightMode.label} · ≤$windLabel · $cloudLabel · $tempLabel"
     }
 
+    val spokenSummary = remember(norm, settings.tempUnit, settings.windUnit) {
+        val windLabel = formatWindLimitLabel(norm.maxWindKmh, settings.windUnit)
+        val cloudLabel = if (norm.maxCloudPct >= 99.5) "any sky" else "at most ${norm.maxCloudPct.roundToInt()} percent clouds"
+        val tempLabel = "${formatTempLimit(norm.minTempC, settings.tempUnit)} to ${formatTempLimit(norm.maxTempC, settings.tempUnit)}"
+        "Custom outdoor thresholds: ${norm.daylightMode.label}, wind at most $windLabel, $cloudLabel, temperature $tempLabel"
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -259,7 +283,7 @@ private fun CustomOutdoorThresholdsCard(
                 .heightIn(min = 48.dp)
                 .clickable(role = Role.Button, onClick = onToggleExpanded)
                 .semantics(mergeDescendants = true) {
-                    contentDescription = "Custom outdoor thresholds: $summary"
+                    contentDescription = spokenSummary
                     stateDescription = if (expanded) "Expanded" else "Collapsed"
                 },
             verticalAlignment = Alignment.CenterVertically,
@@ -376,13 +400,19 @@ private fun <T> ThresholdChipGroup(
         ) {
             options.forEach { (value, text) ->
                 val active = value == selected
+                val spokenText = text
+                    .replace("≤", "At most ")
+                    .replace("–", " to ")
                 Box(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .background(if (active) colors.ink else colors.paper)
                         .border(1.dp, if (active) colors.ink else colors.hairline, CircleShape)
-                        .semantics { this.selected = active }
+                        .semantics {
+                            this.selected = active
+                            contentDescription = "$label: $spokenText"
+                        }
                         .clickable(role = Role.RadioButton) { onSelect(value) }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
@@ -410,11 +440,55 @@ private fun formatWindLimitLabel(kmh: Double, unit: WindUnit): String {
 private fun formatTempLimit(celsius: Double, unit: TempUnit): String =
     Formatters.formatTemperature(celsius, unit, decimals = 0, includeUnitSymbol = false)
 
+internal fun buildBiggestSplitA11ySummary(
+    eyebrow: String,
+    split: io.github.brunoalumn.skysplit.core.model.BiggestSplit?,
+    metric: MetricKind,
+    settings: AppSettings,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    if (split == null) {
+        return "$eyebrow: Models agree closely on ${metric.label.lowercase()} for 48 hours"
+    }
+    val whenText = formatDayAndTime(split.epochMillis, timeZoneId, use24Hour)
+    val spreadText = formatSpread(split.spread, split.metric, settings)
+    val hi = formatMetricValue(split.highestValue, split.metric, settings, compact = false)
+    val lo = formatMetricValue(split.lowestValue, split.metric, settings, compact = false)
+    return "$eyebrow: $whenText, spread $spreadText. ${split.highestModel.displayName} $hi versus ${split.lowestModel.displayName} $lo. Tap to inspect hour."
+}
+
+internal fun buildOutdoorWindowA11ySummary(
+    eyebrow: String,
+    window: io.github.brunoalumn.skysplit.core.model.OutdoorWindow?,
+    preset: OutdoorPreset,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    if (window == null) {
+        val reason = when (preset) {
+            OutdoorPreset.STARGAZING -> "too cloudy, wet, or uncertain for stargazing"
+            OutdoorPreset.CUSTOM -> "no 2 hour match for your custom thresholds"
+            else -> "too wet, windy, or uncertain for ${preset.label.lowercase()}"
+        }
+        return "$eyebrow: none in 48 hours, $reason"
+    }
+    val rangeSpoken = formatTimeRange(window.startMillis, window.endMillis, timeZoneId, use24Hour)
+        .replace(" – ", " to ")
+        .replace("–", " to ")
+    val hours = ((window.endMillis - window.startMillis) / 3_600_000L).toInt().coerceAtLeast(1)
+    val durationText = Formatters.formatCount(hours, "hour", "hours")
+    val agr = "${agreementLabel(window.agreement)} agreement"
+    val presetPart = if (window.preset != OutdoorPreset.GENERAL) ", ${window.preset.label}" else ""
+    return "$eyebrow: $rangeSpoken, $durationText, $agr$presetPart. Tap to inspect start hour."
+}
+
 @Composable
 private fun InsightRow(
     eyebrow: String,
     headline: String,
     detail: String,
+    spokenDescription: String,
     isSelected: Boolean,
     enabled: Boolean,
     leadingGlyph: @Composable () -> Unit,
@@ -428,7 +502,10 @@ private fun InsightRow(
             .heightIn(min = 60.dp)
             .background(if (isSelected) colors.wash else androidx.compose.ui.graphics.Color.Transparent)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics(mergeDescendants = true) { selected = isSelected }
+            .semantics(mergeDescendants = true) {
+                selected = isSelected
+                contentDescription = spokenDescription
+            }
             .padding(vertical = 12.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

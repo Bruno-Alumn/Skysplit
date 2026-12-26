@@ -447,7 +447,12 @@ fun SplitGlyph(
     size: Dp = 14.dp,
 ) {
     val path = remember { Path() }
-    Canvas(modifier = modifier.size(size)) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer { if (isRtl) scaleX = -1f },
+    ) {
         val w = this.size.width
         val h = this.size.height
         val strokePx = (w * 0.11f).coerceAtLeast(1.3f)

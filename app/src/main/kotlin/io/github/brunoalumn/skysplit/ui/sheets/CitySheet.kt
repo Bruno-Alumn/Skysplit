@@ -338,6 +338,15 @@ fun CitySheet(
                         }
                     }
 
+                    deduplicatedResults.isEmpty() && state.isSearchingCities -> {
+                        Text(
+                            text = "Searching cities…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.softInk,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+
                     deduplicatedResults.isEmpty() && !state.isSearchingCities -> {
                         Text(
                             text = "No matching cities for \"$sanitizedQuery\"",

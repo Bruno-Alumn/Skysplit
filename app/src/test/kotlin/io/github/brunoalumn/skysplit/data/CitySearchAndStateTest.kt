@@ -629,4 +629,196 @@ class CitySearchAndStateTest {
         assertTrue(rows[0].contentDescription.contains("Already active"))
         assertTrue(rows[2].contentDescription.contains("Tap to add city"))
     }
+
+    @Test
+    fun `ForecastSwrMerger never overwrites a newer valid model forecast with an older response`() {
+        val tOlder = 1_797_984_000_000L
+        val tNewer = tOlder + 60_000L
+        val newerEcmwf = io.github.brunoalumn.skysplit.core.model.ModelForecast(
+            model = WeatherModel.ECMWF,
+            fetchedAtMillis = tNewer,
+            points = listOf(ForecastPoint(epochMillis = tNewer, temperatureC = 24.0)),
+        )
+        val olderEcmwf = io.github.brunoalumn.skysplit.core.model.ModelForecast(
+            model = WeatherModel.ECMWF,
+            fetchedAtMillis = tOlder,
+            points = listOf(ForecastPoint(epochMillis = tOlder, temperatureC = 18.0)),
+        )
+        val freshGfs = io.github.brunoalumn.skysplit.core.model.ModelForecast(
+            model = WeatherModel.GFS,
+            fetchedAtMillis = tNewer,
+            points = listOf(ForecastPoint(epochMillis = tNewer, temperatureC = 23.0)),
+        )
+
+        val result = ForecastSwrMerger.merge(
+            baseline = mapOf(WeatherModel.ECMWF to newerEcmwf),
+            fetched = mapOf(WeatherModel.ECMWF to olderEcmwf, WeatherModel.GFS to freshGfs),
+            nowMillis = tNewer,
+        )
+        assertEquals(24.0, result.mergedForecasts[WeatherModel.ECMWF]!!.points.single().temperatureC)
+        assertEquals(tNewer, result.mergedForecasts[WeatherModel.ECMWF]!!.fetchedAtMillis)
+        assertEquals(23.0, result.mergedForecasts[WeatherModel.GFS]!!.points.single().temperatureC)
+    }
+
+    @Test
+    fun `CityScopedMemoryCache isolates cities immediately on switch and ignores late writes for previous city`() {
+        val cache = CityScopedMemoryCache()
+        val now = 1_797_984_000_000L
+        val cityAForecast = io.github.brunoalumn.skysplit.core.model.ModelForecast(
+            model = WeatherModel.ECMWF,
+            fetchedAtMillis = now,
+            points = listOf(ForecastPoint(epochMillis = now, temperatureC = 30.0)),
+        )
+        cache.setCitySnapshot(
+            cityId = "city-a",
+            forecastsByModel = mapOf(WeatherModel.ECMWF to cityAForecast),
+            failureReasons = mapOf(WeatherModel.GFS to "timeout"),
+            history = io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile(cityId = "city-a"),
+            warningsFetchedAt = now,
+        )
+        assertEquals(1, cache.forecastsFor("city-a").size)
+        assertTrue(cache.forecastsFor("city-b").isEmpty())
+
+        // Rapid switch to city-b immediately clears city-a memory so concurrent reads never leak city-a into city-b
+        cache.clearForCitySwitch("city-b")
+        assertTrue(cache.forecastsFor("city-a").isEmpty())
+        assertTrue(cache.forecastsFor("city-b").isEmpty())
+        assertNull(cache.warningsFetchedAtFor("city-b"))
+        assertEquals("city-b", cache.accuracyFor("city-b").cityId)
+
+        // Late completion for city-a after switch is silently rejected
+        cache.updateForecasts("city-a", mapOf(WeatherModel.ECMWF to cityAForecast), emptyMap())
+        assertTrue(cache.forecastsFor("city-b").isEmpty())
+        assertTrue(cache.forecastsFor("city-a").isEmpty())
+    }
+
+    @Test
+    fun `ConnectivityRecoveryGate ignores unvalidated flaps, cancels on loss, preserves cooldown when busy, and recovers search`() {
+        val gate = ConnectivityRecoveryGate(cooldownMillis = 3_000L)
+        val t0 = 1_797_984_000_000L
+
+        // 1. Offline failure recorded
+        gate.markFailure()
+        assertTrue(gate.hasPendingFailure())
+
+        // 2. Unvalidated onAvailable / capabilities MUST NOT schedule recovery or consume cooldown
+        assertEquals(
+            ConnectivityRecoveryAction.CANCEL_PENDING,
+            gate.onCapabilitiesChanged(hasInternet = true, isValidated = false, hasTargetsNeedingRecovery = true),
+        )
+        assertFalse(gate.tryBeginRecovery(t0, isAlreadyRefreshing = false, hasTargetsNeedingRecovery = true))
+
+        // 3. Validated network schedules debounced recovery; rapid onLost cancels pending recovery
+        assertEquals(
+            ConnectivityRecoveryAction.SCHEDULE_DEBOUNCED,
+            gate.onCapabilitiesChanged(hasInternet = true, isValidated = true, hasTargetsNeedingRecovery = true),
+        )
+        assertEquals(ConnectivityRecoveryAction.CANCEL_PENDING, gate.onNetworkLost())
+        assertFalse(gate.tryBeginRecovery(t0 + 500L, isAlreadyRefreshing = false, hasTargetsNeedingRecovery = true))
+
+        // 4. Validated regain while a manual refresh is already running MUST NOT consume cooldown
+        assertEquals(
+            ConnectivityRecoveryAction.SCHEDULE_DEBOUNCED,
+            gate.onCapabilitiesChanged(hasInternet = true, isValidated = true, hasTargetsNeedingRecovery = true),
+        )
+        assertFalse(gate.tryBeginRecovery(t0 + 1_000L, isAlreadyRefreshing = true, hasTargetsNeedingRecovery = true))
+
+        // 5. Once idle, recovery fires cleanly and blocks double-fetch during cooldown window
+        assertTrue(gate.tryBeginRecovery(t0 + 1_100L, isAlreadyRefreshing = false, hasTargetsNeedingRecovery = true))
+        assertFalse(gate.tryBeginRecovery(t0 + 2_000L, isAlreadyRefreshing = false, hasTargetsNeedingRecovery = true))
+        assertTrue(gate.tryBeginRecovery(t0 + 4_200L, isAlreadyRefreshing = false, hasTargetsNeedingRecovery = true))
+
+        // 6. Clearing failure and staying online prevents redundant scheduling on RSSI capability updates
+        gate.clearFailure()
+        assertEquals(
+            ConnectivityRecoveryAction.NONE,
+            gate.onCapabilitiesChanged(hasInternet = true, isValidated = true, hasTargetsNeedingRecovery = false),
+        )
+
+        // 7. evaluateTargets flags forecast error, radar error, and open CitySheet offline search error
+        val city = City(id = "es:mad", name = "Madrid", latitude = 40.42, longitude = -3.70, timeZoneId = "Europe/Madrid")
+        val stateWithSearchErr = SkysplitUiState(
+            isHydrated = true,
+            activeCity = city,
+            activeTab = SkysplitTab.RADAR,
+            activeSheet = ActiveSheet.CITY,
+            citySearchQuery = "Valencia",
+            citySearchError = "Offline or unable to reach city search.",
+            errorMessage = "Offline — couldn't refresh",
+            radarState = io.github.brunoalumn.skysplit.core.model.RadarState(errorMessage = "Offline"),
+        )
+        val targets = ConnectivityRecoveryGate.evaluateTargets(stateWithSearchErr, hasPendingFailure = true, nowMillis = t0)
+        assertTrue(targets.refreshForecasts)
+        assertTrue(targets.refreshRadar)
+        assertTrue(targets.retryCitySearch)
+        assertTrue(targets.any)
+    }
+
+    @Test
+    fun `manual refresh bypasses auxiliary disk cache and applyClockAwareComparisonFields formats outdoorWindow in 12h`() {
+        assertFalse(SkysplitViewModel.shouldReadAuxiliaryDiskCache(force = true))
+        assertTrue(SkysplitViewModel.shouldReadAuxiliaryDiskCache(force = false))
+
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.US)
+            // 2026-12-23T14:00:00Z..17:00:00Z -> 2 PM–5 PM in 12h clock
+            val start = 1_797_984_000_000L + 14L * ForecastAligner.HOUR_MILLIS
+            val city = City(id = "es:mad", name = "Madrid", latitude = 40.42, longitude = -3.70, timeZoneId = "UTC")
+            val models = listOf(WeatherModel.ECMWF, WeatherModel.GFS)
+            val hourly = (0 until 4).map { h ->
+                val epoch = start + h * ForecastAligner.HOUR_MILLIS
+                val pt = ForecastPoint(
+                    epochMillis = epoch,
+                    temperatureC = 18.0,
+                    windSpeedMs = 2.0,
+                    windGustsMs = 3.5,
+                    precipitationMm = 0.0,
+                    cloudCoverPct = 10.0,
+                )
+                HourlyConsensus(
+                    epochMillis = epoch,
+                    isDaylight = true,
+                    temperatureC = MetricEnvelope(18.0, 17.8, 18.2, 0.4, 2),
+                    windSpeedMs = MetricEnvelope(2.0, 2.0, 2.0, 0.0, 2),
+                    windGustsMs = MetricEnvelope(3.5, 3.5, 3.5, 0.0, 2),
+                    precipitationMm = MetricEnvelope(0.0, 0.0, 0.0, 0.0, 2),
+                    cloudCoverPct = MetricEnvelope(10.0, 10.0, 10.0, 0.0, 2),
+                    rainyModelCount = 0,
+                    rainReportingModelCount = 2,
+                    agreement = AgreementLevel.HIGH,
+                    modelValues = mapOf(WeatherModel.ECMWF to pt, WeatherModel.GFS to pt),
+                )
+            }
+            val base = ComparisonData(
+                city = city,
+                models = models,
+                forecasts = emptyMap(),
+                hourly = hourly,
+                days = emptyList(),
+                rainTimeline = null,
+                biggestSplit = null,
+                outdoorWindow = null,
+                summaryHeadline = "Models agree",
+                lastUpdatedMillis = start,
+            )
+            val updated12 = SkysplitViewModel.applyClockAwareComparisonFields(
+                base = base,
+                settings = AppSettings(clockFormat = ClockFormat.H12),
+                resolvedClock = ClockFormat.H12,
+                selectedMetric = MetricKind.TEMP,
+                locale = Locale.US,
+            )
+            val window = updated12.outdoorWindow
+            assertNotNull(window)
+            val summary12 = requireNotNull(window).summary
+            assertTrue(
+                summary12.contains("2 PM") || summary12.contains("2:00 PM"),
+                "Expected 12-hour clock in outdoorWindow summary: $summary12",
+            )
+            assertFalse(summary12.contains("14:00"))
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
+    }
 }

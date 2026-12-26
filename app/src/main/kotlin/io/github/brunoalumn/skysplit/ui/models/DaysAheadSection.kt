@@ -871,6 +871,11 @@ private fun DayPrecipitationSplitBlock(
     } else {
         null
     }
+    val snowSpoken = if (day.hasSnow) {
+        "Snow about ${formatDaySnowDepth(day.estimatedSnowCm, precipUnit)}, ${formatDayAccum(day.snowWaterEqMm, precipUnit)} liquid"
+    } else {
+        null
+    }
 
     Column(
         modifier = Modifier
@@ -878,9 +883,9 @@ private fun DayPrecipitationSplitBlock(
             .semantics(mergeDescendants = true) {
                 contentDescription = buildString {
                     append("Daily precipitation median $totalText")
-                    if (rangeText != null) append(", range ${rangeText.trim('(', ')')}")
+                    if (rangeText != null) append(", range ${rangeText.trim('(', ')').replace("–", " to ")}")
                     if (rainText != null) append(". $rainText")
-                    if (snowText != null) append(". $snowText")
+                    if (snowSpoken != null) append(". $snowSpoken")
                 }
             },
         verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -906,6 +911,7 @@ private fun DayPrecipitationSplitBlock(
         }
 
         if (medianMm >= 0.05) {
+            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -924,11 +930,17 @@ private fun DayPrecipitationSplitBlock(
                 val rainW = usableW * rainShare
                 val snowW = usableW * snowShare
 
+                val rainLeft = if (isRtl) (w - rainW).coerceAtLeast(0f) else 0f
                 if (rainW > 0.5f) {
-                    drawRect(color = colors.rainColor, topLeft = Offset.Zero, size = Size(rainW, h))
+                    drawRect(color = colors.rainColor, topLeft = Offset(rainLeft, 0f), size = Size(rainW, h))
                 }
                 if (snowW > 0.5f) {
-                    val snowLeft = if (rainW > 0.5f) rainW + gapPx else 0f
+                    val snowLeft = if (isRtl) {
+                        val trailingOffset = if (rainW > 0.5f) rainW + gapPx else 0f
+                        (w - trailingOffset - snowW).coerceAtLeast(0f)
+                    } else {
+                        if (rainW > 0.5f) rainW + gapPx else 0f
+                    }
                     clipRect(left = snowLeft, top = 0f, right = (snowLeft + snowW).coerceAtMost(w), bottom = h) {
                         drawRect(color = snowColor, topLeft = Offset(snowLeft, 0f), size = Size(snowW, h))
                         val step = 5.5.dp.toPx()

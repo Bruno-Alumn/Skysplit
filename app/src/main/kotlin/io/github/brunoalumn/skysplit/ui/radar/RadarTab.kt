@@ -473,12 +473,13 @@ fun RadarTab(
                     .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column {
                         Text(
                             text = activeCity?.name ?: "Precipitation Radar",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
@@ -492,6 +493,9 @@ fun RadarTab(
                                 text = timestampLabel.primaryText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.softInk,
+                                modifier = Modifier.semantics {
+                                    contentDescription = "${timestampLabel.relativeText}, ${timestampLabel.clockText}"
+                                },
                             )
                         }
                     }
@@ -723,7 +727,20 @@ private fun RadarTopOverlayRow(
                 .padding(end = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            GlassPill(backdrop = backdrop) {
+            val timestampPillCd = when {
+                isLoading && timestampLabel == null -> "Loading radar"
+                timestampLabel != null -> buildString {
+                    if (timestampLabel.isForecast) append("Forecast, ")
+                    append("${timestampLabel.relativeText}, ${timestampLabel.clockText}")
+                }
+                else -> cityName ?: "Radar"
+            }
+            GlassPill(
+                backdrop = backdrop,
+                modifier = Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = timestampPillCd
+                },
+            ) {
                 when {
                     isLoading && timestampLabel == null -> {
                         CircularProgressIndicator(
@@ -793,14 +810,20 @@ private fun RadarTopOverlayRow(
             }
 
             if (rainNowcast != null) {
-                GlassPill(backdrop = backdrop) {
+                val countdown = ConsensusEngine.formatNowcastCountdown(
+                    minutesUntilStart = rainNowcast.minutesUntilStart,
+                    approximate = rainNowcast.source == RainNowcastSource.MODELS,
+                )
+                val nowcastText = "${stringResource(R.string.rain_approaching)} $countdown"
+                GlassPill(
+                    backdrop = backdrop,
+                    modifier = Modifier.semantics(mergeDescendants = true) {
+                        contentDescription = nowcastText
+                    },
+                ) {
                     RainDropGlyph(color = colors.rainColor, filled = true, size = 11.dp)
-                    val countdown = ConsensusEngine.formatNowcastCountdown(
-                        minutesUntilStart = rainNowcast.minutesUntilStart,
-                        approximate = rainNowcast.source == RainNowcastSource.MODELS,
-                    )
                     Text(
-                        text = "${stringResource(R.string.rain_approaching)} $countdown",
+                        text = nowcastText,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
                         maxLines = 2,
@@ -812,14 +835,24 @@ private fun RadarTopOverlayRow(
             if (stormTrack != null) {
                 val cardinal = RadarMath.windDirectionCardinal(stormTrack.bearingToDegrees)
                 val speedText = RadarMath.formatWindSpeed(stormTrack.speedMs, windUnit)
-                GlassPill(backdrop = backdrop) {
+                val spokenTrack = RadarMath.buildStormTrackA11ySummary(
+                    bearingToDegrees = stormTrack.bearingToDegrees,
+                    speedMs = stormTrack.speedMs,
+                    windUnit = windUnit,
+                )
+                GlassPill(
+                    backdrop = backdrop,
+                    modifier = Modifier.semantics(mergeDescendants = true) {
+                        contentDescription = spokenTrack
+                    },
+                ) {
                     StormDirectionGlyph(
                         bearingToDegrees = stormTrack.bearingToDegrees,
                         color = colors.caution,
                         size = 12.dp,
                     )
                     Text(
-                        text = "Cells → $cardinal · $speedText",
+                        text = "Cells $cardinal · $speedText",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
                         maxLines = 2,
@@ -839,12 +872,15 @@ private fun RadarTopOverlayRow(
             }
         }
 
-        // TopEnd compact Liquid Glass map controls (each >= 48dp touch target)
+        // TopEnd compact Liquid Glass map controls (scrollable on short tabletop/landscape screens; each >= 48dp touch target)
         GlassSurface(
             backdrop = backdrop,
             shape = RoundedCornerShape(24.dp),
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 RadarControlButton(
                     contentDescription = "Zoom in",
                     enabled = canZoomIn,
@@ -1333,12 +1369,16 @@ private fun RadarScrubberControls(
                         text = startOffsetLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.softInk,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                     if (hasForecast) {
                         Text(
                             text = "Now",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = colors.positive,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                     Text(
@@ -1347,6 +1387,8 @@ private fun RadarScrubberControls(
                             fontWeight = if (hasForecast) FontWeight.Medium else FontWeight.Normal,
                         ),
                         color = if (hasForecast) colors.caution else colors.softInk,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -1421,10 +1463,12 @@ private fun RadarLegendAndAttributionRow(
                         .clip(CircleShape),
                 ) {
                     val bands = RadarMath.UNIVERSAL_BLUE_BANDS
+                    val isRtl = layoutDirection == LayoutDirection.Rtl
                     val bandW = size.width / bands.size.toFloat()
                     for (i in bands.indices) {
+                        val bandIdx = RadarMath.legendBandIndexForPosition(i, bands.size, isRtl)
                         drawRect(
-                            color = Color(bands[i]),
+                            color = Color(bands[bandIdx]),
                             topLeft = Offset(i * bandW, 0f),
                             size = Size(bandW + 0.5f, size.height),
                         )
@@ -1499,6 +1543,7 @@ private fun RadarLegendAndAttributionRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RadarErrorInline(
     message: String,
@@ -1506,18 +1551,19 @@ private fun RadarErrorInline(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    Row(
+    FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = message,
             style = MaterialTheme.typography.bodySmall,
             color = colors.danger,
             modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
+                .padding(end = 12.dp)
+                .semantics { contentDescription = message.replace(" · ", ", ") },
         )
         Row(
             modifier = Modifier
@@ -1525,6 +1571,7 @@ private fun RadarErrorInline(
                 .clip(CircleShape)
                 .border(1.dp, colors.strongLine, CircleShape)
                 .clickable(role = Role.Button, onClick = onRetry)
+                .semantics(mergeDescendants = true) { contentDescription = "Retry loading radar" }
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,

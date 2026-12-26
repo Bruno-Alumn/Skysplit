@@ -122,6 +122,16 @@ object RadarMath {
 
     private const val OSM_TILE_HOST = "https://tile.openstreetmap.org"
     private val CARDINAL_DIRECTIONS = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+    private val CARDINAL_DIRECTIONS_SPOKEN = arrayOf(
+        "north",
+        "northeast",
+        "east",
+        "southeast",
+        "south",
+        "southwest",
+        "west",
+        "northwest",
+    )
 
     private val radarDateFormatCache = object : ThreadLocal<HashMap<String, SimpleDateFormat>>() {
         override fun initialValue(): HashMap<String, SimpleDateFormat> = HashMap(8)
@@ -612,11 +622,35 @@ object RadarMath {
         else -> "+${minutes / 60}h ${minutes % 60}m"
     }
 
+    /** Maps a visual left-to-right band slot index to the Universal Blue intensity index (mirrored in RTL). */
+    fun legendBandIndexForPosition(position: Int, count: Int, isRtl: Boolean = false): Int {
+        if (count <= 0) return 0
+        val clamped = position.coerceIn(0, count - 1)
+        return if (isRtl) (count - 1 - clamped) else clamped
+    }
+
     fun windDirectionCardinal(degrees: Double): String {
         if (!degrees.isFinite()) return CARDINAL_DIRECTIONS[0]
         val normalized = ((degrees % 360.0) + 360.0) % 360.0
         val index = ((normalized + 22.5) / 45.0).toInt() % CARDINAL_DIRECTIONS.size
         return CARDINAL_DIRECTIONS[index]
+    }
+
+    fun windDirectionSpoken(degrees: Double): String {
+        if (!degrees.isFinite()) return CARDINAL_DIRECTIONS_SPOKEN[0]
+        val normalized = ((degrees % 360.0) + 360.0) % 360.0
+        val index = ((normalized + 22.5) / 45.0).toInt() % CARDINAL_DIRECTIONS_SPOKEN.size
+        return CARDINAL_DIRECTIONS_SPOKEN[index]
+    }
+
+    fun buildStormTrackA11ySummary(
+        bearingToDegrees: Double,
+        speedMs: Double,
+        windUnit: WindUnit,
+    ): String {
+        val dir = windDirectionSpoken(bearingToDegrees)
+        val speed = formatWindSpeed(speedMs, windUnit)
+        return "Storm cells moving toward $dir at $speed"
     }
 
     fun convertWindSpeed(speedMs: Double, unit: WindUnit): Double {

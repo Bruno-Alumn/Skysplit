@@ -263,4 +263,50 @@ class ModelsFormattingTest {
             Locale.setDefault(originalLocale)
         }
     }
+
+    @Test
+    fun `ModelsFormatting matches Formatters rain rounding, RTL BiDi isolation for all signed metrics, and UTC+offset timezones`() {
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.US)
+            val mmSettings = AppSettings(precipUnit = PrecipUnit.MM)
+            val inSettings = AppSettings(precipUnit = PrecipUnit.INCHES)
+
+            // Rain rounding parity with Formatters.formatPrecipitation:
+            // 9.96 mm rounds to "10 mm" (not "10.0 mm"); 0.15 in stays 2 decimals ("0.15 in", not "0.2 in")
+            assertEquals("10 mm", formatMetricValue(9.96, MetricKind.RAIN, mmSettings, compact = false))
+            assertEquals("10", formatMetricValue(9.96, MetricKind.RAIN, mmSettings, compact = true))
+            assertEquals("0.15 in", formatMetricValue(0.15 * 25.4, MetricKind.RAIN, inSettings, compact = false))
+            assertEquals("7.87 in", formatMetricValue(200.0, MetricKind.RAIN, inSettings, compact = false))
+            assertEquals("10.0 in", formatMetricValue(10.0 * 25.4, MetricKind.RAIN, inSettings, compact = false))
+
+            // UTC+05:30 custom offset timezone resolves properly instead of falling back to UTC
+            val kolkataOffsetTz = cityTimeZone("UTC+05:30")
+            assertEquals(19_800_000, kolkataOffsetTz.rawOffset)
+            // 2026-12-23T00:00:00Z -> 05:30 in UTC+05:30
+            assertEquals("05:30", formatClockTime(1_797_984_000_000L, "UTC+05:30", use24Hour = true))
+            assertEquals(5, localHourOfDay(1_797_984_000_000L, "UTC+05:30"))
+
+            // RTL BiDi LRI..PDI isolation for signed deltas and non-temp half-spreads
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"))
+            val signedTempPos = formatSignedDelta(1.5, MetricKind.TEMP, mmSettings)
+            val signedTempNeg = formatSignedDelta(-1.5, MetricKind.TEMP, mmSettings)
+            val signedRainNeg = formatSignedDelta(-1.2, MetricKind.RAIN, mmSettings)
+            assertTrue(signedTempPos.startsWith("\u2066") && signedTempPos.endsWith("\u2069"), "Expected BiDi isolate: $signedTempPos")
+            assertTrue(signedTempNeg.startsWith("\u2066") && signedTempNeg.endsWith("\u2069"), "Expected BiDi isolate: $signedTempNeg")
+            assertTrue(signedRainNeg.startsWith("\u2066") && signedRainNeg.endsWith("\u2069"), "Expected BiDi isolate: $signedRainNeg")
+
+            val windEnv = MetricEnvelope(10.0, 8.0, 12.0, 4.0, 3)
+            val rainEnv = MetricEnvelope(2.0, 1.0, 3.0, 2.0, 3)
+            val cloudEnv = MetricEnvelope(50.0, 30.0, 70.0, 40.0, 3)
+            val halfWind = formatHalfSpread(windEnv, MetricKind.WIND, mmSettings)
+            val halfRain = formatHalfSpread(rainEnv, MetricKind.RAIN, mmSettings)
+            val halfCloud = formatHalfSpread(cloudEnv, MetricKind.CLOUDS, mmSettings)
+            assertTrue(halfWind.startsWith("\u2066") && halfWind.endsWith("\u2069"), "Expected BiDi isolate: $halfWind")
+            assertTrue(halfRain.startsWith("\u2066") && halfRain.endsWith("\u2069"), "Expected BiDi isolate: $halfRain")
+            assertTrue(halfCloud.startsWith("\u2066") && halfCloud.endsWith("\u2069"), "Expected BiDi isolate: $halfCloud")
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
+    }
 }

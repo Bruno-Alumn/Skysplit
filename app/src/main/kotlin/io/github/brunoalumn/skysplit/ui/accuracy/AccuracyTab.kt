@@ -49,12 +49,14 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
@@ -327,6 +329,7 @@ fun AccuracyTab(
                     rankingReadyMillis = summary?.rankingReadyMillis,
                     timeZoneId = cityTimeZone,
                     use24Hour = use24Hour,
+                    hasActiveCity = state.activeCity != null,
                     onVerifyNow = actions::verifyAccuracyNow,
                 )
             }
@@ -412,6 +415,7 @@ private fun AccuracyWarmingCard(
     rankingReadyMillis: Long?,
     timeZoneId: String,
     use24Hour: Boolean,
+    hasActiveCity: Boolean,
     onVerifyNow: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
@@ -428,7 +432,10 @@ private fun AccuracyWarmingCard(
             text = "Learning accuracy · $checksCompleted/$MIN_CHECKS_FOR_RANKING checks",
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
             color = colors.ink,
-            modifier = Modifier.semantics { heading() },
+            modifier = Modifier.semantics {
+                heading()
+                contentDescription = "Learning accuracy, $checksCompleted of $MIN_CHECKS_FOR_RANKING checks completed"
+            },
         )
 
         // Minimalist progress bar
@@ -480,15 +487,15 @@ private fun AccuracyWarmingCard(
             modifier = Modifier
                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(CircleShape)
-                .background(colors.ink)
-                .clickable(role = Role.Button, onClick = onVerifyNow)
+                .background(if (hasActiveCity) colors.ink else colors.strongWash)
+                .clickable(enabled = hasActiveCity, role = Role.Button, onClick = onVerifyNow)
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "Verify now",
+                text = if (hasActiveCity) "Verify now" else "Select a city first",
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                color = colors.paper,
+                color = if (hasActiveCity) colors.paper else colors.softInk,
             )
         }
     }
@@ -510,13 +517,29 @@ private fun AccuracyLeaderHighlight(
     }
     val biasNote = resolveBiasNote(leader, selectedMetric, settings)
 
+    val leadPts = leadMargin.takeIf { it.isFinite() }?.roundToInt() ?: 0
+    val subline = buildList {
+        add("+${Formatters.formatCount(leadPts, "pt", "pts")} ahead")
+        add(Formatters.formatCount(leader.sampleCount, "check", "checks"))
+        if (biasNote != null) add(biasNote)
+    }.joinToString(" · ")
+    val spokenLeader = buildString {
+        append("${leader.model.displayName} leads $metricPhrase, ")
+        append("${Formatters.formatCount(leadPts, "point", "points")} ahead across ")
+        append(Formatters.formatCount(leader.sampleCount, "check", "checks"))
+        if (biasNote != null) append(". $biasNote")
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(colors.positive.copy(alpha = if (colors.isDark) 0.12f else 0.07f))
             .border(1.dp, colors.positive.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-            .semantics(mergeDescendants = true) { heading() }
+            .semantics(mergeDescendants = true) {
+                heading()
+                contentDescription = spokenLeader
+            }
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -536,17 +559,54 @@ private fun AccuracyLeaderHighlight(
                 color = colors.ink,
             )
         }
-        val leadPts = leadMargin.takeIf { it.isFinite() }?.roundToInt() ?: 0
-        val subline = buildList {
-            add("+${Formatters.formatCount(leadPts, "pt", "pts")} ahead")
-            add(Formatters.formatCount(leader.sampleCount, "check", "checks"))
-            if (biasNote != null) add(biasNote)
-        }.joinToString(" · ")
         Text(
             text = subline,
             style = MaterialTheme.typography.bodySmall,
             color = colors.softInk,
         )
+    }
+}
+
+internal fun buildAccuracyRowA11ySummary(
+    rank: Int?,
+    score: ModelAccuracyScore,
+    selectedMetric: AccuracyMetric,
+    settings: AppSettings,
+): String {
+    val metricScore = score.scoreFor(selectedMetric)?.takeIf { it.isFinite() }
+    val biasNote = resolveBiasNote(score, selectedMetric, settings)
+    return buildString {
+        if (rank != null) append("Rank $rank, ") else append("Preliminary, ")
+        append(score.model.displayName)
+        if (metricScore != null) {
+            append(", score ${metricScore.roundToInt()} out of 100")
+        } else {
+            append(", no score yet")
+        }
+        if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.TEMPERATURE) {
+            score.temperatureMaeC?.takeIf { it.isFinite() }?.let { maeC ->
+                append(". Temperature mean error plus or minus ${formatTempDelta(maeC, settings.tempUnit)}")
+            }
+        }
+        if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.RAIN) {
+            score.rainHitRatePct?.takeIf { it.isFinite() }?.let { hitPct ->
+                append(". Rain ${hitPct.coerceIn(0.0, 100.0).roundToInt()} percent hits")
+            }
+        }
+        if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.WIND) {
+            score.windMaeMs?.takeIf { it.isFinite() }?.let { maeMs ->
+                append(". Wind mean error plus or minus ${formatWindDelta(maeMs, settings.windUnit)}")
+            }
+        }
+        append(". ${Formatters.formatCount(score.sampleCount, "check", "checks")}")
+        if (biasNote != null) append(". $biasNote")
+        val validLeads = score.leadScores.filter { it.score?.isFinite() == true && it.sampleCount > 0 }
+        if (validLeads.isNotEmpty()) {
+            val leadPhrase = validLeads.joinToString(", ") {
+                "${it.leadHours} hour ${it.score?.roundToInt()}"
+            }
+            append(". By lead time: $leadPhrase")
+        }
     }
 }
 
@@ -563,11 +623,16 @@ private fun AccuracyModelRow(
     val metricScore = score.scoreFor(selectedMetric)?.takeIf { it.isFinite() }
     val normalizedBar = ((metricScore ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
     val biasNote = resolveBiasNote(score, selectedMetric, settings)
+    val spokenRow = remember(rank, score, selectedMetric, settings) {
+        buildAccuracyRowA11ySummary(rank, score, selectedMetric, settings)
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .semantics(mergeDescendants = true) {}
+            .semantics(mergeDescendants = true) {
+                contentDescription = spokenRow
+            }
             .padding(vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -937,6 +1002,7 @@ private fun AccuracyTrendSparklineCard(
 
             val gridColor = colors.hairline
             val density = LocalDensity.current
+            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             val modelColors = remember(trend.series, colors) { trend.series.map { colors.modelColor(it.model) } }
             val sparkPath = remember { Path() }
             val pathStroke = remember(density) {
@@ -983,7 +1049,7 @@ private fun AccuracyTrendSparklineCard(
                             segStartOffset = null
                             continue
                         }
-                        val x = padX + (((pt.utcDay - firstDay).toFloat() / spanDays.toFloat()).coerceIn(0f, 1f)) * w
+                        val x = accuracySparklineXForDay(pt.utcDay, firstDay, spanDays, padX, w, isRtl)
                         val normY = ((pt.score - domainMin) / scoreSpan).toFloat().coerceIn(0f, 1f)
                         val y = padY + (1f - normY) * h
                         val offset = Offset(x, y)
@@ -1063,6 +1129,20 @@ private fun AccuracyTrendSparklineCard(
             }
         }
     }
+}
+
+internal fun accuracySparklineXForDay(
+    utcDay: Int,
+    firstDay: Int,
+    spanDays: Int,
+    padX: Float,
+    plotWidth: Float,
+    isRtl: Boolean = false,
+): Float {
+    val safeSpan = spanDays.coerceAtLeast(1).toFloat()
+    val frac = ((utcDay - firstDay).toFloat() / safeSpan).coerceIn(0f, 1f)
+    val safeW = plotWidth.coerceAtLeast(0f)
+    return if (isRtl) padX + (1f - frac) * safeW else padX + frac * safeW
 }
 
 private fun formatTempValue(tempC: Double, unit: TempUnit): String =

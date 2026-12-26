@@ -308,6 +308,7 @@ private fun PrecipitationTotalsSplitBar(
         }
 
         if (totals.medianTotalMm.isFinite() && totals.medianTotalMm >= 0.05) {
+            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -327,15 +328,21 @@ private fun PrecipitationTotalsSplitBar(
                 val rainW = usableW * rainShare
                 val snowW = usableW * snowShare
 
+                val rainLeft = if (isRtl) (w - rainW).coerceAtLeast(0f) else 0f
                 if (rainW > 0.5f) {
                     drawRect(
                         color = colors.rainColor,
-                        topLeft = Offset.Zero,
+                        topLeft = Offset(rainLeft, 0f),
                         size = Size(rainW, h),
                     )
                 }
                 if (snowW > 0.5f) {
-                    val snowLeft = if (rainW > 0.5f) rainW + gapPx else 0f
+                    val snowLeft = if (isRtl) {
+                        val trailingOffset = if (rainW > 0.5f) rainW + gapPx else 0f
+                        (w - trailingOffset - snowW).coerceAtLeast(0f)
+                    } else {
+                        if (rainW > 0.5f) rainW + gapPx else 0f
+                    }
                     clipRect(left = snowLeft, top = 0f, right = (snowLeft + snowW).coerceAtMost(w), bottom = h) {
                         drawRect(
                             color = snowColor,

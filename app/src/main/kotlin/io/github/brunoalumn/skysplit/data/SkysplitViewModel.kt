@@ -91,7 +91,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -216,6 +216,205 @@ internal class CitySwitchGuard {
 
     fun isCurrent(token: Long, cityId: String): Boolean =
         generation.get() == token && activeCityId == cityId
+}
+
+/**
+ * City-scoped in-memory cache holding raw model forecasts, failure reasons, accuracy history,
+ * and warnings timestamp bound strictly to a single [cityId].
+ *
+ * Clearing on every city switch guarantees that concurrent `recomputeFromMemory`, `toggleModel`,
+ * `refresh`, or `verifyAccuracyNow` calls while disk I/O is in flight can NEVER read City A's
+ * forecasts and write them into City B's state or disk cache.
+ */
+internal class CityScopedMemoryCache {
+    @Volatile
+    private var boundCityId: String? = null
+    @Volatile
+    private var forecasts: Map<WeatherModel, ModelForecast> = emptyMap()
+    @Volatile
+    private var failures: Map<WeatherModel, String> = emptyMap()
+    @Volatile
+    private var accuracyHistory: AccuracyHistoryFile = AccuracyHistoryFile()
+    @Volatile
+    private var warningsFetchedAtMillis: Long? = null
+
+    fun clearForCitySwitch(nextCityId: String?) {
+        boundCityId = nextCityId
+        forecasts = emptyMap()
+        failures = emptyMap()
+        accuracyHistory = AccuracyHistoryFile(cityId = nextCityId.orEmpty())
+        warningsFetchedAtMillis = null
+    }
+
+    fun setCitySnapshot(
+        cityId: String,
+        forecastsByModel: Map<WeatherModel, ModelForecast>,
+        failureReasons: Map<WeatherModel, String>,
+        history: AccuracyHistoryFile,
+        warningsFetchedAt: Long?,
+    ) {
+        boundCityId = cityId
+        forecasts = forecastsByModel
+        failures = failureReasons
+        accuracyHistory = history
+        warningsFetchedAtMillis = warningsFetchedAt
+    }
+
+    fun updateForecasts(
+        cityId: String,
+        forecastsByModel: Map<WeatherModel, ModelForecast>,
+        failureReasons: Map<WeatherModel, String>,
+    ) {
+        if (boundCityId != null && boundCityId != cityId) return
+        boundCityId = cityId
+        forecasts = forecastsByModel
+        failures = failureReasons
+    }
+
+    fun updateFailureReasons(cityId: String, failureReasons: Map<WeatherModel, String>) {
+        if (boundCityId != null && boundCityId != cityId) return
+        failures = failureReasons
+    }
+
+    fun updateAccuracyHistory(cityId: String, history: AccuracyHistoryFile) {
+        if (boundCityId != null && boundCityId != cityId) return
+        boundCityId = cityId
+        accuracyHistory = history
+    }
+
+    fun updateWarningsFetchedAt(cityId: String, fetchedAtMillis: Long?) {
+        if (boundCityId != null && boundCityId != cityId) return
+        boundCityId = cityId
+        warningsFetchedAtMillis = fetchedAtMillis
+    }
+
+    fun forecastsFor(cityId: String?): Map<WeatherModel, ModelForecast> =
+        if (cityId != null && boundCityId == cityId) forecasts else emptyMap()
+
+    fun failuresFor(cityId: String?): Map<WeatherModel, String> =
+        if (cityId != null && boundCityId == cityId) failures else emptyMap()
+
+    fun accuracyFor(cityId: String?): AccuracyHistoryFile =
+        if (cityId != null && boundCityId == cityId) accuracyHistory else AccuracyHistoryFile(cityId = cityId.orEmpty())
+
+    fun warningsFetchedAtFor(cityId: String?): Long? =
+        if (cityId != null && boundCityId == cityId) warningsFetchedAtMillis else null
+}
+
+/**
+ * Pure state machine governing offline-to-online recovery:
+ * - Ignores unvalidated `onAvailable` flaps until Android reports `INTERNET && VALIDATED`.
+ * - Cancels any pending debounced recovery immediately on `onLost` (Wi-Fi/airplane/VPN flaps).
+ * - Never consumes cooldown when a refresh is already in progress or no target needs recovery.
+ */
+internal enum class ConnectivityRecoveryAction {
+    NONE,
+    SCHEDULE_DEBOUNCED,
+    CANCEL_PENDING,
+}
+
+internal data class ConnectivityRecoveryTargets(
+    val refreshForecasts: Boolean,
+    val refreshRadar: Boolean,
+    val retryCitySearch: Boolean,
+) {
+    val any: Boolean get() = refreshForecasts || refreshRadar || retryCitySearch
+}
+
+internal class ConnectivityRecoveryGate(
+    private val cooldownMillis: Long = DEFAULT_COOLDOWN_MILLIS,
+) {
+    private val lock = Any()
+    private var sawOfflineOrLost: Boolean = false
+    private var lastValidatedOnline: Boolean = false
+    private var lastAttemptMillis: Long = Long.MIN_VALUE / 2
+    private var hasPendingFailure: Boolean = false
+
+    fun markFailure() {
+        synchronized(lock) { hasPendingFailure = true }
+    }
+
+    fun clearFailure() {
+        synchronized(lock) { hasPendingFailure = false }
+    }
+
+    fun hasPendingFailure(): Boolean = synchronized(lock) { hasPendingFailure }
+
+    fun onNetworkLost(): ConnectivityRecoveryAction = synchronized(lock) {
+        sawOfflineOrLost = true
+        lastValidatedOnline = false
+        ConnectivityRecoveryAction.CANCEL_PENDING
+    }
+
+    fun onCapabilitiesChanged(
+        hasInternet: Boolean,
+        isValidated: Boolean,
+        hasTargetsNeedingRecovery: Boolean,
+    ): ConnectivityRecoveryAction = synchronized(lock) {
+        val onlineNow = hasInternet && isValidated
+        if (!onlineNow) {
+            sawOfflineOrLost = true
+            lastValidatedOnline = false
+            return ConnectivityRecoveryAction.CANCEL_PENDING
+        }
+        val transitionedOnline = !lastValidatedOnline || sawOfflineOrLost
+        lastValidatedOnline = true
+        if ((transitionedOnline || hasPendingFailure) && hasTargetsNeedingRecovery) {
+            ConnectivityRecoveryAction.SCHEDULE_DEBOUNCED
+        } else {
+            ConnectivityRecoveryAction.NONE
+        }
+    }
+
+    fun tryBeginRecovery(
+        nowMillis: Long,
+        isAlreadyRefreshing: Boolean,
+        hasTargetsNeedingRecovery: Boolean,
+    ): Boolean = synchronized(lock) {
+        if (!lastValidatedOnline || !hasTargetsNeedingRecovery || isAlreadyRefreshing) {
+            return false
+        }
+        if (nowMillis - lastAttemptMillis < cooldownMillis) {
+            return false
+        }
+        lastAttemptMillis = nowMillis
+        sawOfflineOrLost = false
+        true
+    }
+
+    companion object {
+        const val DEFAULT_COOLDOWN_MILLIS: Long = 3_000L
+
+        fun evaluateTargets(
+            state: SkysplitUiState,
+            hasPendingFailure: Boolean,
+            nowMillis: Long,
+        ): ConnectivityRecoveryTargets {
+            val isCacheStale = state.comparisonData != null &&
+                state.comparisonData.lastUpdatedMillis > 0L &&
+                (nowMillis - state.comparisonData.lastUpdatedMillis) > AppStore.FRESH_CACHE_AGE_MILLIS
+            val refreshForecasts = state.activeCity != null &&
+                !state.isRefreshing &&
+                (
+                    hasPendingFailure ||
+                        state.errorMessage != null ||
+                        (state.isHydrated && state.comparisonData == null) ||
+                        isCacheStale
+                    )
+            val refreshRadar = state.activeTab == SkysplitTab.RADAR &&
+                !state.radarState.isLoading &&
+                (state.radarState.errorMessage != null || state.radarState.frames.isEmpty())
+            val retryCitySearch = state.activeSheet == ActiveSheet.CITY &&
+                !state.isSearchingCities &&
+                state.citySearchError != null &&
+                ForecastEndpoints.sanitizeGeocodingQuery(state.citySearchQuery).length >= 2
+            return ConnectivityRecoveryTargets(
+                refreshForecasts = refreshForecasts,
+                refreshRadar = refreshRadar,
+                retryCitySearch = retryCitySearch,
+            )
+        }
+    }
 }
 
 /**
@@ -473,14 +672,19 @@ internal object ForecastSwrMerger {
         for ((model, rawForecast) in fetched) {
             val forecast = sanitizeForecast(rawForecast, knownSecrets)
             val existing = merged[model]
+            val hasValidExisting = existing != null && existing.error == null && existing.points.isNotEmpty()
             val isFreshValid = forecast.error == null && forecast.points.isNotEmpty()
             if (isFreshValid) {
-                merged[model] = forecast
-                refreshedCount++
+                val isOlderThanExisting = hasValidExisting &&
+                    forecast.fetchedAtMillis > 0L &&
+                    existing.fetchedAtMillis > forecast.fetchedAtMillis
+                if (!isOlderThanExisting) {
+                    merged[model] = forecast
+                    refreshedCount++
+                }
             } else {
                 val safeError = forecast.error ?: "No forecast data"
                 failedModels[model] = safeError
-                val hasValidExisting = existing != null && existing.error == null && existing.points.isNotEmpty()
                 if (hasValidExisting) {
                     // Never clobber richer valid cached data with degraded empty/failed responses.
                     preservedStale.add(model)
@@ -573,17 +777,14 @@ class SkysplitViewModel(
     /** Exposed for [io.github.brunoalumn.skysplit.MainActivity]. */
     val actions: SkysplitActions get() = this
 
-    private var rawForecastsByModel: Map<WeatherModel, ModelForecast> = emptyMap()
-    private var lastModelFailureReasons: Map<WeatherModel, String> = emptyMap()
-    private var activeAccuracyHistory: AccuracyHistoryFile = AccuracyHistoryFile()
+    private val cityMemory = CityScopedMemoryCache()
     private var radarManifestFetchedAtMillis: Long = 0L
-    private var officialWarningsFetchedAtMillis: Long? = null
     private var lastStormTrackKey: String? = null
     private var pendingDeepLink: DeepLinkRequest? = null
     @Volatile
     private var cachedAemetApiKey: String = ""
-    private val needsConnectivityRecovery = AtomicBoolean(false)
-    private val lastAutoRecoveryMillis = AtomicLong(0L)
+    private val connectivityRecoveryGate = ConnectivityRecoveryGate(CONNECTIVITY_RECOVERY_DEBOUNCE_MILLIS)
+    private val forecastWritesSincePrune = AtomicInteger(0)
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -604,6 +805,8 @@ class SkysplitViewModel(
     private var locationJob: Job? = null
     private var cityGlancesJob: Job? = null
     private var diagnosticsJob: Job? = null
+    private var connectivityRecoveryJob: Job? = null
+    private var cachePruneJob: Job? = null
 
     private val memoryTrimCallbacks = object : ComponentCallbacks2 {
         override fun onConfigurationChanged(newConfig: Configuration) = Unit
@@ -682,10 +885,13 @@ class SkysplitViewModel(
                 )
             }
             val cachedMap = cachedForecast?.forecasts?.associateBy { it.model }.orEmpty()
-            rawForecastsByModel = cachedMap
-            lastModelFailureReasons = emptyMap()
-            activeAccuracyHistory = accuracyHistory
-            officialWarningsFetchedAtMillis = cachedWarnings?.fetchedAtMillis
+            cityMemory.setCitySnapshot(
+                cityId = initialCity.id,
+                forecastsByModel = cachedMap,
+                failureReasons = emptyMap(),
+                history = accuracyHistory,
+                warningsFetchedAt = cachedWarnings?.fetchedAtMillis,
+            )
 
             val selectedAccuracyMetric = _uiState.value.selectedAccuracyMetric
             val (initialAccuracySummary, initialComparison, initialGlance) = withContext(Dispatchers.Default) {
@@ -696,7 +902,7 @@ class SkysplitViewModel(
                     settings = persisted.settings,
                 )
                 val comparison = if (cachedMap.isNotEmpty()) {
-                    computeComparison(initialCity, cachedMap, persisted.settings, nowMillis)
+                    computeComparison(initialCity, cachedMap, persisted.settings, nowMillis, accuracyHistory = accuracyHistory)
                 } else {
                     null
                 }
@@ -771,14 +977,7 @@ class SkysplitViewModel(
             }
 
             // Prune stale/orphaned city cache and accuracy files asynchronously without delaying cold start.
-            viewModelScope.launch {
-                val retainedIds = buildSet {
-                    add(initialCity.id)
-                    persisted.currentLocationCity?.id?.let(::add)
-                    persisted.savedCities.forEach { add(it.id) }
-                }
-                appStore.pruneCacheFiles(retainedCityIds = retainedIds, nowMillis = nowMillis)
-            }
+            scheduleBoundedCachePrune(protectedCityId = initialCity.id, nowMillis = nowMillis)
 
             // If a deep link launched the app on cold start, apply its target tab & dismiss sheets once hydrated.
             val pending = pendingDeepLink
@@ -1089,7 +1288,11 @@ class SkysplitViewModel(
                 citySearchError = null,
                 selectedDayIndex = 0,
                 selectedHourIndex = null,
-                isRefreshing = false,
+                comparisonData = null,
+                airQuality = null,
+                officialWarnings = emptyList(),
+                accuracySummary = null,
+                isRefreshing = true,
                 errorMessage = null,
             )
         }
@@ -1142,7 +1345,11 @@ class SkysplitViewModel(
                     citySearchError = null,
                     selectedDayIndex = 0,
                     selectedHourIndex = null,
-                    isRefreshing = false,
+                    comparisonData = null,
+                    airQuality = null,
+                    officialWarnings = emptyList(),
+                    accuracySummary = null,
+                    isRefreshing = true,
                     errorMessage = null,
                 )
             }
@@ -1190,7 +1397,11 @@ class SkysplitViewModel(
                 citySearchError = null,
                 selectedDayIndex = 0,
                 selectedHourIndex = null,
-                isRefreshing = false,
+                comparisonData = null,
+                airQuality = null,
+                officialWarnings = emptyList(),
+                accuracySummary = null,
+                isRefreshing = true,
                 errorMessage = null,
             )
         }
@@ -1212,6 +1423,7 @@ class SkysplitViewModel(
             updateBackgroundSchedule(persisted.savedCities, resolvedCity, persisted.settings)
             ConsensusWidgetProvider.requestUpdate(appContext)
             syncManager.scheduleAutoSync()
+            scheduleBoundedCachePrune(protectedCityId = resolvedCity.id)
             switchCityAndLoad(resolvedCity, gen)
         }
     }
@@ -1232,11 +1444,7 @@ class SkysplitViewModel(
 
         val nextCity = removal.nextActiveCity
         val switchGen = if (removal.didSwitchActive && nextCity != null) {
-            val gen = beginCitySwitch(cityId = nextCity.id, cancelLocation = !nextCity.isCurrentLocation)
-            rawForecastsByModel = emptyMap()
-            activeAccuracyHistory = AccuracyHistoryFile()
-            officialWarningsFetchedAtMillis = null
-            gen
+            beginCitySwitch(cityId = nextCity.id, cancelLocation = !nextCity.isCurrentLocation)
         } else {
             null
         }
@@ -1250,11 +1458,12 @@ class SkysplitViewModel(
                 cityGlances = state.cityGlances - city.id,
                 selectedDayIndex = if (removal.didSwitchActive) 0 else state.selectedDayIndex,
                 selectedHourIndex = if (removal.didSwitchActive) null else state.selectedHourIndex,
-                isRefreshing = if (removal.didSwitchActive) false else state.isRefreshing,
+                isRefreshing = if (removal.didSwitchActive) true else state.isRefreshing,
                 errorMessage = if (removal.didSwitchActive) null else state.errorMessage,
                 comparisonData = if (removal.didSwitchActive) null else state.comparisonData,
                 airQuality = if (removal.didSwitchActive) null else state.airQuality,
                 officialWarnings = if (removal.didSwitchActive) emptyList() else state.officialWarnings,
+                accuracySummary = if (removal.didSwitchActive) null else state.accuracySummary,
             )
         }
         if (removal.didSwitchActive) {
@@ -1289,6 +1498,7 @@ class SkysplitViewModel(
             val currentActive = _uiState.value.activeCity
             updateBackgroundSchedule(persisted.savedCities, currentActive, persisted.settings)
             syncManager.scheduleAutoSync()
+            scheduleBoundedCachePrune(protectedCityId = currentActive?.id)
             if (removal.didSwitchActive && nextCity != null && switchGen != null && isCurrentCityGeneration(switchGen, nextCity.id)) {
                 ConsensusWidgetProvider.requestUpdate(appContext)
                 citySwitchJob = viewModelScope.launch {
@@ -1351,6 +1561,9 @@ class SkysplitViewModel(
                 throw ce
             } catch (e: Exception) {
                 if (!searchGenerationGuard.isCurrent(token)) return@launch
+                if (e is IOException) {
+                    connectivityRecoveryGate.markFailure()
+                }
                 _uiState.update {
                     it.copy(
                         citySearchResults = emptyList(),
@@ -1418,8 +1631,9 @@ class SkysplitViewModel(
     }
 
     private fun eligibleMissingModels(city: City, enabled: Set<WeatherModel>): Set<WeatherModel> {
+        val currentForecasts = cityMemory.forecastsFor(city.id)
         return enabled.filterTo(LinkedHashSet()) { model ->
-            if (model in rawForecastsByModel) return@filterTo false
+            if (model in currentForecasts) return@filterTo false
             if (model == WeatherModel.AEMET) {
                 AemetCoverage.isInSpain(city) && cachedAemetApiKey.isNotEmpty()
             } else {
@@ -1493,7 +1707,7 @@ class SkysplitViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                needsConnectivityRecovery.set(true)
+                connectivityRecoveryGate.markFailure()
                 _uiState.update { state ->
                     state.copy(
                         radarState = state.radarState.copy(
@@ -1598,8 +1812,9 @@ class SkysplitViewModel(
     override fun selectAccuracyMetric(metric: AccuracyMetric) {
         val state = _uiState.value
         if (state.selectedAccuracyMetric == metric) return
-        val cityName = state.activeCity?.name.orEmpty()
-        val summary = summarizeAccuracy(activeAccuracyHistory, cityName, metric, state.settings)
+        val city = state.activeCity
+        val cityName = city?.name.orEmpty()
+        val summary = summarizeAccuracy(cityMemory.accuracyFor(city?.id), cityName, metric, state.settings)
         _uiState.update {
             it.copy(
                 selectedAccuracyMetric = metric,
@@ -1612,7 +1827,7 @@ class SkysplitViewModel(
     override fun verifyAccuracyNow() {
         val city = _uiState.value.activeCity ?: return
         val gen = citySwitchGuard.currentGeneration()
-        val baselineForecasts = rawForecastsByModel
+        val baselineForecasts = cityMemory.forecastsFor(city.id)
         accuracyVerifyJob?.cancel()
         accuracyVerifyJob = viewModelScope.launch {
             try {
@@ -1621,14 +1836,15 @@ class SkysplitViewModel(
                 if (!isCurrentCityGeneration(gen, city.id)) return@launch
                 val verified = appStore.updateAccuracyHistory(city.id) { current ->
                     var history = current
-                    if (baselineForecasts.isNotEmpty() && isCurrentCityGeneration(gen, city.id)) {
-                        history = AccuracyEngine.capture(history, baselineForecasts, nowMillis)
+                    val latestForecasts = cityMemory.forecastsFor(city.id).ifEmpty { baselineForecasts }
+                    if (latestForecasts.isNotEmpty() && isCurrentCityGeneration(gen, city.id)) {
+                        history = AccuracyEngine.capture(history, latestForecasts, nowMillis)
                     }
                     AccuracyEngine.verify(history, observations, nowMillis)
                 }
                 if (!isCurrentCityGeneration(gen, city.id)) return@launch
 
-                activeAccuracyHistory = verified
+                cityMemory.updateAccuracyHistory(city.id, verified)
                 val currentState = _uiState.value
                 val summary = withContext(Dispatchers.Default) {
                     summarizeAccuracy(
@@ -1655,7 +1871,7 @@ class SkysplitViewModel(
         val state = _uiState.value
         val summary = state.accuracySummary ?: return
         val city = state.activeCity
-        val history = activeAccuracyHistory
+        val history = cityMemory.accuracyFor(city?.id)
         val selectedMetric = state.selectedAccuracyMetric
         val nowMillis = System.currentTimeMillis()
 
@@ -1837,6 +2053,7 @@ class SkysplitViewModel(
 
     override fun refreshCacheDiagnostics() {
         diagnosticsJob?.cancel()
+        val expectedGen = citySwitchGuard.currentGeneration()
         diagnosticsJob = viewModelScope.launch {
             val state = _uiState.value
             val nowMillis = System.currentTimeMillis()
@@ -1849,16 +2066,19 @@ class SkysplitViewModel(
                     true
                 }
             }
-            val forecastsSnapshot = rawForecastsByModel
-            val failureSnapshot = lastModelFailureReasons
+            val forecastsSnapshot = cityMemory.forecastsFor(activeCity?.id)
+            val failureSnapshot = cityMemory.failuresFor(activeCity?.id)
             val knownSecrets = knownSecretsForRedaction()
-            val warningsFetchedAt = officialWarningsFetchedAtMillis
+            val warningsFetchedAt = cityMemory.warningsFetchedAtFor(activeCity?.id)
             val aqFetchedAt = state.airQuality?.fetchedAtMillis
             val aqEnabled = state.settings.showAirQuality
-            val cityName = state.activeCity?.name.orEmpty()
+            val cityName = activeCity?.name.orEmpty()
 
             val (diskStats, tileStats) = withContext(Dispatchers.IO) {
                 appStore.readDiskCacheStats() to tileCache.diskStats()
+            }
+            if (activeCity != null && !isCurrentCityGeneration(expectedGen, activeCity.id)) {
+                return@launch
             }
             val modelEntries = enabledModels.map { model ->
                 val f = forecastsSnapshot[model]
@@ -1967,6 +2187,8 @@ class SkysplitViewModel(
     }
 
     override fun onCleared() {
+        connectivityRecoveryJob?.cancel()
+        cachePruneJob?.cancel()
         unregisterConnectivityRecoveryCallback()
         appContext.unregisterComponentCallbacks(memoryTrimCallbacks)
         syncManager.close()
@@ -1982,14 +2204,23 @@ class SkysplitViewModel(
                 ?: return
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    triggerConnectivityRecoveryIfNeeded()
+                    val caps = try {
+                        cm.getNetworkCapabilities(network)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (caps != null) {
+                        handleNetworkCapabilities(caps)
+                    }
                 }
 
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                    val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                    if (hasInternet) {
-                        triggerConnectivityRecoveryIfNeeded()
+                    handleNetworkCapabilities(networkCapabilities)
+                }
+
+                override fun onLost(network: Network) {
+                    if (connectivityRecoveryGate.onNetworkLost() == ConnectivityRecoveryAction.CANCEL_PENDING) {
+                        connectivityRecoveryJob?.cancel()
                     }
                 }
             }
@@ -1997,6 +2228,21 @@ class SkysplitViewModel(
             connectivityManager = cm
             networkCallback = callback
         } catch (_: Exception) {
+        }
+    }
+
+    private fun handleNetworkCapabilities(caps: NetworkCapabilities) {
+        val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val targets = ConnectivityRecoveryGate.evaluateTargets(
+            state = _uiState.value,
+            hasPendingFailure = connectivityRecoveryGate.hasPendingFailure(),
+            nowMillis = System.currentTimeMillis(),
+        )
+        when (connectivityRecoveryGate.onCapabilitiesChanged(hasInternet, isValidated, targets.any)) {
+            ConnectivityRecoveryAction.CANCEL_PENDING -> connectivityRecoveryJob?.cancel()
+            ConnectivityRecoveryAction.SCHEDULE_DEBOUNCED -> scheduleDebouncedConnectivityRecovery()
+            ConnectivityRecoveryAction.NONE -> Unit
         }
     }
 
@@ -2013,25 +2259,25 @@ class SkysplitViewModel(
         }
     }
 
-    private fun triggerConnectivityRecoveryIfNeeded() {
-        val state = _uiState.value
-        val radarNeedsRecovery = state.activeTab == SkysplitTab.RADAR &&
-            (state.radarState.errorMessage != null || state.radarState.frames.isEmpty())
-        val forecastNeedsRecovery = needsConnectivityRecovery.get() ||
-            state.errorMessage != null ||
-            (state.isHydrated && state.comparisonData == null && !state.isRefreshing)
-        if (!forecastNeedsRecovery && !radarNeedsRecovery) return
-
-        val now = System.currentTimeMillis()
-        val prev = lastAutoRecoveryMillis.get()
-        if (now - prev < CONNECTIVITY_RECOVERY_DEBOUNCE_MILLIS) return
-        if (!lastAutoRecoveryMillis.compareAndSet(prev, now)) return
-
-        viewModelScope.launch {
-            tileCache.resetBackoff()
+    private fun scheduleDebouncedConnectivityRecovery() {
+        connectivityRecoveryJob?.cancel()
+        connectivityRecoveryJob = viewModelScope.launch {
+            delay(CONNECTIVITY_SETTLE_DEBOUNCE_MILLIS)
+            val nowMillis = System.currentTimeMillis()
             val current = _uiState.value
+            val targets = ConnectivityRecoveryGate.evaluateTargets(
+                state = current,
+                hasPendingFailure = connectivityRecoveryGate.hasPendingFailure(),
+                nowMillis = nowMillis,
+            )
+            val isAlreadyBusy = current.isRefreshing && !targets.refreshRadar && !targets.retryCitySearch
+            if (!connectivityRecoveryGate.tryBeginRecovery(nowMillis, isAlreadyBusy, targets.any)) {
+                return@launch
+            }
+
+            tileCache.resetBackoff()
             val city = current.activeCity
-            if (forecastNeedsRecovery && city != null && !current.isRefreshing) {
+            if (targets.refreshForecasts && city != null) {
                 val gen = citySwitchGuard.currentGeneration()
                 refreshForecasts(city = city, force = false, expectedGeneration = gen)
                 if (current.settings.showAirQuality) {
@@ -2039,8 +2285,11 @@ class SkysplitViewModel(
                 }
                 refreshOfficialWarnings(city = city, force = false, expectedGeneration = gen)
             }
-            if (radarNeedsRecovery && !_uiState.value.radarState.isLoading) {
+            if (targets.refreshRadar) {
                 refreshRadar()
+            }
+            if (targets.retryCitySearch) {
+                retryCitySearch()
             }
         }
     }
@@ -2062,13 +2311,15 @@ class SkysplitViewModel(
         officialWarningsJob?.cancel()
         accuracyVerifyJob?.cancel()
         tileVersionBumpJob?.cancel()
+        diagnosticsJob?.cancel()
+        connectivityRecoveryJob?.cancel()
         if (cancelLocation) {
             locationRequestGuard.invalidate()
             locationJob?.cancel()
         }
         tileCache.cancelPendingLoads()
         lastStormTrackKey = null
-        lastModelFailureReasons = emptyMap()
+        cityMemory.clearForCitySwitch(cityId)
         return nextGen
     }
 
@@ -2142,12 +2393,26 @@ class SkysplitViewModel(
             WeatherModel.AEMET !in cachedMap
         val willRefresh = cached == null || age > AppStore.FRESH_CACHE_AGE_MILLIS || needsAemetFetch
 
-        rawForecastsByModel = cachedMap
-        lastModelFailureReasons = emptyMap()
-        activeAccuracyHistory = history
-        officialWarningsFetchedAtMillis = cachedWarnings?.fetchedAtMillis
+        cityMemory.setCitySnapshot(
+            cityId = city.id,
+            forecastsByModel = cachedMap,
+            failureReasons = emptyMap(),
+            history = history,
+            warningsFetchedAt = cachedWarnings?.fetchedAtMillis,
+        )
 
         _uiState.update { state ->
+            val updatedGlances = if (activeGlance != null) {
+                CityStateReducer.filterGlancesForRetainedCities(
+                    glances = state.cityGlances + (city.id to activeGlance),
+                    savedCities = state.savedCities,
+                    currentLocationCity = state.currentLocationCity,
+                    activeCity = state.activeCity,
+                    deletedCityIds = deletedCityTombstones.activeIds(),
+                )
+            } else {
+                state.cityGlances
+            }
             state.copy(
                 comparisonData = comparison,
                 // Prevent 1-frame flash of ModelsEmptyState when switching to an uncached city.
@@ -2155,11 +2420,7 @@ class SkysplitViewModel(
                 airQuality = cachedAirQuality,
                 officialWarnings = cachedWarnings?.warnings.orEmpty(),
                 accuracySummary = summary,
-                cityGlances = if (activeGlance != null) {
-                    state.cityGlances + (city.id to activeGlance)
-                } else {
-                    state.cityGlances
-                },
+                cityGlances = updatedGlances,
                 errorMessage = null,
                 radarState = state.radarState.copy(
                     windSpeedMs = comparison?.current?.windSpeedMs?.median,
@@ -2190,20 +2451,25 @@ class SkysplitViewModel(
         officialWarningsJob?.cancel()
         officialWarningsJob = viewModelScope.launch {
             val nowMillis = System.currentTimeMillis()
-            val maxAge = if (force) AppStore.FRESH_CACHE_AGE_MILLIS else AppStore.OFFICIAL_WARNINGS_FRESH_AGE_MILLIS
-            val cached = appStore.readOfficialWarningsCache(city.id, maxAgeMillis = maxAge, nowMillis = nowMillis)
-            if (cached != null) {
-                if (isCurrentCityGeneration(expectedGeneration, city.id)) {
-                    officialWarningsFetchedAtMillis = cached.fetchedAtMillis
-                    _uiState.update { it.copy(officialWarnings = cached.warnings) }
+            if (shouldReadAuxiliaryDiskCache(force)) {
+                val cached = appStore.readOfficialWarningsCache(
+                    cityId = city.id,
+                    maxAgeMillis = AppStore.OFFICIAL_WARNINGS_FRESH_AGE_MILLIS,
+                    nowMillis = nowMillis,
+                )
+                if (cached != null) {
+                    if (isCurrentCityGeneration(expectedGeneration, city.id)) {
+                        cityMemory.updateWarningsFetchedAt(city.id, cached.fetchedAtMillis)
+                        _uiState.update { it.copy(officialWarnings = cached.warnings) }
+                    }
+                    return@launch
                 }
-                return@launch
             }
             val fetched = forecastClient.fetchOfficialWarnings(city, nowMillis)
             if (fetched != null && isCurrentCityGeneration(expectedGeneration, city.id)) {
                 appStore.writeOfficialWarningsCache(fetched)
                 if (isCurrentCityGeneration(expectedGeneration, city.id)) {
-                    officialWarningsFetchedAtMillis = fetched.fetchedAtMillis
+                    cityMemory.updateWarningsFetchedAt(city.id, fetched.fetchedAtMillis)
                     _uiState.update { it.copy(officialWarnings = fetched.warnings) }
                 }
             }
@@ -2215,13 +2481,18 @@ class SkysplitViewModel(
         airQualityJob = viewModelScope.launch {
             if (!_uiState.value.settings.showAirQuality) return@launch
             val nowMillis = System.currentTimeMillis()
-            val maxAge = if (force) AppStore.FRESH_CACHE_AGE_MILLIS else AppStore.AIR_QUALITY_FRESH_AGE_MILLIS
-            val cached = appStore.readAirQualityCache(city.id, maxAgeMillis = maxAge, nowMillis = nowMillis)
-            if (cached != null) {
-                if (isCurrentCityGeneration(expectedGeneration, city.id)) {
-                    _uiState.update { it.copy(airQuality = cached) }
+            if (shouldReadAuxiliaryDiskCache(force)) {
+                val cached = appStore.readAirQualityCache(
+                    cityId = city.id,
+                    maxAgeMillis = AppStore.AIR_QUALITY_FRESH_AGE_MILLIS,
+                    nowMillis = nowMillis,
+                )
+                if (cached != null) {
+                    if (isCurrentCityGeneration(expectedGeneration, city.id)) {
+                        _uiState.update { it.copy(airQuality = cached) }
+                    }
+                    return@launch
                 }
-                return@launch
             }
             val fetched: AirQualityForecast? = forecastClient.fetchAirQuality(city, nowMillis)
             if (fetched != null && isCurrentCityGeneration(expectedGeneration, city.id) && _uiState.value.settings.showAirQuality) {
@@ -2239,7 +2510,6 @@ class SkysplitViewModel(
         missingModelsJob?.cancel()
         forecastRefreshJob = viewModelScope.launch {
             if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
-            val baselineForecasts = LinkedHashMap(rawForecastsByModel)
             _uiState.update { it.copy(isRefreshing = true) }
             try {
                 val nowMillis = System.currentTimeMillis()
@@ -2256,18 +2526,20 @@ class SkysplitViewModel(
                     return@launch
                 }
 
+                // Merge against the latest city-scoped baseline so concurrent completions never clobber newer data.
+                val latestBaseline = cityMemory.forecastsFor(city.id)
                 val mergeResult = ForecastSwrMerger.merge(
-                    baseline = baselineForecasts,
+                    baseline = latestBaseline,
                     fetched = fetched,
                     nowMillis = nowMillis,
                     knownSecrets = knownSecretsForRedaction(),
                 )
-                lastModelFailureReasons = mergeResult.failedModels
+                cityMemory.updateFailureReasons(city.id, mergeResult.failedModels)
 
                 // When every fetched model failed (e.g. offline / airplane mode), keep existing valid
                 // cached forecasts untouched and surface an actionable offline banner.
                 if (mergeResult.allFetchedFailed || !mergeResult.hasAnyValidData) {
-                    needsConnectivityRecovery.set(true)
+                    connectivityRecoveryGate.markFailure()
                     if (isCurrentCityGeneration(expectedGeneration, city.id)) {
                         _uiState.update { state ->
                             state.copy(
@@ -2286,9 +2558,13 @@ class SkysplitViewModel(
                     return@launch
                 }
 
-                needsConnectivityRecovery.set(false)
+                connectivityRecoveryGate.clearFailure()
                 val merged = mergeResult.mergedForecasts
                 appStore.writeForecastCache(city.id, merged.values, mergeResult.cacheTimestampMillis)
+                if (forecastWritesSincePrune.incrementAndGet() >= CACHE_PRUNE_WRITE_INTERVAL) {
+                    forecastWritesSincePrune.set(0)
+                    scheduleBoundedCachePrune(protectedCityId = city.id, nowMillis = nowMillis)
+                }
                 if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
                 ConsensusWidgetProvider.requestUpdate(appContext)
 
@@ -2318,30 +2594,43 @@ class SkysplitViewModel(
                 }
                 if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
 
-                rawForecastsByModel = merged
-                activeAccuracyHistory = finalHistory
+                cityMemory.updateForecasts(city.id, merged, mergeResult.failedModels)
+                cityMemory.updateAccuracyHistory(city.id, finalHistory)
 
                 _uiState.update { state ->
+                    val nextGlances = if (updatedGlance != null) {
+                        CityStateReducer.filterGlancesForRetainedCities(
+                            glances = state.cityGlances + (city.id to updatedGlance),
+                            savedCities = state.savedCities,
+                            currentLocationCity = state.currentLocationCity,
+                            activeCity = state.activeCity,
+                            deletedCityIds = deletedCityTombstones.activeIds(),
+                        )
+                    } else {
+                        state.cityGlances
+                    }
                     state.copy(
                         isRefreshing = false,
                         errorMessage = null,
                         comparisonData = comparison,
                         accuracySummary = accuracySummary,
-                        cityGlances = if (updatedGlance != null) {
-                            state.cityGlances + (city.id to updatedGlance)
-                        } else {
-                            state.cityGlances
-                        },
+                        cityGlances = nextGlances,
                         radarState = state.radarState.copy(
                             windSpeedMs = comparison.current?.windSpeedMs?.median,
                             windDirectionDeg = comparison.current?.windDirectionDeg,
                         ),
                     )
                 }
+
+                // If the user enabled additional models mid-refresh, fetch only the newly missing ones.
+                val newlyMissing = eligibleMissingModels(city, _uiState.value.settings.enabledModels)
+                if (newlyMissing.isNotEmpty() && isCurrentCityGeneration(expectedGeneration, city.id)) {
+                    fetchMissingModels(city, newlyMissing, expectedGeneration = expectedGeneration)
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                needsConnectivityRecovery.set(true)
+                connectivityRecoveryGate.markFailure()
                 if (isCurrentCityGeneration(expectedGeneration, city.id)) {
                     _uiState.update { state ->
                         state.copy(
@@ -2362,9 +2651,9 @@ class SkysplitViewModel(
         missingModelsJob?.cancel()
         missingModelsJob = viewModelScope.launch {
             if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
-            val targets = eligibleMissingModels(city, missingModels)
+            // Include all currently enabled missing models so rapid multi-toggles never drop an earlier toggle.
+            val targets = eligibleMissingModels(city, _uiState.value.settings.enabledModels + missingModels)
             if (targets.isEmpty()) return@launch
-            val baselineForecasts = LinkedHashMap(rawForecastsByModel)
             _uiState.update { it.copy(isRefreshing = true) }
             try {
                 val nowMillis = System.currentTimeMillis()
@@ -2381,13 +2670,14 @@ class SkysplitViewModel(
                     _uiState.update { it.copy(isRefreshing = false) }
                     return@launch
                 }
+                val latestBaseline = cityMemory.forecastsFor(city.id)
                 val mergeResult = ForecastSwrMerger.merge(
-                    baseline = baselineForecasts,
+                    baseline = latestBaseline,
                     fetched = fetched,
                     nowMillis = nowMillis,
                     knownSecrets = knownSecretsForRedaction(),
                 )
-                val nextFailures = LinkedHashMap(lastModelFailureReasons)
+                val nextFailures = LinkedHashMap(cityMemory.failuresFor(city.id))
                 for ((model, forecast) in fetched) {
                     if (forecast.error == null && forecast.points.isNotEmpty()) {
                         nextFailures.remove(model)
@@ -2395,7 +2685,13 @@ class SkysplitViewModel(
                         mergeResult.failedModels[model]?.let { nextFailures[model] = it }
                     }
                 }
-                lastModelFailureReasons = nextFailures
+                cityMemory.updateFailureReasons(city.id, nextFailures)
+
+                if (mergeResult.allFetchedFailed) {
+                    connectivityRecoveryGate.markFailure()
+                } else if (mergeResult.refreshedModelCount > 0) {
+                    connectivityRecoveryGate.clearFailure()
+                }
 
                 val combined = mergeResult.mergedForecasts
                 // Never overwrite valid cache timestamps when toggled models fail offline.
@@ -2409,7 +2705,7 @@ class SkysplitViewModel(
                         AccuracyEngine.capture(existing, combined, nowMillis)
                     }
                 } else {
-                    activeAccuracyHistory
+                    cityMemory.accuracyFor(city.id)
                 }
                 if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
 
@@ -2434,23 +2730,38 @@ class SkysplitViewModel(
                 }
                 if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
 
-                rawForecastsByModel = combined
-                activeAccuracyHistory = finalHistory
+                cityMemory.updateForecasts(city.id, combined, nextFailures)
+                cityMemory.updateAccuracyHistory(city.id, finalHistory)
                 _uiState.update { state ->
+                    val nextGlances = if (updatedGlance != null) {
+                        CityStateReducer.filterGlancesForRetainedCities(
+                            glances = state.cityGlances + (city.id to updatedGlance),
+                            savedCities = state.savedCities,
+                            currentLocationCity = state.currentLocationCity,
+                            activeCity = state.activeCity,
+                            deletedCityIds = deletedCityTombstones.activeIds(),
+                        )
+                    } else {
+                        state.cityGlances
+                    }
+                    val nextError = when {
+                        mergeResult.refreshedModelCount > 0 -> null
+                        mergeResult.allFetchedFailed && state.comparisonData == null ->
+                            "Could not reach weather providers. Check your connection."
+                        else -> state.errorMessage
+                    }
                     state.copy(
                         isRefreshing = false,
-                        comparisonData = comparison,
+                        errorMessage = nextError,
+                        comparisonData = if (mergeResult.hasAnyValidData) comparison else state.comparisonData,
                         accuracySummary = accuracySummary,
-                        cityGlances = if (updatedGlance != null) {
-                            state.cityGlances + (city.id to updatedGlance)
-                        } else {
-                            state.cityGlances
-                        },
+                        cityGlances = nextGlances,
                     )
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
+                connectivityRecoveryGate.markFailure()
                 if (isCurrentCityGeneration(expectedGeneration, city.id)) {
                     _uiState.update { it.copy(isRefreshing = false) }
                 }
@@ -2547,14 +2858,20 @@ class SkysplitViewModel(
                     fetchMissingModels(activeCity, setOf(WeatherModel.AEMET), expectedGeneration = citySwitchGuard.currentGeneration())
                 }
             } else if (clean.isEmpty() && previous.isNotEmpty()) {
-                if (WeatherModel.AEMET in rawForecastsByModel) {
-                    rawForecastsByModel = rawForecastsByModel - WeatherModel.AEMET
-                    if (activeCity != null && !deletedCityTombstones.contains(activeCity.id)) {
-                        appStore.writeForecastCache(
-                            activeCity.id,
-                            rawForecastsByModel.values,
-                            _uiState.value.comparisonData?.lastUpdatedMillis ?: System.currentTimeMillis(),
-                        )
+                val activeForecasts = cityMemory.forecastsFor(activeCity?.id)
+                if (activeCity != null && WeatherModel.AEMET in activeForecasts) {
+                    val trimmed = activeForecasts - WeatherModel.AEMET
+                    cityMemory.updateForecasts(activeCity.id, trimmed, cityMemory.failuresFor(activeCity.id) - WeatherModel.AEMET)
+                    if (!deletedCityTombstones.contains(activeCity.id)) {
+                        if (trimmed.isEmpty()) {
+                            appStore.deleteForecastCache(activeCity.id)
+                        } else {
+                            appStore.writeForecastCache(
+                                activeCity.id,
+                                trimmed.values,
+                                _uiState.value.comparisonData?.lastUpdatedMillis ?: System.currentTimeMillis(),
+                            )
+                        }
                     }
                     recomputeFromMemory()
                 }
@@ -2576,11 +2893,7 @@ class SkysplitViewModel(
             persisted.savedCities.forEach { deletedCityTombstones.clear(it.id) }
 
             val switchGen = if (resolution.didSwitchActive) {
-                val gen = beginCitySwitch(cityId = nextActive.id, cancelLocation = !nextActive.isCurrentLocation)
-                rawForecastsByModel = emptyMap()
-                activeAccuracyHistory = AccuracyHistoryFile()
-                officialWarningsFetchedAtMillis = null
-                gen
+                beginCitySwitch(cityId = nextActive.id, cancelLocation = !nextActive.isCurrentLocation)
             } else {
                 citySwitchGuard.currentGeneration()
             }
@@ -2603,6 +2916,8 @@ class SkysplitViewModel(
                     airQuality = if (persisted.settings.showAirQuality && !resolution.didSwitchActive) state.airQuality else null,
                     officialWarnings = if (resolution.didSwitchActive) emptyList() else state.officialWarnings,
                     comparisonData = if (resolution.didSwitchActive) null else state.comparisonData,
+                    accuracySummary = if (resolution.didSwitchActive) null else state.accuracySummary,
+                    isRefreshing = if (resolution.didSwitchActive) true else state.isRefreshing,
                     selectedDayIndex = if (resolution.didSwitchActive) 0 else state.selectedDayIndex,
                     selectedHourIndex = if (resolution.didSwitchActive) null else state.selectedHourIndex,
                     errorMessage = if (resolution.didSwitchActive) null else state.errorMessage,
@@ -2627,6 +2942,7 @@ class SkysplitViewModel(
                 refreshAccuracySummaryFormatting()
             }
             refreshCityGlancesFromCache()
+            scheduleBoundedCachePrune(protectedCityId = nextActive.id)
             updateBackgroundSchedule(persisted.savedCities, nextActive, persisted.settings)
             ConsensusWidgetProvider.requestUpdate(appContext)
         }
@@ -2655,7 +2971,8 @@ class SkysplitViewModel(
             prev.themeMode != persistedSettings.themeMode ||
             prev.enabledModels != persistedSettings.enabledModels
         viewModelScope.launch {
-            appStore.updateSettings { it.copy(settings = persistedSettings) }
+            // Always persist the latest authoritative settings snapshot so concurrent toggles never regress.
+            appStore.updateSettings { it.copy(settings = _uiState.value.settings) }
             if (shouldRefreshWidget) {
                 ConsensusWidgetProvider.requestUpdate(appContext)
             }
@@ -2665,9 +2982,9 @@ class SkysplitViewModel(
     private fun recomputeFromMemory() {
         val state = _uiState.value
         val city = state.activeCity ?: return
-        val snapshotForecasts = rawForecastsByModel
+        val snapshotForecasts = cityMemory.forecastsFor(city.id)
         if (snapshotForecasts.isEmpty()) return
-        val snapshotHistory = activeAccuracyHistory
+        val snapshotHistory = cityMemory.accuracyFor(city.id)
         val settings = state.settings
         val expectedGen = citySwitchGuard.currentGeneration()
         recomputeJob?.cancel()
@@ -2692,11 +3009,42 @@ class SkysplitViewModel(
             }
             if (!isCurrentCityGeneration(expectedGen, city.id)) return@launch
             _uiState.update { current ->
+                val nextGlances = if (glance != null) {
+                    CityStateReducer.filterGlancesForRetainedCities(
+                        glances = current.cityGlances + (city.id to glance),
+                        savedCities = current.savedCities,
+                        currentLocationCity = current.currentLocationCity,
+                        activeCity = current.activeCity,
+                        deletedCityIds = deletedCityTombstones.activeIds(),
+                    )
+                } else {
+                    current.cityGlances
+                }
                 current.copy(
                     comparisonData = comparison,
-                    cityGlances = if (glance != null) current.cityGlances + (city.id to glance) else current.cityGlances,
+                    cityGlances = nextGlances,
                 )
             }
+        }
+    }
+
+    private fun scheduleBoundedCachePrune(
+        protectedCityId: String? = _uiState.value.activeCity?.id,
+        nowMillis: Long = System.currentTimeMillis(),
+    ) {
+        cachePruneJob?.cancel()
+        cachePruneJob = viewModelScope.launch {
+            val state = _uiState.value
+            val retainedIds = buildSet {
+                state.activeCity?.id?.let(::add)
+                state.currentLocationCity?.id?.let(::add)
+                state.savedCities.forEach { add(it.id) }
+            }
+            appStore.pruneCacheFiles(
+                retainedCityIds = retainedIds,
+                nowMillis = nowMillis,
+                protectedCityId = protectedCityId,
+            )
         }
     }
 
@@ -2759,8 +3107,9 @@ class SkysplitViewModel(
 
     private fun refreshAccuracySummaryFormatting() {
         val state = _uiState.value
-        val cityName = state.activeCity?.name.orEmpty()
-        val summary = summarizeAccuracy(activeAccuracyHistory, cityName, state.selectedAccuracyMetric, state.settings)
+        val city = state.activeCity
+        val cityName = city?.name.orEmpty()
+        val summary = summarizeAccuracy(cityMemory.accuracyFor(city?.id), cityName, state.selectedAccuracyMetric, state.settings)
         _uiState.update { it.copy(accuracySummary = summary) }
     }
 
@@ -2769,7 +3118,7 @@ class SkysplitViewModel(
         forecasts: Map<WeatherModel, ModelForecast>,
         settings: AppSettings,
         nowMillis: Long,
-        accuracyHistory: AccuracyHistoryFile = activeAccuracyHistory,
+        accuracyHistory: AccuracyHistoryFile = cityMemory.accuracyFor(city.id),
     ): ComparisonData {
         val weights = if (settings.weightConsensusByAccuracy && accuracyHistory.cityId == city.id) {
             val overallSummary = AccuracyEngine.summarize(
@@ -2798,19 +3147,11 @@ class SkysplitViewModel(
             systemIs24Hour = DateFormat.is24HourFormat(appContext),
         )
         val resolvedClock = if (use24h) ClockFormat.H24 else ClockFormat.H12
-        val timeZone = ForecastAligner.resolveTimeZone(city.timeZoneId)
-        val clockAwareRainTimeline = ConsensusEngine.buildRainTimeline(
-            hourly = base.hourly,
-            models = base.models,
-            timeZone = timeZone,
-            clockFormat = resolvedClock,
-        )
-        val clockAwareHeadline = buildClockAwareSummaryHeadline(base, resolvedClock)
-        val metric = _uiState.value.selectedMetric
-        return base.copy(
-            rainTimeline = clockAwareRainTimeline,
-            summaryHeadline = clockAwareHeadline,
-            biggestSplit = if (metric == MetricKind.TEMP) base.biggestSplit else ConsensusEngine.biggestSplit(base, metric),
+        return applyClockAwareComparisonFields(
+            base = base,
+            settings = settings,
+            resolvedClock = resolvedClock,
+            selectedMetric = _uiState.value.selectedMetric,
         )
     }
 
@@ -3234,6 +3575,44 @@ class SkysplitViewModel(
         private const val SHARE_FILE_MAX_AGE_MILLIS: Long = 24L * 3_600_000L
         private const val MAX_RETAINED_SHARE_FILES: Int = 5
         private const val CONNECTIVITY_RECOVERY_DEBOUNCE_MILLIS: Long = 3_000L
+        private const val CONNECTIVITY_SETTLE_DEBOUNCE_MILLIS: Long = 650L
+        private const val CACHE_PRUNE_WRITE_INTERVAL: Int = 6
+
+        internal fun shouldReadAuxiliaryDiskCache(force: Boolean): Boolean = !force
+
+        internal fun applyClockAwareComparisonFields(
+            base: ComparisonData,
+            settings: AppSettings,
+            resolvedClock: ClockFormat,
+            selectedMetric: MetricKind,
+            locale: Locale = Locale.getDefault(),
+        ): ComparisonData {
+            val timeZone = ForecastAligner.resolveTimeZone(base.city.timeZoneId)
+            val clockAwareRainTimeline = ConsensusEngine.buildRainTimeline(
+                hourly = base.hourly,
+                models = base.models,
+                timeZone = timeZone,
+                clockFormat = resolvedClock,
+            )
+            val clockAwareOutdoorWindow = ConsensusEngine.findOutdoorWindow(
+                hourly = base.hourly,
+                preset = settings.outdoorPreset,
+                timeZone = timeZone,
+                clockFormat = resolvedClock,
+                customThresholds = settings.customOutdoorThresholds,
+            )
+            val clockAwareHeadline = buildClockAwareSummaryHeadline(base, resolvedClock, locale)
+            return base.copy(
+                rainTimeline = clockAwareRainTimeline,
+                outdoorWindow = clockAwareOutdoorWindow,
+                summaryHeadline = clockAwareHeadline,
+                biggestSplit = if (selectedMetric == MetricKind.TEMP) {
+                    base.biggestSplit
+                } else {
+                    ConsensusEngine.biggestSplit(base, selectedMetric)
+                },
+            )
+        }
 
         internal fun mergeCityIntoSavedList(
             savedCities: List<City>,

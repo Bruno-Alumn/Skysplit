@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -123,6 +124,7 @@ fun SettingsSheet(
 ) {
     val colors = LocalSkysplitColors.current
     val context = LocalContext.current
+    val useStackedFields = LocalDensity.current.fontScale >= 1.5f
     val settings = state.settings
     val syncState = state.syncState
     val updateState = state.updateState
@@ -543,12 +545,12 @@ fun SettingsSheet(
                                 .fillMaxWidth()
                                 .semantics(mergeDescendants = true) {
                                     contentDescription = buildString {
-                                        append(statusHeadline)
+                                        append(statusHeadline.replace(" · ", ", "))
                                         append(". Status: ")
                                         append(listenerLabel)
                                         if (lastSyncSummary != null) {
                                             append(". ")
-                                            append(lastSyncSummary)
+                                            append(lastSyncSummary.replace(" · ", ", "))
                                         }
                                     }
                                 },
@@ -738,25 +740,47 @@ fun SettingsSheet(
                         }
                     }
 
-                    // Add peer manually
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MinimalTextField(
-                            value = peerHostDraft,
-                            onValueChange = { peerHostDraft = it },
-                            placeholder = "100.x.y.z or host.ts.net",
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            onKeyboardAction = { submitPeerHost() },
-                            modifier = Modifier.weight(1f),
-                        )
-                        MinimalOutlineButton(
-                            label = "Add",
-                            enabled = peerHostDraft.trim().isNotEmpty(),
-                            onClick = ::submitPeerHost,
-                        )
+                    // Add peer manually (stacks cleanly at >= 1.5x Dynamic Type so input never crushes)
+                    if (useStackedFields) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            MinimalTextField(
+                                value = peerHostDraft,
+                                onValueChange = { peerHostDraft = it },
+                                placeholder = "100.x.y.z or host.ts.net",
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                onKeyboardAction = { submitPeerHost() },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            MinimalOutlineButton(
+                                label = "Add peer",
+                                enabled = peerHostDraft.trim().isNotEmpty(),
+                                onClick = ::submitPeerHost,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            MinimalTextField(
+                                value = peerHostDraft,
+                                onValueChange = { peerHostDraft = it },
+                                placeholder = "100.x.y.z or host.ts.net",
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                onKeyboardAction = { submitPeerHost() },
+                                modifier = Modifier.weight(1f),
+                            )
+                            MinimalOutlineButton(
+                                label = "Add",
+                                enabled = peerHostDraft.trim().isNotEmpty(),
+                                onClick = ::submitPeerHost,
+                            )
+                        }
                     }
 
                     // Optional passphrase (collapsed by default — not required on Tailscale)
@@ -960,45 +984,88 @@ fun SettingsSheet(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MinimalTextField(
-                            value = aemetKeyDraft,
-                            onValueChange = { aemetKeyDraft = it },
-                            placeholder = if (syncState.hasAemetKey) "Replace AEMET API key" else "Paste AEMET OpenData key",
-                            isSecret = true,
-                            revealSecret = showAemetDraft,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            onKeyboardAction = { submitAemetKey() },
-                            modifier = Modifier.weight(1f),
-                            trailing = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .clickable(role = Role.Button) { showAemetDraft = !showAemetDraft }
-                                        .semantics {
-                                            contentDescription = if (showAemetDraft) "Hide AEMET key" else "Show AEMET key"
-                                            stateDescription = if (showAemetDraft) "Visible" else "Hidden"
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    VisibilityGlyph(
-                                        visible = showAemetDraft,
-                                        color = colors.softInk,
-                                        size = 18.dp,
-                                    )
-                                }
-                            },
-                        )
-                        MinimalOutlineButton(
-                            label = "Save",
-                            enabled = aemetKeyDraft.trim().isNotEmpty(),
-                            onClick = ::submitAemetKey,
-                        )
+                    if (useStackedFields) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            MinimalTextField(
+                                value = aemetKeyDraft,
+                                onValueChange = { aemetKeyDraft = it },
+                                placeholder = if (syncState.hasAemetKey) "Replace AEMET API key" else "Paste AEMET OpenData key",
+                                isSecret = true,
+                                revealSecret = showAemetDraft,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                onKeyboardAction = { submitAemetKey() },
+                                modifier = Modifier.fillMaxWidth(),
+                                trailing = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button) { showAemetDraft = !showAemetDraft }
+                                            .semantics {
+                                                contentDescription = if (showAemetDraft) "Hide AEMET key" else "Show AEMET key"
+                                                stateDescription = if (showAemetDraft) "Visible" else "Hidden"
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        VisibilityGlyph(
+                                            visible = showAemetDraft,
+                                            color = colors.softInk,
+                                            size = 18.dp,
+                                        )
+                                    }
+                                },
+                            )
+                            MinimalOutlineButton(
+                                label = "Save key",
+                                enabled = aemetKeyDraft.trim().isNotEmpty(),
+                                onClick = ::submitAemetKey,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            MinimalTextField(
+                                value = aemetKeyDraft,
+                                onValueChange = { aemetKeyDraft = it },
+                                placeholder = if (syncState.hasAemetKey) "Replace AEMET API key" else "Paste AEMET OpenData key",
+                                isSecret = true,
+                                revealSecret = showAemetDraft,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                onKeyboardAction = { submitAemetKey() },
+                                modifier = Modifier.weight(1f),
+                                trailing = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button) { showAemetDraft = !showAemetDraft }
+                                            .semantics {
+                                                contentDescription = if (showAemetDraft) "Hide AEMET key" else "Show AEMET key"
+                                                stateDescription = if (showAemetDraft) "Visible" else "Hidden"
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        VisibilityGlyph(
+                                            visible = showAemetDraft,
+                                            color = colors.softInk,
+                                            size = 18.dp,
+                                        )
+                                    }
+                                },
+                            )
+                            MinimalOutlineButton(
+                                label = "Save",
+                                enabled = aemetKeyDraft.trim().isNotEmpty(),
+                                onClick = ::submitAemetKey,
+                            )
+                        }
                     }
 
                     if (aemetFeedback != null) {
@@ -1304,8 +1371,14 @@ private fun ModelFreshnessRow(
         }
     }
 
+    val spokenRow = remember(entry, statusText) {
+        "${entry.model.displayName}: ${statusText.replace(" · ", ", ").replace(" h", " hours")}"
+    }
+
     FlowRow(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) { contentDescription = spokenRow },
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.spacedBy(2.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
@@ -1342,8 +1415,14 @@ private fun DiagnosticStatRow(
     value: String,
 ) {
     val colors = LocalSkysplitColors.current
+    val spokenStat = remember(label, value) {
+        "$label: ${value.replace(" · ", ", ")}"
+    }
+
     FlowRow(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) { contentDescription = spokenStat },
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.spacedBy(2.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
@@ -1391,58 +1470,92 @@ private fun HourStepperPill(
     onStep: (Int) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.wash)
-            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.softInk,
-            modifier = Modifier.padding(start = 6.dp, end = 2.dp),
-        )
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .clickable(
-                    role = Role.Button,
-                    onClickLabel = "Decrease $label hour",
-                ) { onStep(-1) },
-            contentAlignment = Alignment.Center,
+    val useStacked = LocalDensity.current.fontScale >= 1.5f
+    val formattedHour = formatHourLabel(hour, use24Hour)
+    val controls: @Composable () -> Unit = {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Decrease $label hour",
+                    ) { onStep(-1) }
+                    .semantics { contentDescription = "Decrease $label hour, currently $formattedHour" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "−",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                )
+            }
             Text(
-                text = "−",
-                style = MaterialTheme.typography.titleMedium,
+                text = formattedHour,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 2.dp),
             )
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = "Increase $label hour",
+                    ) { onStep(1) }
+                    .semantics { contentDescription = "Increase $label hour, currently $formattedHour" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "+",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.ink,
+                )
+            }
         }
-        Text(
-            text = formatHourLabel(hour, use24Hour),
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.ink,
-            modifier = Modifier.padding(horizontal = 2.dp),
-        )
-        Box(
+    }
+
+    if (useStacked) {
+        Column(
             modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .clickable(
-                    role = Role.Button,
-                    onClickLabel = "Increase $label hour",
-                ) { onStep(1) },
-            contentAlignment = Alignment.Center,
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.wash)
+                .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = "+",
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.ink,
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.softInk,
             )
+            controls()
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(colors.wash)
+                .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.softInk,
+                modifier = Modifier.padding(start = 6.dp, end = 2.dp),
+            )
+            controls()
         }
     }
 }
@@ -1547,14 +1660,14 @@ private fun SyncPeerRow(
             .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Column(
                 modifier = Modifier
-                    .weight(1f)
                     .padding(end = 8.dp)
                     .semantics(mergeDescendants = true) {
                         contentDescription = status.contentDescription
@@ -1575,7 +1688,7 @@ private fun SyncPeerRow(
                         text = peerDisplayName,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }

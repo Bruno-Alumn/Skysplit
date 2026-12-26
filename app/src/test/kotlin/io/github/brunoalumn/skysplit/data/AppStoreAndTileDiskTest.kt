@@ -644,4 +644,68 @@ class AppStoreAndTileDiskTest {
         val newestMuni = String.format(java.util.Locale.US, "%05d", 28000 + newestIdx)
         assertEquals(newestMuni, store.readAemetMunicipalityId(newestCoord, nowMillis = now + newestIdx * 1_000L - 120_000L))
     }
+
+    @Test
+    fun `AppStore pruneCacheFiles evicts ephemeral snapshots before 30-day accuracy history and skips empty writes`() = runTest {
+        val store = AppStore(File(tempDir, "store_evict_priority"))
+        val now = 1_797_940_800_000L
+
+        // Empty or blank forecast cache writes must not create dead shell files on disk
+        store.writeForecastCache("   ", emptyList(), fetchedAtMillis = now)
+        store.writeForecastCache("empty_skip", emptyList(), fetchedAtMillis = now)
+        assertFalse(store.forecastCacheFile("empty_skip").exists())
+
+        // Write 30-day accuracy history (older mtime: 5 days ago) + 3 newer snapshot forecast files
+        val accuracy = AccuracyHistoryFile(
+            cityId = "madrid",
+            pending = listOf(AccuracySnapshot("ecmwf_ifs", 6, now + 6L * 3_600_000L, temperatureC = 20.0)),
+        )
+        store.writeAccuracyHistory(accuracy)
+        val accFile = store.accuracyFile("madrid")
+        assertTrue(accFile.setLastModified(now - 5L * 86_400_000L))
+
+        val points = (0 until 24).map { h ->
+            ForecastPoint(epochMillis = now + h * 3_600_000L, temperatureC = 15.0 + h * 0.2, windSpeedMs = 3.0)
+        }
+        val modelForecast = ModelForecast(WeatherModel.ECMWF, now, points)
+        store.writeForecastCache("madrid", listOf(modelForecast), fetchedAtMillis = now)
+        store.writeForecastCache("paris", listOf(modelForecast), fetchedAtMillis = now)
+        store.writeForecastCache("london", listOf(modelForecast), fetchedAtMillis = now)
+        assertTrue(store.forecastCacheFile("paris").setLastModified(now - 30_000L))
+        assertTrue(store.forecastCacheFile("london").setLastModified(now - 20_000L))
+        assertTrue(store.forecastCacheFile("madrid").setLastModified(now - 10_000L))
+
+        // Set byte cap just big enough for accuracy file + 1 forecast file, forcing eviction of 2 snapshots
+        val budget = accFile.length() + store.forecastCacheFile("madrid").length() + 64L
+        val deleted = store.pruneCacheFiles(
+            retainedCityIds = setOf("madrid", "paris", "london"),
+            nowMillis = now,
+            maxTotalCacheBytes = budget,
+        )
+        assertTrue(deleted >= 2, "Expected at least 2 evicted snapshot files, deleted=$deleted")
+        assertTrue(accFile.exists(), "30-day accuracy history must NOT be evicted before ephemeral forecast snapshots")
+        assertTrue(store.forecastCacheFile("madrid").exists(), "Newest forecast snapshot should survive")
+        assertFalse(store.forecastCacheFile("paris").exists(), "Oldest forecast snapshot should be evicted first")
+        assertFalse(store.forecastCacheFile("london").exists(), "Second-oldest forecast snapshot should be evicted next")
+
+        // Snapshot file-count cap preserves protected active city even when its mtime is oldest
+        store.writeForecastCache("active_city", listOf(modelForecast), fetchedAtMillis = now)
+        store.writeForecastCache("browse_1", listOf(modelForecast), fetchedAtMillis = now)
+        store.writeForecastCache("browse_2", listOf(modelForecast), fetchedAtMillis = now)
+        assertTrue(store.forecastCacheFile("active_city").setLastModified(now - 90_000L))
+        assertTrue(store.forecastCacheFile("browse_1").setLastModified(now - 30_000L))
+        assertTrue(store.forecastCacheFile("browse_2").setLastModified(now - 10_000L))
+
+        val trimmed = store.pruneCacheFiles(
+            retainedCityIds = setOf("active_city", "browse_1", "browse_2"),
+            nowMillis = now,
+            maxTotalCacheBytes = AppStore.MAX_TOTAL_CACHE_BYTES,
+            maxSnapshotFiles = 2,
+            protectedCityId = "active_city",
+        )
+        assertTrue(trimmed >= 1)
+        assertTrue(store.forecastCacheFile("active_city").exists(), "Protected active city must survive file-count eviction")
+        assertFalse(store.forecastCacheFile("browse_1").exists(), "Oldest non-protected snapshot must be evicted")
+        assertTrue(store.forecastCacheFile("browse_2").exists(), "Newest snapshot should survive")
+    }
 }

@@ -186,10 +186,11 @@ internal fun WindSummaryContent(
     val colors = LocalSkysplitColors.current
     val speedLabel = RadarMath.formatWindSpeed(windSpeedMs, windUnit)
     val cardinal = RadarMath.windDirectionCardinal(windDirectionDeg)
+    val spokenDir = RadarMath.windDirectionSpoken(windDirectionDeg)
 
     Row(
         modifier = modifier.semantics(mergeDescendants = true) {
-            contentDescription = "Wind $speedLabel from $cardinal"
+            contentDescription = "Wind $speedLabel from $spokenDir"
         },
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,

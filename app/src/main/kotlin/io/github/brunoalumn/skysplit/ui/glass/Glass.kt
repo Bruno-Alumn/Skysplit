@@ -365,6 +365,14 @@ fun GlassNavBar(
         Box(modifier = interactiveModifier) {
             val activeLabelIndex = if (isDragging) nearestIndex else selectedIndex
 
+            val isCompactLabels = density.fontScale >= 1.5f || tabWidth < 104.dp
+            val tabTextStyle = if (isCompactLabels) {
+                MaterialTheme.typography.labelMedium
+            } else {
+                MaterialTheme.typography.titleSmall
+            }
+            val tabHorizontalPad = if (isCompactLabels) 2.dp else 6.dp
+
             val tabRow: @Composable (Modifier) -> Unit = { rowMod ->
                 Row(
                     modifier = rowMod
@@ -391,12 +399,12 @@ fun GlassNavBar(
                                         }
                                     },
                                 )
-                                .padding(horizontal = 6.dp),
+                                .padding(horizontal = tabHorizontalPad),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = tab.label,
-                                style = MaterialTheme.typography.titleSmall.copy(
+                                style = tabTextStyle.copy(
                                     fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
                                 ),
                                 color = if (isActive) colors.ink else colors.softInk,

@@ -209,11 +209,12 @@ fun AtmosphereSolarSection(
             .padding(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Section Eyebrow + context timestamp
-        Row(
+        // Section Eyebrow + context timestamp (wraps cleanly at 2x font)
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = stringResource(R.string.atmosphere_solar).uppercase(),
@@ -992,9 +993,11 @@ private fun FeelsLikeCell(
         else -> "${Formatters.formatNumber(abs(convertTemperatureDelta(diffC, settings.tempUnit)), 0)}° warmer than actual"
     }
 
+    val spokenValue = safeFeels?.let { formatTemperature(it, settings.tempUnit) } ?: "unavailable"
+
     Column(
         modifier = modifier.semantics(mergeDescendants = true) {
-            contentDescription = "Feels like $valueText. $subtitle"
+            contentDescription = "Feels like $spokenValue. $subtitle"
         },
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -1068,9 +1071,11 @@ private fun DewPointCell(
         if (isEmpty()) append("Moisture threshold")
     }
 
+    val spokenValue = safeDew?.let { formatTemperature(it, settings.tempUnit) } ?: "unavailable"
+
     Column(
         modifier = modifier.semantics(mergeDescendants = true) {
-            contentDescription = "Dew point $valueText. $spokenSubtitle"
+            contentDescription = "Dew point $spokenValue. $spokenSubtitle"
         },
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -1117,6 +1122,7 @@ private fun DewPointDotGauge(
     activeColor: Color,
     trackColor: Color,
 ) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val level = when {
         dewPointC < 10.0 -> 1
         dewPointC < 16.0 -> 2
@@ -1127,10 +1133,11 @@ private fun DewPointDotGauge(
         val r = size.height / 2f
         val step = (size.width - r * 2f) / 3f
         for (i in 0 until 4) {
+            val visualIdx = if (isRtl) 3 - i else i
             drawCircle(
                 color = if (i < level) activeColor else trackColor,
                 radius = r * 0.78f,
-                center = Offset(r + i * step, size.height / 2f),
+                center = Offset(r + visualIdx * step, size.height / 2f),
             )
         }
     }
@@ -1165,6 +1172,7 @@ private fun PressureCell(
         else -> colors.softInk
     }
 
+    val spokenPressure = pressureHpa?.let { formatPressure(it, pressureUnit) } ?: "unavailable"
     val cellModifier = if (canToggleChart) {
         modifier
             .heightIn(min = 48.dp)
@@ -1177,13 +1185,13 @@ private fun PressureCell(
             .semantics(mergeDescendants = true) {
                 stateDescription = if (isChartExpanded) "48 hour chart expanded" else "48 hour chart collapsed"
                 contentDescription = buildString {
-                    append("Pressure $valueText. $spokenSubtitle.")
+                    append("Pressure $spokenPressure. $spokenSubtitle.")
                     if (hasRapidDrop) append(" Rapid pressure drop storm front detected.")
                 }
             }
     } else {
         modifier.semantics(mergeDescendants = true) {
-            contentDescription = "Pressure $valueText. $spokenSubtitle"
+            contentDescription = "Pressure $spokenPressure. $spokenSubtitle"
         }
     }
 
@@ -1731,7 +1739,9 @@ private fun BarometricPressureChartBlock(
                     val tint = if (marker.isSevere) colors.danger else colors.caution
                     val whenLabel = formatDayAndTime(marker.epochMillis, timeZoneId, use24Hour)
                     val prefix = if (marker.isSevere) "Storm front" else "Rapid drop"
-                    val markerLabel = "$prefix · ${formatPressureDelta(marker.dropHpa, pressureUnit, includeUnit = true)} / ${marker.windowHours}h"
+                    val dropDeltaSpoken = formatPressureDelta(marker.dropHpa, pressureUnit, includeUnit = true)
+                    val markerLabel = "$prefix · $dropDeltaSpoken / ${marker.windowHours}h"
+                    val markerSpoken = "$prefix, $dropDeltaSpoken over ${Formatters.formatCount(marker.windowHours, "hour", "hours")} around $whenLabel. Tap to inspect hour."
                     Row(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -1742,7 +1752,7 @@ private fun BarometricPressureChartBlock(
                                 onSelectHour?.invoke(marker.hourIndex)
                             }
                             .semantics(mergeDescendants = true) {
-                                contentDescription = "$markerLabel around $whenLabel. Tap to inspect hour."
+                                contentDescription = markerSpoken
                             }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2028,7 +2038,11 @@ private fun AirQualityPollenBlock(
                 ),
                 color = colors.softInk,
                 maxLines = 1,
-                modifier = Modifier.semantics { heading() },
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+                    .semantics { heading() },
             )
 
             if (canSwitchScale) {

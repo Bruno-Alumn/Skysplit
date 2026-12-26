@@ -523,5 +523,18 @@ class RadarMathTest {
         assertEquals(0f, RadarMath.scrubberXForFraction(1f, 200f, isRtl = true), 1e-4f)
         assertEquals(50f, RadarMath.scrubberXForFraction(0.75f, 200f, isRtl = true), 1e-4f)
         assertEquals(0f, RadarMath.scrubberXForFraction(Float.NaN, 200f, isRtl = true), 1e-4f)
+
+        // RTL Universal Blue legend band mirroring & natural spoken storm-track / wind direction phrasing
+        assertEquals(0, RadarMath.legendBandIndexForPosition(0, 10, isRtl = false))
+        assertEquals(9, RadarMath.legendBandIndexForPosition(9, 10, isRtl = false))
+        assertEquals(9, RadarMath.legendBandIndexForPosition(0, 10, isRtl = true))
+        assertEquals(0, RadarMath.legendBandIndexForPosition(9, 10, isRtl = true))
+
+        assertEquals("northeast", RadarMath.windDirectionSpoken(45.0))
+        assertEquals("northwest", RadarMath.windDirectionSpoken(315.0))
+        assertEquals("north", RadarMath.windDirectionSpoken(Double.NaN))
+        val trackSpoken = RadarMath.buildStormTrackA11ySummary(45.0, 10.0, WindUnit.KMH)
+        assertEquals("Storm cells moving toward northeast at 36 km/h", trackSpoken)
+        assertFalse(trackSpoken.contains("→") || trackSpoken.contains("·"))
     }
 }

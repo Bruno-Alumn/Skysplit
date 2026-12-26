@@ -250,6 +250,7 @@ class AppStore(
         forecasts: Collection<ModelForecast>,
         fetchedAtMillis: Long = System.currentTimeMillis(),
     ) = withContext(ioDispatcher) {
+        if (cityId.isBlank() || forecasts.isEmpty()) return@withContext
         val sanitized = forecasts.map { forecast ->
             val err = forecast.error
             if (err == null) {
@@ -421,14 +422,18 @@ class AppStore(
      * Enforces bounded disk storage across `cache/` and `accuracy/`:
      * 1. Removes orphaned `.tmp.*` files left behind by interrupted atomic writes.
      * 2. Removes city forecast, air quality, warnings, and accuracy files for deleted cities
-     *    (not in [retainedCityIds]) or older than 30 days ([STALE_CACHE_FILE_MAX_AGE_MILLIS]).
+     *    (not in [retainedCityIds]) or older than TTL (24h snapshots, 30d accuracy).
      * 3. Preserves AEMET shared municipality/maestro caches (managed by their own 30-day TTL).
-     * 4. Caps total retained city cache + accuracy bytes to [maxTotalCacheBytes] via LRU eviction.
+     * 4. Caps retained snapshot count ([maxSnapshotFiles]) and total bytes ([maxTotalCacheBytes])
+     *    via LRU eviction, always evicting ephemeral snapshots before 30-day accuracy histories
+     *    and preserving [protectedCityId] last.
      */
     suspend fun pruneCacheFiles(
         retainedCityIds: Set<String>,
         nowMillis: Long = System.currentTimeMillis(),
         maxTotalCacheBytes: Long = MAX_TOTAL_CACHE_BYTES,
+        maxSnapshotFiles: Int = MAX_RETAINED_SNAPSHOT_FILES,
+        protectedCityId: String? = null,
     ): Int = withContext(ioDispatcher) {
         accuracyMutex.withLock {
             var deleted = 0
@@ -458,7 +463,18 @@ class AppStore(
                 retainedAccuracyNames.add("accuracy_$key.json")
             }
 
-            val retainedFiles = ArrayList<File>()
+            val protectedNames = protectedCityId?.takeIf { it.isNotBlank() }?.let { id ->
+                val key = safeKey(id)
+                setOf(
+                    "forecast_$key.json",
+                    "air_quality_$key.json",
+                    "warnings_$key.json",
+                    "accuracy_$key.json",
+                )
+            }.orEmpty()
+
+            val retainedSnapshots = ArrayList<File>()
+            val retainedAccuracy = ArrayList<File>()
 
             // 2. Prune per-city snapshot cache files (forecast, air quality, official warnings)
             //    for deleted cities or snapshots > 24h old (unusable offline after Doze/reboot).
@@ -477,7 +493,7 @@ class AppStore(
                 if (!isRetained || isStale) {
                     if (file.delete()) deleted++
                 } else {
-                    retainedFiles.add(file)
+                    retainedSnapshots.add(file)
                 }
             }
 
@@ -491,20 +507,49 @@ class AppStore(
                 if (!isRetained || isStale) {
                     if (file.delete()) deleted++
                 } else {
-                    retainedFiles.add(file)
+                    retainedAccuracy.add(file)
                 }
             }
 
-            // 4. Enforce global disk byte budget (evicting oldest cache files first, preserving newest).
-            var totalBytes = retainedFiles.sumOf { it.length() }
+            // 4a. Enforce bounded snapshot file count (evicting non-protected oldest first).
+            val safeFileCap = maxSnapshotFiles.coerceAtLeast(1)
+            val snapshotEvictionOrder = retainedSnapshots.sortedWith(
+                compareBy<File> { it.name in protectedNames }.thenBy { it.lastModified() },
+            )
+            val survivingSnapshots = ArrayList<File>(snapshotEvictionOrder.size)
+            var excessFiles = (snapshotEvictionOrder.size - safeFileCap).coerceAtLeast(0)
+            for (file in snapshotEvictionOrder) {
+                if (excessFiles > 0 && file.delete()) {
+                    deleted++
+                    excessFiles--
+                } else {
+                    survivingSnapshots.add(file)
+                }
+            }
+
+            // 4b. Enforce global disk byte budget: evict ephemeral snapshots BEFORE 30-day accuracy
+            //     histories, preserving protected active city files last within each tier.
+            var totalBytes = survivingSnapshots.sumOf { it.length() } + retainedAccuracy.sumOf { it.length() }
             if (totalBytes > maxTotalCacheBytes) {
-                retainedFiles.sortBy { it.lastModified() }
-                for (file in retainedFiles) {
+                val accuracyEvictionOrder = retainedAccuracy.sortedWith(
+                    compareBy<File> { it.name in protectedNames }.thenBy { it.lastModified() },
+                )
+                for (file in survivingSnapshots) {
                     if (totalBytes <= maxTotalCacheBytes) break
                     val len = file.length()
                     if (file.delete()) {
                         totalBytes -= len
                         deleted++
+                    }
+                }
+                if (totalBytes > maxTotalCacheBytes) {
+                    for (file in accuracyEvictionOrder) {
+                        if (totalBytes <= maxTotalCacheBytes) break
+                        val len = file.length()
+                        if (file.delete()) {
+                            totalBytes -= len
+                            deleted++
+                        }
                     }
                 }
             }
@@ -1088,6 +1133,7 @@ class AppStore(
         const val STALE_CACHE_FILE_MAX_AGE_MILLIS: Long = 30L * 86_400_000L
         const val AEMET_MUNICIPALITY_TTL_MILLIS: Long = 30L * 86_400_000L
         const val MAX_TOTAL_CACHE_BYTES: Long = 24L * 1024L * 1024L
+        const val MAX_RETAINED_SNAPSHOT_FILES: Int = 96
         const val MAX_SETTINGS_FILE_BYTES: Long = 2L * 1024L * 1024L
         const val MAX_SECRETS_FILE_BYTES: Long = 256L * 1024L
         const val MAX_CACHE_FILE_BYTES: Long = 8L * 1024L * 1024L
