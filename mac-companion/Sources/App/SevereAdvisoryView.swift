@@ -82,7 +82,7 @@ struct SevereAdvisoryStrip: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { isHovered = $0 }
-                .accessibilityLabel(accessibilityLabel(primary: primary, extraCount: extraCount))
+                .accessibilityLabel(ChartLayout.severeAdvisorySummary(advisories: advisories, timeLabels: timeLabels))
                 .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
                 .accessibilityHint(isExpanded ? "Click to collapse advisories" : "Click to expand advisories")
                 .accessibilityAddTraits(.isHeader)
@@ -153,6 +153,7 @@ struct SevereAdvisoryStrip: View {
                         .font(.system(size: 10))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                        .accessibilityLabel("\(advisory.severity.label), until \(timeLabels.dayTime(expires))")
                 }
                 Spacer(minLength: 4)
                 if let peakIdx = advisory.peakHourIndex {
@@ -186,15 +187,5 @@ struct SevereAdvisoryStrip: View {
         case .extreme: return Theme.color(for: .low, scheme: scheme)
         case .severe, .moderate: return Theme.color(for: .medium, scheme: scheme)
         }
-    }
-
-    private func accessibilityLabel(primary: WeatherAdvisory, extraCount: Int) -> String {
-        var text = primary.isOfficial
-            ? "Official warning from \(primary.source). \(primary.title). \(primary.summary)"
-            : "Severe weather advisory. \(primary.title). \(primary.summary)"
-        if extraCount > 0 {
-            text += ". Plus \(UnitFormatter.plural(extraCount, "more advisory", "more advisories"))"
-        }
-        return text
     }
 }

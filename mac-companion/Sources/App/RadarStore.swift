@@ -415,12 +415,13 @@ final class RadarStore: ObservableObject {
             hasFailed = false
             if fresh != timeline {
                 // Stays on the latest observed ("Now") image when it was the one shown, and on the same time otherwise.
-                let shown = timeline.map { $0.frames[min(frameIndex, $0.latestIndex)] }
-                let wasLatestPast = timeline.map { frameIndex == $0.latestPastIndex } ?? true
+                let nextIndex = RadarTimeline.resolvedFrameIndex(
+                    previousTimeline: timeline,
+                    previousIndex: frameIndex,
+                    newTimeline: fresh
+                )
                 timeline = fresh
-                frameIndex = wasLatestPast
-                    ? fresh.latestPastIndex
-                    : fresh.frames.firstIndex { $0.time >= (shown?.time ?? .distantFuture) } ?? fresh.latestPastIndex
+                frameIndex = nextIndex
                 if fresh.frames.count < 2 { pause() }
                 stormTrack = nil
                 lastStormTrackKey = nil
@@ -600,9 +601,9 @@ final class RadarStore: ObservableObject {
     // MARK: - Images of the radar
 
     func select(frame: Int) {
-        guard let timeline else { return }
+        guard let timeline, !timeline.frames.isEmpty else { return }
         pause()
-        frameIndex = min(max(frame, 0), timeline.latestIndex)
+        frameIndex = timeline.clampedIndex(frame)
         scheduleLoading()
     }
 
@@ -766,7 +767,8 @@ final class RadarStore: ObservableObject {
 
     /// Samples already-cached RainViewer tiles at the active city's pixel to detect approaching rain in nowcast frames.
     private func updateRadarNowcastSignal() {
-        guard let timeline, timeline.hasForecast, let location else { return }
+        guard let timeline, timeline.hasForecast, let location,
+              timeline.frames.indices.contains(timeline.latestPastIndex) else { return }
         let zoom = camera.tileZoom(
             maxZoom: RadarTimeline.maxTileZoom,
             maxTiles: Self.maxRadarTiles,

@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var sync: TailscaleSyncService?
     private var controller: StatusController?
     private var systemObservers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let options = SnapshotOptions(arguments: CommandLine.arguments) {
@@ -68,6 +70,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.removeObserver(observer)
         }
         systemObservers.removeAll()
+        for observer in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+        workspaceObservers.removeAll()
+        for observer in distributedObservers {
+            DistributedNotificationCenter.default().removeObserver(observer)
+        }
+        distributedObservers.removeAll()
         sync?.shutdown()
         store?.shutdown()
         updates?.shutdown()
@@ -99,6 +109,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         systemObservers = [tzObserver, clockObserver]
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let willSleep = wsCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak store] _ in
+            Task { @MainActor [weak store] in
+                store?.handleSystemSleepOrLock()
+            }
+        }
+        let screensDidSleep = wsCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak store] _ in
+            Task { @MainActor [weak store] in
+                store?.handleSystemSleepOrLock()
+            }
+        }
+        let didWake = wsCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak store] _ in
+            Task { @MainActor [weak store] in
+                store?.handleSystemWakeOrUnlock()
+            }
+        }
+        let screensDidWake = wsCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak store] _ in
+            Task { @MainActor [weak store] in
+                store?.handleSystemWakeOrUnlock()
+            }
+        }
+        workspaceObservers = [willSleep, screensDidSleep, didWake, screensDidWake]
+
+        let distCenter = DistributedNotificationCenter.default()
+        let screenLocked = distCenter.addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak store] _ in
+            Task { @MainActor [weak store] in
+                store?.handleSystemSleepOrLock()
+            }
+        }
+        let screenUnlocked = distCenter.addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak store] _ in
+            Task { @MainActor [weak store] in
+                store?.handleSystemWakeOrUnlock()
+            }
+        }
+        distributedObservers = [screenLocked, screenUnlocked]
     }
 
     /// The app has no menu bar of its own, so this menu is never seen. It is what makes ⌘X, ⌘C, ⌘V, ⌘A and ⌘Z work

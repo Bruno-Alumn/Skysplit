@@ -537,12 +537,16 @@ struct AtmosphereSolarSection: View {
 private enum SolarCurveCache {
     private struct CurveKey: Hashable {
         let cityID: Int
+        let latE3: Int
+        let lonE3: Int
         let dayStart: TimeInterval
         let dayEnd: TimeInterval
     }
 
     private struct UVKey: Hashable {
         let cityID: Int
+        let latE3: Int
+        let lonE3: Int
         let dayStart: TimeInterval
         let gridStart: TimeInterval
         let gridSize: Int
@@ -557,6 +561,11 @@ private enum SolarCurveCache {
     private static var curves: [CurveKey: [Double]] = [:]
     private static var peaks: [UVKey: PeakUVResult] = [:]
 
+    private static func quantize(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        return Int((value * 1000).rounded())
+    }
+
     static func curve(
         cityID: Int,
         dayStart: Date,
@@ -564,7 +573,13 @@ private enum SolarCurveCache {
         latitude: Double,
         longitude: Double
     ) -> [Double] {
-        let key = CurveKey(cityID: cityID, dayStart: dayStart.timeIntervalSince1970, dayEnd: dayEnd.timeIntervalSince1970)
+        let key = CurveKey(
+            cityID: cityID,
+            latE3: quantize(latitude),
+            lonE3: quantize(longitude),
+            dayStart: dayStart.timeIntervalSince1970,
+            dayEnd: dayEnd.timeIntervalSince1970
+        )
         if let cached = curves[key] { return cached }
         let computed = Solar.elevationCurve(start: dayStart, end: dayEnd, latitude: latitude, longitude: longitude, count: 49)
         if curves.count >= 16 { curves.removeAll() }
@@ -582,6 +597,8 @@ private enum SolarCurveCache {
     ) -> PeakUVResult? {
         let key = UVKey(
             cityID: cityID,
+            latE3: quantize(latitude),
+            lonE3: quantize(longitude),
             dayStart: dayStart.timeIntervalSince1970,
             gridStart: source.grid.start.timeIntervalSince1970,
             gridSize: source.grid.size,
@@ -1208,6 +1225,7 @@ private struct BarometricPressureChartView: View {
                 }
 
                 GeometryReader { proxy in
+                    let clampedAxisW = min(axisW, max(proxy.size.width * 0.28, 28))
                     let activeIdx: Int = {
                         if let h = scrubber.hour, let match = points.firstIndex(where: { $0.hourIndex == h }) {
                             return match
@@ -1222,7 +1240,7 @@ private struct BarometricPressureChartView: View {
                             &context,
                             size: size,
                             points: points,
-                            axisLabelW: axisW,
+                            axisLabelW: clampedAxisW,
                             paddedMin: paddedMin,
                             paddedMax: paddedMax,
                             activeIdx: activeIdx
@@ -1233,8 +1251,8 @@ private struct BarometricPressureChartView: View {
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
                                 let padRight: CGFloat = 4
-                                let plotW = max(proxy.size.width - axisW - padRight, 1)
-                                let frac = min(max((value.location.x - axisW) / plotW, 0), 1)
+                                let plotW = max(proxy.size.width - clampedAxisW - padRight, 1)
+                                let frac = min(max((value.location.x - clampedAxisW) / plotW, 0), 1)
                                 let targetHour = Double(firstHour) + Double(frac) * Double(lastHour - firstHour)
                                 if let nearest = points.min(by: { abs(Double($0.hourIndex) - targetHour) < abs(Double($1.hourIndex) - targetHour) }) {
                                     if scrubber.hovered != nearest.hourIndex {
@@ -1245,8 +1263,8 @@ private struct BarometricPressureChartView: View {
                             .onEnded { value in
                                 scrubber.hovered = nil
                                 let padRight: CGFloat = 4
-                                let plotW = max(proxy.size.width - axisW - padRight, 1)
-                                let frac = min(max((value.location.x - axisW) / plotW, 0), 1)
+                                let plotW = max(proxy.size.width - clampedAxisW - padRight, 1)
+                                let frac = min(max((value.location.x - clampedAxisW) / plotW, 0), 1)
                                 let targetHour = Double(firstHour) + Double(frac) * Double(lastHour - firstHour)
                                 if let nearest = points.min(by: { abs(Double($0.hourIndex) - targetHour) < abs(Double($1.hourIndex) - targetHour) }) {
                                     onSelectHour(nearest.hourIndex)
@@ -1254,6 +1272,7 @@ private struct BarometricPressureChartView: View {
                             }
                     )
                 }
+                .environment(\.layoutDirection, .leftToRight)
                 .frame(height: 80)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(spoken)
@@ -1364,7 +1383,10 @@ private struct BarometricPressureChartView: View {
             refLine.addLine(to: CGPoint(x: size.width - padRight, y: refY))
             context.stroke(refLine, with: .color(.primary.opacity(0.24)), style: StrokeStyle(lineWidth: 0.75, dash: [3.5, 3.5]))
             let refText = context.resolve(Text(verbatim: formatter.pressure.standardAtmosphereLabel).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
-            context.draw(refText, at: CGPoint(x: size.width - padRight, y: max(refY - 2, padTop + 8)), anchor: .bottomTrailing)
+            let refW = refText.measure(in: CGSize(width: 120, height: 20)).width
+            if refW <= plotW - 6 {
+                context.draw(refText, at: CGPoint(x: size.width - padRight, y: max(refY - 2, padTop + 8)), anchor: .bottomTrailing)
+            }
         }
 
         // Multi-model pressure spread band (broken cleanly across missing hours)
@@ -1460,16 +1482,26 @@ private struct BarometricPressureChartView: View {
         context.draw(topText, at: CGPoint(x: axisLabelW - 4, y: padTop), anchor: .topTrailing)
         context.draw(botText, at: CGPoint(x: axisLabelW - 4, y: plotBottom), anchor: .bottomTrailing)
 
-        // X-axis ticks
+        // X-axis ticks (collision-checked so narrow widths and 12h labels never overlap)
         let last = n - 1
         let ticks = Array(Set([0, last / 3, (last * 2) / 3, last])).sorted()
         let tickY = plotBottom + 2
+        var occupiedX: [ClosedRange<CGFloat>] = []
         for idx in ticks {
             let label = idx == 0 ? "Now" : labels.dayTime(points[idx].time)
             let resolved = context.resolve(Text(label).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
-            let anchor: UnitPoint = idx == 0 ? .topLeading : (idx == last ? .topTrailing : .top)
-            let x = idx == 0 ? plotLeft : (idx == last ? size.width - padRight : xFor(idx))
-            context.draw(resolved, at: CGPoint(x: x, y: tickY), anchor: anchor)
+            let labelW = resolved.measure(in: CGSize(width: 140, height: 20)).width
+            let targetCenter: CGFloat = idx == 0 ? (plotLeft + labelW / 2) : (idx == last ? (size.width - padRight - labelW / 2) : xFor(idx))
+            let leading = CGFloat(ChartLayout.clampedLabelX(
+                centerX: Double(targetCenter),
+                labelWidth: Double(labelW),
+                minX: Double(plotLeft),
+                maxX: Double(size.width - padRight)
+            ))
+            let range = (leading - 3)...(leading + labelW + 3)
+            guard !occupiedX.contains(where: { $0.overlaps(range) }) else { continue }
+            occupiedX.append(range)
+            context.draw(resolved, at: CGPoint(x: leading, y: tickY), anchor: .topLeading)
         }
     }
 }

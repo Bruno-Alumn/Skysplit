@@ -207,6 +207,42 @@ enum SyncReconciler {
         return max(now, next)
     }
 
+    /// Self-heals any locally stored section timestamps that were poisoned far into the future (`> now + 15 min`)
+    /// by a prior system clock jump so peers never reject future edits as clock skew.
+    @discardableResult
+    static func healPoisonedTimestamps(in record: inout SyncRecord, now: Int64) -> Bool {
+        let safeNow = max(now, 0)
+        let maxAllowed = safeNow <= Int64.max - SyncReplayGuard.maxClockSkew
+            ? safeNow + SyncReplayGuard.maxClockSkew
+            : Int64.max
+        var changed = false
+        if var c = record.bundle.cities, c.updatedAt > maxAllowed {
+            c.updatedAt = safeNow
+            record.bundle.cities = c
+            changed = true
+        }
+        if var m = record.bundle.compareModels, m.updatedAt > maxAllowed {
+            m.updatedAt = safeNow
+            record.bundle.compareModels = m
+            changed = true
+        }
+        if var u = record.bundle.units, u.updatedAt > maxAllowed {
+            u.updatedAt = safeNow
+            record.bundle.units = u
+            changed = true
+        }
+        if var p = record.bundle.preferences, p.updatedAt > maxAllowed {
+            p.updatedAt = safeNow
+            record.bundle.preferences = p
+            changed = true
+        }
+        if record.apiKeysUpdatedAt > maxAllowed {
+            record.apiKeysUpdatedAt = safeNow
+            changed = true
+        }
+        return changed
+    }
+
     // MARK: Incoming
 
     struct Outcome: Equatable {

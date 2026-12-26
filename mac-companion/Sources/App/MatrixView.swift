@@ -118,6 +118,7 @@ struct MatrixView: View {
                         }
                         MatrixHighlight(scrubber: scrubber, data: data, proxy: proxy)
                     }
+                    .environment(\.layoutDirection, .leftToRight)
                     .frame(width: data.width, height: data.height)
                     .contentShape(Rectangle())
                     .onContinuousHover { phase in

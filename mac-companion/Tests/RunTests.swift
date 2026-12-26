@@ -560,6 +560,8 @@ enum RunTests {
         await pass5HardeningTests()
         print("Pass 6 Hardening: Timezone/Clock, City/GPS Races, Geocoding & Plural/Unit Craft")
         await pass6HardeningTests()
+        print("Pass 7 Hardening: Alert Freshness & Escalation, Radar/Chart Edge Cases, Sync Compaction & VoiceOver")
+        await pass7HardeningTests()
 
         print("")
         if failures.isEmpty {
@@ -8422,6 +8424,619 @@ enum RunTests {
             expectEqual(TimeLabels.clockHourLabel(0, uses24Hours: true), "00:00")
             expectEqual(TimeLabels.clockHourLabel(15, uses24Hours: false), "3 PM")
             expectEqual(TimeLabels.clockHourLabel(15, uses24Hours: true), "15:00")
+        }
+    }
+
+    // MARK: Pass 7 Hardening: Alert Freshness & Escalation, Radar/Chart Edge Cases, Sync Compaction & VoiceOver
+
+    static func pass7HardeningTests() async {
+        test("AlertEngine suppresses stale/expired/future-skewed forecasts and warnings while allowing fresh official warnings") {
+            let lisbon = City(id: 2267057, name: "Lisbon", region: "Lisbon", country: "Portugal", countryCode: "PT", latitude: 38.72, longitude: -9.14, timeZoneID: "UTC")
+            let fmt = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+            var settings = AlertSettings()
+            settings.divergenceAlertsEnabled = true
+            settings.severeWeatherAlertsEnabled = true
+            settings.rainStartingAlertsEnabled = true
+            settings.quietHoursEnabled = false
+
+            // Grid starting at noon with severe gusts at hour 1, rain at hour 1, and temp spread at hour 2
+            let stormGrid = TimeGrid(start: noon, size: 6)
+            let stormComp = Comparison(
+                grid: stormGrid,
+                modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: [
+                        sample(16, wind: 10, gusts: 12, rain: 0),
+                        sample(16, wind: 20, gusts: 24, rain: 2.0),
+                        sample(24, wind: 8, gusts: 12, rain: 0),
+                        sample(18, wind: 5, gusts: 8, rain: 0),
+                        sample(17, wind: 5, gusts: 8, rain: 0),
+                        sample(16, wind: 5, gusts: 8, rain: 0),
+                    ],
+                    WeatherModel.gfs.id: [
+                        sample(16, wind: 10, gusts: 12, rain: 0),
+                        sample(16, wind: 20, gusts: 24, rain: 2.0),
+                        sample(16, wind: 8, gusts: 12, rain: 0),
+                        sample(18, wind: 5, gusts: 8, rain: 0),
+                        sample(17, wind: 5, gusts: 8, rain: 0),
+                        sample(16, wind: 5, gusts: 8, rain: 0),
+                    ],
+                ]
+            )
+
+            // 1. Fresh forecast fires severe consensus alert
+            let freshFired = AlertEngine.evaluate(
+                comparison: stormComp,
+                city: lisbon,
+                settings: settings,
+                formatter: fmt,
+                now: noon.addingTimeInterval(10 * 60),
+                forecastFetchedAt: noon,
+                localTimeZone: utc
+            )
+            expectEqual(freshFired?.kind, .severeWeather)
+            expectEqual(freshFired?.severity, .severe)
+
+            // 2. Stale forecast (3h old, or isStaleForecast=true, or future-skewed > 5m) suppresses all forecast-derived alerts
+            let staleByAge = AlertEngine.evaluate(
+                comparison: stormComp,
+                city: lisbon,
+                settings: settings,
+                formatter: fmt,
+                now: noon.addingTimeInterval(10 * 60),
+                forecastFetchedAt: noon.addingTimeInterval(-3 * 3600),
+                localTimeZone: utc
+            )
+            expectEqual(staleByAge, nil)
+
+            let staleByFlag = AlertEngine.evaluate(
+                comparison: stormComp,
+                city: lisbon,
+                settings: settings,
+                formatter: fmt,
+                now: noon.addingTimeInterval(10 * 60),
+                forecastFetchedAt: noon,
+                isStaleForecast: true,
+                localTimeZone: utc
+            )
+            expectEqual(staleByFlag, nil)
+
+            let futureSkewed = AlertEngine.evaluate(
+                comparison: stormComp,
+                city: lisbon,
+                settings: settings,
+                formatter: fmt,
+                now: noon,
+                forecastFetchedAt: noon.addingTimeInterval(10 * 60),
+                localTimeZone: utc
+            )
+            expectEqual(futureSkewed, nil)
+
+            // 3. Fresh official warning STILL fires even when forecast models are stale or comparison == nil
+            let official = WeatherAdvisory(
+                id: "nws:storm-1",
+                kind: .official,
+                severity: .severe,
+                title: "High Wind Watch",
+                summary: "Gusts to 85 km/h",
+                description: nil,
+                source: "NWS",
+                onset: noon,
+                expires: noon.addingTimeInterval(6 * 3600),
+                peakHourIndex: nil,
+                isOfficial: true
+            )
+            let officialWithStaleForecast = AlertEngine.evaluate(
+                comparison: nil,
+                city: lisbon,
+                settings: settings,
+                formatter: fmt,
+                now: noon.addingTimeInterval(10 * 60),
+                officialWarnings: [official],
+                isStaleForecast: true,
+                warningsFetchedAt: noon,
+                localTimeZone: utc
+            )
+            expectEqual(officialWithStaleForecast?.kind, .severeWeather)
+            expectEqual(officialWithStaleForecast?.isOfficial, true)
+
+            // 4. Stale official warning cache (>= 3h) is suppressed even if warning expires is in the future
+            let staleOfficial = AlertEngine.evaluate(
+                comparison: nil,
+                city: lisbon,
+                settings: settings,
+                formatter: fmt,
+                now: noon.addingTimeInterval(10 * 60),
+                officialWarnings: [official],
+                warningsFetchedAt: noon.addingTimeInterval(-3 * 3600),
+                localTimeZone: utc
+            )
+            expectEqual(staleOfficial, nil)
+
+            // 5. Open-ended official warning (expires == nil) with onset > 24h in past is dropped
+            let staleOpenEnded = WeatherAdvisory(
+                id: "metno:old",
+                kind: .official,
+                severity: .extreme,
+                title: "Old Warning",
+                summary: "Stale onset",
+                description: nil,
+                source: "MET Norway",
+                onset: noon.addingTimeInterval(-25 * 3600),
+                expires: nil,
+                peakHourIndex: nil,
+                isOfficial: true
+            )
+            expectEqual(
+                SevereWeatherEngine.evaluate(comparison: nil, officialWarnings: [staleOpenEnded], now: noon).count,
+                0
+            )
+
+            // 6. Past-ended forecast hours are skipped by consensus severe advisories & divergence detection
+            let pastOnlyGrid = TimeGrid(start: noon.addingTimeInterval(-4 * 3600), size: 6)
+            let pastPeakComp = Comparison(
+                grid: pastOnlyGrid,
+                modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: [
+                        sample(12, wind: 22, gusts: 28, rain: 0), // -4h (past!)
+                        sample(26, wind: 5, gusts: 6, rain: 0),   // -3h (past!)
+                        sample(14, wind: 4, gusts: 6, rain: 0),
+                        sample(14, wind: 4, gusts: 6, rain: 0),
+                        sample(14, wind: 4, gusts: 6, rain: 0),   // noon
+                        sample(14, wind: 4, gusts: 6, rain: 0),   // +1h
+                    ],
+                    WeatherModel.gfs.id: [
+                        sample(12, wind: 22, gusts: 28, rain: 0),
+                        sample(14, wind: 5, gusts: 6, rain: 0),
+                        sample(14, wind: 4, gusts: 6, rain: 0),
+                        sample(14, wind: 4, gusts: 6, rain: 0),
+                        sample(14, wind: 4, gusts: 6, rain: 0),
+                        sample(14, wind: 4, gusts: 6, rain: 0),
+                    ],
+                ]
+            )
+            expectEqual(SevereWeatherEngine.detectConsensusAdvisories(in: pastPeakComp, now: noon).count, 0)
+            expectEqual(AlertEngine.detectDivergenceAlert(comparison: pastPeakComp, settings: settings, formatter: fmt, timeZone: utc, now: noon), nil)
+        }
+
+        test("AlertEngine severity escalation bypasses cooldown, suppresses downgrades/peak-shifts, avoids shadowing, and builds rich UNUserNotificationCenter payloads") {
+            let cityA = City(id: 101, name: "Lisbon", latitude: 38.72, longitude: -9.14, timeZoneID: "UTC")
+            let cityB = City(id: 102, name: "Porto", latitude: 41.15, longitude: -8.61, timeZoneID: "UTC")
+            let fmt = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+            var settings = AlertSettings()
+            settings.divergenceAlertsEnabled = true
+            settings.severeWeatherAlertsEnabled = true
+            settings.rainStartingAlertsEnabled = true
+            settings.quietHoursEnabled = false
+
+            func officialWarn(_ severity: WeatherAdvisorySeverity, id: String = "nws:alert-1") -> WeatherAdvisory {
+                WeatherAdvisory(
+                    id: id,
+                    kind: .official,
+                    severity: severity,
+                    title: "Storm \(severity.label)",
+                    summary: "Hazardous weather",
+                    description: nil,
+                    source: "NWS",
+                    onset: noon,
+                    expires: noon.addingTimeInterval(8 * 3600),
+                    peakHourIndex: nil,
+                    isOfficial: true
+                )
+            }
+
+            // 1. Moderate -> Severe -> Extreme escalations bypass cooldown cleanly
+            var entries: [String: AlertCooldownEntry] = [:]
+            let mod = AlertEngine.evaluate(
+                comparison: nil, city: cityA, settings: settings, formatter: fmt,
+                now: noon, officialWarnings: [officialWarn(.moderate)],
+                warningsFetchedAt: noon, cooldownEntries: entries, localTimeZone: utc
+            )
+            expectEqual(mod?.severity, .moderate)
+            expectEqual(mod?.severityRank, 1)
+            entries[mod!.cooldownKey] = AlertCooldownEntry(sentAt: noon, severityRank: mod!.severityRank, fingerprint: mod!.fingerprint)
+
+            // Same severity (moderate) 30 min later -> suppressed
+            expectEqual(
+                AlertEngine.evaluate(
+                    comparison: nil, city: cityA, settings: settings, formatter: fmt,
+                    now: noon.addingTimeInterval(1800), officialWarnings: [officialWarn(.moderate)],
+                    warningsFetchedAt: noon, cooldownEntries: entries, localTimeZone: utc
+                ),
+                nil
+            )
+
+            // Escalation moderate -> severe 30 min later -> FIRES!
+            let sev = AlertEngine.evaluate(
+                comparison: nil, city: cityA, settings: settings, formatter: fmt,
+                now: noon.addingTimeInterval(1800), officialWarnings: [officialWarn(.severe)],
+                warningsFetchedAt: noon.addingTimeInterval(1800), cooldownEntries: entries, localTimeZone: utc
+            )
+            expectEqual(sev?.severity, .severe)
+            expectEqual(sev?.severityRank, 2)
+            entries[sev!.cooldownKey] = AlertCooldownEntry(sentAt: noon.addingTimeInterval(1800), severityRank: sev!.severityRank, fingerprint: sev!.fingerprint)
+
+            // Escalation severe -> extreme 60 min later -> FIRES!
+            let ext = AlertEngine.evaluate(
+                comparison: nil, city: cityA, settings: settings, formatter: fmt,
+                now: noon.addingTimeInterval(3600), officialWarnings: [officialWarn(.extreme)],
+                warningsFetchedAt: noon.addingTimeInterval(3600), cooldownEntries: entries, localTimeZone: utc
+            )
+            expectEqual(ext?.severity, .extreme)
+            expectEqual(ext?.severityRank, 3)
+            entries[ext!.cooldownKey] = AlertCooldownEntry(sentAt: noon.addingTimeInterval(3600), severityRank: ext!.severityRank, fingerprint: ext!.fingerprint)
+
+            // Downgrade extreme -> severe or moderate within 4h cooldown -> SUPPRESSED (no downgrade spam!)
+            expectEqual(
+                AlertEngine.evaluate(
+                    comparison: nil, city: cityA, settings: settings, formatter: fmt,
+                    now: noon.addingTimeInterval(5400), officialWarnings: [officialWarn(.severe)],
+                    warningsFetchedAt: noon.addingTimeInterval(5400), cooldownEntries: entries, localTimeZone: utc
+                ),
+                nil
+            )
+            expectEqual(
+                AlertEngine.evaluate(
+                    comparison: nil, city: cityA, settings: settings, formatter: fmt,
+                    now: noon.addingTimeInterval(5400), officialWarnings: [officialWarn(.moderate)],
+                    warningsFetchedAt: noon.addingTimeInterval(5400), cooldownEntries: entries, localTimeZone: utc
+                ),
+                nil
+            )
+
+            // Multi-city isolation: City B fires independently at moderate even while City A is in extreme cooldown
+            let cityBMod = AlertEngine.evaluate(
+                comparison: nil, city: cityB, settings: settings, formatter: fmt,
+                now: noon.addingTimeInterval(5400), officialWarnings: [officialWarn(.moderate)],
+                warningsFetchedAt: noon.addingTimeInterval(5400), cooldownEntries: entries, localTimeZone: utc
+            )
+            expectEqual(cityBMod?.severity, .moderate)
+
+            // 2. Consensus 1h peak shift at same severity stays suppressed, while escalation to extreme bypasses cooldown
+            let grid = TimeGrid(start: noon, size: 6)
+            let windAtH2 = Comparison(
+                grid: grid, modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: [sample(15, gusts: 10), sample(15, gusts: 12), sample(15, gusts: 22), sample(15, gusts: 12), sample(15, gusts: 10), sample(15, gusts: 10)],
+                    WeatherModel.gfs.id: [sample(15, gusts: 10), sample(15, gusts: 12), sample(15, gusts: 22), sample(15, gusts: 12), sample(15, gusts: 10), sample(15, gusts: 10)],
+                ]
+            )
+            let windShiftedToH3 = Comparison(
+                grid: grid, modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: [sample(15, gusts: 10), sample(15, gusts: 12), sample(15, gusts: 12), sample(15, gusts: 22), sample(15, gusts: 10), sample(15, gusts: 10)],
+                    WeatherModel.gfs.id: [sample(15, gusts: 10), sample(15, gusts: 12), sample(15, gusts: 12), sample(15, gusts: 22), sample(15, gusts: 10), sample(15, gusts: 10)],
+                ]
+            )
+            let windExtremeAtH3 = Comparison(
+                grid: grid, modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: [sample(15, gusts: 10), sample(15, gusts: 12), sample(15, gusts: 12), sample(15, gusts: 28), sample(15, gusts: 10), sample(15, gusts: 10)],
+                    WeatherModel.gfs.id: [sample(15, gusts: 10), sample(15, gusts: 12), sample(15, gusts: 12), sample(15, gusts: 28), sample(15, gusts: 10), sample(15, gusts: 10)],
+                ]
+            )
+            var consEntries: [String: AlertCooldownEntry] = [:]
+            let w1 = AlertEngine.evaluate(
+                comparison: windAtH2, city: cityA, settings: settings, formatter: fmt,
+                now: noon, forecastFetchedAt: noon, cooldownEntries: consEntries, localTimeZone: utc
+            )
+            expectEqual(w1?.severity, .severe)
+            consEntries[w1!.cooldownKey] = AlertCooldownEntry(sentAt: noon, severityRank: w1!.severityRank, fingerprint: w1!.fingerprint)
+            // Shifted peak hour (same severe wind hazard) -> suppressed!
+            expectEqual(
+                AlertEngine.evaluate(
+                    comparison: windShiftedToH3, city: cityA, settings: settings, formatter: fmt,
+                    now: noon.addingTimeInterval(1800), forecastFetchedAt: noon.addingTimeInterval(1800),
+                    cooldownEntries: consEntries, localTimeZone: utc
+                ),
+                nil
+            )
+            // Escalated to extreme gusts -> bypasses cooldown!
+            let wExt = AlertEngine.evaluate(
+                comparison: windExtremeAtH3, city: cityA, settings: settings, formatter: fmt,
+                now: noon.addingTimeInterval(1800), forecastFetchedAt: noon.addingTimeInterval(1800),
+                cooldownEntries: consEntries, localTimeZone: utc
+            )
+            expectEqual(wExt?.severity, .extreme)
+
+            // 3. In-cooldown severe alert does NOT shadow an unsuppressed rain-starting alert
+            let rainWithSevere = Comparison(
+                grid: grid, modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: [sample(15, rain: 0), sample(15, rain: 2.0), sample(15, rain: 2.0), sample(15, rain: 0), sample(15, rain: 0), sample(15, rain: 0)],
+                    WeatherModel.gfs.id: [sample(15, rain: 0), sample(15, rain: 2.0), sample(15, rain: 2.0), sample(15, rain: 0), sample(15, rain: 0), sample(15, rain: 0)],
+                ]
+            )
+            let activeSevereCooldown: [String: AlertCooldownEntry] = [
+                ext!.cooldownKey: AlertCooldownEntry(sentAt: noon, severityRank: ext!.severityRank, fingerprint: ext!.fingerprint),
+            ]
+            let unshadowedRain = AlertEngine.evaluate(
+                comparison: rainWithSevere, city: cityA, settings: settings, formatter: fmt,
+                now: noon.addingTimeInterval(15 * 60),
+                officialWarnings: [officialWarn(.extreme)],
+                forecastFetchedAt: noon, warningsFetchedAt: noon,
+                cooldownEntries: activeSevereCooldown, localTimeZone: utc
+            )
+            expectEqual(unshadowedRain?.kind, .rainStarting)
+
+            // 4. UNUserNotificationCenter coalescing payload & deep-link validation
+            let extPayload = AlertNotificationPayload.build(notification: ext!, cityID: cityA.id)
+            expectEqual(extPayload.identifier, "skysplit.alert.101.severeWeather")
+            expectEqual(extPayload.threadIdentifier, "skysplit.city.101")
+            expectEqual(extPayload.interruptionTier, .timeSensitive)
+            expectEqual(extPayload.relevanceScore, 1.0)
+            expectEqual(extPayload.targetTab, .models)
+
+            let modPayload = AlertNotificationPayload.build(notification: mod!, cityID: cityA.id)
+            expectEqual(modPayload.interruptionTier, .active)
+
+            let rainPayload = AlertNotificationPayload.build(notification: unshadowedRain!, cityID: cityA.id)
+            expectEqual(rainPayload.identifier, "skysplit.alert.101.rainStarting")
+            expectEqual(rainPayload.threadIdentifier, "skysplit.city.101")
+            expectEqual(rainPayload.interruptionTier, .active)
+            expectEqual(rainPayload.targetTab, .radar)
+
+            let parsed = AlertNotificationPayload.parseDeepLink(userInfo: rainPayload.userInfo)
+            expectEqual(parsed.cityID, 101)
+            expectEqual(parsed.tab, .radar)
+
+            // Bridged NSNumber & corrupt userInfo handling
+            let bridged = AlertNotificationPayload.parseDeepLink(userInfo: ["cityID": NSNumber(value: 202), "kind": "severeWeather"])
+            expectEqual(bridged.cityID, 202)
+            expectEqual(bridged.tab, .models)
+            let corrupt = AlertNotificationPayload.parseDeepLink(userInfo: ["cityID": "not-an-int", "tab": "bogus"])
+            expectEqual(corrupt.cityID, nil)
+            expectEqual(corrupt.tab, .models)
+        }
+
+        test("RadarTimeline normalizes unsorted/duplicate/malformed frames, guards 0/1-frame timelines, and clamps refreshes") {
+            // Unsorted, duplicated (past vs forecast at same time), forecast <= latestPast, bad paths, non-finite times
+            let t1 = Date(timeIntervalSince1970: 1_700_000_600)
+            let t2 = Date(timeIntervalSince1970: 1_700_001_200)
+            let t3 = Date(timeIntervalSince1970: 1_700_001_800)
+            let mixed = RadarTimeline(host: "https://tilecache.rainviewer.com", frames: [
+                RadarFrame(time: t3, path: "/v2/radar/f3", isForecast: true),
+                RadarFrame(time: t2, path: "/v2/radar/f2-dup", isForecast: true), // same timestamp as past -> dropped!
+                RadarFrame(time: t1, path: "/v2/radar/f1-stale-fc", isForecast: true), // <= latestPast -> dropped!
+                RadarFrame(time: t2, path: "/v2/radar/p2", isForecast: false),
+                RadarFrame(time: t1, path: "/v2/radar/p1", isForecast: false),
+                RadarFrame(time: Date(timeIntervalSince1970: -10), path: "/v2/radar/neg", isForecast: false),
+                RadarFrame(time: t3, path: "/v2/radar/../evil", isForecast: true),
+                RadarFrame(time: t3, path: "/v2/radar/bad?x=1", isForecast: true),
+            ])
+            expectEqual(mixed.frames.count, 3)
+            expectEqual(mixed.frames.map(\.path), ["/v2/radar/p1", "/v2/radar/p2", "/v2/radar/f3"])
+            expectEqual(mixed.latestPastIndex, 1)
+            expectEqual(mixed.latestIndex, 2)
+
+            // 0-frame & 1-frame timelines never crash or divide by zero
+            let empty = RadarTimeline(host: "https://tilecache.rainviewer.com", frames: [])
+            expectEqual(empty.frames.count, 0)
+            expectEqual(empty.latestIndex, 0)
+            expectEqual(empty.latestPastIndex, 0)
+            expectEqual(empty.frame(at: -1), nil)
+            expectEqual(empty.frame(at: 5), nil)
+            expectEqual(empty.clampedIndex(5), 0)
+            expectEqual(empty.offsetInMinutes(0), 0)
+            expectEqual(empty.relativeLabel(at: 0, now: t2), "–")
+            expectEqual(empty.compactOffsetLabel(at: 0), "–")
+            expectEqual(empty.adjacentFrames(around: 0, allowPreload: true), [])
+            expectEqual(empty.loadingOrder(current: 0), [])
+            expectEqual(empty.isLive(now: t2), false)
+
+            let single = RadarTimeline(host: "https://tilecache.rainviewer.com", frames: [
+                RadarFrame(time: t2, path: "/v2/radar/only", isForecast: false),
+            ])
+            expectEqual(single.latestIndex, 0)
+            expectEqual(single.loadingOrder(current: 5), [0])
+            expectEqual(single.adjacentFrames(around: 0, allowPreload: true), [])
+            expectEqual(single.relativeLabel(at: 0, now: t2), "Now")
+
+            // Refresh index resolution preserves scrubbed timestamp, stays on Now when on Now, and clamps safely
+            expectEqual(
+                RadarTimeline.resolvedFrameIndex(previousTimeline: mixed, previousIndex: 1, newTimeline: single),
+                0
+            )
+            let shifted = RadarTimeline(host: "https://tilecache.rainviewer.com", frames: [
+                RadarFrame(time: t2, path: "/v2/radar/p2", isForecast: false),
+                RadarFrame(time: t3, path: "/v2/radar/p3", isForecast: false),
+            ])
+            // User was scrubbed to index 0 (t1), which rolled off -> clamps to index 0 (t2)
+            expectEqual(
+                RadarTimeline.resolvedFrameIndex(previousTimeline: mixed, previousIndex: 0, newTimeline: shifted),
+                0
+            )
+            // User was on Now (index 1 in mixed) -> snaps to new latestPastIndex (index 1 in shifted)
+            expectEqual(
+                RadarTimeline.resolvedFrameIndex(previousTimeline: mixed, previousIndex: 1, newTimeline: shifted),
+                1
+            )
+            // Out-of-bounds / negative previous index against empty new timeline -> 0
+            expectEqual(
+                RadarTimeline.resolvedFrameIndex(previousTimeline: mixed, previousIndex: -99, newTimeline: empty),
+                0
+            )
+        }
+
+        test("Sync compaction, clock-skew self-healing, lossy city decoding, and Preferences bounds") {
+            // 1. SyncReconciler.healPoisonedTimestamps self-heals a poisoned far-future record (> now + 15m)
+            let nowMs: Int64 = 1_800_000_000_000
+            let poisonedFuture = nowMs + 365 * 86_400 * 1000
+            var poisonedRecord = SyncRecord(
+                bundle: SyncBundle(
+                    cities: SyncCities(updatedAt: poisonedFuture, items: []),
+                    units: SyncUnits(updatedAt: nowMs + 120_000, temperature: "C", speed: "km/h")
+                ),
+                apiKeysUpdatedAt: poisonedFuture
+            )
+            expect(SyncReconciler.healPoisonedTimestamps(in: &poisonedRecord, now: nowMs))
+            expectEqual(poisonedRecord.bundle.cities?.updatedAt, nowMs)
+            expectEqual(poisonedRecord.apiKeysUpdatedAt, nowMs)
+            // Small normal forward skew (+2 min) stays untouched
+            expectEqual(poisonedRecord.bundle.units?.updatedAt, nowMs + 120_000)
+            // Idempotent once healed
+            expect(!SyncReconciler.healPoisonedTimestamps(in: &poisonedRecord, now: nowMs))
+
+            // 2. SyncBundle.merge self-heals poisoned local timestamp so newer remote edits win (and stays idempotent)
+            let lisbonSync = SyncCity(name: "Lisbon", country: "Portugal", latitude: 38.72, longitude: -9.14, timeZone: "Europe/Lisbon", forecastSource: "openmeteo")
+            let madridSync = SyncCity(name: "Madrid", country: "Spain", latitude: 40.42, longitude: -3.70, timeZone: "Europe/Madrid", forecastSource: "openmeteo")
+            let poisonedLocal = SyncBundle(
+                cities: SyncCities(updatedAt: poisonedFuture, items: [lisbonSync]),
+                compareModels: SyncCompareModels(updatedAt: nowMs - 5000, selectedIds: ["ecmwf_ifs", "gfs"]),
+                units: SyncUnits(updatedAt: nowMs - 5000, temperature: "C", speed: "km/h")
+            )
+            let freshRemote = SyncBundle(
+                cities: SyncCities(updatedAt: nowMs + 5000, items: [madridSync]),
+                compareModels: SyncCompareModels(updatedAt: nowMs, selectedIds: ["unknown_future_only"]), // unrecognized only -> ignored!
+                units: SyncUnits(updatedAt: nowMs, temperature: "KELVIN", speed: "furlongs", precipitation: nil, clock24h: nil, pressure: nil) // unrecognized -> ignored!
+            )
+            let merged = SyncBundle.merge(local: poisonedLocal, remote: freshRemote, now: nowMs)
+            expectEqual(merged.cities?.items.map(\.name), ["Madrid"])
+            expectEqual(merged.compareModels?.selectedIds, ["ecmwf_ifs", "gfs"])
+            expectEqual(merged.units?.temperature, "C")
+            // Idempotent re-merge
+            expectEqual(SyncBundle.merge(local: merged, remote: freshRemote, now: nowMs), merged)
+
+            // When local == nil, empty/unrecognized remote sections are NOT adopted
+            let emptyRemote = SyncBundle(
+                cities: SyncCities(updatedAt: nowMs, items: []),
+                compareModels: SyncCompareModels(updatedAt: nowMs, selectedIds: []),
+                units: SyncUnits(updatedAt: nowMs, temperature: "", speed: "", precipitation: nil, clock24h: nil, pressure: nil),
+                apiKeys: SyncAPIKeys(updatedAt: nowMs, keys: ["aemet": "   "])
+            )
+            let fromEmpty = SyncBundle.merge(local: SyncBundle(), remote: emptyRemote, now: nowMs)
+            expectEqual(fromEmpty.cities, nil)
+            expectEqual(fromEmpty.compareModels, nil)
+            expectEqual(fromEmpty.units, nil)
+            expectEqual(fromEmpty.apiKeys, nil)
+
+            // 3. Lossy SyncCities decoding rescues valid entries when one element is corrupt JSON
+            let partialCorruptJSON = """
+            {
+              "schemaVersion": 1,
+              "cities": {
+                "updatedAt": 1800000000000,
+                "items": [
+                  {"name": "Lisbon", "country": "Portugal", "latitude": 38.72, "longitude": -9.14, "timeZone": "Europe/Lisbon", "forecastSource": "openmeteo"},
+                  {"name": "Broken", "latitude": "not-a-number", "longitude": 0},
+                  {"name": "Oslo", "country": "Norway", "latitude": 59.91, "longitude": 10.75, "timeZone": "Europe/Oslo", "forecastSource": "openmeteo"}
+                ]
+              }
+            }
+            """.data(using: .utf8)!
+            let decodedPartial = try JSONDecoder().decode(SyncBundle.self, from: partialCorruptJSON)
+            expectEqual(decodedPartial.cities?.items.map(\.name), ["Lisbon", "Oslo"])
+
+            // 4. Preferences bounds & read-time pruning for alertCooldownEntries & syncLastSynced
+            let mem = MemoryDefaults()
+            let prefs = Preferences(defaults: mem)
+            // Inject corrupt NaN, expired, far-future, and > 64 entries directly into backing UserDefaults
+            var rawSyncMap: [String: Double] = [
+                "bad-nan": .nan,
+                "bad-neg": -100,
+                "expired-old": Date().addingTimeInterval(-120 * 86_400).timeIntervalSince1970,
+                "far-future": Date().addingTimeInterval(3600).timeIntervalSince1970,
+            ]
+            for i in 0..<80 {
+                rawSyncMap["peer-\(i)"] = Date().addingTimeInterval(-Double(i) * 60).timeIntervalSince1970
+            }
+            mem.set(rawSyncMap, forKey: "syncLastSynced")
+            let readSync = prefs.syncLastSynced
+            expectEqual(readSync.count, Preferences.maxSyncLastSyncedEntries)
+            expectEqual(readSync["bad-nan"], nil)
+            expectEqual(readSync["expired-old"], nil)
+            expectEqual(readSync["far-future"], nil)
+            expect(readSync["peer-0"] != nil)
+
+            // Legacy alertCooldowns migrates cleanly into severity-aware alertCooldownEntries and caps at 64
+            var rawLegacyCooldowns: [String: Double] = [
+                "severe|101|nws:storm-1|2": Date().addingTimeInterval(-600).timeIntervalSince1970,
+                "expired": Date().addingTimeInterval(-36 * 3600).timeIntervalSince1970,
+                "nan-key": .nan,
+            ]
+            for i in 0..<70 {
+                rawLegacyCooldowns["rain|\(i)|100"] = Date().addingTimeInterval(-Double(i) * 30).timeIntervalSince1970
+            }
+            mem.set(rawLegacyCooldowns, forKey: "alertCooldowns")
+            let migratedEntries = prefs.alertCooldownEntries
+            expectEqual(migratedEntries.count, 64)
+            expectEqual(migratedEntries["expired"], nil)
+            expectEqual(migratedEntries["nan-key"], nil)
+            expectEqual(migratedEntries["severe|101|nws:storm-1"]?.severityRank, 2)
+        }
+
+        test("ChartLayout clamps narrow/RTL tooltips and axis labels and produces clear VoiceOver chart and advisory summaries") {
+            // Narrow widths never clip tooltips or axis labels
+            let wNarrow = ChartLayout.tooltipWidth(preferred: 196, containerWidth: 160)
+            expect(wNarrow <= 160 && wNarrow >= 120)
+            let txLeft = ChartLayout.tooltipX(anchorX: 10, plotMidX: 80, containerWidth: 160, tooltipWidth: wNarrow)
+            expect(txLeft >= 0 && txLeft + wNarrow <= 160 + 1e-6)
+            let txRight = ChartLayout.tooltipX(anchorX: 155, plotMidX: 80, containerWidth: 160, tooltipWidth: wNarrow)
+            expect(txRight >= 0 && txRight + wNarrow <= 160 + 1e-6)
+
+            // Wide X-axis label on narrow plot clamps cleanly without overflowing right edge
+            let lx = ChartLayout.clampedLabelX(centerX: 250, labelWidth: 60, minX: 40, maxX: 260)
+            expect(lx >= 40 && lx + 60 <= 260 + 1e-6)
+            let lxSuperNarrow = ChartLayout.clampedLabelX(centerX: 50, labelWidth: 90, minX: 40, maxX: 100)
+            expect(lxSuperNarrow >= 0 && lxSuperNarrow + 90 <= 100 + 1e-6)
+
+            // NaN inputs degrade safely to 0
+            expectEqual(ChartLayout.tooltipX(anchorX: .nan, plotMidX: 100, containerWidth: 200, tooltipWidth: 150), 0)
+            expectEqual(ChartLayout.clampedLabelX(centerX: .infinity, labelWidth: 20, minX: 0, maxX: 100), 0)
+
+            // VoiceOver chart summaries: rising temp trend + spread, dry rain, wet rain peak
+            let fmt = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+            let labels = TimeLabels(timeZone: utc, uses24Hours: true)
+            let grid = TimeGrid(start: noon, size: 4)
+            let risingComp = Comparison(
+                grid: grid,
+                modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: [sample(10, rain: 0), sample(12, rain: 0), sample(15, rain: 0), sample(18, rain: 0)],
+                    WeatherModel.gfs.id: [sample(10, rain: 0), sample(13, rain: 0), sample(17, rain: 0), sample(21, rain: 0)],
+                ]
+            )
+            let tempSummary = ChartLayout.chartSummary(
+                comparison: risingComp, metric: .temperature, formatter: fmt, labels: labels, horizonLabel: "next 48 h", modelCount: 2
+            )
+            expect(tempSummary.contains("trending up"))
+            expect(tempSummary.contains("max spread"))
+            expect(tempSummary.contains("2 models"))
+
+            let dryRainSummary = ChartLayout.chartSummary(
+                comparison: risingComp, metric: .rain, formatter: fmt, labels: labels, horizonLabel: "next 48 h", modelCount: 2
+            )
+            expect(dryRainSummary.contains("dry across 2 models"))
+
+            let wetComp = Comparison(
+                grid: grid,
+                modelIDs: [WeatherModel.ecmwf.id],
+                samples: [WeatherModel.ecmwf.id: [sample(12, rain: 0), sample(12, rain: 4.5), sample(12, rain: 1.0), sample(12, rain: 0)]]
+            )
+            let wetRainSummary = ChartLayout.chartSummary(
+                comparison: wetComp, metric: .rain, formatter: fmt, labels: labels, horizonLabel: "next 48 h", modelCount: 1
+            )
+            expect(wetRainSummary.contains("2 wet hours"))
+            expect(wetRainSummary.contains("4.5 mm"))
+            expect(wetRainSummary.contains("1 model"))
+
+            // VoiceOver severe-advisory summary includes severity tier, source, expiry timing, and extra count
+            let a1 = WeatherAdvisory(
+                id: "nws:1", kind: .official, severity: .extreme, title: "Tornado Warning",
+                summary: "Take shelter immediately", description: nil, source: "NWS",
+                onset: noon, expires: noon.addingTimeInterval(2 * 3600), peakHourIndex: nil, isOfficial: true
+            )
+            let a2 = WeatherAdvisory(
+                id: "consensus:rain:1", kind: .heavyRain, severity: .severe, title: "Heavy precipitation",
+                summary: "Up to 12 mm/h", description: nil, source: "Consensus",
+                onset: noon, expires: noon.addingTimeInterval(6 * 3600), peakHourIndex: 1, isOfficial: false
+            )
+            let advSummary = ChartLayout.severeAdvisorySummary(advisories: [a1, a2], timeLabels: labels)
+            expect(advSummary.contains("Extreme warning from NWS"))
+            expect(advSummary.contains("Tornado Warning"))
+            expect(advSummary.contains("until Tue 14:00"))
+            expect(advSummary.contains("plus 1 more advisory"))
         }
     }
 }

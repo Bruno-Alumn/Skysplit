@@ -405,6 +405,7 @@ final class TailscaleSyncService: ObservableObject {
     /// - Parameter withKeys: see `allowsKeys`.
     private func outgoingBundle(now: Int64, withKeys: Bool) -> SyncBundle {
         var record = record
+        SyncReconciler.healPoisonedTimestamps(in: &record, now: now)
         let bundle = SyncReconciler.outgoing(
             record: &record,
             local: store.syncSettings,
@@ -605,6 +606,8 @@ final class TailscaleSyncService: ObservableObject {
             manual: preferences.syncManualPeers,
             ownServiceName: deviceName
         )
+        let activeIDs = Set(peers.map(\.id)).union(inFlightPeerIDs)
+        activity = activity.filter { activeIDs.contains($0.key) }
     }
 
     private func startBrowser() {
@@ -796,7 +799,9 @@ final class TailscaleSyncService: ObservableObject {
 
     private func noteSynced(_ peer: SyncPeer, at date: Date) {
         lastSynced[peer.id] = date
-        preferences.syncLastSynced = lastSynced
+        let pruned = Preferences.prunedSyncLastSynced(lastSynced, now: date)
+        lastSynced = pruned
+        preferences.syncLastSynced = pruned
     }
 
     // MARK: - Live status for menus

@@ -74,7 +74,139 @@ struct AlertNotification: Equatable, Sendable {
     let title: String
     let body: String
     let fingerprint: String
+    let cooldownKey: String
+    let severity: WeatherAdvisorySeverity?
+    let isOfficial: Bool
     let cooldown: TimeInterval
+
+    /// Escalation rank aligned with Android: `moderate = 1`, `severe = 2`, `extreme = 3`, rain/divergence = `0`.
+    var severityRank: Int {
+        severity?.rawValue ?? 0
+    }
+
+    init(
+        kind: Kind,
+        title: String,
+        body: String,
+        fingerprint: String,
+        cooldownKey: String? = nil,
+        severity: WeatherAdvisorySeverity? = nil,
+        isOfficial: Bool = false,
+        cooldown: TimeInterval
+    ) {
+        self.kind = kind
+        self.title = title
+        self.body = body
+        self.fingerprint = fingerprint
+        self.cooldownKey = cooldownKey ?? fingerprint
+        self.severity = severity
+        self.isOfficial = isOfficial
+        self.cooldown = cooldown
+    }
+}
+
+/// Persisted cooldown entry tracking both delivery time and highest delivered severity rank
+/// so genuine escalations (`moderate -> severe -> extreme`) bypass lower-severity cooldowns
+/// while same/lower severity repeats and downgrades stay suppressed.
+struct AlertCooldownEntry: Codable, Equatable, Sendable {
+    let sentAt: Date
+    let severityRank: Int
+    let fingerprint: String
+
+    init(sentAt: Date, severityRank: Int, fingerprint: String) {
+        self.sentAt = sentAt
+        self.severityRank = max(severityRank, 0)
+        self.fingerprint = fingerprint
+    }
+}
+
+/// Platform-independent interruption tier mapped to `UNNotificationInterruptionLevel` by `NotificationService`.
+enum AlertInterruptionTier: String, Equatable, Sendable {
+    case timeSensitive
+    case active
+}
+
+/// Pure, testable `UNUserNotificationCenter` coalescing & deep-link payload builder.
+struct AlertNotificationPayload: Equatable, Sendable {
+    let identifier: String
+    let threadIdentifier: String
+    let interruptionTier: AlertInterruptionTier
+    let relevanceScore: Double
+    let targetTab: PopoverTab
+    let cityID: Int
+    let kind: AlertNotification.Kind
+    let severityRank: Int
+
+    static func build(notification: AlertNotification, cityID: Int) -> AlertNotificationPayload {
+        let tier: AlertInterruptionTier = {
+            switch notification.kind {
+            case .severeWeather:
+                return (notification.severity ?? .moderate) >= .severe ? .timeSensitive : .active
+            case .rainStarting, .divergence:
+                return .active
+            }
+        }()
+        let relevance: Double = {
+            switch notification.kind {
+            case .severeWeather:
+                switch notification.severity {
+                case .extreme: return 1.0
+                case .severe: return 0.85
+                case .moderate, nil: return 0.65
+                }
+            case .rainStarting: return 0.65
+            case .divergence: return 0.45
+            }
+        }()
+        let tab: PopoverTab = notification.kind == .rainStarting ? .radar : .models
+        return AlertNotificationPayload(
+            identifier: "skysplit.alert.\(cityID).\(notification.kind.rawValue)",
+            threadIdentifier: "skysplit.city.\(cityID)",
+            interruptionTier: tier,
+            relevanceScore: relevance,
+            targetTab: tab,
+            cityID: cityID,
+            kind: notification.kind,
+            severityRank: notification.severityRank
+        )
+    }
+
+    var userInfo: [String: Any] {
+        [
+            "kind": kind.rawValue,
+            "cityID": cityID,
+            "tab": targetTab.rawValue,
+            "severity": severityRank,
+        ]
+    }
+
+    struct DeepLink: Equatable, Sendable {
+        let cityID: Int?
+        let tab: PopoverTab
+    }
+
+    /// Validates notification tap `userInfo`, gracefully tolerating `Int`/`NSNumber` bridging and rejecting corrupt values.
+    static func parseDeepLink(userInfo: [AnyHashable: Any]) -> DeepLink {
+        let kind = (userInfo["kind"] as? String).flatMap(AlertNotification.Kind.init(rawValue:))
+        let explicitTab = (userInfo["tab"] as? String).flatMap(PopoverTab.init(rawValue:))
+        let resolvedTab: PopoverTab = {
+            if let explicitTab, explicitTab == .models || explicitTab == .radar {
+                return explicitTab
+            }
+            return kind == .rainStarting ? .radar : .models
+        }()
+        let cityID: Int? = {
+            if let exact = userInfo["cityID"] as? Int { return exact }
+            if let num = userInfo["cityID"] as? NSNumber {
+                let d = num.doubleValue
+                if d.isFinite, d >= Double(Int.min), d <= Double(Int.max), floor(d) == d {
+                    return num.intValue
+                }
+            }
+            return nil
+        }()
+        return DeepLink(cityID: cityID, tab: resolvedTab)
+    }
 }
 
 /// Pure, stateless divergence and rain-starting notification evaluator.
@@ -90,14 +222,31 @@ enum AlertEngine {
     static let severeAlertCooldown: TimeInterval = 4 * 3600
     static let rainAlertCooldown: TimeInterval = 2 * 3600
     static let divergenceAlertCooldown: TimeInterval = 4 * 3600
+    /// Maximum age for forecast models or official warning caches to trigger alerts (3 hours, parity with Android).
+    static let maxFreshAge: TimeInterval = 3 * 3600
     /// Tolerates minor backward NTP clock adjustments (-5 min) without dropping alert dedupe protection.
     static let minorBackwardClockSkewTolerance: TimeInterval = 5 * 60
 
     private static let epsilon = 1e-6
 
+    /// True when cached forecast or warning data fetched at `fetchedAt` is fresh enough to trigger alerts at `now`.
+    /// Rejects non-finite, epoch-0/negative, stale (`>= maxAge`), and far-future (`> 5 min`) timestamps.
+    static func isFresh(
+        fetchedAt: Date,
+        now: Date,
+        maxAge: TimeInterval = maxFreshAge
+    ) -> Bool {
+        let ts = fetchedAt.timeIntervalSince1970
+        guard ts.isFinite, ts > 0, maxAge.isFinite, maxAge > 0 else { return false }
+        let elapsed = now.timeIntervalSince(fetchedAt)
+        return elapsed >= -minorBackwardClockSkewTolerance && elapsed < maxAge
+    }
+
     /// True when an alert sent at `sentAt` is still inside its deduplication cooldown window at `now`.
     /// Tolerates minor backward NTP jitter (`<= 5 min`) while resetting on large backward clock changes.
     static func isCooldownActive(sentAt: Date, now: Date, cooldown: TimeInterval) -> Bool {
+        let ts = sentAt.timeIntervalSince1970
+        guard ts.isFinite, ts > 0 else { return false }
         let elapsed = now.timeIntervalSince(sentAt)
         return elapsed >= -minorBackwardClockSkewTolerance && elapsed < cooldown
     }
@@ -123,25 +272,123 @@ enum AlertEngine {
         return hour >= start || hour < end
     }
 
-    /// Prunes expired cooldown entries and caps the map to `maxEntries` most recent keys.
+    /// Prunes expired/corrupt cooldown entries and caps the map to `maxEntries` most recent keys.
     static func prunedCooldowns(
         _ cooldowns: [String: Date],
         now: Date = Date(),
         maxAge: TimeInterval = 24 * 3600,
         maxEntries: Int = 64
     ) -> [String: Date] {
-        let valid = cooldowns.filter { _, sentAt in
+        let valid = cooldowns.filter { key, sentAt in
+            let ts = sentAt.timeIntervalSince1970
+            guard !key.isEmpty, ts.isFinite, ts > 0 else { return false }
             let elapsed = now.timeIntervalSince(sentAt)
-            return elapsed >= -300 && elapsed < maxAge
+            return elapsed >= -minorBackwardClockSkewTolerance && elapsed < maxAge
         }
         guard valid.count > maxEntries else { return valid }
         let kept = valid.sorted { $0.value > $1.value }.prefix(maxEntries)
         return Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
     }
 
-    /// Evaluates whether a notification should fire right now, enforcing quiet hours and per-key deduplication cooldowns.
+    /// Prunes expired/corrupt structured cooldown entries and caps the map to `maxEntries` most recent keys.
+    static func prunedCooldownEntries(
+        _ entries: [String: AlertCooldownEntry],
+        now: Date = Date(),
+        maxAge: TimeInterval = 24 * 3600,
+        maxEntries: Int = 64
+    ) -> [String: AlertCooldownEntry] {
+        let valid = entries.filter { key, entry in
+            let ts = entry.sentAt.timeIntervalSince1970
+            guard !key.isEmpty, ts.isFinite, ts > 0 else { return false }
+            let elapsed = now.timeIntervalSince(entry.sentAt)
+            return elapsed >= -minorBackwardClockSkewTolerance && elapsed < maxAge
+        }
+        guard valid.count > maxEntries else { return valid }
+        let kept = valid.sorted { $0.value.sentAt > $1.value.sentAt }.prefix(maxEntries)
+        return Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+    }
+
+    /// True when `alert` is suppressed by an active cooldown at the same or higher severity.
+    /// Genuine severity escalations (`alert.severityRank > recordedRank`) bypass cooldown cleanly.
+    static func isSuppressedByCooldown(
+        _ alert: AlertNotification,
+        now: Date,
+        cooldownEntries: [String: AlertCooldownEntry] = [:],
+        cooldowns: [String: Date] = [:],
+        lastFingerprint: String? = nil,
+        lastSentAt: Date? = nil
+    ) -> Bool {
+        if let entry = cooldownEntries[alert.cooldownKey],
+           isCooldownActive(sentAt: entry.sentAt, now: now, cooldown: alert.cooldown),
+           alert.severityRank <= entry.severityRank {
+            return true
+        }
+        if let priorSentAt = cooldowns[alert.cooldownKey],
+           isCooldownActive(sentAt: priorSentAt, now: now, cooldown: alert.cooldown) {
+            let priorRank = inferredLegacySeverityRank(for: alert.cooldownKey)
+            if alert.severityRank <= priorRank {
+                return true
+            }
+        }
+        if let priorSentAt = cooldowns[alert.fingerprint],
+           isCooldownActive(sentAt: priorSentAt, now: now, cooldown: alert.cooldown) {
+            let priorRank = inferredLegacySeverityRank(for: alert.fingerprint)
+            if alert.severityRank <= priorRank {
+                return true
+            }
+        }
+        // Check any legacy severe fingerprint for the same city at >= candidate severity.
+        if alert.kind == .severeWeather {
+            let cityPrefix = cityPrefixForSevere(alert.cooldownKey)
+            for (key, entry) in cooldownEntries where key.hasPrefix(cityPrefix) {
+                guard isCooldownActive(sentAt: entry.sentAt, now: now, cooldown: alert.cooldown) else { continue }
+                if alert.severityRank <= entry.severityRank {
+                    return true
+                }
+            }
+            for (key, sentAt) in cooldowns where key.hasPrefix(cityPrefix) {
+                guard isCooldownActive(sentAt: sentAt, now: now, cooldown: alert.cooldown) else { continue }
+                if alert.severityRank <= inferredLegacySeverityRank(for: key) {
+                    return true
+                }
+            }
+            if let lastFingerprint, lastFingerprint.hasPrefix(cityPrefix), let lastSentAt,
+               isCooldownActive(sentAt: lastSentAt, now: now, cooldown: alert.cooldown),
+               alert.severityRank <= inferredLegacySeverityRank(for: lastFingerprint) {
+                return true
+            }
+        }
+        if alert.kind == .divergence,
+           let lastFingerprint,
+           lastFingerprint.hasPrefix(alert.cooldownKey + "|"),
+           let lastSentAt,
+           isCooldownActive(sentAt: lastSentAt, now: now, cooldown: alert.cooldown) {
+            return true
+        }
+        if let lastFingerprint, lastFingerprint == alert.fingerprint, let lastSentAt,
+           isCooldownActive(sentAt: lastSentAt, now: now, cooldown: alert.cooldown) {
+            return true
+        }
+        return false
+    }
+
+    private static func cityPrefixForSevere(_ cooldownKey: String) -> String {
+        let parts = cooldownKey.split(separator: "|")
+        guard parts.count >= 2 else { return cooldownKey + "|" }
+        return "\(parts[0])|\(parts[1])|"
+    }
+
+    private static func inferredLegacySeverityRank(for key: String) -> Int {
+        guard key.hasPrefix("severe|"), let last = key.split(separator: "|").last, let rank = Int(last) else {
+            return 0
+        }
+        return max(rank, 0)
+    }
+
+    /// Evaluates whether a notification should fire right now, enforcing freshness gates, quiet hours,
+    /// severity-escalation cooldown bypass, and non-shadowing priority fallback.
     static func evaluate(
-        comparison: Comparison,
+        comparison: Comparison?,
         city: City,
         settings: AlertSettings,
         formatter: UnitFormatter,
@@ -149,93 +396,144 @@ enum AlertEngine {
         radarStart: Date? = nil,
         radarPeakMmH: Double? = nil,
         officialWarnings: [WeatherAdvisory] = [],
+        forecastFetchedAt: Date? = nil,
+        isStaleForecast: Bool = false,
+        warningsFetchedAt: Date? = nil,
+        maxForecastAge: TimeInterval = maxFreshAge,
+        maxWarningsAge: TimeInterval = maxFreshAge,
         lastFingerprint: String? = nil,
         lastSentAt: Date? = nil,
         cooldowns: [String: Date] = [:],
+        cooldownEntries: [String: AlertCooldownEntry] = [:],
         localTimeZone: TimeZone = .current,
-        uses24Hours: Bool? = nil
+        uses24Hours: Bool? = nil,
+        allowExtremeOfficialQuietBypass: Bool = false
     ) -> AlertNotification? {
         guard settings.divergenceAlertsEnabled else { return nil }
-        if settings.quietHoursEnabled,
-           isInQuietHours(
-               date: now,
-               startHour: settings.quietHoursStartHour,
-               endHour: settings.quietHoursEndHour,
-               timeZone: localTimeZone
-           ) {
+        let inQuietHours = settings.quietHoursEnabled && isInQuietHours(
+            date: now,
+            startHour: settings.quietHoursStartHour,
+            endHour: settings.quietHoursEndHour,
+            timeZone: localTimeZone
+        )
+        if inQuietHours && !allowExtremeOfficialQuietBypass {
             return nil
         }
 
+        let isForecastFresh: Bool = {
+            guard let comparison, !isStaleForecast, comparison.grid.size > 0 else { return false }
+            let lastHourEnd = comparison.grid.time(at: comparison.grid.size - 1).addingTimeInterval(secondsPerHour)
+            guard lastHourEnd > now else { return false }
+            if let forecastFetchedAt {
+                return isFresh(fetchedAt: forecastFetchedAt, now: now, maxAge: maxForecastAge)
+            }
+            let gridAge = now.timeIntervalSince(comparison.grid.start)
+            return gridAge >= -minorBackwardClockSkewTolerance && gridAge < maxForecastAge
+        }()
+
+        let areWarningsFresh: Bool = {
+            guard !officialWarnings.isEmpty else { return false }
+            guard let warningsFetchedAt else { return true }
+            return isFresh(fetchedAt: warningsFetchedAt, now: now, maxAge: maxWarningsAge)
+        }()
+
         let cityZone = city.timeZone
-        var candidate: AlertNotification?
+        var candidates: [AlertNotification] = []
 
         if settings.severeWeatherAlertsEnabled {
             let advisories = SevereWeatherEngine.evaluate(
-                comparison: comparison,
-                officialWarnings: officialWarnings,
+                comparison: isForecastFresh ? comparison : nil,
+                officialWarnings: areWarningsFresh ? officialWarnings : [],
                 formatter: formatter,
                 timeZone: cityZone,
                 uses24Hours: uses24Hours,
                 now: now
             )
-            if let top = advisories.first(where: { $0.isOfficial || $0.severity >= .severe }) {
-                let badge = top.isOfficial ? top.source : top.severity.label
-                let title = "\(city.name) · \(top.title)"
-                let body = top.summary.isEmpty ? badge : "\(badge) · \(top.summary)"
-                candidate = AlertNotification(
-                    kind: .severeWeather,
-                    title: title,
-                    body: body,
-                    fingerprint: "severe|\(city.id)|\(top.id)|\(top.severity.rawValue)",
-                    cooldown: severeAlertCooldown
+            for advisory in advisories where advisory.isOfficial || advisory.severity >= .severe {
+                let badge = advisory.isOfficial ? advisory.source : advisory.severity.label
+                let title = "\(city.name) · \(advisory.title)"
+                let body = advisory.summary.isEmpty ? badge : "\(badge) · \(advisory.summary)"
+                let hazardKey = advisory.isOfficial ? advisory.id : "consensus:\(advisory.kind.rawValue)"
+                candidates.append(
+                    AlertNotification(
+                        kind: .severeWeather,
+                        title: title,
+                        body: body,
+                        fingerprint: "severe|\(city.id)|\(advisory.id)|\(advisory.severity.rawValue)",
+                        cooldownKey: "severe|\(city.id)|\(hazardKey)",
+                        severity: advisory.severity,
+                        isOfficial: advisory.isOfficial,
+                        cooldown: severeAlertCooldown
+                    )
                 )
             }
         }
 
-        if candidate == nil, settings.rainStartingAlertsEnabled,
-           let nowcast = ConsensusEngine.rainApproachingNowcast(
-               in: comparison,
-               now: now,
-               radarStart: radarStart,
-               radarPeakMmH: radarPeakMmH
-           ) {
-            let body = formatRainStartingAlert(nowcast: nowcast, timeZone: cityZone, uses24Hours: uses24Hours)
-            let title = "\(city.name) · Rain starting soon"
-            let startHourBucket = Int((nowcast.start.timeIntervalSince1970 / secondsPerHour).rounded(.down))
-            candidate = AlertNotification(
-                kind: .rainStarting,
-                title: title,
-                body: body,
-                fingerprint: "rain|\(city.id)|\(startHourBucket)",
-                cooldown: rainAlertCooldown
-            )
-        } else if candidate == nil, let divergence = detectDivergenceAlertDetail(
-            comparison: comparison,
-            settings: settings,
-            formatter: formatter,
-            timeZone: cityZone,
-            uses24Hours: uses24Hours
-        ) {
-            let title = "\(city.name) · Models diverge"
-            candidate = AlertNotification(
-                kind: .divergence,
-                title: title,
-                body: divergence.body,
-                fingerprint: "divergence|\(city.id)|\(divergence.key)",
-                cooldown: divergenceAlertCooldown
-            )
+        if !inQuietHours, isForecastFresh, let comparison {
+            if settings.rainStartingAlertsEnabled,
+               let nowcast = ConsensusEngine.rainApproachingNowcast(
+                   in: comparison,
+                   now: now,
+                   radarStart: radarStart,
+                   radarPeakMmH: radarPeakMmH
+               ) {
+                let body = formatRainStartingAlert(nowcast: nowcast, timeZone: cityZone, uses24Hours: uses24Hours)
+                let title = "\(city.name) · Rain starting soon"
+                let startHourBucket = Int((nowcast.start.timeIntervalSince1970 / secondsPerHour).rounded(.down))
+                let key = "rain|\(city.id)|\(startHourBucket)"
+                candidates.append(
+                    AlertNotification(
+                        kind: .rainStarting,
+                        title: title,
+                        body: body,
+                        fingerprint: key,
+                        cooldownKey: key,
+                        severity: nil,
+                        isOfficial: false,
+                        cooldown: rainAlertCooldown
+                    )
+                )
+            }
+            if let divergence = detectDivergenceAlertDetail(
+                comparison: comparison,
+                settings: settings,
+                formatter: formatter,
+                timeZone: cityZone,
+                uses24Hours: uses24Hours,
+                now: now
+            ) {
+                let title = "\(city.name) · Models diverge"
+                candidates.append(
+                    AlertNotification(
+                        kind: .divergence,
+                        title: title,
+                        body: divergence.body,
+                        fingerprint: "divergence|\(city.id)|\(divergence.key)",
+                        cooldownKey: "divergence|\(city.id)|\(divergence.category)",
+                        severity: nil,
+                        isOfficial: false,
+                        cooldown: divergenceAlertCooldown
+                    )
+                )
+            }
         }
 
-        guard let alert = candidate else { return nil }
-        if let priorSentAt = cooldowns[alert.fingerprint],
-           isCooldownActive(sentAt: priorSentAt, now: now, cooldown: alert.cooldown) {
-            return nil
+        for alert in candidates {
+            if inQuietHours {
+                guard alert.kind == .severeWeather, alert.isOfficial, alert.severity == .extreme else { continue }
+            }
+            if !isSuppressedByCooldown(
+                alert,
+                now: now,
+                cooldownEntries: cooldownEntries,
+                cooldowns: cooldowns,
+                lastFingerprint: lastFingerprint,
+                lastSentAt: lastSentAt
+            ) {
+                return alert
+            }
         }
-        if let lastFingerprint, lastFingerprint == alert.fingerprint, let lastSentAt,
-           isCooldownActive(sentAt: lastSentAt, now: now, cooldown: alert.cooldown) {
-            return nil
-        }
-        return alert
+        return nil
     }
 
     /// Concise notification body when rain is expected to begin within the next 2 hours.
@@ -278,6 +576,8 @@ enum AlertEngine {
 
     private struct DivergenceDetail {
         let key: String
+        let category: String
+        let hourBucket: Int
         let body: String
     }
 
@@ -288,14 +588,16 @@ enum AlertEngine {
         settings: AlertSettings = AlertSettings(),
         formatter: UnitFormatter = UnitFormatter(temperature: .celsius, wind: .kmh),
         timeZone: TimeZone = .current,
-        uses24Hours: Bool? = nil
+        uses24Hours: Bool? = nil,
+        now: Date? = nil
     ) -> String? {
         detectDivergenceAlertDetail(
             comparison: comparison,
             settings: settings,
             formatter: formatter,
             timeZone: timeZone,
-            uses24Hours: uses24Hours
+            uses24Hours: uses24Hours,
+            now: now
         )?.body
     }
 
@@ -304,7 +606,8 @@ enum AlertEngine {
         settings: AlertSettings,
         formatter: UnitFormatter,
         timeZone: TimeZone,
-        uses24Hours: Bool?
+        uses24Hours: Bool?,
+        now: Date? = nil
     ) -> DivergenceDetail? {
         guard comparison.modelIDs.count >= 2, comparison.grid.size > 0 else { return nil }
         let safeRain = settings.rainThresholdMm.isFinite ? settings.rainThresholdMm : 3.0
@@ -322,7 +625,8 @@ enum AlertEngine {
             rainThresholdMm: rainThresholdMm,
             quietShare: quietShare,
             formatter: formatter,
-            labels: labels
+            labels: labels,
+            now: now
         ) {
             return rain
         }
@@ -332,7 +636,8 @@ enum AlertEngine {
             gustThresholdMs: gustThresholdMs,
             quietShare: quietShare,
             formatter: formatter,
-            labels: labels
+            labels: labels,
+            now: now
         ) {
             return gust
         }
@@ -342,7 +647,8 @@ enum AlertEngine {
             tempThresholdC: tempSpreadC,
             formatter: formatter,
             timeZone: timeZone,
-            labels: labels
+            labels: labels,
+            now: now
         )
     }
 
@@ -352,7 +658,8 @@ enum AlertEngine {
         rainThresholdMm: Double,
         quietShare: Double,
         formatter: UnitFormatter,
-        labels: TimeLabels
+        labels: TimeLabels,
+        now: Date?
     ) -> DivergenceDetail? {
         let lastStart = lookahead - rainWindowHours
         guard lastStart >= 0 else { return nil }
@@ -361,6 +668,9 @@ enum AlertEngine {
         var bestDetail: DivergenceDetail?
 
         for start in 0...lastStart {
+            if let now, comparison.grid.time(at: start).addingTimeInterval(secondsPerHour) <= now {
+                continue
+            }
             var wettestModel: String?
             var wettestTotal = -1.0
             var reporting = 0
@@ -409,6 +719,8 @@ enum AlertEngine {
                 let hourBucket = Int((peakTime.timeIntervalSince1970 / secondsPerHour).rounded(.down))
                 bestDetail = DivergenceDetail(
                     key: "rain|\(hourBucket)|\(wettestModel)",
+                    category: "rain",
+                    hourBucket: hourBucket,
                     body: "\(whenText) · \(shortName(wettestModel)) sees \(rainText) rain vs \(dryText) dry"
                 )
             }
@@ -422,13 +734,17 @@ enum AlertEngine {
         gustThresholdMs: Double,
         quietShare: Double,
         formatter: UnitFormatter,
-        labels: TimeLabels
+        labels: TimeLabels,
+        now: Date?
     ) -> DivergenceDetail? {
         var bestGustMs = -1.0
         var bestDetail: DivergenceDetail?
         let totalHours = comparison.grid.size
 
         for i in 0..<lookahead {
+            if let now, comparison.grid.time(at: i).addingTimeInterval(secondsPerHour) <= now {
+                continue
+            }
             let winStart = max(i - gustToleranceHours, 0)
             let winEnd = min(i + gustToleranceHours, totalHours - 1)
             let winSize = winEnd - winStart + 1
@@ -471,6 +787,8 @@ enum AlertEngine {
                 let hourBucket = Int((peakTime.timeIntervalSince1970 / secondsPerHour).rounded(.down))
                 bestDetail = DivergenceDetail(
                     key: "gust|\(hourBucket)|\(strongestModel)",
+                    category: "gust",
+                    hourBucket: hourBucket,
                     body: "\(whenText) · \(shortName(strongestModel)) sees \(gustText) gusts vs \(calmText) calm"
                 )
             }
@@ -484,7 +802,8 @@ enum AlertEngine {
         tempThresholdC: Double,
         formatter: UnitFormatter,
         timeZone: TimeZone,
-        labels: TimeLabels
+        labels: TimeLabels,
+        now: Date?
     ) -> DivergenceDetail? {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
@@ -493,6 +812,9 @@ enum AlertEngine {
 
         for i in 0..<lookahead {
             let time = comparison.grid.time(at: i)
+            if let now, time.addingTimeInterval(secondsPerHour) <= now {
+                continue
+            }
             let comps = calendar.dateComponents([.hour, .minute], from: time)
             let minuteOfDay = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
             guard (7 * 60)...(22 * 60) ~= minuteOfDay else { continue }
@@ -522,6 +844,8 @@ enum AlertEngine {
                 let hourBucket = Int((time.timeIntervalSince1970 / secondsPerHour).rounded(.down))
                 bestDetail = DivergenceDetail(
                     key: "temp|\(hourBucket)|\(highModel)|\(lowModel)",
+                    category: "temp",
+                    hourBucket: hourBucket,
                     body: "\(whenText) · \(shortName(highModel)) \(highText) vs \(shortName(lowModel)) \(lowText)"
                 )
             }

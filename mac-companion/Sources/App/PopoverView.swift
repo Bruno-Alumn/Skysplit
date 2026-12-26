@@ -244,9 +244,16 @@ private struct HeaderBar: View {
                     if !store.cities.isEmpty {
                         Divider()
                     }
-                    ForEach(Array(store.cities.enumerated()), id: \.element.id) { index, city in
+                    let disambiguatedSaved = City.disambiguatedSaved(store.cities)
+                    let nameCounts = Dictionary(
+                        store.cities.map { (City.normalizedText($0.name), 1) },
+                        uniquingKeysWith: +
+                    )
+                    ForEach(Array(disambiguatedSaved.enumerated()), id: \.element.city.id) { index, item in
+                        let city = item.city
                         let isSelected = store.city?.id == city.id && store.city?.isCurrentLocation != true
-                        let labelText = menuTitle(of: city)
+                        let isAmbiguous = (nameCounts[City.normalizedText(city.name)] ?? 0) > 1
+                        let labelText = menuTitle(of: city, detail: item.detail, isAmbiguous: isAmbiguous)
                         if index < 9, let keyChar = "\(index + 1)".first {
                             Button {
                                 store.select(city)
@@ -589,10 +596,8 @@ private struct HeaderBar: View {
     }
 
     /// Two cities can have the same name (or even same name & subtitle); appends cached temperature when available.
-    private func menuTitle(of city: City) -> String {
-        let isAmbiguous = store.cities.filter { City.normalizedText($0.name) == City.normalizedText(city.name) }.count > 1
-        let disambiguatedDetail = City.disambiguatedSaved(store.cities).first { $0.city.id == city.id }?.detail ?? city.subtitle
-        let base = isAmbiguous && !disambiguatedDetail.isEmpty ? "\(city.name), \(disambiguatedDetail)" : city.name
+    private func menuTitle(of city: City, detail: String, isAmbiguous: Bool) -> String {
+        let base = isAmbiguous && !detail.isEmpty ? "\(city.name), \(detail)" : city.name
         if let temp = store.cityGlances[city.id]?.temperature?.median {
             return "\(base) · \(store.formatter.temperature(temp))"
         }

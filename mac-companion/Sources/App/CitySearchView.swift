@@ -6,10 +6,15 @@ struct CitySearchView: View {
     @ObservedObject var store: WeatherStore
     @Binding var isPresented: Bool
 
+    private struct ResultItem: Equatable {
+        let city: City
+        let detail: String
+    }
+
     private enum Phase: Equatable {
         case idle
         case searching
-        case results([City])
+        case results([ResultItem])
         case failed(FetchFailure)
     }
 
@@ -150,6 +155,11 @@ struct CitySearchView: View {
             guard let event else { return }
             handleNavigation(event.command)
         }
+        .onValueChange(of: store.cities.count) { _ in
+            if let idx = highlightedIndex, idx >= navigableItems.count {
+                highlightedIndex = navigableItems.isEmpty ? nil : navigableItems.count - 1
+            }
+        }
     }
 
     private var matchingSavedCities: [City] {
@@ -159,8 +169,8 @@ struct CitySearchView: View {
 
     private var navigableItems: [NavItem] {
         switch phase {
-        case let .results(cities):
-            return City.disambiguated(cities).map { .result($0.city) }
+        case let .results(items):
+            return items.map { .result($0.city) }
         case .failed:
             return matchingSavedCities.map(NavItem.saved)
         case .idle, .searching:
@@ -171,7 +181,7 @@ struct CitySearchView: View {
     @ViewBuilder
     private var content: some View {
         switch phase {
-        case let .results(cities) where cities.isEmpty:
+        case let .results(items) where items.isEmpty:
             VStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 22, weight: .light))
@@ -195,8 +205,7 @@ struct CitySearchView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 32)
             .padding(.horizontal, 24)
-        case let .results(cities):
-            let items = City.disambiguated(cities)
+        case let .results(items):
             ForEach(Array(items.enumerated()), id: \.element.city.id) { index, item in
                 let saved = store.isCitySaved(item.city)
                 CityRow(
@@ -400,7 +409,7 @@ struct CitySearchView: View {
             retrySearch()
             return
         }
-        if case let .results(cities) = phase, let first = City.disambiguated(cities).first?.city {
+        if case let .results(items) = phase, let first = items.first?.city {
             pick(first)
         }
     }
@@ -445,8 +454,10 @@ struct CitySearchView: View {
         guard let result = await store.searchCitiesCancellable(text) else { return }
         guard !Task.isCancelled, searchTracker.isCurrent(generation) else { return }
         switch result {
-        case let .success(cities): phase = .results(cities)
-        case let .failure(failure): phase = .failed(failure)
+        case let .success(cities):
+            phase = .results(City.disambiguated(cities).map { ResultItem(city: $0.city, detail: $0.detail) })
+        case let .failure(failure):
+            phase = .failed(failure)
         }
     }
 }

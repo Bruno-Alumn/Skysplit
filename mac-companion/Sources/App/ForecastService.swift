@@ -395,30 +395,37 @@ final class ForecastService: Sendable {
         }
     }
 
-    /// Fetches official regional weather warnings (NOAA NWS in US, MET Norway MetAlerts in NO, Bright Sky DWD in DE).
-    /// Returns immediately with zero network traffic outside covered countries.
-    func fetchOfficialWarnings(for city: City, force: Bool) async -> [WeatherAdvisory] {
-        if Task.isCancelled { return [] }
-        guard let endpoint = ForecastAPI.officialWarningsEndpoint(for: city) else { return [] }
+    /// Fetches official regional weather warnings (NOAA NWS in US, MET Norway MetAlerts in NO, Bright Sky DWD in DE),
+    /// preserving the true cache `fetchedAt` timestamp so offline fallback warnings never masquerade as freshly fetched.
+    func fetchOfficialWarningsCache(for city: City, force: Bool) async -> OfficialWarningsCache? {
+        if Task.isCancelled { return nil }
+        guard let endpoint = ForecastAPI.officialWarningsEndpoint(for: city) else { return nil }
         let key = ForecastCache.officialWarningsKey(latitude: city.latitude, longitude: city.longitude)
         let maxAge = force ? ForecastCache.freshFor : ForecastCache.officialWarningsFreshFor
         if let cached = await cache.officialWarnings(for: key, maxAge: maxAge) {
-            return cached.warnings
+            return cached
         }
         if let host = endpoint.url.host?.lowercased(), await hostRateLimiter.isRateLimited(host: host) {
-            return await cache.officialWarnings(for: key, maxAge: Self.staleFor)?.warnings ?? []
+            return await cache.officialWarnings(for: key, maxAge: Self.staleFor)
         }
         do {
             let raw = try await data(from: endpoint.url)
-            if Task.isCancelled { return [] }
+            if Task.isCancelled { return nil }
             let now = Date()
             let warnings = SevereWeatherParser.parse(provider: endpoint.provider, data: raw, now: now)
-            await cache.storeOfficialWarnings(OfficialWarningsCache(fetchedAt: now, warnings: warnings), for: key)
-            return warnings
+            let entry = OfficialWarningsCache(fetchedAt: now, warnings: warnings)
+            await cache.storeOfficialWarnings(entry, for: key)
+            return entry
         } catch {
-            if Self.isCancellation(error) { return [] }
-            return await cache.officialWarnings(for: key, maxAge: Self.staleFor)?.warnings ?? []
+            if Self.isCancellation(error) { return nil }
+            return await cache.officialWarnings(for: key, maxAge: Self.staleFor)
         }
+    }
+
+    /// Fetches official regional weather warnings (NOAA NWS in US, MET Norway MetAlerts in NO, Bright Sky DWD in DE).
+    /// Returns immediately with zero network traffic outside covered countries.
+    func fetchOfficialWarnings(for city: City, force: Bool) async -> [WeatherAdvisory] {
+        await fetchOfficialWarningsCache(for: city, force: force)?.warnings ?? []
     }
 
     /// What the weather was during the last hours, to verify what models said about them.

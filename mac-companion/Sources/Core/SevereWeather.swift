@@ -65,6 +65,8 @@ struct OfficialWarningsCache: Codable, Equatable, Sendable {
 enum SevereWeatherEngine {
     static let lookaheadHours = 24
     static let precipRollingWindowHours = 6
+    /// Maximum age past onset for an open-ended official warning (missing `expires`) before suppressing it.
+    static let maxOpenEndedOnsetAge: TimeInterval = 24 * 3600
 
     static let severeGustMs = 70.0 / 3.6
     static let extremeGustMs = 90.0 / 3.6
@@ -93,6 +95,8 @@ enum SevereWeatherEngine {
             if let expires = warning.expires {
                 if expires <= now { continue }
                 if let onset = warning.onset, expires <= onset { continue }
+            } else if let onset = warning.onset, now.timeIntervalSince(onset) > maxOpenEndedOnsetAge {
+                continue
             }
             if let existing = bestByID[warning.id] {
                 if warning.severity > existing.severity {
@@ -110,7 +114,8 @@ enum SevereWeatherEngine {
                 in: comparison,
                 formatter: formatter,
                 timeZone: timeZone,
-                uses24Hours: uses24Hours
+                uses24Hours: uses24Hours,
+                now: now
             )
         } else {
             consensusAdvisories = []
@@ -134,12 +139,18 @@ enum SevereWeatherEngine {
         in comparison: Comparison,
         formatter: UnitFormatter = UnitFormatter(temperature: .celsius, wind: .kmh),
         timeZone: TimeZone = .current,
-        uses24Hours: Bool? = nil
+        uses24Hours: Bool? = nil,
+        now: Date? = nil
     ) -> [WeatherAdvisory] {
         let count = min(comparison.grid.size, lookaheadHours)
         guard count > 0 else { return [] }
         let labels = TimeLabels(timeZone: timeZone, uses24Hours: uses24Hours)
         var advisories: [WeatherAdvisory] = []
+
+        func isPastHour(_ index: Int) -> Bool {
+            guard let now else { return false }
+            return comparison.grid.time(at: index).addingTimeInterval(secondsPerHour) <= now
+        }
 
         // 1. Wind Gusts
         var peakGustMs = -1.0
@@ -147,6 +158,7 @@ enum SevereWeatherEngine {
         var gustSupport = 0
         var gustTotal = 0
         for i in 0..<count {
+            if isPastHour(i) { continue }
             guard let medianGust = comparison.consensus[i].windGusts?.median, medianGust.isFinite else { continue }
             if medianGust > peakGustMs {
                 peakGustMs = medianGust
@@ -189,6 +201,7 @@ enum SevereWeatherEngine {
         var peakHourlyRain = -1.0
         var peakHourlyIdx = -1
         for i in 0..<count {
+            if isPastHour(i) { continue }
             if let mm = comparison.consensus[i][.rain]?.median, mm.isFinite, mm > peakHourlyRain {
                 peakHourlyRain = mm
                 peakHourlyIdx = i
@@ -198,6 +211,7 @@ enum SevereWeatherEngine {
         var peak6hStart = -1
         if count >= precipRollingWindowHours {
             for start in 0...(count - precipRollingWindowHours) {
+                if isPastHour(start) { continue }
                 var sum = 0.0
                 var hasAny = false
                 for h in start..<(start + precipRollingWindowHours) {
@@ -275,6 +289,7 @@ enum SevereWeatherEngine {
         var thunderCount = 0
         var thunderReporting = 0
         for i in 0..<count {
+            if isPastHour(i) { continue }
             var tCount = 0
             var hailCount = 0
             var reporting = 0
@@ -321,6 +336,7 @@ enum SevereWeatherEngine {
         var iceCount = 0
         var iceReporting = 0
         for i in 0..<count {
+            if isPastHour(i) { continue }
             var fCount = 0
             var reporting = 0
             for id in comparison.modelIDs {
@@ -362,6 +378,7 @@ enum SevereWeatherEngine {
         var minColdC = Double.infinity
         var minColdIdx = -1
         for i in 0..<count {
+            if isPastHour(i) { continue }
             let c = comparison.consensus[i]
             let apparent = c.apparentTemperature.flatMap { $0.isFinite ? $0 : nil }
             let temp = (c[.temperature]?.median).flatMap { $0.isFinite ? $0 : nil }

@@ -7,10 +7,11 @@ struct RadarSection: View {
     @ObservedObject var store: WeatherStore
     @ObservedObject var radar: RadarStore
 
-    /// The radar only works while it can be seen.
+    /// The radar only works while it can be seen and the Mac is awake/unlocked.
     private struct Session: Equatable {
         let cityID: Int?
         let isOpen: Bool
+        let isSuspended: Bool
     }
 
     var body: some View {
@@ -25,8 +26,8 @@ struct RadarSection: View {
         }
         .padding(Theme.margin)
         .onDisappear { radar.deactivate() }
-        .task(id: Session(cityID: store.city?.id, isOpen: store.isPopoverOpen)) {
-            guard store.isPopoverOpen, let city = store.city else { return }
+        .task(id: Session(cityID: store.city?.id, isOpen: store.isPopoverOpen, isSuspended: store.isSystemSuspended)) {
+            guard store.isPopoverOpen, !store.isSystemSuspended, let city = store.city else { return }
             await radar.run(latitude: city.latitude, longitude: city.longitude)
         }
     }
@@ -78,6 +79,7 @@ private struct RadarMap: View {
                 .accessibilityHint("Drag to pan, pinch to zoom, use left and right arrows to step frames, press Space to play or pause")
                 if radar.showCityPins {
                     RadarCityPinsLayer(store: store, radar: radar, viewportSize: proxy.size)
+                        .environment(\.layoutDirection, .leftToRight)
                 }
                 overlays
                 if radar.timeline == nil {
@@ -597,39 +599,40 @@ private struct FrameBadge: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let clamped = min(max(index, 0), timeline.latestIndex)
-        let frame = timeline.frames[clamped]
-        let isNow = !frame.isForecast && clamped == timeline.latestPastIndex && timeline.isLive(now: Date())
-        let dotColor: Color = if frame.isForecast {
-            Theme.warning(scheme)
-        } else if isNow {
-            Theme.color(for: .high, scheme: scheme)
-        } else {
-            Color.secondary.opacity(0.65)
-        }
-        MapBadge {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 6, height: 6)
-                if frame.isForecast {
-                    Text("FORECAST")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .tracking(0.5)
-                        .foregroundStyle(Theme.warning(scheme))
-                        .padding(.horizontal, 4.5)
-                        .padding(.vertical, 1)
-                        .background(
-                            Capsule().fill(Theme.warning(scheme).opacity(scheme == .dark ? 0.22 : 0.14))
-                        )
-                }
-                Text(Self.name(timeline, clamped))
-                Text("·").foregroundStyle(.secondary)
-                Text(labels.time(frame.time)).foregroundStyle(.secondary)
+        if let frame = timeline.frame(at: index) {
+            let clamped = timeline.clampedIndex(index)
+            let isNow = !frame.isForecast && clamped == timeline.latestPastIndex && timeline.isLive(now: Date())
+            let dotColor: Color = if frame.isForecast {
+                Theme.warning(scheme)
+            } else if isNow {
+                Theme.color(for: .high, scheme: scheme)
+            } else {
+                Color.secondary.opacity(0.65)
             }
+            MapBadge {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 6, height: 6)
+                    if frame.isForecast {
+                        Text("FORECAST")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .tracking(0.5)
+                            .foregroundStyle(Theme.warning(scheme))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule().fill(Theme.warning(scheme).opacity(scheme == .dark ? 0.22 : 0.14))
+                            )
+                    }
+                    Text(Self.name(timeline, clamped))
+                    Text("·").foregroundStyle(.secondary)
+                    Text(labels.time(frame.time)).foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 
     static func name(_ timeline: RadarTimeline, _ frame: Int, now: Date = Date()) -> String {
@@ -1005,14 +1008,14 @@ private struct PlaybackPanel: View {
     }
 
     private var firstLabel: String {
-        guard let timeline = radar.timeline else { return "–" }
-        return "\(timeline.compactOffsetLabel(at: 0)) · \(labels.time(timeline.frames[0].time))"
+        guard let timeline = radar.timeline, let first = timeline.frame(at: 0) else { return "–" }
+        return "\(timeline.compactOffsetLabel(at: 0)) · \(labels.time(first.time))"
     }
 
     private var lastLabel: String {
-        guard let timeline = radar.timeline else { return "–" }
+        guard let timeline = radar.timeline, let last = timeline.frame(at: timeline.latestIndex) else { return "–" }
         let idx = timeline.latestIndex
-        return "\(timeline.compactOffsetLabel(at: idx)) · \(labels.time(timeline.frames[idx].time))"
+        return "\(timeline.compactOffsetLabel(at: idx)) · \(labels.time(last.time))"
     }
 }
 
@@ -1033,11 +1036,13 @@ private struct FrameScrubber: View {
             let count = timeline?.frames.count ?? 0
             let latestPast = timeline?.latestPastIndex ?? max(count - 1, 0)
             let hasForecast = timeline?.hasForecast == true
-            let isInForecast = timeline.map { $0.frames[min(radar.frameIndex, $0.latestIndex)].isForecast } ?? false
+            let safeIndex = timeline?.clampedIndex(radar.frameIndex) ?? 0
+            let isInForecast = timeline?.frame(at: safeIndex)?.isForecast ?? false
             let inset = Self.thumbSize / 2
             let width = max(proxy.size.width - Self.thumbSize, 1)
             let x: (Int) -> CGFloat = { index in
-                inset + width * CGFloat(index) / CGFloat(max(count - 1, 1))
+                guard count > 1 else { return inset + width / 2 }
+                return inset + width * CGFloat(index) / CGFloat(count - 1)
             }
 
             ZStack(alignment: .leading) {
@@ -1129,15 +1134,16 @@ private struct FrameScrubber: View {
                         )
                         .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
                         .frame(width: Self.thumbSize, height: Self.thumbSize)
-                        .offset(x: x(min(radar.frameIndex, count - 1)) - inset)
+                        .offset(x: x(safeIndex) - inset)
                 }
             }
+            .environment(\.layoutDirection, .leftToRight)
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0).onChanged { value in
                     guard count > 1 else { return }
-                    let share = (value.location.x - inset) / width
+                    let share = min(max((value.location.x - inset) / width, 0), 1)
                     let frame = Int((share * CGFloat(count - 1)).rounded())
                     if frame != radar.frameIndex || radar.isPlaying { radar.select(frame: frame) }
                 }
@@ -1157,9 +1163,9 @@ private struct FrameScrubber: View {
     }
 
     private var accessibilityValue: String {
-        guard let timeline = radar.timeline else { return "" }
-        let idx = min(radar.frameIndex, timeline.latestIndex)
-        let prefix = timeline.frames[idx].isForecast ? "Forecast " : ""
+        guard let timeline = radar.timeline, let frame = timeline.frame(at: radar.frameIndex) else { return "" }
+        let idx = timeline.clampedIndex(radar.frameIndex)
+        let prefix = frame.isForecast ? "Forecast " : ""
         return prefix + FrameBadge.name(timeline, idx)
     }
 }

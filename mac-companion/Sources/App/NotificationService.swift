@@ -14,7 +14,8 @@ final class NotificationService: NSObject, ObservableObject {
 
     private let center: UNUserNotificationCenter?
     private let preferences: Preferences
-    private var evaluationTask: Task<Void, Never>?
+    /// Keyed per `(cityID, kind)` request identifier so concurrent evaluations for different cities/kinds never cancel each other.
+    private var evaluationTasks: [String: Task<Void, Never>] = [:]
 
     init(preferences: Preferences = Preferences(), isLive: Bool = true) {
         self.preferences = preferences
@@ -25,13 +26,13 @@ final class NotificationService: NSObject, ObservableObject {
     }
 
     deinit {
-        evaluationTask?.cancel()
+        evaluationTasks.values.forEach { $0.cancel() }
         center?.delegate = nil
     }
 
     func shutdown() {
-        evaluationTask?.cancel()
-        evaluationTask = nil
+        evaluationTasks.values.forEach { $0.cancel() }
+        evaluationTasks.removeAll()
         onOpenTab = nil
         onOpenCityAndTab = nil
         center?.delegate = nil
@@ -60,7 +61,7 @@ final class NotificationService: NSObject, ObservableObject {
 
     /// Evaluates current comparison against `settings` and delivers a native notification when authorized and rules match.
     func evaluateAndNotify(
-        comparison: Comparison,
+        comparison: Comparison?,
         city: City,
         settings: AlertSettings,
         formatter: UnitFormatter,
@@ -68,10 +69,14 @@ final class NotificationService: NSObject, ObservableObject {
         now: Date = Date(),
         radarStart: Date? = nil,
         radarPeakMmH: Double? = nil,
-        officialWarnings: [WeatherAdvisory] = []
+        officialWarnings: [WeatherAdvisory] = [],
+        forecastFetchedAt: Date? = nil,
+        isStaleForecast: Bool = false,
+        warningsFetchedAt: Date? = nil
     ) {
         guard let center else { return }
         let cooldowns = preferences.alertCooldowns
+        let cooldownEntries = preferences.alertCooldownEntries
         guard let notification = AlertEngine.evaluate(
             comparison: comparison,
             city: city,
@@ -81,14 +86,21 @@ final class NotificationService: NSObject, ObservableObject {
             radarStart: radarStart,
             radarPeakMmH: radarPeakMmH,
             officialWarnings: officialWarnings,
+            forecastFetchedAt: forecastFetchedAt,
+            isStaleForecast: isStaleForecast,
+            warningsFetchedAt: warningsFetchedAt,
             lastFingerprint: preferences.lastAlertFingerprint,
             lastSentAt: preferences.lastAlertAt,
             cooldowns: cooldowns,
+            cooldownEntries: cooldownEntries,
             uses24Hours: uses24Hours
         ) else { return }
 
-        evaluationTask?.cancel()
-        evaluationTask = Task { @MainActor [weak self] in
+        let payload = AlertNotificationPayload.build(notification: notification, cityID: city.id)
+        let requestID = payload.identifier
+        evaluationTasks[requestID]?.cancel()
+        evaluationTasks[requestID] = Task { @MainActor [weak self] in
+            defer { self?.evaluationTasks.removeValue(forKey: requestID) }
             guard let self, !Task.isCancelled else { return }
             let authStatus = await center.notificationSettings().authorizationStatus
             guard !Task.isCancelled else { return }
@@ -100,12 +112,37 @@ final class NotificationService: NSObject, ObservableObject {
                 return
             }
 
-            // Re-check enabled state & cooldown after async authorization lookup so concurrent evaluations
-            // or minor backward NTP skew never double-deliver or fire after alerts were disabled.
-            guard self.preferences.alertSettings.divergenceAlertsEnabled else { return }
+            // Re-check enabled state, per-kind toggles, quiet hours, and escalation-aware cooldown after async lookup.
+            let latestSettings = self.preferences.alertSettings
+            guard latestSettings.divergenceAlertsEnabled else { return }
+            switch notification.kind {
+            case .severeWeather:
+                guard latestSettings.severeWeatherAlertsEnabled else { return }
+            case .rainStarting:
+                guard latestSettings.rainStartingAlertsEnabled else { return }
+            case .divergence:
+                break
+            }
+            if latestSettings.quietHoursEnabled,
+               AlertEngine.isInQuietHours(
+                   date: now,
+                   startHour: latestSettings.quietHoursStartHour,
+                   endHour: latestSettings.quietHoursEndHour,
+                   timeZone: .current
+               ) {
+                return
+            }
+
+            var latestEntries = self.preferences.alertCooldownEntries
             var latestCooldowns = self.preferences.alertCooldowns
-            if let existing = latestCooldowns[notification.fingerprint],
-               AlertEngine.isCooldownActive(sentAt: existing, now: now, cooldown: notification.cooldown) {
+            if AlertEngine.isSuppressedByCooldown(
+                notification,
+                now: now,
+                cooldownEntries: latestEntries,
+                cooldowns: latestCooldowns,
+                lastFingerprint: self.preferences.lastAlertFingerprint,
+                lastSentAt: self.preferences.lastAlertAt
+            ) {
                 return
             }
 
@@ -113,19 +150,25 @@ final class NotificationService: NSObject, ObservableObject {
             content.title = notification.title
             content.body = notification.body
             content.sound = .default
-            content.userInfo = [
-                "kind": notification.kind.rawValue,
-                "cityID": city.id,
-            ]
+            content.threadIdentifier = payload.threadIdentifier
+            content.interruptionLevel = payload.interruptionTier == .timeSensitive ? .timeSensitive : .active
+            content.relevanceScore = payload.relevanceScore
+            content.userInfo = payload.userInfo
 
             let request = UNNotificationRequest(
-                identifier: "skysplit.alert.\(city.id).\(notification.kind.rawValue)",
+                identifier: requestID,
                 content: content,
                 trigger: nil
             )
             do {
                 try await center.add(request)
+                latestEntries[notification.cooldownKey] = AlertCooldownEntry(
+                    sentAt: now,
+                    severityRank: notification.severityRank,
+                    fingerprint: notification.fingerprint
+                )
                 latestCooldowns[notification.fingerprint] = now
+                self.preferences.alertCooldownEntries = latestEntries
                 self.preferences.alertCooldowns = latestCooldowns
                 self.preferences.lastAlertFingerprint = notification.fingerprint
                 self.preferences.lastAlertAt = now
@@ -148,15 +191,14 @@ extension NotificationService: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let userInfo = response.notification.request.content.userInfo
-        let kindRaw = userInfo["kind"] as? String
-        let cityID = userInfo["cityID"] as? Int
-        let targetTab: PopoverTab = kindRaw == AlertNotification.Kind.rainStarting.rawValue ? .radar : .models
+        let deepLink = AlertNotificationPayload.parseDeepLink(
+            userInfo: response.notification.request.content.userInfo
+        )
         await MainActor.run {
             if let onOpenCityAndTab = self.onOpenCityAndTab {
-                onOpenCityAndTab(cityID, targetTab)
+                onOpenCityAndTab(deepLink.cityID, deepLink.tab)
             } else {
-                self.onOpenTab?(targetTab)
+                self.onOpenTab?(deepLink.tab)
             }
         }
     }

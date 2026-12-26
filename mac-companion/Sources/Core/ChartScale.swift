@@ -85,3 +85,153 @@ struct ChartScale: Equatable, Sendable {
         abs(value) < 1e-12 ? 0.0 : value
     }
 }
+
+/// Pure, testable geometry clamping and VoiceOver summary builders shared by chart, timeline,
+/// pressure curve, and severe-advisory views.
+enum ChartLayout {
+    static let defaultTooltipWidth: Double = 196
+
+    /// Clamps tooltip width so narrow viewports never clip the hover card past horizontal bounds.
+    static func tooltipWidth(preferred: Double = defaultTooltipWidth, containerWidth: Double) -> Double {
+        guard containerWidth.isFinite, containerWidth > 0 else { return 0 }
+        let safePreferred = preferred.isFinite && preferred > 0 ? preferred : defaultTooltipWidth
+        let maxFit = max(containerWidth - 8, min(containerWidth, 120))
+        return min(safePreferred, min(containerWidth, maxFit))
+    }
+
+    /// Places a hover tooltip on the roomier side of `anchorX` and clamps strictly inside `[0, containerWidth - tooltipWidth]`.
+    static func tooltipX(
+        anchorX: Double,
+        plotMidX: Double,
+        containerWidth: Double,
+        tooltipWidth: Double,
+        gap: Double = 10
+    ) -> Double {
+        guard anchorX.isFinite, plotMidX.isFinite, containerWidth.isFinite, tooltipWidth.isFinite else { return 0 }
+        let maxX = max(containerWidth - tooltipWidth, 0)
+        let raw = anchorX < plotMidX ? (anchorX + gap) : (anchorX - gap - tooltipWidth)
+        return min(max(raw, 0), maxX)
+    }
+
+    /// Clamps an axis label's leading X coordinate inside `[minX, maxX - labelWidth]` (or `[0, max(maxX - labelWidth, 0)]`
+    /// when the label is wider than the plot) so extreme ticks never clip off-screen on narrow widths.
+    static func clampedLabelX(
+        centerX: Double,
+        labelWidth: Double,
+        minX: Double,
+        maxX: Double
+    ) -> Double {
+        guard centerX.isFinite, labelWidth.isFinite, minX.isFinite, maxX.isFinite else { return 0 }
+        let ideal = centerX - labelWidth / 2
+        let upper = maxX - labelWidth
+        if upper < minX {
+            return max(min(ideal, upper), 0)
+        }
+        return min(max(ideal, minX), upper)
+    }
+
+    private static func metricName(_ metric: Metric) -> String {
+        switch metric {
+        case .temperature: return "Temperature"
+        case .wind: return "Wind speed"
+        case .rain: return "Rain"
+        case .clouds: return "Cloud cover"
+        }
+    }
+
+    /// Concise VoiceOver summary for the multi-model chart including trend/dry-wet status, range, peak spread & model count.
+    static func chartSummary(
+        comparison: Comparison,
+        metric: Metric,
+        formatter: UnitFormatter,
+        labels: TimeLabels,
+        horizonLabel: String,
+        modelCount: Int
+    ) -> String {
+        let count = comparison.grid.size
+        let labelName = metricName(metric)
+        guard count > 0 else {
+            return "\(labelName) forecast chart for \(horizonLabel), no data"
+        }
+        var points: [(hour: Int, median: Double, spread: Double, models: Int)] = []
+        points.reserveCapacity(count)
+        for h in 0..<count {
+            if let env = comparison.consensus[h][metric], env.median.isFinite {
+                let spread = env.spread.isFinite ? env.spread : 0
+                points.append((h, env.median, spread, env.count))
+            }
+        }
+        guard !points.isEmpty else {
+            return "\(labelName) forecast chart for \(horizonLabel), no data"
+        }
+
+        let lo = points.map(\.median).min()!
+        let hi = points.map(\.median).max()!
+        let modelsText = UnitFormatter.plural(max(modelCount, 1), "model")
+        let peakSpread = points.filter { $0.models >= 2 }.map(\.spread).max()
+
+        if metric == .rain {
+            let wetHours = points.filter { ConsensusEngine.isRain($0.median) }
+            if wetHours.isEmpty {
+                return "Rain forecast chart for \(horizonLabel), dry across \(modelsText)"
+            }
+            let peak = wetHours.max { $0.median < $1.median }!
+            let peakStr = formatter.detailed(peak.median, metric: .rain)
+            let peakWhen = labels.dayTime(comparison.grid.time(at: peak.hour))
+            return "Rain forecast chart for \(horizonLabel), \(UnitFormatter.plural(wetHours.count, "wet hour")), peaking at \(peakStr) around \(peakWhen) across \(modelsText)"
+        }
+
+        let loStr = formatter.detailed(lo, metric: metric)
+        let hiStr = formatter.detailed(hi, metric: metric)
+
+        let trendNote: String = {
+            guard points.count >= 2 else { return "" }
+            let delta = points.last!.median - points.first!.median
+            let threshold: Double = metric == .temperature ? 1.5 : (metric == .wind ? 2.5 : 15.0)
+            if delta >= threshold { return ", trending up" }
+            if delta <= -threshold { return ", trending down" }
+            return ", mostly steady"
+        }()
+
+        var gustNote = ""
+        if metric == .wind,
+           let peakGust = (0..<count).compactMap({ comparison.consensus[$0].windGusts?.median }).filter(\.isFinite).max() {
+            gustNote = ", gusts peaking at \(formatter.detailed(peakGust, metric: .wind))"
+        }
+
+        var spreadNote = ""
+        if let peakSpread, peakSpread > 0.05 {
+            spreadNote = ", max spread \(formatter.delta(peakSpread, metric: metric))"
+        }
+
+        return "\(labelName) forecast chart for \(horizonLabel), consensus \(loStr) to \(hiStr)\(trendNote)\(gustNote)\(spreadNote) across \(modelsText)"
+    }
+
+    /// Concise VoiceOver summary for `SevereAdvisoryStrip` including severity tier, source, timing, and count.
+    static func severeAdvisorySummary(
+        advisories: [WeatherAdvisory],
+        timeLabels: TimeLabels
+    ) -> String {
+        guard let primary = advisories.first else { return "" }
+        let tier: String = {
+            switch primary.severity {
+            case .extreme: return "Extreme warning"
+            case .severe: return "Severe watch"
+            case .moderate: return "Moderate advisory"
+            }
+        }()
+        let sourcePart = primary.isOfficial ? "from \(primary.source)" : "from model consensus"
+        var parts = ["\(tier) \(sourcePart)", primary.title]
+        if !primary.summary.isEmpty {
+            parts.append(primary.summary)
+        }
+        if let expires = primary.expires {
+            parts.append("until \(timeLabels.dayTime(expires))")
+        }
+        let extraCount = max(advisories.count - 1, 0)
+        if extraCount > 0 {
+            parts.append("plus \(UnitFormatter.plural(extraCount, "more advisory", "more advisories"))")
+        }
+        return parts.joined(separator: ". ")
+    }
+}

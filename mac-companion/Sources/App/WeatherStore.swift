@@ -122,19 +122,31 @@ final class WeatherStore: ObservableObject {
     @Published private(set) var followsLocation: Bool
     @Published private(set) var locationState = LocationState.idle
     @Published var temperatureUnit: TemperatureUnit {
-        didSet { preferences.temperatureUnit = temperatureUnit }
+        didSet {
+            preferences.temperatureUnit = temperatureUnit
+            refreshSevereAdvisories()
+        }
     }
     @Published var windUnit: WindUnit {
-        didSet { preferences.windUnit = windUnit }
+        didSet {
+            preferences.windUnit = windUnit
+            refreshSevereAdvisories()
+        }
     }
     @Published var precipitationUnit: PrecipitationUnit {
-        didSet { preferences.precipitationUnit = precipitationUnit }
+        didSet {
+            preferences.precipitationUnit = precipitationUnit
+            refreshSevereAdvisories()
+        }
     }
     @Published var pressureUnit: PressureUnit {
         didSet { preferences.pressureUnit = pressureUnit }
     }
     @Published var clockFormat: ClockFormat {
-        didSet { preferences.clockFormat = clockFormat }
+        didSet {
+            preferences.clockFormat = clockFormat
+            refreshSevereAdvisories()
+        }
     }
     @Published private(set) var localeRevision = 0
     @Published var metric: Metric {
@@ -233,7 +245,7 @@ final class WeatherStore: ObservableObject {
     }
     /// Cached multi-city temperature/rain previews keyed by `City.id` (zero extra network calls).
     @Published private(set) var cityGlances: [Int: CityGlance] = [:]
-    /// The radar only works while the popover is open.
+    /// The radar only works while the popover is open and the Mac is awake/unlocked.
     @Published var isPopoverOpen = false {
         didSet {
             if !isPopoverOpen {
@@ -243,6 +255,8 @@ final class WeatherStore: ObservableObject {
             }
         }
     }
+    /// True while macOS is sleeping, displays are asleep, or the screen is locked.
+    @Published private(set) var isSystemSuspended = false
     @Published private(set) var disabledModelIDs: Set<String>
     /// How right models were lately for the selected city. Nil until it was read from the disk.
     @Published private(set) var accuracy: AccuracyReport?
@@ -280,6 +294,8 @@ final class WeatherStore: ObservableObject {
     @Published var demoRainNowcast: RainNowcast?
     /// Optional demo override used only by `--advisory-demo` snapshots.
     @Published var demoAdvisories: [WeatherAdvisory]?
+    /// Cached severe-weather advisories rebuilt only on forecast/warning/unit/time-zone updates (never per SwiftUI render).
+    private(set) var cachedSevereAdvisories: [WeatherAdvisory] = []
     @Published private var radarNowcastStart: Date?
     @Published private var radarNowcastPeakMmH: Double?
 
@@ -441,6 +457,22 @@ final class WeatherStore: ObservableObject {
     func handleLocaleDidChange() {
         TimeLabels.invalidateLocaleCache()
         localeRevision &+= 1
+        refreshSevereAdvisories()
+    }
+
+    /// Immediately pauses radar animation & cancels tile fetches when the Mac sleeps or locks.
+    func handleSystemSleepOrLock() {
+        guard !isSystemSuspended else { return }
+        isSystemSuspended = true
+        radar.deactivate()
+        glancesTask?.cancel()
+        diagnosticsTask?.cancel()
+    }
+
+    /// Re-enables radar session resumption after wake or screen unlock when the popover is still open.
+    func handleSystemWakeOrUnlock() {
+        guard isSystemSuspended else { return }
+        isSystemSuspended = false
     }
 
     /// Recomputes timezone-sensitive labels, daily boundaries, solar curves, glances, and quiet-hour alerts
@@ -501,6 +533,7 @@ final class WeatherStore: ObservableObject {
             if age < -skewTolerance || age >= ForecastService.staleFor {
                 officialWarnings = []
                 warningsFetchedAt = nil
+                refreshSevereAdvisories(now: now)
             }
         }
         cityGlances = CityShortcuts.prunedGlances(cityGlances, keeping: switchableCities, now: now)
@@ -758,12 +791,17 @@ final class WeatherStore: ObservableObject {
     /// Active severe-weather advisories combining official regional warnings & 24h consensus extremes.
     var severeAdvisories: [WeatherAdvisory] {
         if let demoAdvisories { return demoAdvisories }
-        return SevereWeatherEngine.evaluate(
+        return cachedSevereAdvisories
+    }
+
+    private func refreshSevereAdvisories(now: Date = Date()) {
+        cachedSevereAdvisories = SevereWeatherEngine.evaluate(
             comparison: comparison,
             officialWarnings: officialWarnings,
             formatter: formatter,
             timeZone: city?.timeZone ?? .current,
-            uses24Hours: resolvedUses24Hours
+            uses24Hours: resolvedUses24Hours,
+            now: now
         )
     }
 
@@ -1194,7 +1232,18 @@ final class WeatherStore: ObservableObject {
     }
 
     private func evaluateAlerts(now: Date = Date()) {
-        guard let notifications, let comparison, let city else { return }
+        guard let notifications, let city else { return }
+        guard comparison != nil || !officialWarnings.isEmpty else { return }
+        let enabledModels = visibleModels.filter(isEnabled)
+        let freshDates: [Date] = enabledModels.compactMap { model in
+            if case let .loaded(fetchedAt, false) = status(of: model) { return fetchedAt }
+            return nil
+        }
+        let loadedDates: [Date] = enabledModels.compactMap { model in
+            if case let .loaded(fetchedAt, _) = status(of: model) { return fetchedAt }
+            return nil
+        }
+        let forecastFetchedAt = freshDates.max() ?? loadedDates.max()
         notifications.evaluateAndNotify(
             comparison: comparison,
             city: city,
@@ -1204,7 +1253,10 @@ final class WeatherStore: ObservableObject {
             now: now,
             radarStart: radarNowcastStart,
             radarPeakMmH: radarNowcastPeakMmH,
-            officialWarnings: officialWarnings
+            officialWarnings: officialWarnings,
+            forecastFetchedAt: forecastFetchedAt,
+            isStaleForecast: isShowingStaleForecasts,
+            warningsFetchedAt: warningsFetchedAt
         )
     }
 
@@ -1385,15 +1437,17 @@ final class WeatherStore: ObservableObject {
         guard ForecastAPI.officialWarningsEndpoint(for: city) != nil else {
             officialWarnings = []
             warningsFetchedAt = nil
+            refreshSevereAdvisories()
             return
         }
         let cGen = cityGeneration
         warningsTask = Task { [weak self] in
             guard let self else { return }
-            let fetched = await self.service.fetchOfficialWarnings(for: city, force: force)
+            let cached = await self.service.fetchOfficialWarningsCache(for: city, force: force)
             guard !Task.isCancelled, self.cityGeneration == cGen, self.city?.id == city.id else { return }
-            self.officialWarnings = fetched
-            self.warningsFetchedAt = Date()
+            self.officialWarnings = cached?.warnings ?? []
+            self.warningsFetchedAt = cached?.fetchedAt
+            self.refreshSevereAdvisories()
             self.evaluateAlerts()
         }
     }
@@ -1586,6 +1640,7 @@ final class WeatherStore: ObservableObject {
             selectedDayIndex = nil
             expandedDayIndex = nil
             comparison = nil
+            refreshSevereAdvisories(now: now)
             return
         }
 
@@ -1626,6 +1681,7 @@ final class WeatherStore: ObservableObject {
         extendedDaylight = daysGrid.indices.map { isDaylight(daysGrid.time(at: $0)) }
         extendedComparison = fullComparison
         self.comparison = comparison
+        refreshSevereAdvisories(now: now)
         if let summary {
             let latestFetch = enabled.map(\.fetchedAt).max() ?? now
             cityGlances[city.id] = CityGlance(

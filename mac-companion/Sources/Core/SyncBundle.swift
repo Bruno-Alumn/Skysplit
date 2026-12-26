@@ -74,7 +74,7 @@ struct SyncBundle: Codable, Equatable, Sendable {
     /// Merging the same bundle twice changes nothing.
     static func merge(local: SyncBundle, remote: SyncBundle, now: Int64? = nil) -> SyncBundle {
         let mergedCities = newest(
-            local.cities,
+            local.cities?.sanitized(),
             remote.cities?.sanitized(),
             updatedAt: \.updatedAt,
             withUpdatedAt: { var copy = $0; copy.updatedAt = $1; return copy },
@@ -82,12 +82,12 @@ struct SyncBundle: Codable, Equatable, Sendable {
             hasNothingToLose: { !$0.items.contains(where: \.isValid) }
         )
         let mergedModels = newest(
-            local.compareModels,
+            local.compareModels?.sanitized(),
             remote.compareModels?.sanitized(),
             updatedAt: \.updatedAt,
             withUpdatedAt: { var copy = $0; copy.updatedAt = $1; return copy },
             now: now,
-            hasNothingToLose: { _ in false }
+            hasNothingToLose: { !$0.selectedIds.contains { SyncModelID.local(forCanonical: $0) != nil } }
         )
         let mergedUnits = newest(
             local.units,
@@ -95,7 +95,7 @@ struct SyncBundle: Codable, Equatable, Sendable {
             updatedAt: \.updatedAt,
             withUpdatedAt: { var copy = $0; copy.updatedAt = $1; return copy },
             now: now,
-            hasNothingToLose: { _ in false }
+            hasNothingToLose: { !$0.hasAnyRecognizedField }
         )
         let mergedPreferences = newest(
             local.preferences,
@@ -106,7 +106,7 @@ struct SyncBundle: Codable, Equatable, Sendable {
             hasNothingToLose: { _ in false }
         )
         let mergedAPIKeys = newest(
-            local.apiKeys,
+            local.apiKeys?.sanitized(),
             remote.apiKeys?.sanitized(),
             updatedAt: \.updatedAt,
             withUpdatedAt: { var copy = $0; copy.updatedAt = $1; return copy },
@@ -131,15 +131,16 @@ struct SyncBundle: Codable, Equatable, Sendable {
         now: Int64?,
         hasNothingToLose: (Section) -> Bool
     ) -> Section? {
-        func normalizedRemote(_ section: Section) -> (section: Section, effectiveTime: Int64, isFarFuture: Bool) {
+        func normalized(_ section: Section) -> (section: Section, effectiveTime: Int64, isFarFuture: Bool) {
             let raw = section[keyPath: updatedAt]
             let clampedLow = max(raw, 0)
-            guard let now else { return (section, clampedLow, false) }
-            let maxAllowed = now <= Int64.max - SyncReplayGuard.maxClockSkew
-                ? now + SyncReplayGuard.maxClockSkew
+            guard let now else { return (raw < 0 ? withUpdatedAt(section, 0) : section, clampedLow, false) }
+            let safeNow = max(now, 0)
+            let maxAllowed = safeNow <= Int64.max - SyncReplayGuard.maxClockSkew
+                ? safeNow + SyncReplayGuard.maxClockSkew
                 : Int64.max
             if clampedLow > maxAllowed {
-                return (withUpdatedAt(section, max(now, 0)), max(now, 0), true)
+                return (withUpdatedAt(section, safeNow), safeNow, true)
             }
             if raw < 0 {
                 return (withUpdatedAt(section, 0), 0, false)
@@ -149,28 +150,29 @@ struct SyncBundle: Codable, Equatable, Sendable {
 
         guard let local else {
             guard let remote else { return nil }
-            return normalizedRemote(remote).section
+            let (safeRemote, _, _) = normalized(remote)
+            return hasNothingToLose(safeRemote) ? nil : safeRemote
         }
-        guard let remote else { return local }
+        let (safeLocal, localTime, _) = normalized(local)
+        guard let remote else { return safeLocal }
 
-        let localTime = max(local[keyPath: updatedAt], 0)
-        let (safeRemote, remoteTime, remoteIsFarFuture) = normalizedRemote(remote)
+        let (safeRemote, remoteTime, remoteIsFarFuture) = normalized(remote)
 
         // A peer with a wildly future clock (> now + 15 min) cannot overwrite valid local data.
         if remoteIsFarFuture {
-            if (localTime <= 0 || hasNothingToLose(local)) && !hasNothingToLose(safeRemote) {
+            if (localTime <= 0 || hasNothingToLose(safeLocal)) && !hasNothingToLose(safeRemote) {
                 return safeRemote
             }
-            return local
+            return safeLocal
         }
 
         if remoteTime > localTime {
-            return !hasNothingToLose(safeRemote) || hasNothingToLose(local) ? safeRemote : local
+            return !hasNothingToLose(safeRemote) || hasNothingToLose(safeLocal) ? safeRemote : safeLocal
         }
         if remoteTime == localTime {
-            return hasNothingToLose(local) && !hasNothingToLose(safeRemote) ? safeRemote : local
+            return hasNothingToLose(safeLocal) && !hasNothingToLose(safeRemote) ? safeRemote : safeLocal
         }
-        return local
+        return safeLocal
     }
 
     /// The same bundle without the API keys, for a device that doesn't sync them.
@@ -182,6 +184,14 @@ struct SyncBundle: Codable, Equatable, Sendable {
 }
 
 // MARK: - Sections
+
+private struct LossyDecodableItem<Element: Decodable>: Decodable {
+    let value: Element?
+
+    init(from decoder: Decoder) throws {
+        value = try? Element(from: decoder)
+    }
+}
 
 struct SyncCities: Codable, Equatable, Sendable {
     var updatedAt: Int64
@@ -195,7 +205,11 @@ struct SyncCities: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         updatedAt = try container.decode(Int64.self, forKey: .updatedAt)
-        items = (try container.decodeIfPresent([SyncCity].self, forKey: .items)) ?? []
+        if let lossy = try? container.decodeIfPresent([LossyDecodableItem<SyncCity>].self, forKey: .items) {
+            items = lossy.compactMap(\.value)
+        } else {
+            items = []
+        }
     }
 
     /// Drops invalid coordinates/blank names, deduplicates antimeridian/diacritic matches, and caps to `SyncBundle.maxCities`.
@@ -313,6 +327,15 @@ struct SyncUnits: Codable, Equatable, Sendable {
 
     var effectivePrecipitation: String { precipitation ?? "mm" }
     var effectiveClock24h: Bool { clock24h ?? true }
+
+    /// True when at least one unit or clock preference is recognized by this build.
+    var hasAnyRecognizedField: Bool {
+        SyncUnitName.temperatureUnit(temperature) != nil
+            || SyncUnitName.windUnit(speed) != nil
+            || precipitation.flatMap(SyncUnitName.precipitationUnit) != nil
+            || pressure.flatMap(SyncUnitName.pressureUnit) != nil
+            || clock24h != nil
+    }
 
     init(
         updatedAt: Int64,

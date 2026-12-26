@@ -28,51 +28,21 @@ struct ChartSection: View {
         VStack(spacing: 8) {
             SegmentedBar(items: Metric.allCases, selection: $store.metric, title: \.title)
 
-            VStack(spacing: 4) {
-                if let selectedDay = store.selectedDay {
-                    dayBanner(selectedDay)
-                }
-                if let focusedID, let model = store.comparedModels.first(where: { $0.id == focusedID }) {
-                    FocusedModelBanner(
-                        model: model,
-                        comparison: comparison,
-                        metric: store.metric,
-                        formatter: store.formatter,
-                        scrubber: store.scrubber
-                    )
-                }
-                let data = ChartData(
-                    comparison: comparison,
-                    models: store.comparedModels,
-                    metric: store.metric,
-                    formatter: store.formatter,
-                    daylight: store.activeDaylight,
-                    labels: store.timeLabels,
-                    scheme: scheme,
-                    contrast: effectiveContrast,
-                    focusedModelID: focusedID
-                )
-                ZStack {
-                    ChartCanvas(data: data).equatable()
-                    ChartScrubLayer(scrubber: store.scrubber, data: data)
-                }
-                .frame(height: 176)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(chartAccessibilityLabel(for: data))
-                .accessibilityValue(chartAccessibilityValue(for: data))
-                .accessibilityHint("Use left and right arrow keys or adjust value to inspect hour by hour")
-                .accessibilityAdjustableAction { direction in
-                    let maxHour = max(data.hours - 1, 0)
-                    let current = store.scrubber.hour ?? (direction == .increment ? -1 : maxHour + 1)
-                    let next = min(max(current + (direction == .increment ? 1 : -1), 0), maxHour)
-                    store.scrubber.pinned = next
-                }
-                legend(hasGusts: data.hasGusts)
-            }
-            .padding(.top, 6)
-            .padding(.bottom, 8)
-            .padding(.horizontal, 6)
-            .card()
+            ChartPlotCard(
+                comparison: comparison,
+                models: store.comparedModels,
+                metric: store.metric,
+                formatter: store.formatter,
+                daylight: store.activeDaylight,
+                labels: store.timeLabels,
+                selectedDay: store.selectedDay,
+                scheme: scheme,
+                contrast: effectiveContrast,
+                focusedModelID: focusedID,
+                scrubber: store.scrubber,
+                onClearDay: { store.clearDaySelection() }
+            )
+            .equatable()
         }
         .onReceive(
             store.scrubber.$hoveredModelID
@@ -83,9 +53,80 @@ struct ChartSection: View {
             if focusedModelID != next { focusedModelID = next }
         }
     }
+}
+
+/// Equatable plot card isolating `ChartData` construction from unrelated `WeatherStore` mutations
+/// (`cityGlances`, `isRefreshing`, `exportNotice`, `cacheDiagnostics`, etc.).
+private struct ChartPlotCard: View, Equatable {
+    let comparison: Comparison
+    let models: [WeatherModel]
+    let metric: Metric
+    let formatter: UnitFormatter
+    let daylight: [Bool]
+    let labels: TimeLabels
+    let selectedDay: DailyOutlook?
+    let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
+    let focusedModelID: String?
+    let scrubber: Scrubber
+    let onClearDay: () -> Void
+
+    static func == (lhs: ChartPlotCard, rhs: ChartPlotCard) -> Bool {
+        lhs.comparison == rhs.comparison
+            && lhs.models == rhs.models
+            && lhs.metric == rhs.metric
+            && lhs.formatter == rhs.formatter
+            && lhs.daylight == rhs.daylight
+            && lhs.labels == rhs.labels
+            && lhs.selectedDay == rhs.selectedDay
+            && lhs.scheme == rhs.scheme
+            && lhs.contrast == rhs.contrast
+            && lhs.focusedModelID == rhs.focusedModelID
+    }
+
+    var body: some View {
+        let data = ChartData(
+            comparison: comparison,
+            models: models,
+            metric: metric,
+            formatter: formatter,
+            daylight: daylight,
+            labels: labels,
+            horizonLabel: horizonLabel,
+            scheme: scheme,
+            contrast: contrast,
+            focusedModelID: focusedModelID
+        )
+        VStack(spacing: 4) {
+            if let selectedDay {
+                dayBanner(selectedDay)
+            }
+            if let focusedModelID, let model = models.first(where: { $0.id == focusedModelID }) {
+                FocusedModelBanner(
+                    model: model,
+                    comparison: comparison,
+                    metric: metric,
+                    formatter: formatter,
+                    scrubber: scrubber
+                )
+            }
+            ZStack {
+                ChartCanvas(data: data).equatable()
+                    .accessibilityHidden(true)
+                ChartScrubLayer(scrubber: scrubber, data: data)
+            }
+            .environment(\.layoutDirection, .leftToRight)
+            .frame(height: 176)
+            legend(hasGusts: data.hasGusts)
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .padding(.horizontal, 6)
+        .card()
+    }
 
     private func dayBanner(_ day: DailyOutlook) -> some View {
-        let dayLabel = day.hours.lowerBound == 0 ? "Today (next 24 h)" : store.timeLabels.weekday(day.start)
+        let dayLabel = day.hours.lowerBound == 0 ? "Today (next 24 h)" : labels.weekday(day.start)
         return HStack(spacing: 6) {
             Circle()
                 .fill(Theme.accent(scheme))
@@ -95,9 +136,7 @@ struct ChartSection: View {
                 .foregroundStyle(.primary)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
-            Button {
-                store.clearDaySelection()
-            } label: {
+            Button(action: onClearDay) {
                 HStack(spacing: 3) {
                     Text("Back to 48 h")
                     Image(systemName: "xmark")
@@ -119,37 +158,10 @@ struct ChartSection: View {
     }
 
     private var horizonLabel: String {
-        if let day = store.selectedDay {
-            return day.hours.lowerBound == 0 ? "next 24 h" : store.timeLabels.weekday(day.start)
+        if let day = selectedDay {
+            return day.hours.lowerBound == 0 ? "next 24 h" : labels.weekday(day.start)
         }
         return "next 48 h"
-    }
-
-    private func chartAccessibilityLabel(for data: ChartData) -> String {
-        let medians = (0..<data.hours).compactMap { data.comparison.consensus[$0][data.metric]?.median }
-        guard let lo = medians.min(), let hi = medians.max() else {
-            return "\(store.metric.name) forecast chart for \(horizonLabel)"
-        }
-        let loStr = store.formatter.detailed(lo, metric: store.metric)
-        let hiStr = store.formatter.detailed(hi, metric: store.metric)
-        var gustNote = ""
-        if data.metric == .wind, let peakGust = (0..<data.hours).compactMap({ data.comparison.consensus[$0].windGusts?.median }).max() {
-            gustNote = ", gusts peaking at \(store.formatter.detailed(peakGust, metric: .wind))"
-        }
-        return "\(store.metric.name) forecast chart for \(horizonLabel), consensus ranging from \(loStr) to \(hiStr)\(gustNote) across \(UnitFormatter.plural(data.models.count, "model"))"
-    }
-
-    private func chartAccessibilityValue(for data: ChartData) -> String {
-        guard data.hours > 0 else { return "" }
-        let idx = min(max(store.scrubber.hour ?? 0, 0), data.hours - 1)
-        let when = data.labels.dayTime(data.comparison.grid.time(at: idx))
-        guard let env = data.comparison.consensus[idx][data.metric] else { return "\(when), no data" }
-        let median = data.formatter.detailed(env.median, metric: data.metric)
-        if env.count >= 2 {
-            let spread = data.formatter.delta(env.spread, metric: data.metric)
-            return "\(when), consensus \(median), spread \(spread)"
-        }
-        return "\(when), \(median)"
     }
 
     private func legend(hasGusts: Bool) -> some View {
@@ -166,7 +178,7 @@ struct ChartSection: View {
                     .frame(width: 12, height: 8)
                 Text("Spread")
             }
-            if store.metric == .wind && hasGusts {
+            if metric == .wind && hasGusts {
                 HStack(spacing: 4) {
                     Diamond()
                         .stroke(Color.secondary, lineWidth: 1.2)
@@ -175,7 +187,7 @@ struct ChartSection: View {
                 }
             }
             Spacer()
-            Text("\(store.metric.name), \(store.formatter.unitLabel(for: store.metric)) · \(horizonLabel)")
+            Text("\(metric.name), \(formatter.unitLabel(for: metric)) · \(horizonLabel)")
         }
         .font(.system(size: 10))
         .foregroundStyle(.secondary)
@@ -276,11 +288,14 @@ struct ChartData: Equatable {
     let formatter: UnitFormatter
     let daylight: [Bool]
     let labels: TimeLabels
+    let horizonLabel: String
     let scheme: ColorScheme
     let contrast: ColorSchemeContrast
     let focusedModelID: String?
     /// Precomputed once per data update so pointer hovering never rescans all models × hours.
     let scale: ChartScale
+    /// Precomputed concise VoiceOver chart summary.
+    let accessibilitySummary: String
     /// Wind gust consensus medians (displayed unit) when `metric == .wind`.
     let gustMedians: [Double?]
     /// Wind gust consensus medians in raw m/s for severity tinting.
@@ -294,6 +309,7 @@ struct ChartData: Equatable {
         formatter: UnitFormatter,
         daylight: [Bool],
         labels: TimeLabels,
+        horizonLabel: String = "next 48 h",
         scheme: ColorScheme,
         contrast: ColorSchemeContrast = .standard,
         focusedModelID: String?
@@ -304,6 +320,7 @@ struct ChartData: Equatable {
         self.formatter = formatter
         self.daylight = daylight
         self.labels = labels
+        self.horizonLabel = horizonLabel
         self.scheme = scheme
         self.contrast = contrast
         self.focusedModelID = focusedModelID
@@ -355,6 +372,14 @@ struct ChartData: Equatable {
         self.hasGusts = foundGusts
         let rainMinSpan: Double? = (metric == .rain && formatter.precipitation == .inches) ? 0.1 : nil
         self.scale = ChartScale(values: values, metric: metric, minSpan: rainMinSpan)
+        self.accessibilitySummary = ChartLayout.chartSummary(
+            comparison: comparison,
+            metric: metric,
+            formatter: formatter,
+            labels: labels,
+            horizonLabel: horizonLabel,
+            modelCount: models.count
+        )
     }
 
     var hours: Int { comparison.grid.size }
@@ -393,8 +418,8 @@ struct ChartGeometry {
     }
 
     init(size: CGSize, hours: Int, scale: ChartScale) {
-        let left = Self.leftInset(for: scale)
-        plot = CGRect(x: left, y: 8, width: max(size.width - left - 8, 1), height: max(size.height - 28, 1))
+        let left = min(Self.leftInset(for: scale), max(size.width * 0.32, 28))
+        plot = CGRect(x: left, y: 10, width: max(size.width - left - 8, 1), height: max(size.height - 30, 1))
         self.hours = hours
         self.scale = scale
     }
@@ -592,7 +617,12 @@ struct ChartCanvas: View, Equatable {
         func place(_ text: Text, centeredAt x: CGFloat) {
             let resolved = context.resolve(text)
             let width = resolved.measure(in: CGSize(width: 200, height: 40)).width
-            let minX = min(max(x - width / 2, plot.minX), plot.maxX + 8 - width)
+            let minX = CGFloat(ChartLayout.clampedLabelX(
+                centerX: Double(x),
+                labelWidth: Double(width),
+                minX: Double(plot.minX),
+                maxX: Double(plot.maxX + 6)
+            ))
             let range = (minX - 4)...(minX + width + 4)
             if occupied.contains(where: { $0.overlaps(range) }) { return }
             occupied.append(range)
@@ -636,7 +666,17 @@ struct ChartCanvas: View, Equatable {
         var run: [(hour: Int, min: Double, max: Double)] = []
         func flush() {
             defer { run = [] }
-            guard run.count >= 2 else { return }
+            guard !run.isEmpty else { return }
+            if run.count == 1 {
+                let single = run[0]
+                guard single.max > single.min + 1e-6 else { return }
+                let x = geometry.x(Double(single.hour))
+                let top = geometry.y(single.max)
+                let bottom = geometry.y(single.min)
+                let rect = CGRect(x: x - 3, y: min(top, bottom), width: 6, height: max(abs(bottom - top), 2))
+                context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(Self.bandColor(data.scheme)))
+                return
+            }
             var path = Path()
             path.move(to: CGPoint(x: geometry.x(Double(run[0].hour)), y: geometry.y(run[0].max)))
             for point in run.dropFirst() {
@@ -717,6 +757,10 @@ struct ChartScrubLayer: View {
     var body: some View {
         GeometryReader { proxy in
             let geometry = ChartGeometry(size: proxy.size, hours: data.hours, scale: data.scale)
+            let clampedTooltipWidth = CGFloat(ChartLayout.tooltipWidth(
+                preferred: Double(Self.tooltipWidth),
+                containerWidth: Double(proxy.size.width)
+            ))
             ZStack(alignment: .topLeading) {
                 Color.clear
                 if let hour = scrubber.hour, hour >= 0, hour < data.hours {
@@ -724,8 +768,11 @@ struct ChartScrubLayer: View {
                         drawMarkers(&context, geometry, hour: hour)
                     }
                     ChartTooltip(data: data, hour: hour)
-                        .frame(width: Self.tooltipWidth)
-                        .offset(x: tooltipX(geometry, hour: hour, width: proxy.size.width), y: 2)
+                        .frame(width: clampedTooltipWidth)
+                        .offset(
+                            x: tooltipX(geometry, hour: hour, width: proxy.size.width, tooltipWidth: clampedTooltipWidth),
+                            y: 2
+                        )
                 }
             }
             .contentShape(Rectangle())
@@ -752,20 +799,44 @@ struct ChartScrubLayer: View {
                     }
             )
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(data.accessibilitySummary)
+        .accessibilityValue(selectedHourAccessibilityValue)
+        .accessibilityHint("Use left and right arrow keys or adjust value to inspect hour by hour")
+        .accessibilityAdjustableAction { direction in
+            guard data.hours > 0 else { return }
+            let maxHour = max(data.hours - 1, 0)
+            let current = scrubber.hour ?? (direction == .increment ? -1 : maxHour + 1)
+            let next = min(max(current + (direction == .increment ? 1 : -1), 0), maxHour)
+            scrubber.pinned = next
+        }
+    }
+
+    private var selectedHourAccessibilityValue: String {
+        guard data.hours > 0 else { return "" }
+        let idx = min(max(scrubber.hour ?? 0, 0), data.hours - 1)
+        let when = data.labels.dayTime(data.comparison.grid.time(at: idx))
+        guard let env = data.comparison.consensus[idx][data.metric] else { return "\(when), no data" }
+        let median = data.formatter.detailed(env.median, metric: data.metric)
+        if env.count >= 2 {
+            let spread = data.formatter.delta(env.spread, metric: data.metric)
+            return "\(when), consensus \(median), spread \(spread)"
+        }
+        return "\(when), \(median)"
     }
 
     private func hover(_ hour: Int?) {
         if scrubber.hovered != hour { scrubber.hovered = hour }
     }
 
-    /// On the side of the rule that has more room.
-    private func tooltipX(_ geometry: ChartGeometry, hour: Int, width: CGFloat) -> CGFloat {
-        let x = geometry.x(Double(hour))
-        let gap: CGFloat = 10
-        let maxX = max(width - Self.tooltipWidth, 0)
-        return x < geometry.plot.midX
-            ? min(max(x + gap, 0), maxX)
-            : max(min(x - gap - Self.tooltipWidth, maxX), 0)
+    /// On the side of the rule that has more room, clamped cleanly inside `[0, width - tooltipWidth]`.
+    private func tooltipX(_ geometry: ChartGeometry, hour: Int, width: CGFloat, tooltipWidth: CGFloat) -> CGFloat {
+        CGFloat(ChartLayout.tooltipX(
+            anchorX: Double(geometry.x(Double(hour))),
+            plotMidX: Double(geometry.plot.midX),
+            containerWidth: Double(width),
+            tooltipWidth: Double(tooltipWidth)
+        ))
     }
 
     private func drawMarkers(_ context: inout GraphicsContext, _ geometry: ChartGeometry, hour: Int) {

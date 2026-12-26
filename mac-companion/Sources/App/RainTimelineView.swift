@@ -140,10 +140,12 @@ private struct RainStrips: View {
             }
             .overlay {
                 RainScrubLayer(scrubber: scrubber, data: data)
+                    .environment(\.layoutDirection, .leftToRight)
                     .padding(.leading, RainStripsData.labelWidth)
                     .accessibilityHidden(true)
             }
             RainAxis(data: data).equatable()
+                .environment(\.layoutDirection, .leftToRight)
                 .frame(height: RainStripsData.axisHeight)
                 .padding(.leading, RainStripsData.labelWidth)
                 .accessibilityHidden(true)
@@ -202,21 +204,38 @@ private struct RainAxis: View, Equatable {
     var body: some View {
         Canvas { context, size in
             let count = data.timeline.hours.count
-            let width = size.width / CGFloat(max(count, 1))
-            context.draw(text("Now"), at: CGPoint(x: 0, y: size.height / 2), anchor: .leading)
-            // The first hours are under "Now".
-            for hour in 0..<count where hour >= 3 {
+            guard count > 0, size.width > 8 else { return }
+            let width = size.width / CGFloat(count)
+            var occupied: [ClosedRange<CGFloat>] = []
+            func place(_ resolved: GraphicsContext.ResolvedText, centeredAt x: CGFloat) {
+                let w = resolved.measure(in: CGSize(width: 120, height: 24)).width
+                let leading = CGFloat(ChartLayout.clampedLabelX(
+                    centerX: Double(x),
+                    labelWidth: Double(w),
+                    minX: 0,
+                    maxX: Double(size.width)
+                ))
+                let range = (leading - 3)...(leading + w + 3)
+                guard !occupied.contains(where: { $0.overlaps(range) }) else { return }
+                occupied.append(range)
+                context.draw(resolved, at: CGPoint(x: leading, y: size.height / 2), anchor: .leading)
+            }
+
+            let nowResolved = context.resolve(text("Now"))
+            let nowWidth = nowResolved.measure(in: CGSize(width: 80, height: 24)).width
+            occupied.append(-2...(nowWidth + 4))
+            context.draw(nowResolved, at: CGPoint(x: 0, y: size.height / 2), anchor: .leading)
+
+            for hour in 0..<count where hour >= 1 {
                 let time = data.grid.time(at: hour)
                 let hourOfDay = data.labels.hourOfDay(time)
-                guard hourOfDay % 3 == 0 else { continue }
+                guard hourOfDay == 0 || (hour >= 3 && hourOfDay % 3 == 0) else { continue }
                 let label = context.resolve(
                     hourOfDay == 0
                         ? text(data.labels.weekday(time)).fontWeight(.semibold).styled(.primary)
                         : text(data.labels.hour(time))
                 )
-                let half = label.measure(in: size).width / 2
-                let x = min((CGFloat(hour) + 0.5) * width, size.width - half)
-                context.draw(label, at: CGPoint(x: x, y: size.height / 2), anchor: .center)
+                place(label, centeredAt: (CGFloat(hour) + 0.5) * width)
             }
         }
     }

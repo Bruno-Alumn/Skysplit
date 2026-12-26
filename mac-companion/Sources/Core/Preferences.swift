@@ -37,6 +37,7 @@ struct Preferences {
         static let lastAlertFingerprint = "lastAlertFingerprint"
         static let lastAlertAt = "lastAlertAt"
         static let alertCooldowns = "alertCooldowns"
+        static let alertCooldownEntries = "alertCooldownEntries"
         static let lastUpdateCheck = "lastUpdateCheck"
         static let latestRelease = "latestRelease"
         static let syncEnabled = "syncEnabled"
@@ -250,19 +251,33 @@ struct Preferences {
     }
 
     var lastAlertAt: Date? {
-        get { (defaults.object(forKey: Key.lastAlertAt) as? Double).map(Date.init(timeIntervalSince1970:)) }
-        nonmutating set { defaults.set(newValue?.timeIntervalSince1970, forKey: Key.lastAlertAt) }
+        get {
+            guard let raw = defaults.object(forKey: Key.lastAlertAt) as? Double, raw.isFinite, raw > 0 else {
+                return nil
+            }
+            return Date(timeIntervalSince1970: raw)
+        }
+        nonmutating set {
+            if let date = newValue, date.timeIntervalSince1970.isFinite, date.timeIntervalSince1970 > 0 {
+                defaults.set(date.timeIntervalSince1970, forKey: Key.lastAlertAt)
+            } else {
+                defaults.removeObject(forKey: Key.lastAlertAt)
+            }
+        }
     }
 
-    /// Bounded per-key alert cooldown timestamps surviving restarts and city switches.
+    /// Bounded per-key alert cooldown timestamps surviving restarts and city switches (pruned on read and write).
     var alertCooldowns: [String: Date] {
         get {
-            var map = ((defaults.dictionary(forKey: Key.alertCooldowns) as? [String: Double]) ?? [:])
-                .mapValues(Date.init(timeIntervalSince1970:))
+            var map: [String: Date] = [:]
+            for (key, raw) in (defaults.dictionary(forKey: Key.alertCooldowns) as? [String: Double]) ?? [:] {
+                guard !key.isEmpty, raw.isFinite, raw > 0 else { continue }
+                map[key] = Date(timeIntervalSince1970: raw)
+            }
             if map.isEmpty, let legacyKey = lastAlertFingerprint, let legacyAt = lastAlertAt {
                 map[legacyKey] = legacyAt
             }
-            return map
+            return AlertEngine.prunedCooldowns(map, now: Date())
         }
         nonmutating set {
             let pruned = AlertEngine.prunedCooldowns(newValue, now: Date())
@@ -270,12 +285,64 @@ struct Preferences {
         }
     }
 
+    /// Bounded, severity-aware cooldown records surviving restarts and city switches (pruned on read and write).
+    var alertCooldownEntries: [String: AlertCooldownEntry] {
+        get {
+            let now = Date()
+            if let data = defaults.data(forKey: Key.alertCooldownEntries),
+               let decoded = try? JSONDecoder().decode([String: AlertCooldownEntry].self, from: data) {
+                return AlertEngine.prunedCooldownEntries(decoded, now: now)
+            }
+            // Seamless migration from legacy timestamp-only cooldowns.
+            var migrated: [String: AlertCooldownEntry] = [:]
+            for (key, sentAt) in alertCooldowns {
+                let rank: Int = {
+                    guard key.hasPrefix("severe|"), let last = key.split(separator: "|").last, let r = Int(last) else {
+                        return 0
+                    }
+                    return max(r, 0)
+                }()
+                let normalizedKey: String = {
+                    guard key.hasPrefix("severe|") else { return key }
+                    let parts = key.split(separator: "|")
+                    if parts.count >= 4, Int(parts.last!) != nil {
+                        return parts.dropLast().joined(separator: "|")
+                    }
+                    return key
+                }()
+                let entry = AlertCooldownEntry(sentAt: sentAt, severityRank: rank, fingerprint: key)
+                if let existing = migrated[normalizedKey] {
+                    if entry.severityRank > existing.severityRank
+                        || (entry.severityRank == existing.severityRank && entry.sentAt > existing.sentAt) {
+                        migrated[normalizedKey] = entry
+                    }
+                } else {
+                    migrated[normalizedKey] = entry
+                }
+            }
+            return AlertEngine.prunedCooldownEntries(migrated, now: now)
+        }
+        nonmutating set {
+            let pruned = AlertEngine.prunedCooldownEntries(newValue, now: Date())
+            defaults.set(try? JSONEncoder().encode(pruned), forKey: Key.alertCooldownEntries)
+        }
+    }
+
     /// When GitHub was last asked for a newer version, whatever the answer was.
     var lastUpdateCheck: Date? {
         get {
-            (defaults.object(forKey: Key.lastUpdateCheck) as? Double).map(Date.init(timeIntervalSince1970:))
+            guard let raw = defaults.object(forKey: Key.lastUpdateCheck) as? Double, raw.isFinite, raw > 0 else {
+                return nil
+            }
+            return Date(timeIntervalSince1970: raw)
         }
-        nonmutating set { defaults.set(newValue?.timeIntervalSince1970, forKey: Key.lastUpdateCheck) }
+        nonmutating set {
+            if let date = newValue, date.timeIntervalSince1970.isFinite, date.timeIntervalSince1970 > 0 {
+                defaults.set(date.timeIntervalSince1970, forKey: Key.lastUpdateCheck)
+            } else {
+                defaults.removeObject(forKey: Key.lastUpdateCheck)
+            }
+        }
     }
 
     /// What GitHub answered, so that a newer version is still offered after the app is opened again.
@@ -337,7 +404,29 @@ struct Preferences {
         }
     }
 
-    /// When each peer was last synced with, by the id of the peer.
+    static let maxSyncLastSyncedEntries = 64
+    static let syncLastSyncedMaxAge: TimeInterval = 90 * 24 * 3600
+
+    /// Prunes expired (> 90d), corrupt, or far-future (> now + 15m) peer sync timestamps and caps to `maxEntries`.
+    static func prunedSyncLastSynced(
+        _ map: [String: Date],
+        now: Date = Date(),
+        maxAge: TimeInterval = syncLastSyncedMaxAge,
+        maxEntries: Int = maxSyncLastSyncedEntries
+    ) -> [String: Date] {
+        let skewTolerance = Double(SyncReplayGuard.maxClockSkew) / 1000.0
+        let valid = map.filter { key, date in
+            let ts = date.timeIntervalSince1970
+            guard !key.isEmpty, ts.isFinite, ts > 0 else { return false }
+            let age = now.timeIntervalSince(date)
+            return age >= -skewTolerance && age < maxAge
+        }
+        guard valid.count > maxEntries else { return valid }
+        let kept = valid.sorted { $0.value > $1.value }.prefix(maxEntries)
+        return Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+    }
+
+    /// When each peer was last synced with, by the id of the peer (age-pruned & bounded on read and write).
     var syncLastSynced: [String: Date] {
         get {
             var result: [String: Date] = [:]
@@ -345,14 +434,13 @@ struct Preferences {
                 guard !key.isEmpty, value.isFinite, value > 0 else { continue }
                 result[key] = Date(timeIntervalSince1970: value)
             }
-            return result
+            return Self.prunedSyncLastSynced(result, now: Date())
         }
         nonmutating set {
+            let pruned = Self.prunedSyncLastSynced(newValue, now: Date())
             var encoded: [String: Double] = [:]
-            for (key, date) in newValue {
-                let ts = date.timeIntervalSince1970
-                guard !key.isEmpty, ts.isFinite, ts > 0 else { continue }
-                encoded[key] = ts
+            for (key, date) in pruned {
+                encoded[key] = date.timeIntervalSince1970
             }
             defaults.set(encoded, forKey: Key.syncLastSynced)
         }

@@ -209,13 +209,93 @@ struct RadarTimeline: Equatable, Sendable {
     private static let maxLiveAge: TimeInterval = 25 * 60
 
     let host: String
-    /// From the oldest to the newest. Never empty.
+    /// From the oldest to the newest, deduplicated by timestamp (past strictly before forecast).
     let frames: [RadarFrame]
 
-    /// Last frame in the timeline (equals `latestPastIndex` when no forecast frames exist).
-    var latestIndex: Int { frames.count - 1 }
+    init(host: String, frames: [RadarFrame]) {
+        self.host = host
+        self.frames = Self.normalizeFrames(frames)
+    }
 
-    /// Index of the most recent observed ("Now") radar scan, or 0 if only forecast frames exist.
+    /// Validates paths and timestamps, sorts ascending by timestamp, deduplicates preferring past over forecast,
+    /// and removes any forecast frame at or before the latest past scan.
+    static func normalizeFrames(_ rawFrames: [RadarFrame]) -> [RadarFrame] {
+        var pastByTime: [Int64: RadarFrame] = [:]
+        var forecastByTime: [Int64: RadarFrame] = [:]
+        for frame in rawFrames {
+            let epoch = frame.time.timeIntervalSince1970
+            guard epoch.isFinite, epoch >= 0, isSafeFramePath(frame.path) else { continue }
+            let key = Int64(epoch.rounded())
+            if frame.isForecast {
+                if forecastByTime[key] == nil {
+                    forecastByTime[key] = frame
+                }
+            } else if pastByTime[key] == nil {
+                pastByTime[key] = frame
+            }
+        }
+        let past = pastByTime.keys.sorted().compactMap { pastByTime[$0] }
+        let latestPastKey = pastByTime.keys.max()
+        let forecast = forecastByTime.keys.sorted().compactMap { key -> RadarFrame? in
+            guard pastByTime[key] == nil else { return nil }
+            if let latestPastKey, key <= latestPastKey { return nil }
+            return forecastByTime[key]
+        }
+        return past + forecast
+    }
+
+    static func isSafeFramePath(_ path: String) -> Bool {
+        guard path.hasPrefix("/"),
+              path.count <= 256,
+              !path.contains(".."),
+              !path.contains("?"),
+              !path.contains("#"),
+              !path.unicodeScalars.contains(where: {
+                  CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
+              })
+        else { return false }
+        return true
+    }
+
+    /// Safe indexed lookup returning nil when `frames` is empty.
+    func frame(at index: Int) -> RadarFrame? {
+        guard !frames.isEmpty else { return nil }
+        let clamped = min(max(index, 0), latestIndex)
+        return frames[clamped]
+    }
+
+    /// Safely clamps a frame index into `0...latestIndex` (or `0` when empty).
+    func clampedIndex(_ index: Int) -> Int {
+        guard !frames.isEmpty else { return 0 }
+        return min(max(index, 0), latestIndex)
+    }
+
+    /// Resolves the active frame index across a manifest refresh without out-of-bounds traps:
+    /// stays on `latestPastIndex` ("Now") when previously on Now, preserves scrubbed timestamp otherwise,
+    /// and clamps cleanly for 0/1-frame manifests.
+    static func resolvedFrameIndex(
+        previousTimeline: RadarTimeline?,
+        previousIndex: Int,
+        newTimeline: RadarTimeline
+    ) -> Int {
+        guard !newTimeline.frames.isEmpty else { return 0 }
+        guard let previousTimeline, !previousTimeline.frames.isEmpty else {
+            return newTimeline.latestPastIndex
+        }
+        let safePrev = previousTimeline.clampedIndex(previousIndex)
+        let wasLatestPast = safePrev == previousTimeline.latestPastIndex
+        if wasLatestPast {
+            return newTimeline.latestPastIndex
+        }
+        let shownTime = previousTimeline.frames[safePrev].time
+        let matched = newTimeline.frames.firstIndex { $0.time >= shownTime } ?? newTimeline.latestPastIndex
+        return newTimeline.clampedIndex(matched)
+    }
+
+    /// Last frame in the timeline (equals `0` when empty, `latestPastIndex` when no forecast frames exist).
+    var latestIndex: Int { max(frames.count - 1, 0) }
+
+    /// Index of the most recent observed ("Now") radar scan, or 0 if only forecast frames exist or empty.
     var latestPastIndex: Int {
         frames.lastIndex(where: { !$0.isForecast }) ?? 0
     }
@@ -231,8 +311,8 @@ struct RadarTimeline: Equatable, Sendable {
 
     /// Minutes relative to the latest observed scan: negative for past, 0 for Now, positive for forecast.
     func offsetInMinutes(_ index: Int) -> Int {
-        guard !frames.isEmpty else { return 0 }
-        let clamped = min(max(index, 0), latestIndex)
+        guard !frames.isEmpty, frames.indices.contains(latestPastIndex) else { return 0 }
+        let clamped = clampedIndex(index)
         let deltaMinutes = frames[clamped].time.timeIntervalSince(frames[latestPastIndex].time) / 60
         guard deltaMinutes.isFinite else { return 0 }
         let bounded = min(max(deltaMinutes, -525_600), 525_600)
@@ -241,8 +321,8 @@ struct RadarTimeline: Equatable, Sendable {
 
     /// Human-readable relative timestamp label ("Now", "40 min ago", "1h 30m ago", "+20 min").
     func relativeLabel(at index: Int, now: Date = Date()) -> String {
-        let clamped = min(max(index, 0), latestIndex)
-        let frame = frames[clamped]
+        guard let frame = frame(at: index) else { return "–" }
+        let clamped = clampedIndex(index)
         if !frame.isForecast && clamped == latestPastIndex {
             return isLive(now: now) ? "Now" : "Latest"
         }
@@ -261,6 +341,7 @@ struct RadarTimeline: Equatable, Sendable {
 
     /// Compact relative label for scrubber endpoints ("-2h", "-40m", "Now", "+30m").
     func compactOffsetLabel(at index: Int) -> String {
+        guard !frames.isEmpty else { return "–" }
         let offset = offsetInMinutes(index)
         if offset == 0 { return "Now" }
         if offset < 0 {
@@ -292,8 +373,11 @@ struct RadarTimeline: Equatable, Sendable {
     /// just before it so that moving to them is immediate, then the others as the animation plays them.
     func loadingOrder(current: Int) -> [Int] {
         let size = frames.count
+        guard size > 0 else { return [] }
+        if size == 1 { return [0] }
+        let safeCurrent = clampedIndex(current)
         var order: [Int] = []
-        for index in [current, current + 1, current - 1 + size] + (2..<max(size, 2)).map({ current + $0 }) {
+        for index in [safeCurrent, safeCurrent + 1, safeCurrent - 1 + size] + (2..<max(size, 2)).map({ safeCurrent + $0 }) {
             let wrapped = ((index % size) + size) % size
             if !order.contains(wrapped) { order.append(wrapped) }
         }
@@ -302,7 +386,8 @@ struct RadarTimeline: Equatable, Sendable {
 
     /// If the server or the Mac stopped updating it, don't say that it's now.
     func isLive(now: Date) -> Bool {
-        abs(now.timeIntervalSince(frames[latestPastIndex].time)) < Self.maxLiveAge
+        guard frames.indices.contains(latestPastIndex) else { return false }
+        return abs(now.timeIntervalSince(frames[latestPastIndex].time)) < Self.maxLiveAge
     }
 
     func tileURL(frame: RadarFrame, tile: TileID) -> String {
@@ -410,27 +495,15 @@ enum RainViewerParser {
             throw RadarParseError.invalidHost
         }
         let cleanHost = host.hasSuffix("/") ? String(host.dropLast()) : host
-        var seenTimes = Set<Double>()
-        let past: [RadarFrame] = (response.radar?.past ?? [])
-            .filter { $0.path.hasPrefix("/") }
-            .sorted { $0.time < $1.time }
-            .compactMap { frame in
-                guard seenTimes.insert(frame.time).inserted else { return nil }
-                return RadarFrame(time: Date(timeIntervalSince1970: frame.time), path: frame.path, isForecast: false)
-            }
-        let latestPastTime = past.last?.time.timeIntervalSince1970
-        let nowcast: [RadarFrame] = (response.radar?.nowcast ?? [])
-            .filter { frame in
-                frame.path.hasPrefix("/") && (latestPastTime == nil || frame.time > latestPastTime!)
-            }
-            .sorted { $0.time < $1.time }
-            .compactMap { frame in
-                guard seenTimes.insert(frame.time).inserted else { return nil }
-                return RadarFrame(time: Date(timeIntervalSince1970: frame.time), path: frame.path, isForecast: true)
-            }
-        let frames = past + nowcast
-        if frames.isEmpty { throw RadarParseError.noFrames }
-        return RadarTimeline(host: cleanHost, frames: frames)
+        let rawPast: [RadarFrame] = (response.radar?.past ?? [])
+            .filter { $0.time.isFinite && $0.time > 0 && RadarTimeline.isSafeFramePath($0.path) }
+            .map { RadarFrame(time: Date(timeIntervalSince1970: $0.time), path: $0.path, isForecast: false) }
+        let rawNowcast: [RadarFrame] = (response.radar?.nowcast ?? [])
+            .filter { $0.time.isFinite && $0.time > 0 && RadarTimeline.isSafeFramePath($0.path) }
+            .map { RadarFrame(time: Date(timeIntervalSince1970: $0.time), path: $0.path, isForecast: true) }
+        let timeline = RadarTimeline(host: cleanHost, frames: rawPast + rawNowcast)
+        if timeline.frames.isEmpty { throw RadarParseError.noFrames }
+        return timeline
     }
 }
 
