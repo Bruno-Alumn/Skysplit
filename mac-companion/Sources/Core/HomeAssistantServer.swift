@@ -9,7 +9,8 @@ import Network
 /// - Strictly rejects clients outside loopback, Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), and private LAN.
 /// - Caps request size to `HomeAssistantAPI.maxRequestBytes` (`8 KB`).
 /// - GET-only (`405` for all other methods); never exposes API keys or sync passphrases.
-/// - Bounded concurrency (`maxConnections = 16`) and short idle timeout (`10s`).
+/// - Bounded concurrency (`defaultMaxConnections = 16`), strict slowloris header-read deadline (`5s`),
+///   and short total connection lifetime (`10s`) with zero leaked timers or connections on `stop()`.
 final class HomeAssistantServer: @unchecked Sendable {
     enum State: Equatable, Sendable {
         case ready(port: UInt16)
@@ -19,17 +20,73 @@ final class HomeAssistantServer: @unchecked Sendable {
 
     typealias SnapshotProvider = @Sendable () async -> HomeAssistantSnapshot
 
-    private static let maxConnections = 16
-    private static let connectionLifetime: TimeInterval = 10
+    static let defaultMaxConnections = 16
+    static let defaultHeaderReadTimeout: TimeInterval = 5.0
+    static let defaultConnectionLifetime: TimeInterval = 10.0
+
+    private final class ConnectionSlot {
+        let connection: NWConnection
+        var headerDeadline: DispatchWorkItem?
+        var lifetimeDeadline: DispatchWorkItem?
+        var isClosing = false
+
+        init(connection: NWConnection) {
+            self.connection = connection
+        }
+
+        func cancelHeaderDeadline() {
+            headerDeadline?.cancel()
+            headerDeadline = nil
+        }
+
+        func cancelAllDeadlines() {
+            headerDeadline?.cancel()
+            headerDeadline = nil
+            lifetimeDeadline?.cancel()
+            lifetimeDeadline = nil
+        }
+    }
+
+    private let maxConnections: Int
+    private let headerReadTimeout: TimeInterval
+    private let connectionLifetime: TimeInterval
 
     private let queue = DispatchQueue(label: "io.github.brunoalumn.skysplit.ha.server")
     private var listener: NWListener?
-    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var connections: [ObjectIdentifier: ConnectionSlot] = [:]
+    private let countLock = NSLock()
+    private var trackedCount = 0
     private var generation = 0
 
+    init(
+        maxConnections: Int = HomeAssistantServer.defaultMaxConnections,
+        headerReadTimeout: TimeInterval = HomeAssistantServer.defaultHeaderReadTimeout,
+        connectionLifetime: TimeInterval = HomeAssistantServer.defaultConnectionLifetime
+    ) {
+        self.maxConnections = max(maxConnections, 1)
+        self.headerReadTimeout = max(headerReadTimeout, 0.05)
+        self.connectionLifetime = max(connectionLifetime, self.headerReadTimeout)
+    }
+
+    /// Current number of live tracked client connections (0 once stopped or idle).
+    var activeConnectionCount: Int {
+        countLock.lock()
+        defer { countLock.unlock() }
+        return trackedCount
+    }
+
     deinit {
-        connections.values.forEach { $0.cancel() }
+        for slot in connections.values {
+            slot.cancelAllDeadlines()
+            slot.connection.cancel()
+        }
         listener?.cancel()
+    }
+
+    private func setTrackedCount(_ count: Int) {
+        countLock.lock()
+        trackedCount = count
+        countLock.unlock()
     }
 
     /// Starts listening for read-only Home Assistant HTTP/1.1 GET requests.
@@ -103,8 +160,15 @@ final class HomeAssistantServer: @unchecked Sendable {
     }
 
     private func close(then: @escaping () -> Void) {
-        connections.values.forEach { $0.cancel() }
-        connections = [:]
+        let existing = Array(connections.values)
+        connections.removeAll()
+        setTrackedCount(0)
+        for slot in existing {
+            slot.isClosing = true
+            slot.cancelAllDeadlines()
+            slot.connection.stateUpdateHandler = nil
+            slot.connection.cancel()
+        }
         guard let listener else {
             then()
             return
@@ -124,40 +188,72 @@ final class HomeAssistantServer: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + 2, execute: finish)
     }
 
+    private func releaseSlot(_ id: ObjectIdentifier) {
+        guard let slot = connections.removeValue(forKey: id) else { return }
+        slot.isClosing = true
+        slot.cancelAllDeadlines()
+        setTrackedCount(connections.count)
+    }
+
+    private func cancelAndRelease(_ id: ObjectIdentifier, connection: NWConnection) {
+        releaseSlot(id)
+        connection.cancel()
+    }
+
     private func accept(_ connection: NWConnection, provider: @escaping SnapshotProvider) {
-        guard connections.count < Self.maxConnections else {
+        guard connections.count < maxConnections else {
             connection.cancel()
             return
         }
         let id = ObjectIdentifier(connection)
-        connections[id] = connection
+        let slot = ConnectionSlot(connection: connection)
+        connections[id] = slot
+        setTrackedCount(connections.count)
+
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
             case .failed:
-                connection.cancel()
+                self?.cancelAndRelease(id, connection: connection)
             case .cancelled:
-                self?.queue.async { self?.connections[id] = nil }
+                self?.releaseSlot(id)
             default:
                 break
             }
         }
         connection.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + Self.connectionLifetime) { [weak connection] in
-            connection?.cancel()
+
+        // Strict slowloris header-read deadline: client must finish sending \r\n\r\n within `headerReadTimeout` (5s).
+        let headerDeadline = DispatchWorkItem { [weak self, weak connection] in
+            guard let self, let connection else { return }
+            self.cancelAndRelease(id, connection: connection)
         }
-        receiveRequest(on: connection, buffer: Data(), provider: provider)
+        slot.headerDeadline = headerDeadline
+        queue.asyncAfter(deadline: .now() + headerReadTimeout, execute: headerDeadline)
+
+        // Overall connection lifetime cap (10s).
+        let lifetimeDeadline = DispatchWorkItem { [weak self, weak connection] in
+            guard let self, let connection else { return }
+            self.cancelAndRelease(id, connection: connection)
+        }
+        slot.lifetimeDeadline = lifetimeDeadline
+        queue.asyncAfter(deadline: .now() + connectionLifetime, execute: lifetimeDeadline)
+
+        receiveRequest(on: connection, id: id, buffer: Data(), provider: provider)
     }
 
     private func receiveRequest(
         on connection: NWConnection,
+        id: ObjectIdentifier,
         buffer: Data,
         provider: @escaping SnapshotProvider
     ) {
+        guard let slot = connections[id], !slot.isClosing else { return }
         let remoteHost = SyncTransport.host(of: connection.currentPath?.remoteEndpoint ?? connection.endpoint)
         if let remoteHost, !HomeAssistantAPI.isAllowedClientIP(remoteHost) {
             sendAndClose(
                 HomeAssistantAPI.errorResponse(status: 403, reason: "Forbidden", code: "forbidden"),
-                on: connection
+                on: connection,
+                id: id
             )
             return
         }
@@ -166,30 +262,20 @@ final class HomeAssistantServer: @unchecked Sendable {
         case .payloadTooLarge:
             sendAndClose(
                 HomeAssistantAPI.errorResponse(status: 413, reason: "Payload Too Large", code: "payload_too_large"),
-                on: connection
+                on: connection,
+                id: id
             )
             return
         case .badRequest:
             sendAndClose(
                 HomeAssistantAPI.errorResponse(status: 400, reason: "Bad Request", code: "bad_request"),
-                on: connection
+                on: connection,
+                id: id
             )
             return
         case let .request(parsed):
-            guard HomeAssistantAPI.isAllowedClientIP(remoteHost) else {
-                sendAndClose(
-                    HomeAssistantAPI.errorResponse(status: 403, reason: "Forbidden", code: "forbidden"),
-                    on: connection
-                )
-                return
-            }
-            Task {
-                let snapshot = await provider()
-                let response = HomeAssistantAPI.route(parsed, remoteHost: remoteHost, snapshot: snapshot)
-                self.queue.async {
-                    self.sendAndClose(response, on: connection)
-                }
-            }
+            slot.cancelHeaderDeadline()
+            dispatchParsedRequest(parsed, remoteHost: remoteHost, on: connection, id: id, provider: provider)
             return
         case .incomplete:
             break
@@ -199,7 +285,8 @@ final class HomeAssistantServer: @unchecked Sendable {
         guard remainingBudget > 0 else {
             sendAndClose(
                 HomeAssistantAPI.errorResponse(status: 413, reason: "Payload Too Large", code: "payload_too_large"),
-                on: connection
+                on: connection,
+                id: id
             )
             return
         }
@@ -209,6 +296,7 @@ final class HomeAssistantServer: @unchecked Sendable {
                 connection.cancel()
                 return
             }
+            guard let slot = self.connections[id], !slot.isClosing else { return }
             var updated = buffer
             if let data {
                 updated.append(data)
@@ -216,33 +304,101 @@ final class HomeAssistantServer: @unchecked Sendable {
             if updated.count > HomeAssistantAPI.maxRequestBytes {
                 self.sendAndClose(
                     HomeAssistantAPI.errorResponse(status: 413, reason: "Payload Too Large", code: "payload_too_large"),
-                    on: connection
+                    on: connection,
+                    id: id
                 )
                 return
             }
             if isComplete || error != nil {
-                if case let .request(parsed) = HomeAssistantAPI.parseRequest(updated) {
-                    let host = SyncTransport.host(of: connection.currentPath?.remoteEndpoint ?? connection.endpoint)
-                    Task {
-                        let snapshot = await provider()
-                        let response = HomeAssistantAPI.route(parsed, remoteHost: host, snapshot: snapshot)
-                        self.queue.async {
-                            self.sendAndClose(response, on: connection)
-                        }
-                    }
-                } else {
-                    connection.cancel()
+                slot.cancelHeaderDeadline()
+                let host = SyncTransport.host(of: connection.currentPath?.remoteEndpoint ?? connection.endpoint)
+                if error != nil || updated.isEmpty {
+                    self.cancelAndRelease(id, connection: connection)
+                    return
+                }
+                guard HomeAssistantAPI.isAllowedClientIP(host) else {
+                    self.sendAndClose(
+                        HomeAssistantAPI.errorResponse(status: 403, reason: "Forbidden", code: "forbidden"),
+                        on: connection,
+                        id: id
+                    )
+                    return
+                }
+                switch HomeAssistantAPI.parseRequest(updated) {
+                case let .request(parsed):
+                    self.dispatchParsedRequest(parsed, remoteHost: host, on: connection, id: id, provider: provider)
+                case .payloadTooLarge:
+                    self.sendAndClose(
+                        HomeAssistantAPI.errorResponse(status: 413, reason: "Payload Too Large", code: "payload_too_large"),
+                        on: connection,
+                        id: id
+                    )
+                case .badRequest, .incomplete:
+                    self.sendAndClose(
+                        HomeAssistantAPI.errorResponse(status: 400, reason: "Bad Request", code: "bad_request"),
+                        on: connection,
+                        id: id
+                    )
                 }
                 return
             }
-            self.receiveRequest(on: connection, buffer: updated, provider: provider)
+            self.receiveRequest(on: connection, id: id, buffer: updated, provider: provider)
         }
     }
 
-    private func sendAndClose(_ response: HomeAssistantAPI.HTTPResponse, on connection: NWConnection) {
+    private func dispatchParsedRequest(
+        _ parsed: HomeAssistantAPI.HTTPRequest,
+        remoteHost: String?,
+        on connection: NWConnection,
+        id: ObjectIdentifier,
+        provider: @escaping SnapshotProvider
+    ) {
+        // Check IP allowlist and HTTP method strictly BEFORE invoking async snapshot provider.
+        guard HomeAssistantAPI.isAllowedClientIP(remoteHost) else {
+            sendAndClose(
+                HomeAssistantAPI.errorResponse(status: 403, reason: "Forbidden", code: "forbidden"),
+                on: connection,
+                id: id
+            )
+            return
+        }
+        guard parsed.method == "GET" else {
+            sendAndClose(
+                HomeAssistantAPI.errorResponse(
+                    status: 405,
+                    reason: "Method Not Allowed",
+                    code: "method_not_allowed",
+                    extraHeaders: [("Allow", "GET")]
+                ),
+                on: connection,
+                id: id
+            )
+            return
+        }
+        Task { [weak self] in
+            let snapshot = await provider()
+            let response = HomeAssistantAPI.route(parsed, remoteHost: remoteHost, snapshot: snapshot)
+            self?.queue.async {
+                guard let self, let slot = self.connections[id], !slot.isClosing else { return }
+                self.sendAndClose(response, on: connection, id: id)
+            }
+        }
+    }
+
+    private func sendAndClose(
+        _ response: HomeAssistantAPI.HTTPResponse,
+        on connection: NWConnection,
+        id: ObjectIdentifier
+    ) {
+        if let slot = connections[id] {
+            slot.isClosing = true
+            slot.cancelHeaderDeadline()
+        }
         let payload = response.serialized()
-        connection.send(content: payload, isComplete: true, completion: .contentProcessed { _ in
-            connection.cancel()
+        connection.send(content: payload, isComplete: true, completion: .contentProcessed { [weak self] _ in
+            self?.queue.async {
+                self?.cancelAndRelease(id, connection: connection)
+            }
         })
     }
 }

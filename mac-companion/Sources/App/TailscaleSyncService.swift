@@ -648,12 +648,14 @@ final class TailscaleSyncService: ObservableObject {
                 peerLabel: label
             )
             guard isEnabled else { return nil }
+            let replyTs = SyncCrypto.milliseconds()
+            let fittedBundle = outcome.bundle.fittedToWireFrameLimit(deviceName: deviceName, now: replyTs)
             replyEnvelope = SyncEnvelope(
                 id: SyncEnvelope.replyPrefix + request.id,
-                ts: SyncCrypto.milliseconds(),
+                ts: replyTs,
                 from: deviceName,
                 type: SyncEnvelope.acknowledgement,
-                bundle: outcome.bundle
+                bundle: fittedBundle
             )
         default:
             return nil
@@ -839,7 +841,9 @@ final class TailscaleSyncService: ObservableObject {
         do {
             let now = SyncCrypto.milliseconds()
             let bundleWithKeys = await outgoingBundleWithAccuracy(now: now, withKeys: syncsAPIKeys)
+                .fittedToWireFrameLimit(deviceName: deviceName, now: now)
             let bundleWithoutKeys = bundleWithKeys.withoutAPIKeys()
+                .fittedToWireFrameLimit(deviceName: deviceName, now: now)
             let requestEnvelope = SyncEnvelope(
                 ts: now,
                 from: deviceName,

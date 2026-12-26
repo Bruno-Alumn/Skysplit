@@ -199,6 +199,44 @@ struct SyncBundle: Codable, Equatable, Sendable {
         copy.accuracy = nil
         return copy
     }
+
+    /// Deterministically trims `accuracy` against the ACTUAL sealed `SKS1:` frame byte length (`<= 512 KB`)
+    /// accounting for the full `SyncEnvelope`, cities, models, units, preferences, API keys, AES-GCM tag/nonce,
+    /// and Base64 expansion so `SyncSession.seal` never fails with `malformedFrame`.
+    func fittedToWireFrameLimit(
+        deviceName: String,
+        now: Int64,
+        maxFrameBytes: Int = SyncCrypto.maxFrameBytes
+    ) -> SyncBundle {
+        let nowDate = Date(timeIntervalSince1970: Double(max(now, 0)) / 1000.0)
+        var copy = self
+        if let acc = copy.accuracy {
+            let cappedAcc = acc.capped(now: nowDate)
+            copy.accuracy = cappedAcc.isEmpty ? nil : cappedAcc
+        }
+        let encoder = JSONEncoder()
+        // Representative worst-case reply envelope overhead ("re:" + 32 hex chars + SYNC_ACK).
+        let probeID = SyncEnvelope.replyPrefix + String(repeating: "0", count: 32)
+        func sealedSize(of bundle: SyncBundle) -> Int {
+            let env = SyncEnvelope(
+                id: probeID,
+                ts: now,
+                from: deviceName,
+                type: SyncEnvelope.acknowledgement,
+                bundle: bundle
+            )
+            guard let data = try? encoder.encode(env) else { return Int.max }
+            return SyncCrypto.sealedFrameByteCount(plaintextBytes: data.count)
+        }
+        while sealedSize(of: copy) > maxFrameBytes, var acc = copy.accuracy, !acc.cities.isEmpty {
+            if !acc.trimOneStepForWireBudget() {
+                copy.accuracy = nil
+                break
+            }
+            copy.accuracy = acc.isEmpty ? nil : acc
+        }
+        return copy
+    }
 }
 
 // MARK: - Sections
@@ -610,6 +648,8 @@ struct SyncAccuracySnapshot: Codable, Equatable, Hashable, Sendable {
     var rainHours: Int
 
     private static let secondsThreshold: Int64 = 100_000_000_000
+    private static let maxValidEpochMillis: Int64 = 253_402_300_799_000
+    private static let maxModelIDLength = 64
 
     init(
         modelID: String,
@@ -621,20 +661,21 @@ struct SyncAccuracySnapshot: Codable, Equatable, Hashable, Sendable {
         rainStartMillis: Int64? = nil,
         rainHours: Int = 1
     ) {
-        self.modelID = Self.canonicalModelID(modelID)
+        self.modelID = String(Self.canonicalModelID(modelID).prefix(Self.maxModelIDLength))
         self.leadHours = leadHours
         let normTarget = Self.normalizeEpochMillis(targetTimeMillis)
         self.targetTimeMillis = normTarget
         self.temperature = temperature
         self.windSpeed = windSpeed
         self.precipitation = precipitation
-        self.rainStartMillis = rainStartMillis.map(Self.normalizeEpochMillis) ?? normTarget
+        let normStart = rainStartMillis.map(Self.normalizeEpochMillis) ?? normTarget
+        self.rainStartMillis = normStart > 0 ? normStart : normTarget
         self.rainHours = min(max(rainHours, 1), AccuracyEngine.maxSnapshotRainHours)
     }
 
     init(fromLocal snapshot: ForecastSnapshot) {
-        let targetMs = Int64((snapshot.targetTime.timeIntervalSince1970 * 1000.0).rounded())
-        let rainStartMs = Int64((snapshot.rainStart.timeIntervalSince1970 * 1000.0).rounded())
+        let targetMs = AccuracyEngine.safeEpochMillis(snapshot.targetTime) ?? 0
+        let rainStartMs = AccuracyEngine.safeEpochMillis(snapshot.rainStart) ?? targetMs
         self.init(
             modelID: Self.canonicalModelID(snapshot.modelID),
             leadHours: snapshot.leadHours,
@@ -689,10 +730,13 @@ struct SyncAccuracySnapshot: Codable, Equatable, Hashable, Sendable {
 
     static func normalizeEpochMillis(_ raw: Int64) -> Int64 {
         guard raw > 0 else { return 0 }
+        let normalized: Int64
         if raw < secondsThreshold {
-            return raw <= Int64.max / 1000 ? raw * 1000 : Int64.max
+            normalized = raw <= Int64.max / 1000 ? raw * 1000 : Int64.max
+        } else {
+            normalized = raw
         }
-        return raw
+        return normalized <= maxValidEpochMillis ? normalized : 0
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -709,24 +753,35 @@ struct SyncAccuracySnapshot: Codable, Equatable, Hashable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let rawModel = try container.decode(String.self, forKey: .modelID)
-        modelID = Self.canonicalModelID(rawModel)
+        modelID = String(Self.canonicalModelID(rawModel).prefix(Self.maxModelIDLength))
         leadHours = try container.decode(Int.self, forKey: .leadHours)
         if let intTarget = try? container.decode(Int64.self, forKey: .targetTimeMillis) {
-            targetTimeMillis = Self.normalizeEpochMillis(intTarget)
+            let norm = Self.normalizeEpochMillis(intTarget)
+            guard norm > 0 else {
+                throw DecodingError.dataCorruptedError(forKey: .targetTimeMillis, in: container, debugDescription: "Out-of-range t")
+            }
+            targetTimeMillis = norm
         } else {
             let dblTarget = try container.decode(Double.self, forKey: .targetTimeMillis)
-            guard dblTarget.isFinite else {
-                throw DecodingError.dataCorruptedError(forKey: .targetTimeMillis, in: container, debugDescription: "Non-finite t")
+            guard dblTarget.isFinite, dblTarget > 0, dblTarget <= Double(Self.maxValidEpochMillis) else {
+                throw DecodingError.dataCorruptedError(forKey: .targetTimeMillis, in: container, debugDescription: "Out-of-range t")
             }
-            targetTimeMillis = Self.normalizeEpochMillis(Int64(dblTarget.rounded()))
+            let norm = Self.normalizeEpochMillis(Int64(dblTarget.rounded()))
+            guard norm > 0 else {
+                throw DecodingError.dataCorruptedError(forKey: .targetTimeMillis, in: container, debugDescription: "Out-of-range t")
+            }
+            targetTimeMillis = norm
         }
         temperature = try? container.decodeIfPresent(Double.self, forKey: .temperature)
         windSpeed = try? container.decodeIfPresent(Double.self, forKey: .windSpeed)
         precipitation = try? container.decodeIfPresent(Double.self, forKey: .precipitation)
         if let intStart = try? container.decodeIfPresent(Int64.self, forKey: .rainStartMillis) {
-            rainStartMillis = Self.normalizeEpochMillis(intStart)
-        } else if let dblStart = try? container.decodeIfPresent(Double.self, forKey: .rainStartMillis), dblStart.isFinite {
-            rainStartMillis = Self.normalizeEpochMillis(Int64(dblStart.rounded()))
+            let norm = Self.normalizeEpochMillis(intStart)
+            rainStartMillis = norm > 0 ? norm : targetTimeMillis
+        } else if let dblStart = try? container.decodeIfPresent(Double.self, forKey: .rainStartMillis),
+                  dblStart.isFinite, dblStart > 0, dblStart <= Double(Self.maxValidEpochMillis) {
+            let norm = Self.normalizeEpochMillis(Int64(dblStart.rounded()))
+            rainStartMillis = norm > 0 ? norm : targetTimeMillis
         } else {
             rainStartMillis = targetTimeMillis
         }
@@ -763,6 +818,8 @@ struct SyncAccuracyCity: Codable, Equatable, Sendable {
         buckets.isEmpty && pending.isEmpty
     }
 
+    private static let maxCityNameLength = 120
+
     init(
         coordKey: String,
         cityName: String,
@@ -770,11 +827,11 @@ struct SyncAccuracyCity: Codable, Equatable, Sendable {
         pending: [SyncAccuracySnapshot] = []
     ) {
         self.coordKey = coordKey
-        self.cityName = cityName
+        self.cityName = String(cityName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxCityNameLength))
         self.buckets = buckets.map { bucket in
             var copy = bucket
-            copy.modelID = SyncAccuracySnapshot.canonicalModelID(bucket.modelID)
-            copy.verifiedHoursMask &= AccuracyBucket.validHoursMask
+            copy.modelID = String(SyncAccuracySnapshot.canonicalModelID(bucket.modelID).prefix(64))
+            copy.verifiedHoursMask = AccuracyBucket.sanitizeHoursMask(bucket.verifiedHoursMask, sampleCount: bucket.sampleCount)
             return copy
         }
         self.pending = pending
@@ -790,12 +847,13 @@ struct SyncAccuracyCity: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         coordKey = try container.decode(String.self, forKey: .coordKey)
-        cityName = (try? container.decodeIfPresent(String.self, forKey: .cityName)) ?? ""
+        let rawName = (try? container.decodeIfPresent(String.self, forKey: .cityName)) ?? ""
+        cityName = String(rawName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxCityNameLength))
         let decodedBuckets = (try? container.decodeIfPresent(LossyArray<AccuracyBucket>.self, forKey: .buckets))?.elements ?? []
         buckets = decodedBuckets.map { bucket in
             var copy = bucket
-            copy.modelID = SyncAccuracySnapshot.canonicalModelID(bucket.modelID)
-            copy.verifiedHoursMask &= AccuracyBucket.validHoursMask
+            copy.modelID = String(SyncAccuracySnapshot.canonicalModelID(bucket.modelID).prefix(64))
+            copy.verifiedHoursMask = AccuracyBucket.sanitizeHoursMask(bucket.verifiedHoursMask, sampleCount: bucket.sampleCount)
             return copy
         }
         pending = (try? container.decodeIfPresent(LossyArray<SyncAccuracySnapshot>.self, forKey: .pending))?.elements ?? []
@@ -808,7 +866,7 @@ struct SyncAccuracyCity: Codable, Equatable, Sendable {
         let wireBuckets: [AccuracyBucket] = pruned.buckets.map { bucket in
             var copy = bucket
             copy.modelID = SyncAccuracySnapshot.canonicalModelID(bucket.modelID)
-            copy.verifiedHoursMask &= AccuracyBucket.validHoursMask
+            copy.verifiedHoursMask = AccuracyBucket.sanitizeHoursMask(bucket.verifiedHoursMask, sampleCount: bucket.sampleCount)
             return copy
         }
         let wirePending = pruned.pending.map(SyncAccuracySnapshot.init(fromLocal:))
@@ -825,7 +883,7 @@ struct SyncAccuracyCity: Codable, Equatable, Sendable {
         let localBuckets: [AccuracyBucket] = buckets.map { bucket in
             var copy = bucket
             copy.modelID = SyncModelID.local(forCanonical: bucket.modelID) ?? bucket.modelID
-            copy.verifiedHoursMask &= AccuracyBucket.validHoursMask
+            copy.verifiedHoursMask = AccuracyBucket.sanitizeHoursMask(bucket.verifiedHoursMask, sampleCount: bucket.sampleCount)
             return copy
         }
         let localPending = pending.map { $0.toLocalSnapshot() }
@@ -837,7 +895,7 @@ struct SyncAccuracyCity: Codable, Equatable, Sendable {
         let canonicalBuckets: [AccuracyBucket] = buckets.map { bucket in
             var copy = bucket
             copy.modelID = SyncAccuracySnapshot.canonicalModelID(bucket.modelID)
-            copy.verifiedHoursMask &= AccuracyBucket.validHoursMask
+            copy.verifiedHoursMask = AccuracyBucket.sanitizeHoursMask(bucket.verifiedHoursMask, sampleCount: bucket.sampleCount)
             return copy
         }
         let canonicalPending = pending.map { $0.toCanonicalSnapshot() }
@@ -933,11 +991,17 @@ struct SyncAccuracy: Codable, Equatable, Sendable {
                         remote: incomingHistory,
                         now: nowDate
                     )
-                    let chosenName = !existing.cityName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? existing.cityName
-                        : city.cityName
+                    // Strictly commutative canonical key & cityName choice regardless of merge order.
+                    let chosenKey = min(existing.coordKey, normKey)
+                    let nameA = existing.cityName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let nameB = city.cityName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let chosenName: String = {
+                        if nameA.isEmpty { return nameB }
+                        if nameB.isEmpty { return nameA }
+                        return min(nameA, nameB)
+                    }()
                     mergedCities[idx] = SyncAccuracyCity.fromCanonicalHistory(
-                        coordKey: existing.coordKey,
+                        coordKey: chosenKey,
                         cityName: chosenName,
                         history: combined
                     )
@@ -967,19 +1031,29 @@ struct SyncAccuracy: Codable, Equatable, Sendable {
     }
 
     /// Enforces `<= 16` cities, 30-day window, `<= 600` buckets total, `<= 180` pending total,
-    /// and `<= 320 KB` plaintext JSON budget so encrypted `SKS1:` frames remain strictly `< 512 KB`.
+    /// deterministic canonical ordering, and `<= 320 KB` plaintext JSON budget.
     func capped(now: Date = Date(), maxPlaintextBytes: Int = SyncAccuracy.maxPlaintextBytes) -> SyncAccuracy {
         let today = AccuracyEngine.day(of: now)
         let firstDay = today - AccuracyEngine.windowInDays + 1
-        let oldestPendingMs = Int64((now.addingTimeInterval(-AccuracyEngine.maxPendingAge).timeIntervalSince1970 * 1000.0).rounded())
-        let newestPendingMs = Int64((now.addingTimeInterval(Double((AccuracyEngine.leadHours.max() ?? 0) + 1) * secondsPerHour).timeIntervalSince1970 * 1000.0).rounded())
+        let oldestPendingMs = AccuracyEngine.safeEpochMillis(now.addingTimeInterval(-AccuracyEngine.maxPendingAge)) ?? 0
+        let newestPendingMs = AccuracyEngine.safeEpochMillis(
+            now.addingTimeInterval(Double((AccuracyEngine.leadHours.max() ?? 0) + 1) * secondsPerHour)
+        ) ?? Int64.max
 
         var activeCities: [SyncAccuracyCity] = cities.compactMap { city in
             let normKey = Self.normalizedCoordKey(city.coordKey)
             guard !normKey.isEmpty else { return nil }
-            let filteredBuckets = city.buckets.filter { $0.day >= firstDay && $0.day <= today && !$0.modelID.isEmpty && $0.leadHours > 0 && $0.sampleCount > 0 }
+            let filteredBuckets = city.buckets.compactMap { bucket -> AccuracyBucket? in
+                guard let clean = AccuracyEngine.sanitizeBucket(bucket),
+                      clean.day >= firstDay, clean.day <= today else { return nil }
+                return clean
+            }
             let filteredPending = city.pending.filter {
-                !$0.modelID.isEmpty && $0.leadHours > 0 && $0.targetTimeMillis >= oldestPendingMs && $0.targetTimeMillis <= newestPendingMs
+                !$0.modelID.isEmpty
+                    && AccuracyEngine.leadHours.contains($0.leadHours)
+                    && $0.targetTimeMillis > 0
+                    && $0.targetTimeMillis >= oldestPendingMs
+                    && $0.targetTimeMillis <= newestPendingMs
             }
             guard !filteredBuckets.isEmpty || !filteredPending.isEmpty else { return nil }
             return SyncAccuracyCity(
@@ -990,7 +1064,7 @@ struct SyncAccuracy: Codable, Equatable, Sendable {
             )
         }
 
-        // 1. Cap cities to <= 16 (keep most recently active cities first).
+        // 1. Cap cities to <= 16 (keep most recently active cities first), then canonical-sort by coordKey.
         if activeCities.count > Self.maxCities {
             activeCities.sort { lhs, rhs in
                 let lDay = lhs.buckets.map(\.day).max() ?? Int.min
@@ -999,51 +1073,81 @@ struct SyncAccuracy: Codable, Equatable, Sendable {
                 let lPending = lhs.pending.map(\.targetTimeMillis).max() ?? Int64.min
                 let rPending = rhs.pending.map(\.targetTimeMillis).max() ?? Int64.min
                 if lPending != rPending { return lPending > rPending }
-                if lhs.buckets.count != rhs.buckets.count { return lhs.buckets.count > rhs.buckets.count }
+                if lhs.buckets.count + lhs.pending.count != rhs.buckets.count + rhs.pending.count {
+                    return lhs.buckets.count + lhs.pending.count > rhs.buckets.count + rhs.pending.count
+                }
                 return lhs.coordKey < rhs.coordKey
             }
             activeCities = Array(activeCities.prefix(Self.maxCities))
         }
+        activeCities.sort { $0.coordKey < $1.coordKey }
 
         // 2. Cap total buckets across all cities to <= 600 (trim oldest days first).
-        trimBuckets(&activeCities, maxTotal: Self.maxTotalBuckets)
+        Self.trimBuckets(&activeCities, maxTotal: Self.maxTotalBuckets)
 
         // 3. Cap total pending across all cities to <= 180 (trim oldest target times first).
-        trimPending(&activeCities, maxTotal: Self.maxTotalPending)
+        Self.trimPending(&activeCities, maxTotal: Self.maxTotalPending)
 
-        activeCities.removeAll(where: \.isEmpty)
+        // Canonicalize internal ordering of buckets & pending within each city.
+        Self.canonicalize(&activeCities)
 
-        // 4. Enforce plaintext JSON byte budget (<= 320 KB -> sealed SKS1: frame < 512 KB).
+        // 4. Enforce plaintext JSON byte budget (<= 320 KB).
         let encoder = JSONEncoder()
         var result = SyncAccuracy(updatedAt: updatedAt, cities: activeCities)
         while let data = try? encoder.encode(result), data.count > maxPlaintextBytes, !result.cities.isEmpty {
-            let oldestDay = result.cities.flatMap { $0.buckets.map(\.day) }.min()
-            if let oldestDay {
-                for idx in result.cities.indices {
-                    result.cities[idx].buckets.removeAll { $0.day == oldestDay }
-                }
-                result.cities.removeAll(where: \.isEmpty)
-                continue
-            }
-            let totalPending = result.totalPendingCount
-            if totalPending > 0 {
-                let target = max(totalPending / 2, 0)
-                trimPending(&result.cities, maxTotal: target)
-                result.cities.removeAll(where: \.isEmpty)
-                continue
-            }
-            result.cities.removeLast()
+            if !result.trimOneStepForWireBudget() { break }
         }
         return result
     }
 
-    private func trimBuckets(_ cities: inout [SyncAccuracyCity], maxTotal: Int) {
+    /// Deterministically trims one step of oldest accuracy data (oldest UTC day across cities, then pending,
+    /// then oldest city) to satisfy wire-frame byte budgets. Returns `false` if nothing remains to trim.
+    mutating func trimOneStepForWireBudget() -> Bool {
+        guard !cities.isEmpty else { return false }
+        if let oldestDay = cities.flatMap({ $0.buckets.map(\.day) }).min() {
+            for idx in cities.indices {
+                cities[idx].buckets.removeAll { $0.day == oldestDay }
+            }
+            Self.canonicalize(&cities)
+            return true
+        }
+        let totalPending = totalPendingCount
+        if totalPending > 1 {
+            let target = max((totalPending * 3) / 4, 0)
+            Self.trimPending(&cities, maxTotal: target)
+            Self.canonicalize(&cities)
+            return true
+        }
+        if totalPending == 1 {
+            cities = []
+            return true
+        }
+        cities.removeLast()
+        return true
+    }
+
+    private static func canonicalize(_ cities: inout [SyncAccuracyCity]) {
+        cities.removeAll(where: \.isEmpty)
+        cities.sort { $0.coordKey < $1.coordKey }
+        for idx in cities.indices {
+            cities[idx].buckets.sort {
+                ($0.day, $0.modelID, $0.leadHours) < ($1.day, $1.modelID, $1.leadHours)
+            }
+            cities[idx].pending.sort {
+                ($0.targetTimeMillis, $0.leadHours, $0.modelID) < ($1.targetTimeMillis, $1.leadHours, $1.modelID)
+            }
+        }
+    }
+
+    private static func trimBuckets(_ cities: inout [SyncAccuracyCity], maxTotal: Int) {
         let total = cities.reduce(0) { $0 + $1.buckets.count }
         guard total > maxTotal else { return }
         struct Entry {
             let cityIndex: Int
+            let coordKey: String
             let bucketIndex: Int
             let day: Int
+            let sampleCount: Int
             let leadHours: Int
             let modelID: String
         }
@@ -1051,11 +1155,23 @@ struct SyncAccuracy: Codable, Equatable, Sendable {
         all.reserveCapacity(total)
         for (cIdx, city) in cities.enumerated() {
             for (bIdx, bucket) in city.buckets.enumerated() {
-                all.append(Entry(cityIndex: cIdx, bucketIndex: bIdx, day: bucket.day, leadHours: bucket.leadHours, modelID: bucket.modelID))
+                all.append(Entry(
+                    cityIndex: cIdx,
+                    coordKey: city.coordKey,
+                    bucketIndex: bIdx,
+                    day: bucket.day,
+                    sampleCount: bucket.sampleCount,
+                    leadHours: bucket.leadHours,
+                    modelID: bucket.modelID
+                ))
             }
         }
         all.sort {
-            ($0.day, $0.leadHours, $0.modelID, $0.cityIndex) > ($1.day, $1.leadHours, $1.modelID, $1.cityIndex)
+            if $0.day != $1.day { return $0.day > $1.day }
+            if $0.sampleCount != $1.sampleCount { return $0.sampleCount > $1.sampleCount }
+            if $0.coordKey != $1.coordKey { return $0.coordKey < $1.coordKey }
+            if $0.modelID != $1.modelID { return $0.modelID < $1.modelID }
+            return $0.leadHours < $1.leadHours
         }
         var keepIndicesByCity: [Int: Set<Int>] = [:]
         for entry in all.prefix(maxTotal) {
@@ -1067,11 +1183,12 @@ struct SyncAccuracy: Codable, Equatable, Sendable {
         }
     }
 
-    private func trimPending(_ cities: inout [SyncAccuracyCity], maxTotal: Int) {
+    private static func trimPending(_ cities: inout [SyncAccuracyCity], maxTotal: Int) {
         let total = cities.reduce(0) { $0 + $1.pending.count }
         guard total > maxTotal else { return }
         struct Entry {
             let cityIndex: Int
+            let coordKey: String
             let snapIndex: Int
             let targetMs: Int64
             let leadHours: Int
@@ -1081,11 +1198,21 @@ struct SyncAccuracy: Codable, Equatable, Sendable {
         all.reserveCapacity(total)
         for (cIdx, city) in cities.enumerated() {
             for (sIdx, snap) in city.pending.enumerated() {
-                all.append(Entry(cityIndex: cIdx, snapIndex: sIdx, targetMs: snap.targetTimeMillis, leadHours: snap.leadHours, modelID: snap.modelID))
+                all.append(Entry(
+                    cityIndex: cIdx,
+                    coordKey: city.coordKey,
+                    snapIndex: sIdx,
+                    targetMs: snap.targetTimeMillis,
+                    leadHours: snap.leadHours,
+                    modelID: snap.modelID
+                ))
             }
         }
         all.sort {
-            ($0.targetMs, $0.leadHours, $0.modelID, $0.cityIndex) > ($1.targetMs, $1.leadHours, $1.modelID, $1.cityIndex)
+            if $0.targetMs != $1.targetMs { return $0.targetMs > $1.targetMs }
+            if $0.leadHours != $1.leadHours { return $0.leadHours < $1.leadHours }
+            if $0.coordKey != $1.coordKey { return $0.coordKey < $1.coordKey }
+            return $0.modelID < $1.modelID
         }
         var keepIndicesByCity: [Int: Set<Int>] = [:]
         for entry in all.prefix(maxTotal) {
@@ -1098,10 +1225,8 @@ struct SyncAccuracy: Codable, Equatable, Sendable {
     }
 
     private static func normalizedCoordKey(_ raw: String) -> String {
-        if let parsed = AccuracyStore.parseCoordKey(raw) {
-            return AccuracyStore.canonicalCoordKey(latitude: parsed.latitude, longitude: parsed.longitude)
-        }
-        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = AccuracyStore.parseCoordKey(raw) else { return "" }
+        return AccuracyStore.canonicalCoordKey(latitude: parsed.latitude, longitude: parsed.longitude)
     }
 }
 
@@ -1213,11 +1338,14 @@ struct TailscalePeer: Equatable, Sendable {
 
 /// Tailscale gives each device an IPv4 address in `100.64.0.0/10` (CGNAT) and/or an IPv6 address in `fd7a:115c:a1e0::/48`.
 enum TailscaleNetwork {
-    /// Strips surrounding brackets, interface scopes (`%utun4`), and IPv4-mapped IPv6 prefix (`::ffff:`).
+    /// Strips surrounding brackets and interface scopes (`%utun4`, inside or outside `[...]`).
     private static func cleanHost(_ address: String) -> String {
         var host = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        if host.hasPrefix("["), host.hasSuffix("]"), host.count >= 2 {
-            host = String(host.dropFirst().dropLast())
+        if host.hasPrefix("["), let close = host.firstIndex(of: "]") {
+            let after = host[host.index(after: close)...]
+            if after.isEmpty || after.hasPrefix("%") {
+                host = String(host[host.index(after: host.startIndex)..<close])
+            }
         }
         if let scope = host.firstIndex(of: "%") {
             host = String(host[..<scope])
@@ -1225,7 +1353,7 @@ enum TailscaleNetwork {
         return host
     }
 
-    /// - Returns: the four bytes of a dotted IPv4 address (including `::ffff:a.b.c.d`). Nil for anything else.
+    /// - Returns: the four bytes of a dotted IPv4 address (including `::ffff:a.b.c.d`, rejecting leading zeros). Nil for anything else.
     static func ipv4Bytes(_ address: String) -> [UInt8]? {
         var host = cleanHost(address)
         if host.lowercased().hasPrefix("::ffff:") {
@@ -1235,7 +1363,9 @@ enum TailscaleNetwork {
         guard parts.count == 4 else { return nil }
         var bytes: [UInt8] = []
         for part in parts {
-            guard !part.isEmpty, part.count <= 3, part.allSatisfy(\.isASCII), part.allSatisfy(\.isNumber),
+            guard !part.isEmpty, part.count <= 3,
+                  !(part.count > 1 && part.first == "0"),
+                  part.allSatisfy(\.isASCII), part.allSatisfy(\.isNumber),
                   let byte = UInt8(part) else { return nil }
             bytes.append(byte)
         }

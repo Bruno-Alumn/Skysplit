@@ -31,8 +31,13 @@ enum HomeAssistantAPI {
         guard let rawHost else { return false }
         var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return false }
-        if host.hasPrefix("["), host.hasSuffix("]"), host.count >= 2 {
-            host = String(host.dropFirst().dropLast())
+        guard !host.unicodeScalars.contains(where: {
+            CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)
+        }) else { return false }
+        if host.hasPrefix("["), let close = host.firstIndex(of: "]") {
+            let after = host[host.index(after: close)...]
+            guard after.isEmpty || after.hasPrefix("%") else { return false }
+            host = String(host[host.index(after: host.startIndex)..<close])
         }
         if let scope = host.firstIndex(of: "%") {
             host = String(host[..<scope])
@@ -175,6 +180,7 @@ enum HomeAssistantAPI {
                 "Content-Type: application/json; charset=utf-8",
                 "Content-Length: \(body.count)",
                 "Cache-Control: no-store",
+                "X-Content-Type-Options: nosniff",
                 "Connection: close",
             ]
             for (name, value) in extraHeaders {
@@ -193,7 +199,9 @@ enum HomeAssistantAPI {
         case payloadTooLarge
     }
 
-    /// Parses an incoming HTTP/1.1 request buffer while enforcing `maxRequestBytes` (`8 KB`).
+    /// Parses an incoming HTTP/1.1 request buffer while enforcing `maxRequestBytes` (`8 KB`),
+    /// strict HTTP/1.x request-line grammar, case-sensitive method tokens, valid percent-encoding,
+    /// control-char / path-traversal / fragment rejection, and `+` query space decoding.
     static func parseRequest(_ data: Data, maxBytes: Int = maxRequestBytes) -> ParseResult {
         if data.count > maxBytes {
             return .payloadTooLarge
@@ -205,31 +213,146 @@ enum HomeAssistantAPI {
             return .incomplete
         }
         let headerData = data[data.startIndex..<endRange.lowerBound]
-        guard let headerText = String(data: headerData, encoding: .utf8) else {
-            return .badRequest
-        }
-        let lines = headerText.split(whereSeparator: \.isNewline)
-        guard let requestLine = lines.first else { return .badRequest }
-        let parts = requestLine.split(separator: " ", omittingEmptySubsequences: true)
-        guard parts.count >= 2 else { return .badRequest }
-        let method = String(parts[0]).uppercased()
-        let rawTarget = String(parts[1])
-        guard rawTarget.hasPrefix("/") else { return .badRequest }
-        guard let components = URLComponents(string: "http://localhost" + rawTarget) else {
-            return .badRequest
-        }
-        var query: [String: String] = [:]
-        for item in components.queryItems ?? [] where !item.name.isEmpty {
-            query[item.name] = item.value ?? ""
-        }
-        let normalizedPath: String = {
-            let p = components.path
-            if p.count > 1 && p.hasSuffix("/") {
-                return String(p.dropLast())
+        // Reject NUL bytes and illegal ASCII control characters in raw header block.
+        for byte in headerData {
+            if byte == 0x00 || byte == 0x7F || (byte < 0x20 && byte != 0x0D && byte != 0x0A && byte != 0x09) {
+                return .badRequest
             }
-            return p
+        }
+        // Extract the first ASCII line directly at the byte level so Swift's "\r\n" grapheme cluster
+        // never prevents matching LF (0x0A).
+        var firstLineSlice: Data.SubSequence
+        if let lfIdx = headerData.firstIndex(of: 0x0A) {
+            firstLineSlice = headerData[headerData.startIndex..<lfIdx]
+            if let last = firstLineSlice.last, last == 0x0D {
+                firstLineSlice = firstLineSlice.dropLast()
+            }
+        } else {
+            firstLineSlice = headerData
+        }
+        guard !firstLineSlice.isEmpty else { return .badRequest }
+        // Request line must contain only printable ASCII (`0x20...0x7E`), no tabs or control chars.
+        guard firstLineSlice.allSatisfy({ $0 >= 0x20 && $0 <= 0x7E }),
+              let firstLine = String(data: firstLineSlice, encoding: .utf8) else {
+            return .badRequest
+        }
+        // Ensure entire header block is valid UTF-8.
+        guard String(data: headerData, encoding: .utf8) != nil else {
+            return .badRequest
+        }
+        let parts = firstLine.split(separator: " ", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return .badRequest }
+
+        let method = String(parts[0])
+        let rawTarget = String(parts[1])
+        let httpVersion = String(parts[2])
+
+        guard httpVersion == "HTTP/1.1" || httpVersion == "HTTP/1.0" else {
+            return .badRequest
+        }
+        guard isValidHTTPToken(method) else { return .badRequest }
+        guard rawTarget.hasPrefix("/"),
+              !rawTarget.hasPrefix("//"),
+              !rawTarget.contains("#"),
+              !rawTarget.contains("\\"),
+              hasValidPercentEncoding(rawTarget) else {
+            return .badRequest
+        }
+
+        let rawPath: String
+        let rawQuery: String?
+        if let qIdx = rawTarget.firstIndex(of: "?") {
+            rawPath = String(rawTarget[..<qIdx])
+            rawQuery = String(rawTarget[rawTarget.index(after: qIdx)...])
+        } else {
+            rawPath = rawTarget
+            rawQuery = nil
+        }
+
+        guard let decodedPath = rawPath.removingPercentEncoding,
+              decodedPath.hasPrefix("/"),
+              !decodedPath.contains("\\"),
+              !containsControlScalars(decodedPath),
+              !containsDotDotSegment(rawPath),
+              !containsDotDotSegment(decodedPath) else {
+            return .badRequest
+        }
+
+        var query: [String: String] = [:]
+        if let rawQuery, !rawQuery.isEmpty {
+            for pair in rawQuery.split(separator: "&", omittingEmptySubsequences: true) {
+                let rawKey: String
+                let rawVal: String
+                if let eq = pair.firstIndex(of: "=") {
+                    rawKey = String(pair[..<eq])
+                    rawVal = String(pair[pair.index(after: eq)...])
+                } else {
+                    rawKey = String(pair)
+                    rawVal = ""
+                }
+                guard let key = decodeQueryComponent(rawKey),
+                      let val = decodeQueryComponent(rawVal),
+                      !containsControlScalars(key),
+                      !containsControlScalars(val) else {
+                    return .badRequest
+                }
+                if !key.isEmpty {
+                    query[key] = val
+                }
+            }
+        }
+
+        let normalizedPath: String = {
+            if decodedPath.count > 1 && decodedPath.hasSuffix("/") {
+                return String(decodedPath.dropLast())
+            }
+            return decodedPath
         }()
         return .request(HTTPRequest(method: method, path: normalizedPath, queryItems: query))
+    }
+
+    private static func isValidHTTPToken(_ s: String) -> Bool {
+        guard !s.isEmpty, s.count <= 32 else { return false }
+        for b in s.utf8 {
+            let isAlphaNum = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A)
+            let isTCharPunct = b == 0x21 || b == 0x23 || b == 0x24 || b == 0x25 || b == 0x26
+                || b == 0x27 || b == 0x2A || b == 0x2B || b == 0x2D || b == 0x2E
+                || b == 0x5E || b == 0x5F || b == 0x60 || b == 0x7C || b == 0x7E
+            if !isAlphaNum && !isTCharPunct { return false }
+        }
+        return true
+    }
+
+    private static func isHexASCII(_ b: UInt8) -> Bool {
+        (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
+    }
+
+    private static func hasValidPercentEncoding(_ s: String) -> Bool {
+        let bytes = Array(s.utf8)
+        var i = 0
+        while i < bytes.count {
+            if bytes[i] == 0x25 { // '%'
+                guard i + 2 < bytes.count, isHexASCII(bytes[i + 1]), isHexASCII(bytes[i + 2]) else {
+                    return false
+                }
+                i += 3
+            } else {
+                i += 1
+            }
+        }
+        return true
+    }
+
+    private static func containsControlScalars(_ s: String) -> Bool {
+        s.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
+    }
+
+    private static func containsDotDotSegment(_ path: String) -> Bool {
+        path.split(separator: "/").contains { $0 == ".." }
+    }
+
+    private static func decodeQueryComponent(_ raw: String) -> String? {
+        raw.replacingOccurrences(of: "+", with: " ").removingPercentEncoding
     }
 
     /// Routes an already-parsed HTTP request against `snapshot` and `remoteHost`.

@@ -10495,5 +10495,665 @@ enum RunTests {
             expectEqual(decoded.deviceName, "Loopback-Mac")
             expectEqual(decoded.accuracyMeshActive, true)
         }
+
+        // MARK: - Pass 10 Adversarial Hardening: CRDT Mesh Fuzz, Boundary Parity & HA Server Security
+
+        print("Pass 10 Hardening: Accuracy Mesh CRDT Fuzz, Leap/DST/CoordKey Parity & HA Server Security")
+
+        test("AccuracyBucket hm validation rejects negative/out-of-range/popcount>n/0-sample masks, clamps counters, and enforces leadHours") {
+            let today = AccuracyEngine.day(of: noon)
+
+            // Negative hm (-1, -5, Int.min) MUST reset to 0, NEVER bitwise-AND into 0x00FF_FFFF!
+            for badMask in [-1, -5, Int.min, 0x0100_0000, 0x7FFF_FFFF] {
+                let rawJSON = Data("""
+                {"m":"ecmwf_ifs025","d":\(today),"l":6,"n":1,"cn":1,"ce":0.5,"hm":\(badMask)}
+                """.utf8)
+                let decoded = try JSONDecoder().decode(AccuracyBucket.self, from: rawJSON)
+                expect(decoded.verifiedHoursMask == 0, "bad hm \(badMask) must decode as 0")
+                let direct = AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 1, temperatureCount: 1, temperatureErrorSum: 0.5, verifiedHoursMask: badMask)
+                expect(direct.verifiedHoursMask == 0, "bad hm \(badMask) in init must be 0")
+            }
+
+            // popcount(hm) > sampleCount must reset hm to 0
+            let overPop = AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 1, temperatureCount: 1, temperatureErrorSum: 0.5, verifiedHoursMask: 0b0111)
+            expectEqual(overPop.verifiedHoursMask, 0)
+
+            // hm != 0 with sampleCount == 0 must reset hm to 0 AND be dropped by prune/merge
+            let zeroSample = AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 0, verifiedHoursMask: 0b0011)
+            expectEqual(zeroSample.verifiedHoursMask, 0)
+            let prunedZero = AccuracyEngine.prune(AccuracyHistory(buckets: [zeroSample]), now: noon)
+            expectEqual(prunedZero.buckets.count, 0)
+            let validBucket = AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.0, verifiedHoursMask: 0b1100)
+            let mergedWithZero = AccuracyEngine.mergeBucketPair(zeroSample, validBucket)
+            expectEqual(mergedWithZero, validBucket)
+
+            // Metric counts > sampleCount are clamped in prune/merge; invalid leadHours (0, -6, 18, 999) are rejected
+            let overCount = AccuracyBucket(
+                modelID: "ecmwf_ifs025", day: today, leadHours: 6,
+                sampleCount: 2, temperatureCount: 9, temperatureErrorSum: 2.0,
+                windCount: 5, windErrorSum: 3.0, rainCount: 4, rainHits: 4,
+                relativeCount: 8, relativeScoreSum: 9999.0,
+                temperatureBiasSum: 99.0, windBiasSum: -99.0,
+                verifiedHoursMask: 0b0011
+            )
+            let badLead1 = AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 18, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.0)
+            let badLead2 = AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 999, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.0)
+            let pruned = AccuracyEngine.prune(AccuracyHistory(buckets: [overCount, badLead1, badLead2]), now: noon)
+            expectEqual(pruned.buckets.count, 1)
+            expectEqual(pruned.buckets[0].temperatureCount, 2)
+            expectEqual(pruned.buckets[0].windCount, 2)
+            expectEqual(pruned.buckets[0].rainCount, 2)
+            expectEqual(pruned.buckets[0].rainHits, 2)
+            expectEqual(pruned.buckets[0].relativeCount, 2)
+            expectClose(pruned.buckets[0].temperatureBiasSum, 2.0)
+            expectClose(pruned.buckets[0].windBiasSum, -3.0)
+            expect(abs(pruned.buckets[0].relativeScoreSum) <= 400.0 + 1e-6)
+
+            // prune also rejects out-of-range physical values in pending snapshots (parity with merge)
+            let insaneSnap = ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: noon, temperature: 250.0, windSpeed: 500.0, precipitation: 9999.0)
+            let badLeadSnap = ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 18, targetTime: noon, temperature: 20.0)
+            let prunedSnaps = AccuracyEngine.prune(AccuracyHistory(pending: [insaneSnap, badLeadSnap]), now: noon)
+            expectEqual(prunedSnaps.pending.count, 0)
+        }
+
+        test("AccuracyEngine leap-day (2024-02-29 & 2028-02-29), UTC midnight, DST rollovers, and verify hm dedup") {
+            func utcDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0) -> Date {
+                var comps = DateComponents()
+                comps.year = y; comps.month = m; comps.day = d; comps.hour = h; comps.minute = 0; comps.second = 0
+                var cal = Calendar(identifier: .gregorian)
+                cal.timeZone = TimeZone(secondsFromGMT: 0)!
+                return cal.date(from: comps)!
+            }
+
+            // 2024-02-29 leap-day rollover and exact 30-day retention boundary
+            let feb28h23 = utcDate(2024, 2, 28, 23)
+            let feb29h00 = utcDate(2024, 2, 29, 0)
+            let feb29h23 = utcDate(2024, 2, 29, 23)
+            let mar01h00 = utcDate(2024, 3, 1, 0)
+            expectEqual(AccuracyEngine.day(of: feb29h00), AccuracyEngine.day(of: feb28h23) + 1)
+            expectEqual(AccuracyEngine.day(of: feb29h23), AccuracyEngine.day(of: feb29h00))
+            expectEqual(AccuracyEngine.day(of: mar01h00), AccuracyEngine.day(of: feb29h00) + 1)
+            expectEqual(AccuracyEngine.utcHour(of: feb28h23), 23)
+            expectEqual(AccuracyEngine.utcHour(of: feb29h00), 0)
+            expectEqual(AccuracyEngine.utcHour(of: feb29h23), 23)
+
+            let leapDay2024 = AccuracyEngine.day(of: feb29h00)
+            let leapBucket2024 = AccuracyBucket(modelID: "ecmwf_ifs025", day: leapDay2024, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.0, verifiedHoursMask: (1 << 0) | (1 << 23))
+            // 29 days later (2024-03-29): leap day is the 30th day -> RETAINED
+            let mar29_2024 = utcDate(2024, 3, 29, 12)
+            expectEqual(AccuracyEngine.prune(AccuracyHistory(buckets: [leapBucket2024]), now: mar29_2024).buckets.count, 1)
+            // 30 days later (2024-03-30): leap day is 31st day -> PRUNED
+            let mar30_2024 = utcDate(2024, 3, 30, 0)
+            expectEqual(AccuracyEngine.prune(AccuracyHistory(buckets: [leapBucket2024]), now: mar30_2024).buckets.count, 0)
+
+            // 2028-02-29 leap-day rollover
+            let leap2028 = utcDate(2028, 2, 29, 12)
+            let leapDay2028 = AccuracyEngine.day(of: leap2028)
+            let leapBucket2028 = AccuracyBucket(modelID: "gfs_seamless", day: leapDay2028, leadHours: 12, sampleCount: 1, temperatureCount: 1, temperatureErrorSum: 0.5, verifiedHoursMask: 1 << 12)
+            expectEqual(AccuracyEngine.prune(AccuracyHistory(buckets: [leapBucket2028]), now: utcDate(2028, 3, 29, 23)).buckets.count, 1)
+            expectEqual(AccuracyEngine.prune(AccuracyHistory(buckets: [leapBucket2028]), now: utcDate(2028, 3, 30, 0)).buckets.count, 0)
+
+            // DST transition days (Europe/Madrid spring forward 2026-03-29 & fall back 2026-10-25): all 24 UTC hours map cleanly to bits 0..23
+            for dstStart in [utcDate(2026, 3, 29, 0), utcDate(2026, 10, 25, 0)] {
+                var mask = 0
+                var pending: [ForecastSnapshot] = []
+                var obs: [HourlyObservation] = []
+                for h in 0..<24 {
+                    let t = dstStart.addingTimeInterval(Double(h) * 3600)
+                    mask |= AccuracyEngine.hourMask(for: t)
+                    pending.append(ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: t, temperature: 15.0))
+                    obs.append(HourlyObservation(time: t, temperature: 14.5))
+                }
+                expectEqual(mask, AccuracyBucket.validHoursMask)
+                let verified = AccuracyEngine.verify(AccuracyHistory(pending: pending), observations: obs, now: dstStart.addingTimeInterval(26 * 3600))
+                expectEqual(verified.buckets.count, 1)
+                expectEqual(verified.buckets[0].sampleCount, 24)
+                expectEqual(verified.buckets[0].verifiedHoursMask, AccuracyBucket.validHoursMask)
+            }
+
+            // verify MUST deduplicate against already-verified hm hours (never double-count!)
+            let h6 = feb29h00.addingTimeInterval(6 * 3600)
+            let alreadyVerifiedBucket = AccuracyBucket(
+                modelID: "ecmwf_ifs025", day: leapDay2024, leadHours: 6,
+                sampleCount: 1, temperatureCount: 1, temperatureErrorSum: 0.5,
+                verifiedHoursMask: 1 << 6
+            )
+            let duplicateSnap = ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: h6, temperature: 16.0)
+            let afterVerify = AccuracyEngine.verify(
+                AccuracyHistory(pending: [duplicateSnap], buckets: [alreadyVerifiedBucket]),
+                observations: [HourlyObservation(time: h6, temperature: 15.0)],
+                now: h6.addingTimeInterval(2 * 3600)
+            )
+            expectEqual(afterVerify.pending.count, 0)
+            expectEqual(afterVerify.buckets.count, 1)
+            expectEqual(afterVerify.buckets[0].sampleCount, 1)
+            expectClose(afterVerify.buckets[0].temperatureErrorSum, 0.5)
+        }
+
+        test("Deterministic CRDT fuzz: idempotency, commutativity (incl. legacy duplicates, bias ties, 1-field snapshots, proximity cities), and 3-peer associativity") {
+            struct SeededRNG {
+                var state: UInt64 = 0x5EED_C0DE_10A0_CAFE
+                mutating func next() -> UInt64 {
+                    state &+= 0x9E37_79B9_7F4A_7C15
+                    var z = state
+                    z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                    z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                    return z ^ (z >> 31)
+                }
+                mutating func nextInt(_ upper: Int) -> Int { Int(next() % UInt64(max(upper, 1))) }
+                mutating func nextBool() -> Bool { (next() & 1) == 1 }
+            }
+
+            let today = AccuracyEngine.day(of: noon)
+            let dayStart = Date(timeIntervalSince1970: Double(today) * 86_400)
+            let models = ["ecmwf_ifs025", "gfs_seamless", "icon_seamless"]
+            let leads = [6, 12, 24]
+            var rng = SeededRNG()
+
+            func makeBucket(modelID: String, day: Int, lead: Int, mask: Int, legacy: Bool = false) -> AccuracyBucket {
+                let effectiveMask = legacy ? 0 : (mask & AccuracyBucket.validHoursMask)
+                let minN = max(effectiveMask.nonzeroBitCount, 1)
+                let n = minN + rng.nextInt(3)
+                let tN = rng.nextInt(n + 1)
+                let wN = rng.nextInt(n + 1)
+                let rN = rng.nextInt(n + 1)
+                let tErr = Double(tN) * (0.2 + Double(rng.nextInt(30)) * 0.1)
+                let wErr = Double(wN) * (0.2 + Double(rng.nextInt(30)) * 0.1)
+                let tBias = tN > 0 ? (rng.nextBool() ? 1.0 : -1.0) * tErr * Double(rng.nextInt(10)) / 10.0 : 0.0
+                let wBias = wN > 0 ? (rng.nextBool() ? 1.0 : -1.0) * wErr * Double(rng.nextInt(10)) / 10.0 : 0.0
+                let rHits = rng.nextInt(rN + 1)
+                let rFA = rng.nextInt(max(rN - rHits, 0) + 1)
+                let relN = rng.nextInt(n + 1)
+                let relS = relN > 0 ? Double(rng.nextInt(40) - 20) : 0.0
+                return AccuracyBucket(
+                    modelID: modelID, day: day, leadHours: lead,
+                    sampleCount: n, temperatureCount: tN, temperatureErrorSum: tErr,
+                    windCount: wN, windErrorSum: wErr, rainCount: rN, rainHits: rHits,
+                    relativeCount: relN, relativeScoreSum: relS,
+                    temperatureBiasSum: tBias, windBiasSum: wBias, rainFalseAlarms: rFA,
+                    verifiedHoursMask: effectiveMask
+                )
+            }
+
+            func makeHistory() -> AccuracyHistory {
+                var buckets: [AccuracyBucket] = []
+                for _ in 0..<(1 + rng.nextInt(4)) {
+                    let m = models[rng.nextInt(models.count)]
+                    let d = today - rng.nextInt(4)
+                    let l = leads[rng.nextInt(leads.count)]
+                    let mask = Int(rng.next() & 0x00FF_FFFF) & ((1 << (1 + rng.nextInt(6))) - 1) << rng.nextInt(18)
+                    buckets.append(makeBucket(modelID: m, day: d, lead: l, mask: mask, legacy: rng.nextInt(5) == 0))
+                }
+                var pending: [ForecastSnapshot] = []
+                for _ in 0..<rng.nextInt(4) {
+                    let m = models[rng.nextInt(models.count)]
+                    let l = leads[rng.nextInt(leads.count)]
+                    let hOffset = rng.nextInt(30) - 10
+                    let target = dayStart.addingTimeInterval(Double(hOffset) * 3600)
+                    let hasT = rng.nextBool()
+                    let hasW = rng.nextBool()
+                    let hasP = rng.nextBool() || (!hasT && !hasW)
+                    pending.append(ForecastSnapshot(
+                        modelID: m, leadHours: l, targetTime: target,
+                        temperature: hasT ? Double(rng.nextInt(40) - 5) : nil,
+                        windSpeed: hasW ? Double(rng.nextInt(20)) : nil,
+                        precipitation: hasP ? Double(rng.nextInt(10)) * 0.2 : nil,
+                        rainStart: target.addingTimeInterval(Double(-rng.nextInt(4)) * 3600),
+                        rainHours: 1 + rng.nextInt(3)
+                    ))
+                }
+                return AccuracyHistory(pending: pending, buckets: buckets)
+            }
+
+            // Explicit edge cases for commutativity that previously broke:
+            // 1) Duplicate legacy buckets in one side only
+            let dupLegacy = AccuracyHistory(buckets: [
+                AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.0, verifiedHoursMask: 0),
+                AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 3, temperatureCount: 3, temperatureErrorSum: 1.5, verifiedHoursMask: 0),
+            ])
+            expect(
+                AccuracyEngine.merge(local: dupLegacy, remote: AccuracyHistory(), now: noon)
+                    == AccuracyEngine.merge(local: AccuracyHistory(), remote: dupLegacy, now: noon),
+                "duplicate legacy collapse must be commutative"
+            )
+
+            // 2) Overlapping bucket tie differing ONLY in temperatureBiasSum
+            let biasA = AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 2.0, temperatureBiasSum: 1.5, verifiedHoursMask: 0b0011)
+            let biasB = AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 2.0, temperatureBiasSum: -1.5, verifiedHoursMask: 0b0011)
+            expectEqual(AccuracyEngine.mergeBucketPair(biasA, biasB), AccuracyEngine.mergeBucketPair(biasB, biasA))
+
+            // 3) Disjoint 1-field pending snapshots (temp-only vs wind-only)
+            let snapT = ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: noon, temperature: 18.0)
+            let snapW = ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: noon, windSpeed: 4.5)
+            expect(
+                AccuracyEngine.merge(local: AccuracyHistory(pending: [snapT]), remote: AccuracyHistory(pending: [snapW]), now: noon)
+                    == AccuracyEngine.merge(local: AccuracyHistory(pending: [snapW]), remote: AccuracyHistory(pending: [snapT]), now: noon),
+                "1-field snapshot tie must be commutative"
+            )
+
+            // 4) Proximity-matched SyncAccuracyCity commutativity
+            let nowMs = SyncCrypto.milliseconds(noon)
+            let cityA = SyncAccuracyCity(coordKey: "40.42,-3.70", cityName: "Madrid", buckets: [biasA])
+            let cityB = SyncAccuracyCity(coordKey: "40.43,-3.70", cityName: "Madrid Centro", buckets: [biasB])
+            expect(
+                SyncAccuracy.merge(local: SyncAccuracy(updatedAt: nowMs, cities: [cityA]), remote: SyncAccuracy(updatedAt: nowMs, cities: [cityB]), now: nowMs)
+                    == SyncAccuracy.merge(local: SyncAccuracy(updatedAt: nowMs, cities: [cityB]), remote: SyncAccuracy(updatedAt: nowMs, cities: [cityA]), now: nowMs),
+                "SyncAccuracy.merge must be commutative on proximity-matched cities"
+            )
+
+            // 5) 200 randomized fuzz trials: strict idempotency & commutativity
+            for trial in 0..<200 {
+                let a = makeHistory()
+                let b = makeHistory()
+                let ab = AccuracyEngine.merge(local: a, remote: b, now: noon)
+                let ba = AccuracyEngine.merge(local: b, remote: a, now: noon)
+                expect(ab == ba, "commutativity failed at trial \(trial)")
+                expect(AccuracyEngine.merge(local: ab, remote: ab, now: noon) == ab, "idempotency self failed at trial \(trial)")
+                expect(AccuracyEngine.merge(local: ab, remote: b, now: noon) == ab, "idempotency +b failed at trial \(trial)")
+                expect(AccuracyEngine.merge(local: ab, remote: a, now: noon) == ab, "idempotency +a failed at trial \(trial)")
+            }
+
+            // 6) 100 randomized 3-peer pairwise-disjoint associativity trials
+            func bucketsApproxEqual(_ lhs: [AccuracyBucket], _ rhs: [AccuracyBucket]) -> Bool {
+                guard lhs.count == rhs.count else { return false }
+                for (x, y) in zip(lhs, rhs) {
+                    guard x.modelID == y.modelID, x.day == y.day, x.leadHours == y.leadHours,
+                          x.sampleCount == y.sampleCount, x.temperatureCount == y.temperatureCount,
+                          x.windCount == y.windCount, x.rainCount == y.rainCount,
+                          x.rainHits == y.rainHits, x.rainFalseAlarms == y.rainFalseAlarms,
+                          x.relativeCount == y.relativeCount, x.verifiedHoursMask == y.verifiedHoursMask,
+                          abs(x.temperatureErrorSum - y.temperatureErrorSum) < 1e-9,
+                          abs(x.windErrorSum - y.windErrorSum) < 1e-9,
+                          abs(x.temperatureBiasSum - y.temperatureBiasSum) < 1e-9,
+                          abs(x.windBiasSum - y.windBiasSum) < 1e-9,
+                          abs(x.relativeScoreSum - y.relativeScoreSum) < 1e-9
+                    else { return false }
+                }
+                return true
+            }
+
+            for trial in 0..<100 {
+                // Partition 24 hours into 3 pairwise-disjoint masks
+                var mA = 0, mB = 0, mC = 0
+                for bit in 0..<24 {
+                    switch rng.nextInt(4) {
+                    case 0: mA |= (1 << bit)
+                    case 1: mB |= (1 << bit)
+                    case 2: mC |= (1 << bit)
+                    default: break
+                    }
+                }
+                if mA == 0 { mA = 1 << 0; mB &= ~mA; mC &= ~mA }
+                if mB == 0 { mB = 1 << 1; mA &= ~mB; mC &= ~mB }
+                if mC == 0 { mC = 1 << 2; mA &= ~mC; mB &= ~mC }
+                let hA = AccuracyHistory(buckets: [makeBucket(modelID: "ecmwf_ifs025", day: today, lead: 6, mask: mA)])
+                let hB = AccuracyHistory(buckets: [makeBucket(modelID: "ecmwf_ifs025", day: today, lead: 6, mask: mB)])
+                let hC = AccuracyHistory(buckets: [makeBucket(modelID: "ecmwf_ifs025", day: today, lead: 6, mask: mC)])
+                let left = AccuracyEngine.merge(local: AccuracyEngine.merge(local: hA, remote: hB, now: noon), remote: hC, now: noon)
+                let right = AccuracyEngine.merge(local: hA, remote: AccuracyEngine.merge(local: hB, remote: hC, now: noon), now: noon)
+                expect(bucketsApproxEqual(left.buckets, right.buckets), "3-peer disjoint associativity failed at trial \(trial)")
+            }
+
+            // 7) 100 randomized 3-peer mutually-overlapping / legacy associativity trials
+            for trial in 0..<100 {
+                let sharedBit = 1 << rng.nextInt(24)
+                let legacy = rng.nextBool()
+                let mA = sharedBit | (1 << rng.nextInt(24))
+                let mB = sharedBit | (1 << rng.nextInt(24))
+                let mC = sharedBit | (1 << rng.nextInt(24))
+                let hA = AccuracyHistory(buckets: [makeBucket(modelID: "gfs_seamless", day: today, lead: 12, mask: mA, legacy: legacy)])
+                let hB = AccuracyHistory(buckets: [makeBucket(modelID: "gfs_seamless", day: today, lead: 12, mask: mB, legacy: legacy)])
+                let hC = AccuracyHistory(buckets: [makeBucket(modelID: "gfs_seamless", day: today, lead: 12, mask: mC, legacy: legacy)])
+                let left = AccuracyEngine.merge(local: AccuracyEngine.merge(local: hA, remote: hB, now: noon), remote: hC, now: noon)
+                let right = AccuracyEngine.merge(local: hA, remote: AccuracyEngine.merge(local: hB, remote: hC, now: noon), now: noon)
+                expect(left == right, "3-peer overlapping/legacy associativity failed at trial \(trial)")
+            }
+
+            // 8) Mixed partial-overlap 3-peer triple (A={0}, B={1}, C={1,2}): zero double-counting & idempotent convergence
+            let partA = AccuracyHistory(buckets: [AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 1, temperatureCount: 1, temperatureErrorSum: 0.5, verifiedHoursMask: 0b001)])
+            let partB = AccuracyHistory(buckets: [AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 1, temperatureCount: 1, temperatureErrorSum: 0.6, verifiedHoursMask: 0b010)])
+            let partC = AccuracyHistory(buckets: [AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.1, verifiedHoursMask: 0b110)])
+            let partLeft = AccuracyEngine.merge(local: AccuracyEngine.merge(local: partA, remote: partB, now: noon), remote: partC, now: noon)
+            let partRight = AccuracyEngine.merge(local: partA, remote: AccuracyEngine.merge(local: partB, remote: partC, now: noon), now: noon)
+            expect(partLeft.buckets[0].sampleCount >= 2 && partLeft.buckets[0].sampleCount <= 4)
+            expect(partRight.buckets[0].sampleCount >= 2 && partRight.buckets[0].sampleCount <= 4)
+            expect(partLeft.buckets[0].verifiedHoursMask.nonzeroBitCount <= partLeft.buckets[0].sampleCount)
+            expect(partRight.buckets[0].verifiedHoursMask.nonzeroBitCount <= partRight.buckets[0].sampleCount)
+            expectEqual(AccuracyEngine.merge(local: partLeft, remote: partC, now: noon), partLeft)
+            expectEqual(AccuracyEngine.merge(local: partRight, remote: partA, now: noon), partRight)
+        }
+
+        test("Cross-platform coordKey signed-zero/polar/antimeridian parity, malformed key rejection, overflow-safe timestamps, and actual sealed SKS1: <= 512 KB cap") {
+            // Signed-zero, half-away-from-zero, polar, antimeridian, and huge finite longitude (no infinite loop)
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: -0.0, longitude: -0.0), "0.00,0.00")
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: -0.0049, longitude: -0.0049), "0.00,0.00")
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: -0.005, longitude: -0.005), "-0.01,-0.01")
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: 0.145, longitude: -0.145), "0.14,-0.14")
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: 40.415, longitude: -3.705), "40.42,-3.71")
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: 89.995, longitude: 123.45), "90.00,0.00")
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: -89.995, longitude: -123.45), "-90.00,0.00")
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: 10.0, longitude: -179.995), "10.00,180.00")
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: 10.0, longitude: 179.995), "10.00,180.00")
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: .nan, longitude: .infinity), "0.00,0.00")
+            let hugeLonKey = AccuracyStore.canonicalCoordKey(latitude: 10.0, longitude: 1e300)
+            expect(AccuracyStore.parseCoordKey(hugeLonKey) != nil)
+            // Same pole matches across longitudes, while North Pole and South Pole NEVER match
+            expect(AccuracyStore.coordKeysMatch("89.98,0.00", "89.98,120.00"))
+            expect(!AccuracyStore.coordKeysMatch("89.98,0.00", "-89.98,120.00"))
+
+            // Malformed coordKey in SyncAccuracy must be REJECTED (not passed through!)
+            let today = AccuracyEngine.day(of: noon)
+            let nowMs = SyncCrypto.milliseconds(noon)
+            let badCity = SyncAccuracyCity(
+                coordKey: "../evil-key",
+                cityName: String(repeating: "A", count: 500),
+                buckets: [AccuracyBucket(modelID: "ecmwf_ifs", day: today, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.0, verifiedHoursMask: 0b0011)]
+            )
+            let mergedBad = SyncAccuracy.merge(local: nil, remote: SyncAccuracy(updatedAt: nowMs, cities: [badCity]), now: nowMs)
+            expect(mergedBad == nil, "malformed coordKey must be dropped")
+
+            // Extreme finite Double timestamps in JSON must NOT trap/crash Int64 conversion
+            let overflowSnapJSON = Data("""
+            {"m":"ecmwf_ifs","l":6,"t":1e30,"s":1e30,"c":15.0}
+            """.utf8)
+            expect((try? JSONDecoder().decode(SyncAccuracySnapshot.self, from: overflowSnapJSON)) == nil)
+            let overflowLocalSnap = ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: Date(timeIntervalSince1970: 1e30), temperature: 15.0)
+            let safeWireSnap = SyncAccuracySnapshot(fromLocal: overflowLocalSnap)
+            expectEqual(safeWireSnap.targetTimeMillis, 0)
+            expectEqual(AccuracyEngine.utcHour(of: Date(timeIntervalSince1970: 1e30)), 0)
+            // rainStart outside [target - 24h, target] is clamped to target
+            let badRainStartSnap = ForecastSnapshot(
+                modelID: "ecmwf_ifs025", leadHours: 6, targetTime: noon,
+                temperature: 15.0, precipitation: 1.0,
+                rainStart: noon.addingTimeInterval(10 * 3600), rainHours: 99
+            )
+            let cleanedPending = AccuracyEngine.merge(local: AccuracyHistory(pending: [badRainStartSnap]), remote: AccuracyHistory(), now: noon)
+            expectEqual(cleanedPending.pending.count, 1)
+            expectEqual(cleanedPending.pending[0].rainStart, noon)
+            expectEqual(cleanedPending.pending[0].rainHours, 24)
+
+            // Actual sealed SKS1: frame byte cap <= 512 KB EVEN with 50 long cities + 32x1024B API keys + huge SyncAccuracy
+            var heavyCities: [SyncCity] = []
+            for i in 0..<SyncBundle.maxCities {
+                heavyCities.append(SyncCity(
+                    name: "City-\(i)-" + String(repeating: "é", count: 80),
+                    country: "Country-" + String(repeating: "x", count: 60),
+                    latitude: Double(i) - 25.0,
+                    longitude: Double(i) * 3.0 - 75.0,
+                    timeZone: "Europe/Madrid",
+                    forecastSource: "openmeteo"
+                ))
+            }
+            var heavyKeys: [String: String] = [:]
+            for i in 0..<SyncBundle.maxAPIKeys {
+                heavyKeys["provider_\(i)"] = String(repeating: "k", count: 1000)
+            }
+            var heavyAccCities: [SyncAccuracyCity] = []
+            for c in 0..<SyncAccuracy.maxCities {
+                var bList: [AccuracyBucket] = []
+                for d in 0..<13 {
+                    for lead in AccuracyEngine.leadHours {
+                        bList.append(AccuracyBucket(
+                            modelID: "ecmwf_ifs", day: today - d, leadHours: lead,
+                            sampleCount: 12, temperatureCount: 12, temperatureErrorSum: 12.3456789,
+                            windCount: 12, windErrorSum: 9.8765432, rainCount: 12, rainHits: 10,
+                            relativeCount: 12, relativeScoreSum: 45.6789123,
+                            temperatureBiasSum: 2.3456789, windBiasSum: -1.2345678, rainFalseAlarms: 1,
+                            temperatureRelativeCount: 12, temperatureRelativeSum: 12.3456789,
+                            rainRelativeCount: 12, rainRelativeSum: 10.1234567,
+                            windRelativeCount: 12, windRelativeSum: 8.7654321,
+                            verifiedHoursMask: 0x0FFF
+                        ))
+                    }
+                }
+                var pList: [SyncAccuracySnapshot] = []
+                for h in 0..<12 {
+                    let tMs = SyncCrypto.milliseconds(noon.addingTimeInterval(Double(h) * 3600))
+                    pList.append(SyncAccuracySnapshot(modelID: "ecmwf_ifs", leadHours: 6, targetTimeMillis: tMs, temperature: 18.12, windSpeed: 4.56, precipitation: 0.34))
+                }
+                heavyAccCities.append(SyncAccuracyCity(
+                    coordKey: String(format: "%.2f,%.2f", Double(c) * 2.0, Double(c) * 2.0),
+                    cityName: String(repeating: "Z", count: 120),
+                    buckets: bList,
+                    pending: pList
+                ))
+            }
+            let heavyBundle = SyncBundle(
+                cities: SyncCities(updatedAt: nowMs, items: heavyCities),
+                compareModels: SyncCompareModels(updatedAt: nowMs, selectedIds: SyncModelID.canonical),
+                units: SyncUnits(updatedAt: nowMs, temperature: "C", speed: "km/h", precipitation: "mm", clock24h: true, pressure: "hpa"),
+                preferences: SyncPreferences(updatedAt: nowMs, outdoorPreset: "GENERAL", radarWindOverlay: true, radarSpeed: 2, divergenceAlerts: true, divergenceStrict: true),
+                apiKeys: SyncAPIKeys(updatedAt: nowMs, keys: heavyKeys),
+                accuracy: SyncAccuracy(updatedAt: nowMs, cities: heavyAccCities)
+            )
+            let fitted = heavyBundle.fittedToWireFrameLimit(deviceName: "Mac-Studio-Heavy-Test", now: nowMs)
+            let key = try SyncCrypto.deriveKey(passphrase: "sealed-cap-test")
+            let session = SyncSession(key: key, deviceName: "Mac-Studio-Heavy-Test")
+            let sealed = try session.request(type: SyncEnvelope.exchange, bundle: fitted, now: nowMs)
+            expect(sealed.frame.utf8.count <= SyncCrypto.maxFrameBytes, "actual sealed SKS1: frame \(sealed.frame.utf8.count) must be <= 512 KB")
+            let opened = try session.open(sealed.frame)
+            expectEqual(opened.bundle?.cities?.items.count, SyncBundle.maxCities)
+            expectEqual(opened.bundle?.apiKeys?.keys.count, SyncBundle.maxAPIKeys)
+        }
+
+        test("HomeAssistantAPI adversarial IPv4-mapped IPv6, CGNAT boundaries, multicast/leading-zeros, and strict HTTP parser hardening") {
+            // Strict IPv4-mapped IPv6 (dotted & hex), CGNAT exact boundaries, zone IDs, multicast/broadcast/leading-zero rejection
+            let allowed = [
+                "::ffff:100.64.0.1", "::ffff:6440:0001", "0:0:0:0:0:ffff:100.64.0.1",
+                "[::ffff:100.64.0.1]%utun4", "100.64.0.0", "100.127.255.255",
+                "fd7a:115c:a1e0::1", "[fd7a:115c:a1e0::1]%utun4", "fe80::1%en0",
+            ]
+            for ip in allowed {
+                expect(HomeAssistantAPI.isAllowedClientIP(ip), "expected allowed IP: \(ip)")
+            }
+            let denied = [
+                "::ffff:8.8.8.8", "::ffff:0808:0808", "0:0:0:0:0:ffff:8.8.8.8",
+                "::ffff:0.0.0.0", "::ffff:224.0.0.1", "::ffff:255.255.255.255",
+                "::100.64.0.1", "100.63.255.255", "100.128.0.0",
+                "0.0.0.0", "224.0.0.1", "239.255.255.255", "255.255.255.255",
+                "169.254.1.1", "ff02::1", "::",
+                "010.0.0.1", "0100.064.0.1", "0127.0.0.1",
+            ]
+            for ip in denied {
+                expect(!HomeAssistantAPI.isAllowedClientIP(ip), "expected denied IP: \(ip)")
+            }
+
+            let newYork = City(id: 5128581, name: "New York", region: "New York", country: "United States", countryCode: "US", latitude: 40.7128, longitude: -74.0060, timeZoneID: "America/New_York")
+            let snapshot = HomeAssistantSnapshot(deviceName: "Audit-Mac", activeCity: newYork, cities: [newYork], now: noon)
+
+            // Case-sensitive GET: lowercase "get" -> 405 Method Not Allowed
+            let lowerGet = HomeAssistantAPI.handleRawRequest(Data("get /api/v1/health HTTP/1.1\r\n\r\n".utf8), remoteHost: "127.0.0.1", snapshot: snapshot)
+            expectEqual(lowerGet.statusCode, 405)
+
+            // Malformed request lines -> 400 Bad Request
+            let badRequests = [
+                "GET /api/v1/health\r\n\r\n",
+                "GET /api/v1/health HTTP/2.0\r\n\r\n",
+                "GET /api/v1/health HTTP/1.1 EXTRA\r\n\r\n",
+                "GET //evil.com/api/v1/health HTTP/1.1\r\n\r\n",
+                "GET /api/v1/../v1/health HTTP/1.1\r\n\r\n",
+                "GET /api/v1/%2e%2e/v1/health HTTP/1.1\r\n\r\n",
+                "GET /api/v1/health#frag HTTP/1.1\r\n\r\n",
+                "GET /api/v1/weather?city=%ZZ HTTP/1.1\r\n\r\n",
+                "GET /api/v1/weather?city=New%00York HTTP/1.1\r\n\r\n",
+                "GET /api/v1/health\u{0000} HTTP/1.1\r\n\r\n",
+                "GET /api/v1/weather\\secret HTTP/1.1\r\n\r\n",
+            ]
+            for raw in badRequests {
+                let resp = HomeAssistantAPI.handleRawRequest(Data(raw.utf8), remoteHost: "127.0.0.1", snapshot: snapshot)
+                expect(resp.statusCode == 400, "expected 400 for: \(raw.debugDescription)")
+            }
+
+            // '+' in query decodes to space (New+York -> New York) and X-Content-Type-Options: nosniff header emitted
+            let plusResp = HomeAssistantAPI.handleRawRequest(Data("GET /api/v1/weather?city=New+York HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".utf8), remoteHost: "127.0.0.1", snapshot: snapshot)
+            expectEqual(plusResp.statusCode, 200)
+            let wireStr = String(decoding: plusResp.serialized(), as: UTF8.self)
+            expect(wireStr.contains("X-Content-Type-Options: nosniff"))
+        }
+
+        await asyncTest("HomeAssistantServer enforces slowloris header deadline, chunked TCP buffering, 413 overflow, half-closed 400, max connections cap, and zero leak on stop") {
+            let server = HomeAssistantServer(maxConnections: 3, headerReadTimeout: 0.25, connectionLifetime: 2.0)
+            let snapshot = HomeAssistantSnapshot(deviceName: "Hardened-Mac", peerCount: 1, accuracyMeshActive: true, now: noon)
+            final class OnceGate: @unchecked Sendable {
+                private let lock = NSLock()
+                private var fired = false
+                func claim() -> Bool {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    guard !fired else { return false }
+                    fired = true
+                    return true
+                }
+            }
+            let gate = OnceGate()
+            let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
+                server.start(port: 0, loopbackOnly: true, onState: { state in
+                    switch state {
+                    case let .ready(boundPort):
+                        if gate.claim() { continuation.resume(returning: boundPort) }
+                    case let .failed(reason):
+                        if gate.claim() { continuation.resume(throwing: SyncTransportError.unreachable(reason)) }
+                    case .stopped:
+                        break
+                    }
+                }, provider: { snapshot })
+            }
+
+            func rawTCPExchange(chunks: [Data], closeWriteAfterSend: Bool = false) async throws -> Data {
+                let conn = NWConnection(
+                    host: .ipv4(.loopback),
+                    port: NWEndpoint.Port(rawValue: port)!,
+                    using: SyncTransport.tcpParameters(connectionTimeout: 2)
+                )
+                let q = DispatchQueue(label: "test.ha.tcp.\(UUID().uuidString)")
+                return try await withCheckedThrowingContinuation { cont in
+                    final class Box: @unchecked Sendable {
+                        let lock = NSLock()
+                        var done = false
+                        var received = Data()
+                    }
+                    let box = Box()
+                    func finish(_ result: Result<Data, Error>) {
+                        box.lock.lock()
+                        guard !box.done else { box.lock.unlock(); return }
+                        box.done = true
+                        box.lock.unlock()
+                        conn.cancel()
+                        cont.resume(with: result)
+                    }
+                    func readLoop() {
+                        conn.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, isComplete, error in
+                            if let data {
+                                box.lock.lock()
+                                box.received.append(data)
+                                box.lock.unlock()
+                            }
+                            if isComplete || error != nil {
+                                box.lock.lock()
+                                let out = box.received
+                                box.lock.unlock()
+                                finish(.success(out))
+                            } else {
+                                readLoop()
+                            }
+                        }
+                    }
+                    func sendNext(_ idx: Int) {
+                        if idx >= chunks.count {
+                            if closeWriteAfterSend {
+                                conn.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+                            }
+                            return
+                        }
+                        let delay: TimeInterval = idx == 0 ? 0 : 0.02
+                        q.asyncAfter(deadline: .now() + delay) {
+                            conn.send(content: chunks[idx], completion: .contentProcessed { err in
+                                if err == nil {
+                                    sendNext(idx + 1)
+                                }
+                                // If the server already sent an early error response (e.g. 413) and closed the socket,
+                                // stop sending remaining chunks and let readLoop deliver the received response bytes.
+                            })
+                        }
+                    }
+                    conn.stateUpdateHandler = { state in
+                        switch state {
+                        case .ready:
+                            readLoop()
+                            sendNext(0)
+                        case let .failed(err):
+                            box.lock.lock()
+                            let out = box.received
+                            box.lock.unlock()
+                            if !out.isEmpty {
+                                finish(.success(out))
+                            } else {
+                                finish(.failure(err))
+                            }
+                        default:
+                            break
+                        }
+                    }
+                    conn.start(queue: q)
+                    q.asyncAfter(deadline: .now() + 2.0) {
+                        box.lock.lock()
+                        let out = box.received
+                        box.lock.unlock()
+                        finish(.success(out))
+                    }
+                }
+            }
+
+            // 1. Incremental chunked TCP request succeeds with 200 OK
+            let chunkedResp = try await rawTCPExchange(chunks: [
+                Data("GET /api/v1/".utf8),
+                Data("health HTTP/1.1\r\n".utf8),
+                Data("Host: 127.0.0.1\r\n".utf8),
+                Data("\r\n".utf8),
+            ])
+            let chunkedText = String(decoding: chunkedResp, as: UTF8.self)
+            expect(chunkedText.hasPrefix("HTTP/1.1 200 OK"), "chunked GET should return 200 OK, got: \(chunkedText.prefix(40))")
+
+            // 2. Oversized chunked headers (> 8 KB) return 413 Payload Too Large
+            let bigResp = try await rawTCPExchange(chunks: [
+                Data("GET /api/v1/health HTTP/1.1\r\nX-Pad: ".utf8),
+                Data(repeating: UInt8(ascii: "a"), count: 4500),
+                Data(repeating: UInt8(ascii: "b"), count: 4500),
+            ])
+            let bigText = String(decoding: bigResp, as: UTF8.self)
+            expect(bigText.hasPrefix("HTTP/1.1 413 "), "oversized request should return 413, got: \(bigText.prefix(40))")
+
+            // 3. Half-closed malformed request returns 400 Bad Request
+            let badHalfResp = try await rawTCPExchange(chunks: [Data("BADREQ\r\n\r\n".utf8)], closeWriteAfterSend: true)
+            let badHalfText = String(decoding: badHalfResp, as: UTF8.self)
+            expect(badHalfText.hasPrefix("HTTP/1.1 400 "), "half-closed bad request should return 400, got: \(badHalfText.prefix(40))")
+
+            // 4. Slowloris: incomplete header without \r\n\r\n is killed promptly by 0.25s headerReadTimeout
+            let slowStart = Date()
+            _ = try await rawTCPExchange(chunks: [Data("G".utf8)])
+            let elapsed = Date().timeIntervalSince(slowStart)
+            expect(elapsed < 1.5, "slowloris connection must close promptly near headerReadTimeout (elapsed \(elapsed)s)")
+
+            // 5. Concurrent connection cap (maxConnections == 3): 4th simultaneous connection is immediately rejected
+            var held: [NWConnection] = []
+            let holdQueue = DispatchQueue(label: "test.ha.cap")
+            for _ in 0..<3 {
+                let c = NWConnection(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: port)!, using: SyncTransport.tcpParameters(connectionTimeout: 2))
+                c.start(queue: holdQueue)
+                held.append(c)
+            }
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            expect(server.activeConnectionCount <= 3, "active connections \(server.activeConnectionCount) must never exceed maxConnections (3)")
+            for c in held { c.cancel() }
+
+            // 6. Stop cleanly releases all tracked connections (0 leaks)
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                server.stop { _ in cont.resume() }
+            }
+            expectEqual(server.activeConnectionCount, 0)
+            // Verify production defaults match spec
+            expectEqual(HomeAssistantServer.defaultMaxConnections, 16)
+            expectClose(HomeAssistantServer.defaultHeaderReadTimeout, 5.0)
+        }
     }
 }

@@ -33,7 +33,7 @@ struct ForecastSnapshot: Codable, Hashable, Sendable {
         self.windSpeed = windSpeed
         self.precipitation = precipitation
         self.rainStart = rainStart ?? targetTime
-        self.rainHours = rainHours
+        self.rainHours = min(max(rainHours, 1), AccuracyEngine.maxSnapshotRainHours)
     }
 
     /// From which time it can be verified.
@@ -65,35 +65,43 @@ struct ForecastSnapshot: Codable, Hashable, Sendable {
         modelID = try container.decode(String.self, forKey: .modelID)
         leadHours = try container.decode(Int.self, forKey: .leadHours)
         let rawTarget = try container.decode(Double.self, forKey: .targetTime)
-        guard rawTarget.isFinite else {
-            throw DecodingError.dataCorruptedError(forKey: .targetTime, in: container, debugDescription: "Non-finite targetTime")
+        guard rawTarget.isFinite,
+              rawTarget >= AccuracyEngine.minSafeEpochSeconds,
+              rawTarget <= AccuracyEngine.maxSafeEpochSeconds else {
+            throw DecodingError.dataCorruptedError(forKey: .targetTime, in: container, debugDescription: "Out-of-range targetTime")
         }
         targetTime = Date(timeIntervalSince1970: rawTarget)
         temperature = try container.decodeIfPresent(Double.self, forKey: .temperature)
         windSpeed = try container.decodeIfPresent(Double.self, forKey: .windSpeed)
         precipitation = try container.decodeIfPresent(Double.self, forKey: .precipitation)
         let rawRainStart = try container.decodeIfPresent(Double.self, forKey: .rainStart)
-        if let rawRainStart, rawRainStart.isFinite {
+        if let rawRainStart,
+           rawRainStart.isFinite,
+           rawRainStart >= AccuracyEngine.minSafeEpochSeconds,
+           rawRainStart <= AccuracyEngine.maxSafeEpochSeconds {
             rainStart = Date(timeIntervalSince1970: rawRainStart)
         } else {
             rainStart = targetTime
         }
-        rainHours = try container.decodeIfPresent(Int.self, forKey: .rainHours) ?? 1
+        let rawRainHours = (try? container.decodeIfPresent(Int.self, forKey: .rainHours)) ?? 1
+        rainHours = min(max(rawRainHours, 1), AccuracyEngine.maxSnapshotRainHours)
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(modelID, forKey: .modelID)
         try container.encode(leadHours, forKey: .leadHours)
-        try container.encode(Int(targetTime.timeIntervalSince1970), forKey: .targetTime)
+        let safeTarget = AccuracyEngine.safeEpochSeconds(targetTime) ?? 0
+        try container.encode(safeTarget, forKey: .targetTime)
         try container.encodeIfPresent(temperature, forKey: .temperature)
         try container.encodeIfPresent(windSpeed, forKey: .windSpeed)
         try container.encodeIfPresent(precipitation, forKey: .precipitation)
-        if rainStart != targetTime {
-            try container.encode(Int(rainStart.timeIntervalSince1970), forKey: .rainStart)
+        if rainStart != targetTime, let safeRainStart = AccuracyEngine.safeEpochSeconds(rainStart) {
+            try container.encode(safeRainStart, forKey: .rainStart)
         }
-        if rainHours != 1 {
-            try container.encode(rainHours, forKey: .rainHours)
+        let clampedHours = min(max(rainHours, 1), AccuracyEngine.maxSnapshotRainHours)
+        if clampedHours != 1 {
+            try container.encode(clampedHours, forKey: .rainHours)
         }
     }
 }
@@ -158,6 +166,14 @@ struct AccuracyBucket: Codable, Equatable, Sendable {
 
     static let validHoursMask = 0x00FF_FFFF
 
+    /// Validates a 24-bit UTC hour bitmask against `[0, 0x00FF_FFFF]` and `popcount(hm) <= sampleCount`.
+    /// Never turns negative masks (e.g. `-1`) into `0x00FF_FFFF`: any negative, out-of-range, zero-sample,
+    /// or over-populated mask resets cleanly to `0`.
+    static func sanitizeHoursMask(_ rawMask: Int, sampleCount: Int) -> Int {
+        guard sampleCount > 0, rawMask > 0, (rawMask & ~validHoursMask) == 0 else { return 0 }
+        return rawMask.nonzeroBitCount <= sampleCount ? rawMask : 0
+    }
+
     init(
         modelID: String,
         day: Int,
@@ -203,7 +219,7 @@ struct AccuracyBucket: Codable, Equatable, Sendable {
         self.rainRelativeSum = rainRelativeSum
         self.windRelativeCount = windRelativeCount
         self.windRelativeSum = windRelativeSum
-        self.verifiedHoursMask = verifiedHoursMask & Self.validHoursMask
+        self.verifiedHoursMask = Self.sanitizeHoursMask(verifiedHoursMask, sampleCount: sampleCount)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -255,7 +271,7 @@ struct AccuracyBucket: Codable, Equatable, Sendable {
         windRelativeCount = (try? container.decodeIfPresent(Int.self, forKey: .windRelativeCount)) ?? 0
         windRelativeSum = (try? container.decodeIfPresent(Double.self, forKey: .windRelativeSum)) ?? 0.0
         let rawMask = (try? container.decodeIfPresent(Int.self, forKey: .verifiedHoursMask)) ?? 0
-        verifiedHoursMask = rawMask & Self.validHoursMask
+        verifiedHoursMask = Self.sanitizeHoursMask(rawMask, sampleCount: sampleCount)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -281,7 +297,7 @@ struct AccuracyBucket: Codable, Equatable, Sendable {
         try container.encode(rainRelativeSum, forKey: .rainRelativeSum)
         try container.encode(windRelativeCount, forKey: .windRelativeCount)
         try container.encode(windRelativeSum, forKey: .windRelativeSum)
-        try container.encode(verifiedHoursMask & Self.validHoursMask, forKey: .verifiedHoursMask)
+        try container.encode(Self.sanitizeHoursMask(verifiedHoursMask, sampleCount: sampleCount), forKey: .verifiedHoursMask)
     }
 
     /// `modelID`, `day` and `leadHours` are the ones of the first bucket.
@@ -305,7 +321,9 @@ struct AccuracyBucket: Codable, Equatable, Sendable {
         sum.rainRelativeSum += rhs.rainRelativeSum
         sum.windRelativeCount += rhs.windRelativeCount
         sum.windRelativeSum += rhs.windRelativeSum
-        sum.verifiedHoursMask = (lhs.verifiedHoursMask | rhs.verifiedHoursMask) & Self.validHoursMask
+        let lhsMask = Self.sanitizeHoursMask(lhs.verifiedHoursMask, sampleCount: lhs.sampleCount)
+        let rhsMask = Self.sanitizeHoursMask(rhs.verifiedHoursMask, sampleCount: rhs.sampleCount)
+        sum.verifiedHoursMask = Self.sanitizeHoursMask(lhsMask | rhsMask, sampleCount: sum.sampleCount)
         return sum
     }
 }

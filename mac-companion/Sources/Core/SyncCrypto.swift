@@ -114,8 +114,15 @@ enum SyncCrypto {
         }.joined(separator: "-")
     }
 
+    /// Exact UTF-8 byte length of a sealed `SKS1:` frame for a plaintext payload of `plaintextBytes` bytes.
+    static func sealedFrameByteCount(plaintextBytes: Int) -> Int {
+        let combined = nonceLength + max(plaintextBytes, 0) + tagLength
+        let base64Len = ((combined + 2) / 3) * 4
+        return framePrefix.utf8.count + base64Len
+    }
+
     static func milliseconds(_ date: Date = Date()) -> Int64 {
-        Int64((date.timeIntervalSince1970 * 1000).rounded())
+        AccuracyEngine.safeEpochMillis(date) ?? 0
     }
 }
 

@@ -29,12 +29,14 @@ struct AccuracyStore: Sendable {
     }
 
     /// Cross-platform canonical wire coordinate key (`"%.2f,%.2f"`, POSIX/US locale) shared by Android, macOS,
-    /// iOS, and Home Assistant (`-0.00 -> 0.00`, `-180.00 -> 180.00`, polar lon `0.00`).
+    /// iOS, and Home Assistant (`-0.00 -> 0.00`, `-180.00 -> 180.00`, polar lon `0.00`, exact half-away-from-zero).
     static func canonicalCoordKey(latitude: Double, longitude: Double) -> String {
-        var lat = latitude.isFinite ? min(max(latitude, -90.0), 90.0) : 0.0
-        var lon = longitude.isFinite ? longitude : 0.0
-        while lon > 180.0 { lon -= 360.0 }
-        while lon < -180.0 { lon += 360.0 }
+        guard latitude.isFinite, longitude.isFinite else { return "0.00,0.00" }
+        var lat = min(max(latitude, -90.0), 90.0)
+        var lon = longitude.truncatingRemainder(dividingBy: 360.0)
+        if !lon.isFinite { lon = 0.0 }
+        if lon > 180.0 { lon -= 360.0 }
+        if lon < -180.0 { lon += 360.0 }
         if abs(lat) < 0.005 { lat = 0.0 }
         if abs(lat) >= 89.995 {
             lon = 0.0
@@ -43,8 +45,13 @@ struct AccuracyStore: Sendable {
         } else if abs(lon) >= 179.995 {
             lon = 180.0
         }
-        let roundedLat = (lat * 100.0).rounded() / 100.0 + 0.0
-        let roundedLon = (lon * 100.0).rounded() / 100.0 + 0.0
+        func halfAwayFromZero(_ v: Double) -> Double {
+            let mag = floor(abs(v) * 100.0 + 0.5) / 100.0
+            let signed = v < 0 ? -mag : mag
+            return abs(signed) < 0.005 ? 0.0 : signed
+        }
+        let roundedLat = halfAwayFromZero(lat)
+        let roundedLon = halfAwayFromZero(lon)
         let latText = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), roundedLat)
         let lonText = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), roundedLon)
         return "\(latText),\(lonText)"
@@ -78,7 +85,9 @@ struct AccuracyStore: Sendable {
         }
         let dLat = abs(pa.latitude - pb.latitude)
         guard dLat <= toleranceDegrees else { return false }
-        if abs(pa.latitude) >= 89.95 && abs(pb.latitude) >= 89.95 { return true }
+        if abs(pa.latitude) >= 89.95 && abs(pb.latitude) >= 89.95 && (pa.latitude >= 0) == (pb.latitude >= 0) {
+            return true
+        }
         let rawDLon = abs(pa.longitude - pb.longitude)
         let dLon = min(rawDLon, 360.0 - rawDLon)
         return dLon <= toleranceDegrees
@@ -109,16 +118,19 @@ struct AccuracyStore: Sendable {
         var seenPending: Set<String> = []
         for snap in history.pending {
             guard !snap.modelID.isEmpty,
-                  snap.leadHours > 0,
-                  snap.targetTime.timeIntervalSince1970.isFinite,
-                  snap.rainStart.timeIntervalSince1970.isFinite else { continue }
+                  AccuracyEngine.leadHours.contains(snap.leadHours),
+                  let safeTargetSec = AccuracyEngine.safeEpochSeconds(snap.targetTime),
+                  safeTargetSec > 0 else { continue }
             var copy = snap
             copy.rainHours = min(max(snap.rainHours, 1), AccuracyEngine.maxSnapshotRainHours)
+            if AccuracyEngine.safeEpochSeconds(copy.rainStart) == nil {
+                copy.rainStart = copy.targetTime
+            }
             if let t = copy.temperature, (!t.isFinite || !(-95.0...65.0).contains(t)) { copy.temperature = nil }
             if let w = copy.windSpeed, (!w.isFinite || !(0.0...120.0).contains(w)) { copy.windSpeed = nil }
             if let p = copy.precipitation, (!p.isFinite || !(0.0...500.0).contains(p)) { copy.precipitation = nil }
             if copy.temperature == nil && copy.windSpeed == nil && copy.precipitation == nil { continue }
-            let dedupKey = "\(copy.modelID)|\(copy.leadHours)|\(Int64(copy.targetTime.timeIntervalSince1970.rounded()))"
+            let dedupKey = "\(copy.modelID)|\(copy.leadHours)|\(safeTargetSec)"
             guard seenPending.insert(dedupKey).inserted else { continue }
             cleanPending.append(copy)
             if cleanPending.count >= AccuracyEngine.maxPendingSnapshots { break }
@@ -128,38 +140,7 @@ struct AccuracyStore: Sendable {
         var bucketIndexByKey: [String: Int] = [:]
         cleanBuckets.reserveCapacity(min(history.buckets.count, AccuracyEngine.maxBuckets))
         for bucket in history.buckets {
-            guard !bucket.modelID.isEmpty,
-                  bucket.leadHours > 0,
-                  bucket.sampleCount > 0,
-                  bucket.temperatureCount >= 0,
-                  bucket.windCount >= 0,
-                  bucket.rainCount >= 0,
-                  bucket.rainHits >= 0,
-                  bucket.relativeCount >= 0,
-                  bucket.rainFalseAlarms >= 0,
-                  bucket.temperatureRelativeCount >= 0,
-                  bucket.rainRelativeCount >= 0,
-                  bucket.windRelativeCount >= 0,
-                  bucket.temperatureErrorSum.isFinite,
-                  bucket.windErrorSum.isFinite,
-                  bucket.relativeScoreSum.isFinite,
-                  bucket.temperatureBiasSum.isFinite,
-                  bucket.windBiasSum.isFinite,
-                  bucket.temperatureErrorSum >= 0,
-                  bucket.windErrorSum >= 0,
-                  bucket.temperatureRelativeSum.isFinite,
-                  bucket.rainRelativeSum.isFinite,
-                  bucket.windRelativeSum.isFinite else { continue }
-            var copy = bucket
-            copy.verifiedHoursMask &= AccuracyBucket.validHoursMask
-            copy.rainHits = min(max(copy.rainHits, 0), copy.rainCount)
-            copy.rainFalseAlarms = min(max(copy.rainFalseAlarms, 0), max(copy.rainCount - copy.rainHits, 0))
-            if abs(copy.temperatureBiasSum) > copy.temperatureErrorSum {
-                copy.temperatureBiasSum = min(max(copy.temperatureBiasSum, -copy.temperatureErrorSum), copy.temperatureErrorSum)
-            }
-            if abs(copy.windBiasSum) > copy.windErrorSum {
-                copy.windBiasSum = min(max(copy.windBiasSum, -copy.windErrorSum), copy.windErrorSum)
-            }
+            guard let copy = AccuracyEngine.sanitizeBucket(bucket) else { continue }
             let bKey = "\(copy.modelID)|\(copy.day)|\(copy.leadHours)"
             if let existingIdx = bucketIndexByKey[bKey] {
                 cleanBuckets[existingIdx] = cleanBuckets[existingIdx] + copy

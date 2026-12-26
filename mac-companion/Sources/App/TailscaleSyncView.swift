@@ -181,10 +181,19 @@ struct TailscaleSyncView: View {
                     .help("Copy the Home Assistant API URL for Skysplit integration setup")
                 }
             }
-            Text(homeAssistantCaption)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if service.isEnabled, service.lastAccuracyMeshSync != nil {
+                TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                    Text(homeAssistantCaption(now: timeline.date))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text(homeAssistantCaption(now: Date()))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -239,7 +248,7 @@ struct TailscaleSyncView: View {
         }
     }
 
-    private var homeAssistantCaption: String {
+    private func homeAssistantCaption(now: Date) -> String {
         if !service.isEnabled {
             return "Turn Tailscale Sync on to share verified accuracy across devices and expose the read-only Home Assistant JSON API on port \(HomeAssistantAPI.defaultPort)."
         }
@@ -247,7 +256,7 @@ struct TailscaleSyncView: View {
             return "Home Assistant API error: \(reason)"
         }
         if let lastMesh = service.lastAccuracyMeshSync {
-            let age = TailscaleSyncService.relativeAge(lastMesh, now: Date())
+            let age = TailscaleSyncService.relativeAge(lastMesh, now: now)
             return "Read-only local/tailnet JSON API (zero secrets) · Accuracy mesh merged \(age)."
         }
         return "Read-only local/tailnet JSON API (zero secrets) · Accuracy history merges automatically with peers."
