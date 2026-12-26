@@ -54,9 +54,9 @@ object CityGlanceEngine {
             if (mf.fetchedAtMillis > latestFetched) latestFetched = mf.fetchedAtMillis
 
             val pt = aligned.getValue(model)[0] ?: continue
-            pt.temperatureC?.let { tempsNow.add(it) }
+            pt.temperatureC?.takeIf { it.isFinite() }?.let { tempsNow.add(it) }
             pt.weatherCode?.let { weatherCodes.add(it) }
-            val rainNow = pt.effectiveRainMm
+            val rainNow = pt.effectiveRainMm?.takeIf { it.isFinite() }
             if (rainNow != null) {
                 currentRainReporting++
                 if (ConsensusEngine.isRain(rainNow)) currentRainy++
@@ -84,7 +84,7 @@ object CityGlanceEngine {
             var hasData = false
             var seesRain = false
             for (h in 0 until lookaheadHours) {
-                val amount = series[h]?.effectiveRainMm ?: continue
+                val amount = series[h]?.effectiveRainMm?.takeIf { it.isFinite() } ?: continue
                 hasData = true
                 if (ConsensusEngine.isRain(amount)) {
                     seesRain = true
@@ -106,7 +106,7 @@ object CityGlanceEngine {
                 var hReporting = 0
                 var hRainy = 0
                 for (model in activeModels) {
-                    val amount = aligned.getValue(model)[h]?.effectiveRainMm ?: continue
+                    val amount = aligned.getValue(model)[h]?.effectiveRainMm?.takeIf { it.isFinite() } ?: continue
                     hReporting++
                     if (ConsensusEngine.isRain(amount)) hRainy++
                 }

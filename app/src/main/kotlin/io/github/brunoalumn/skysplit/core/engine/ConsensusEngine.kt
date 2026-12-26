@@ -179,13 +179,17 @@ object ConsensusEngine {
             )
         }
 
-        val activeWeightedCount = activeModels.count { (modelWeights[it] ?: 0.0) > 0.0 }
+        val activeWeightedCount = activeModels.count { model ->
+            val w = modelWeights[model]
+            w != null && w.isFinite() && w > 0.0
+        }
         val useWeights = activeWeightedCount >= 2
         val hourly = ArrayList<HourlyConsensus>(effectiveSize)
         val modelCount = activeModels.size
         val resolvedWeights = DoubleArray(modelCount) { idx ->
             if (useWeights) {
-                modelWeights[activeModels[idx]] ?: AccuracyEngine.UNRANKED_MODEL_WEIGHT
+                val w = modelWeights[activeModels[idx]]
+                if (w != null && w.isFinite() && w > 0.0) w else AccuracyEngine.UNRANKED_MODEL_WEIGHT
             } else {
                 1.0
             }
@@ -242,24 +246,25 @@ object ConsensusEngine {
                 val pt = alignedByModel.getValue(model)[i] ?: continue
                 modelValues[model] = pt
 
-                pt.temperatureC?.let { tempBuf[tempN] = it; tempWBuf[tempN] = w; tempN++ }
-                pt.apparentTemperatureC?.let { apparentBuf[apparentN] = it; apparentWBuf[apparentN] = w; apparentN++ }
-                pt.dewPointC?.let { dewPointBuf[dewPointN] = it; dewPointWBuf[dewPointN] = w; dewPointN++ }
-                pt.windSpeedMs?.let { windBuf[windN] = it; windWBuf[windN] = w; windN++ }
-                pt.windGustsMs?.let { gustBuf[gustN] = it; gustWBuf[gustN] = w; gustN++ }
-                pt.windDirectionDeg?.let {
+                pt.temperatureC?.takeIf { it.isFinite() }?.let { tempBuf[tempN] = it; tempWBuf[tempN] = w; tempN++ }
+                pt.apparentTemperatureC?.takeIf { it.isFinite() }?.let { apparentBuf[apparentN] = it; apparentWBuf[apparentN] = w; apparentN++ }
+                pt.dewPointC?.takeIf { it.isFinite() }?.let { dewPointBuf[dewPointN] = it; dewPointWBuf[dewPointN] = w; dewPointN++ }
+                pt.windSpeedMs?.takeIf { it.isFinite() && it >= 0.0 }?.let { windBuf[windN] = it; windWBuf[windN] = w; windN++ }
+                pt.windGustsMs?.takeIf { it.isFinite() && it >= 0.0 }?.let { gustBuf[gustN] = it; gustWBuf[gustN] = w; gustN++ }
+                pt.windDirectionDeg?.takeIf { it.isFinite() }?.let {
+                    val safeSpeed = pt.windSpeedMs?.takeIf { s -> s.isFinite() && s >= 0.0 } ?: 0.0
                     dirBuf[dirN] = it
-                    dirSpeedBuf[dirN] = (pt.windSpeedMs ?: 0.0) * w
+                    dirSpeedBuf[dirN] = safeSpeed * w
                     dirN++
                 }
-                pt.precipitationMm?.let { precipBuf[precipN] = it; precipWBuf[precipN] = w; precipN++ }
-                pt.precipitationProbabilityPct?.let { probBuf[probN] = it; probWBuf[probN] = w; probN++ }
-                pt.cloudCoverPct?.let { cloudBuf[cloudN] = it; cloudWBuf[cloudN] = w; cloudN++ }
-                pt.humidityPct?.let { humidityBuf[humidityN] = it; humidityWBuf[humidityN] = w; humidityN++ }
-                pt.pressureHpa?.let { pressureBuf[pressureN] = it; pressureWBuf[pressureN] = w; pressureN++ }
-                pt.uvIndex?.let { uvBuf[uvN] = it; uvWBuf[uvN] = w; uvN++ }
+                pt.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 }?.let { precipBuf[precipN] = it; precipWBuf[precipN] = w; precipN++ }
+                pt.precipitationProbabilityPct?.takeIf { it.isFinite() }?.let { probBuf[probN] = it.coerceIn(0.0, 100.0); probWBuf[probN] = w; probN++ }
+                pt.cloudCoverPct?.takeIf { it.isFinite() }?.let { cloudBuf[cloudN] = it.coerceIn(0.0, 100.0); cloudWBuf[cloudN] = w; cloudN++ }
+                pt.humidityPct?.takeIf { it.isFinite() }?.let { humidityBuf[humidityN] = it.coerceIn(0.0, 100.0); humidityWBuf[humidityN] = w; humidityN++ }
+                pt.pressureHpa?.takeIf { it.isFinite() }?.let { pressureBuf[pressureN] = it; pressureWBuf[pressureN] = w; pressureN++ }
+                pt.uvIndex?.takeIf { it.isFinite() && it >= 0.0 }?.let { uvBuf[uvN] = it; uvWBuf[uvN] = w; uvN++ }
 
-                pt.effectiveRainMm?.let { rainMm ->
+                pt.effectiveRainMm?.takeIf { it.isFinite() }?.let { rainMm ->
                     rainReportingCount++
                     if (isRain(rainMm)) rainyCount++
                 }
@@ -300,7 +305,7 @@ object ConsensusEngine {
         }
 
         val trimmedGrid = if (effectiveSize == fullGrid.size) fullGrid else fullGrid.copyOf(effectiveSize)
-        val days = buildDailyOutlook(trimmedGrid, hourly, activeModels, timeZone, resolvedWeights, useWeights)
+        val days = buildDailyOutlook(trimmedGrid, hourly, activeModels, timeZone, nowMillis, resolvedWeights, useWeights)
         val rainTimeline = buildRainTimeline(hourly, activeModels, timeZone)
         val split = biggestSplit(hourly, activeModels, MetricKind.TEMP)
         val outdoorWindow = findOutdoorWindow(
@@ -329,22 +334,30 @@ object ConsensusEngine {
 
     // MARK: - Core statistics
 
-    /** Exact median (mean of middle two for even counts), or null if empty. */
+    /** Exact median (mean of middle two for even counts), or null if empty or non-finite. */
     fun median(values: List<Double>): Double? {
         if (values.isEmpty()) return null
-        val buf = DoubleArray(values.size) { values[it] }
-        return medianFromBuffer(buf, buf.size)
+        val buf = DoubleArray(values.size)
+        var n = 0
+        for (v in values) {
+            if (v.isFinite()) buf[n++] = v
+        }
+        return medianFromBuffer(buf, n)
     }
 
-    /** Median, min, max, spread, and sample count of [values], or null if empty. */
+    /** Median, min, max, spread, and sample count of finite [values], or null if empty. */
     fun envelope(values: List<Double>): MetricEnvelope? {
         if (values.isEmpty()) return null
-        val buf = DoubleArray(values.size) { values[it] }
-        return envelopeFromBuffer(buf, buf.size)
+        val buf = DoubleArray(values.size)
+        var n = 0
+        for (v in values) {
+            if (v.isFinite()) buf[n++] = v
+        }
+        return envelopeFromBuffer(buf, n)
     }
 
-    /** True when [amountMm] meets or exceeds the 0.1 mm rain threshold (with floating-point tolerance). */
-    fun isRain(amountMm: Double): Boolean = amountMm >= RAIN_THRESHOLD_MM - EPSILON
+    /** True when [amountMm] is finite and meets or exceeds the 0.1 mm rain threshold (with floating-point tolerance). */
+    fun isRain(amountMm: Double): Boolean = amountMm.isFinite() && amountMm >= RAIN_THRESHOLD_MM - EPSILON
 
     /**
      * Computes consensus agreement level from temperature spread and rain majority share.
@@ -356,7 +369,7 @@ object ConsensusEngine {
         rainTotalModels: Int,
     ): AgreementLevel? {
         var weakest: AgreementLevel? = null
-        if (temperature != null && temperature.count >= 2) {
+        if (temperature != null && temperature.count >= 2 && temperature.spread.isFinite() && temperature.spread >= 0.0) {
             val tempLevel = when {
                 temperature.spread <= HIGH_AGREEMENT_MAX_TEMP_SPREAD_C + EPSILON -> AgreementLevel.HIGH
                 temperature.spread <= MEDIUM_AGREEMENT_MAX_TEMP_SPREAD_C + EPSILON -> AgreementLevel.MEDIUM
@@ -365,7 +378,8 @@ object ConsensusEngine {
             weakest = weaker(weakest, tempLevel)
         }
         if (rainTotalModels >= 2) {
-            val majorityShare = maxOf(rainyModels, rainTotalModels - rainyModels).toDouble() / rainTotalModels.toDouble()
+            val safeRainy = rainyModels.coerceIn(0, rainTotalModels)
+            val majorityShare = maxOf(safeRainy, rainTotalModels - safeRainy).toDouble() / rainTotalModels.toDouble()
             val rainLevel = when {
                 majorityShare >= HIGH_AGREEMENT_MIN_RAIN_RATIO - EPSILON -> AgreementLevel.HIGH
                 majorityShare >= MEDIUM_AGREEMENT_MIN_RAIN_RATIO - EPSILON -> AgreementLevel.MEDIUM
@@ -404,14 +418,15 @@ object ConsensusEngine {
      */
     fun pressureTrend(hourly: List<HourlyConsensus>, hourIndex: Int): PressureTrend? {
         if (hourIndex !in hourly.indices) return null
-        val current = hourly[hourIndex].pressureHpa ?: return null
+        val current = hourly[hourIndex].pressureHpa?.takeIf { it.isFinite() } ?: return null
+        val future = hourly.getOrNull(hourIndex + 3)?.pressureHpa?.takeIf { it.isFinite() }
+        val past = hourly.getOrNull(hourIndex - 3)?.pressureHpa?.takeIf { it.isFinite() }
         val delta = when {
-            hourIndex + 3 < hourly.size && hourly[hourIndex + 3].pressureHpa != null ->
-                hourly[hourIndex + 3].pressureHpa!! - current
-            hourIndex - 3 >= 0 && hourly[hourIndex - 3].pressureHpa != null ->
-                current - hourly[hourIndex - 3].pressureHpa!!
+            future != null -> future - current
+            past != null -> current - past
             else -> return null
         }
+        if (!delta.isFinite()) return null
         val direction = when {
             delta >= PRESSURE_TREND_THRESHOLD_HPA - EPSILON -> PressureTrendDirection.RISING
             delta <= -PRESSURE_TREND_THRESHOLD_HPA + EPSILON -> PressureTrendDirection.FALLING
@@ -438,12 +453,12 @@ object ConsensusEngine {
 
         for (i in 0 until limit) {
             val h = hourly[i]
-            val median = h.pressureHpa ?: continue
+            val median = h.pressureHpa?.takeIf { it.isFinite() } ?: continue
             var lo = median
             var hi = median
             var count = 0
             for (pt in h.modelValues.values) {
-                val p = pt.pressureHpa ?: continue
+                val p = pt.pressureHpa?.takeIf { it.isFinite() } ?: continue
                 count++
                 if (p < lo) lo = p
                 if (p > hi) hi = p
@@ -451,8 +466,8 @@ object ConsensusEngine {
             if (lo < minHpa) minHpa = lo
             if (hi > maxHpa) maxHpa = hi
 
-            val trailing3h = if (i >= 3) hourly[i - 3].pressureHpa?.let { median - it } else null
-            val forward3h = if (trailing3h == null && i + 3 < limit) hourly[i + 3].pressureHpa?.let { it - median } else null
+            val trailing3h = if (i >= 3) hourly[i - 3].pressureHpa?.takeIf { it.isFinite() }?.let { median - it } else null
+            val forward3h = if (trailing3h == null && i + 3 < limit) hourly[i + 3].pressureHpa?.takeIf { it.isFinite() }?.let { it - median } else null
 
             points.add(
                 PressureHistoryPoint(
@@ -462,19 +477,19 @@ object ConsensusEngine {
                     minHpa = lo,
                     maxHpa = hi,
                     modelCount = count.coerceAtLeast(1),
-                    delta3hHpa = trailing3h ?: forward3h,
+                    delta3hHpa = (trailing3h ?: forward3h)?.takeIf { it.isFinite() },
                 )
             )
         }
 
-        if (points.size < 2) return null
+        if (points.size < 2 || !minHpa.isFinite() || !maxHpa.isFinite()) return null
 
         // Detect rapid-drop storm-front candidates (3h drop <= -4 hPa or 6h drop <= -6 hPa).
         val rawCandidates = ArrayList<PressureFrontMarker>()
         for (i in 0 until limit) {
-            val cur = hourly[i].pressureHpa ?: continue
-            val drop3 = if (i >= 3) hourly[i - 3].pressureHpa?.let { cur - it } else null
-            val drop6 = if (i >= 6) hourly[i - 6].pressureHpa?.let { cur - it } else null
+            val cur = hourly[i].pressureHpa?.takeIf { it.isFinite() } ?: continue
+            val drop3 = if (i >= 3) hourly[i - 3].pressureHpa?.takeIf { it.isFinite() }?.let { cur - it } else null
+            val drop6 = if (i >= 6) hourly[i - 6].pressureHpa?.takeIf { it.isFinite() }?.let { cur - it } else null
 
             val rapid3 = drop3?.takeIf { it <= PRESSURE_RAPID_DROP_3H_HPA + EPSILON }
             val rapid6 = drop6?.takeIf { it <= PRESSURE_RAPID_DROP_6H_HPA + EPSILON }
@@ -538,9 +553,9 @@ object ConsensusEngine {
         model: WeatherModel,
         metric: MetricKind,
     ): Double? {
-        val modelValue = hour.modelValues[model]?.valueFor(metric) ?: return null
-        val consensusMedian = hour.envelopeFor(metric)?.median ?: return null
-        return modelValue - consensusMedian
+        val modelValue = hour.modelValues[model]?.valueFor(metric)?.takeIf { it.isFinite() } ?: return null
+        val consensusMedian = hour.envelopeFor(metric)?.median?.takeIf { it.isFinite() } ?: return null
+        return (modelValue - consensusMedian).takeIf { it.isFinite() }
     }
 
     /**
@@ -557,7 +572,9 @@ object ConsensusEngine {
         val lookaheadMillis = RAIN_NOWCAST_LOOKAHEAD_HOURS * ForecastAligner.HOUR_MILLIS
 
         // Already raining now -> hero badge already says "rain now"; don't show "Rain approaching".
-        val current = hourly.firstOrNull()
+        val current = hourly.firstOrNull {
+            nowMillis >= it.epochMillis && nowMillis < it.epochMillis + ForecastAligner.HOUR_MILLIS
+        } ?: hourly.firstOrNull()
         val rainingNow = current != null &&
             current.rainReportingModelCount > 0 &&
             current.rainyModelCount * 2 >= current.rainReportingModelCount
@@ -568,7 +585,7 @@ object ConsensusEngine {
         var modelTotalCount = 0
         var modelPeakMmH: Double? = null
 
-        for (i in 1 until hourly.size) {
+        for (i in hourly.indices) {
             val h = hourly[i]
             val deltaMillis = h.epochMillis - nowMillis
             if (deltaMillis <= 0L) continue
@@ -577,11 +594,9 @@ object ConsensusEngine {
                 modelStartMillis = h.epochMillis
                 modelRainyCount = h.rainyModelCount
                 modelTotalCount = h.rainReportingModelCount
-                val nextPeak = listOfNotNull(
-                    h.precipitationMm?.median ?: h.precipitationMm?.max,
-                    hourly.getOrNull(i + 1)?.precipitationMm?.median,
-                ).maxOrNull()
-                modelPeakMmH = nextPeak
+                val curRate = (h.precipitationMm?.median ?: h.precipitationMm?.max)?.takeIf { it.isFinite() && it >= 0.0 }
+                val nextRate = hourly.getOrNull(i + 1)?.precipitationMm?.median?.takeIf { it.isFinite() && it >= 0.0 }
+                modelPeakMmH = listOfNotNull(curRate, nextRate).maxOrNull()
                 break
             }
         }
@@ -608,7 +623,8 @@ object ConsensusEngine {
             .toInt()
             .coerceIn(1, RAIN_NOWCAST_LOOKAHEAD_HOURS * 60)
 
-        val peakMmH = listOfNotNull(radarPeakRateMmH, modelPeakMmH).maxOrNull()
+        val safeRadarPeak = radarPeakRateMmH?.takeIf { it.isFinite() && it >= 0.0 }
+        val peakMmH = listOfNotNull(safeRadarPeak, modelPeakMmH).maxOrNull()
         val intensity = rainIntensityTier(peakMmH)
 
         return RainNowcast(
@@ -623,7 +639,7 @@ object ConsensusEngine {
     }
 
     fun rainIntensityTier(rateMmH: Double?): RainIntensityTier = when {
-        rateMmH == null || rateMmH < 1.0 -> RainIntensityTier.LIGHT
+        rateMmH == null || !rateMmH.isFinite() || rateMmH < 1.0 -> RainIntensityTier.LIGHT
         rateMmH < 4.0 -> RainIntensityTier.MODERATE
         else -> RainIntensityTier.HEAVY
     }
@@ -666,7 +682,7 @@ object ConsensusEngine {
 
         for (i in 0 until limit) {
             val env = hourly[i].envelopeFor(metric) ?: continue
-            if (env.count < 2) continue
+            if (env.count < 2 || !env.spread.isFinite()) continue
             // First hour wins on exact ties.
             if (env.spread > peakSpread) {
                 peakSpread = env.spread
@@ -683,7 +699,7 @@ object ConsensusEngine {
         var lowestValue = Double.POSITIVE_INFINITY
 
         for (model in models) {
-            val value = hour.modelValues[model]?.valueFor(metric) ?: continue
+            val value = hour.modelValues[model]?.valueFor(metric)?.takeIf { it.isFinite() } ?: continue
             if (value > highestValue) {
                 highestValue = value
                 highestModel = model
@@ -694,6 +710,8 @@ object ConsensusEngine {
             }
         }
         if (highestModel == null || lowestModel == null) return null
+        val resolvedSpread = highestValue - lowestValue
+        if (!resolvedSpread.isFinite() || resolvedSpread < minSplitThreshold(metric) - EPSILON) return null
 
         return BiggestSplit(
             epochMillis = hour.epochMillis,
@@ -702,7 +720,7 @@ object ConsensusEngine {
             highestValue = highestValue,
             lowestModel = lowestModel,
             lowestValue = lowestValue,
-            spread = highestValue - lowestValue,
+            spread = resolvedSpread,
         )
     }
 
@@ -800,11 +818,11 @@ object ConsensusEngine {
         val rainyRatio = hour.rainyModelCount.toDouble() / hour.rainReportingModelCount.toDouble()
         if (rainyRatio > MAX_OUTDOOR_RAINY_MODEL_RATIO + EPSILON) return 0.0
         val precip = hour.precipitationMm ?: return 0.0
-        if (precip.median >= RAIN_THRESHOLD_MM - EPSILON) return 0.0
-        val wind = hour.windSpeedMs?.median ?: return 0.0
-        val gusts = hour.windGustsMs?.median
-        val clouds = hour.cloudCoverPct?.median
-        val tempC = hour.temperatureC?.median
+        if (!precip.median.isFinite() || precip.median >= RAIN_THRESHOLD_MM - EPSILON) return 0.0
+        val wind = hour.windSpeedMs?.median?.takeIf { it.isFinite() && it >= 0.0 } ?: return 0.0
+        val gusts = hour.windGustsMs?.median?.takeIf { it.isFinite() && it >= 0.0 }
+        val clouds = hour.cloudCoverPct?.median?.takeIf { it.isFinite() }
+        val tempC = hour.temperatureC?.median?.takeIf { it.isFinite() }
 
         if (!profile.accepts(wind, gusts, clouds, tempC)) return 0.0
         return if (profile.isIdeal(wind, gusts, clouds, tempC)) IDEAL_HOUR_WEIGHT else SUITABLE_HOUR_WEIGHT
@@ -926,11 +944,16 @@ object ConsensusEngine {
         hourly: List<HourlyConsensus>,
         models: List<WeatherModel>,
         timeZone: TimeZone,
+        nowMillis: Long,
         resolvedWeights: DoubleArray = DoubleArray(models.size) { 1.0 },
         useWeights: Boolean = false,
     ): List<DailyOutlookDay> {
         val dayBlocks = ForecastAligner.localBlocks(gridMillis, stepHours = 24, timeZone = timeZone)
         val result = ArrayList<DailyOutlookDay>(minOf(dayBlocks.size, DAILY_OUTLOOK_MAX_DAYS))
+
+        val nowCal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMillis }
+        val todayKey = nowCal.get(Calendar.YEAR) * 400 + nowCal.get(Calendar.DAY_OF_YEAR)
+        val blockCal = Calendar.getInstance(timeZone)
 
         val highBuf = DoubleArray(models.size)
         val highWBuf = DoubleArray(models.size)
@@ -943,6 +966,15 @@ object ConsensusEngine {
             if (result.size >= DAILY_OUTLOOK_MAX_DAYS) break
             val dayHours = block.last - block.first + 1
             if (dayHours <= 0) continue
+
+            // In non-whole-hour timezones (e.g. Asia/Kolkata +05:30, Pacific/Chatham +12:45),
+            // floorToHour(nowMillis) between 00:00 and 00:29/00:44 local time starts on the previous
+            // local day. Skip that 1-hour yesterday stub so days[0] is genuinely Today.
+            if (result.isEmpty() && dayBlocks.size > 1) {
+                blockCal.timeInMillis = gridMillis[block.last]
+                val blockDayKey = blockCal.get(Calendar.YEAR) * 400 + blockCal.get(Calendar.DAY_OF_YEAR)
+                if (blockDayKey < todayKey) continue
+            }
 
             var highN = 0
             var lowN = 0
@@ -967,21 +999,19 @@ object ConsensusEngine {
                 for (h in block) {
                     val hour = hourly[h]
                     val pt = hour.modelValues[model] ?: continue
-                    pt.temperatureC?.let { t ->
+                    pt.temperatureC?.takeIf { it.isFinite() }?.let { t ->
                         tempCount++
                         if (t > modelMax) modelMax = t
                         if (t < modelMin) modelMin = t
                     }
-                    pt.effectiveRainMm?.let { r ->
+                    pt.effectiveRainMm?.takeIf { it.isFinite() }?.let { r ->
                         rainCount++
                         if (r > rainPeak) rainPeak = r
                     }
-                    pt.precipitationMm?.let { p ->
-                        if (p > 0.0) {
-                            precipSum += p
-                            val sf = snowFraction(pt.weatherCode, pt.temperatureC ?: hour.temperatureC?.median)
-                            snowSum += p * sf
-                        }
+                    pt.precipitationMm?.takeIf { it.isFinite() && it > 0.0 }?.let { p ->
+                        precipSum += p
+                        val sf = snowFraction(pt.weatherCode, pt.temperatureC ?: hour.temperatureC?.median)
+                        snowSum += p * sf
                     }
                 }
 
@@ -1022,7 +1052,7 @@ object ConsensusEngine {
             val highEnv = if (useWeights) weightedEnvelopeFromBuffer(highBuf, highWBuf, highN) else envelopeFromBuffer(highBuf, highN)
             val lowEnv = if (useWeights) weightedEnvelopeFromBuffer(lowBuf, lowWBuf, lowN) else envelopeFromBuffer(lowBuf, lowN)
             val precipEnv = if (useWeights) weightedEnvelopeFromBuffer(precipTotalBuf, precipWBuf, precipN) else envelopeFromBuffer(precipTotalBuf, precipN)
-            val precipMedian = precipEnv?.median
+            val precipMedian = precipEnv?.median?.coerceAtLeast(0.0)
             val snowRatio = if (dayAllPrecipSum > EPSILON) (dayAllSnowSum / dayAllPrecipSum).coerceIn(0.0, 1.0) else 0.0
             val rainMm = (precipMedian ?: 0.0) * (1.0 - snowRatio)
             val snowWaterEqMm = (precipMedian ?: 0.0) * snowRatio
@@ -1038,12 +1068,10 @@ object ConsensusEngine {
                 var hourPrecipSum = 0.0
                 var hourSnowSum = 0.0
                 for (pt in hour.modelValues.values) {
-                    val p = pt.precipitationMm ?: continue
-                    if (p > 0.0) {
-                        hourPrecipSum += p
-                        val sf = snowFraction(pt.weatherCode, pt.temperatureC ?: hour.temperatureC?.median)
-                        hourSnowSum += p * sf
-                    }
+                    val p = pt.precipitationMm?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+                    hourPrecipSum += p
+                    val sf = snowFraction(pt.weatherCode, pt.temperatureC ?: hour.temperatureC?.median)
+                    hourSnowSum += p * sf
                 }
                 val hourSnowFrac = if (hourPrecipSum > EPSILON) {
                     (hourSnowSum / hourPrecipSum).coerceIn(0.0, 1.0)
@@ -1104,8 +1132,8 @@ object ConsensusEngine {
 
         val lower = day.firstHourIndex.coerceIn(0, total - 1)
         val span = (day.lastHourIndex - day.firstHourIndex + 1).coerceAtLeast(1)
-        if (lower == 0 && span < 6) {
-            return 0 until minOf(24, total)
+        if (day.dayIndex == 0 && span < 6) {
+            return lower until minOf(lower + 24, total)
         }
         val upper = (day.lastHourIndex + 1).coerceIn(lower, total - 1)
         return lower..upper
@@ -1158,20 +1186,21 @@ object ConsensusEngine {
 
     /**
      * Classifies an hourly precipitation point's frozen/snow fraction in `[0.0, 1.0]` using
-     * WMO weather codes when present and a physical near-freezing temperature ramp (`0°C..2°C`)
-     * otherwise — matching `mac-companion/Sources/Core/RainTimeline.swift` byte-for-byte.
+     * WMO weather codes when present (including 68/69 sleet) and a physical near-freezing
+     * temperature ramp (`0°C..2°C`) otherwise — matching `mac-companion/Sources/Core/RainTimeline.swift`.
      */
     fun snowFraction(weatherCode: Int?, temperatureC: Double?): Double {
+        val safeTemp = temperatureC?.takeIf { it.isFinite() }
         if (weatherCode != null) {
             when (weatherCode) {
                 in 71..77, 85, 86 -> return 1.0
-                56, 57, 66, 67 -> return 0.5
+                56, 57, 66, 67, 68, 69 -> return 0.5
                 in 51..55, in 61..65, in 80..82, in 95..99 -> {
-                    return if (temperatureC != null && temperatureC <= 0.0) 0.5 else 0.0
+                    return if (safeTemp != null && safeTemp <= 0.0) 0.5 else 0.0
                 }
             }
         }
-        val t = temperatureC ?: return 0.0
+        val t = safeTemp ?: return 0.0
         return when {
             t <= 0.0 -> 1.0
             t >= 2.0 -> 0.0
@@ -1201,7 +1230,7 @@ object ConsensusEngine {
             var snowMm = 0.0
             for (h in 0 until count) {
                 val pt = hourly[h].modelValues[model] ?: continue
-                val precip = pt.precipitationMm ?: continue
+                val precip = pt.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 } ?: continue
                 hasData = true
                 if (precip > 0.0) {
                     totalMm += precip
@@ -1378,8 +1407,8 @@ object ConsensusEngine {
         if (comparison.models.size < 2 || comparison.hourly.isEmpty()) return null
         val timeZone = ForecastAligner.resolveTimeZone(comparison.city.timeZoneId)
 
-        val resolvedRainMm = rainThresholdMm.coerceAtLeast(0.5)
-        val resolvedTempC = tempSpreadThresholdC.coerceAtLeast(1.5)
+        val resolvedRainMm = if (rainThresholdMm.isFinite()) rainThresholdMm.coerceAtLeast(0.5) else if (strict) 6.0 else 3.0
+        val resolvedTempC = if (tempSpreadThresholdC.isFinite()) tempSpreadThresholdC.coerceAtLeast(1.5) else if (strict) 7.0 else 5.0
         val quietShare = if (strict) 0.5 else 0.4
         val gustThresholdMs = (if (strict) 75.0 else 55.0) / KMH_PER_MS
 
@@ -1475,7 +1504,7 @@ object ConsensusEngine {
                 var sum = 0.0
                 var complete = true
                 for (h in start until start + DIVERGENCE_RAIN_WINDOW_HOURS) {
-                    val amt = comparison.hourly[h].modelValues[model]?.precipitationMm
+                    val amt = comparison.hourly[h].modelValues[model]?.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 }
                     if (amt == null) {
                         complete = false
                         break
@@ -1542,13 +1571,13 @@ object ConsensusEngine {
                 var maxInWin = -1.0
                 var count = 0
                 for (h in winStart..winEnd) {
-                    val g = comparison.hourly[h].modelValues[model]?.windGustsMs ?: continue
+                    val g = comparison.hourly[h].modelValues[model]?.windGustsMs?.takeIf { it.isFinite() && it >= 0.0 } ?: continue
                     count++
                     if (g > maxInWin) maxInWin = g
                 }
                 if (count < winSize) continue
                 reporting++
-                val atHour = comparison.hourly[i].modelValues[model]?.windGustsMs
+                val atHour = comparison.hourly[i].modelValues[model]?.windGustsMs?.takeIf { it.isFinite() && it >= 0.0 }
                 if (atHour != null && atHour > strongestAtHour) {
                     strongestAtHour = atHour
                     strongestModel = model
@@ -1596,7 +1625,7 @@ object ConsensusEngine {
             var count = 0
 
             for (model in comparison.models) {
-                val t = hour.modelValues[model]?.temperatureC ?: continue
+                val t = hour.modelValues[model]?.temperatureC?.takeIf { it.isFinite() } ?: continue
                 count++
                 if (t > highVal) {
                     highVal = t
@@ -1639,87 +1668,129 @@ object ConsensusEngine {
 
     private fun medianFromBuffer(buffer: DoubleArray, count: Int): Double? {
         if (count <= 0) return null
-        if (count == 1) return buffer[0]
-        buffer.sort(0, count)
-        val mid = count / 2
-        return if (count % 2 == 1) buffer[mid] else (buffer[mid - 1] + buffer[mid]) / 2.0
+        var validCount = 0
+        for (i in 0 until count) {
+            val v = buffer[i]
+            if (v.isFinite()) buffer[validCount++] = v
+        }
+        if (validCount <= 0) return null
+        if (validCount == 1) return buffer[0]
+        buffer.sort(0, validCount)
+        val mid = validCount / 2
+        return if (validCount % 2 == 1) buffer[mid] else (buffer[mid - 1] + buffer[mid]) / 2.0
     }
 
     private fun envelopeFromBuffer(buffer: DoubleArray, count: Int): MetricEnvelope? {
         if (count <= 0) return null
-        if (count == 1) {
+        var validCount = 0
+        for (i in 0 until count) {
+            val v = buffer[i]
+            if (v.isFinite()) buffer[validCount++] = v
+        }
+        if (validCount <= 0) return null
+        if (validCount == 1) {
             val v = buffer[0]
             return MetricEnvelope(median = v, min = v, max = v, spread = 0.0, count = 1)
         }
-        buffer.sort(0, count)
+        buffer.sort(0, validCount)
         val min = buffer[0]
-        val max = buffer[count - 1]
-        val mid = count / 2
-        val median = if (count % 2 == 1) buffer[mid] else (buffer[mid - 1] + buffer[mid]) / 2.0
+        val max = buffer[validCount - 1]
+        val mid = validCount / 2
+        val median = if (validCount % 2 == 1) buffer[mid] else (buffer[mid - 1] + buffer[mid]) / 2.0
+        val spread = (max - min).let { if (it.isFinite()) it.coerceAtLeast(0.0) else 0.0 }
         return MetricEnvelope(
             median = median,
             min = min,
             max = max,
-            spread = max - min,
-            count = count,
+            spread = spread,
+            count = validCount,
         )
     }
 
     private fun weightedMeanFromBuffer(values: DoubleArray, weights: DoubleArray, count: Int): Double? {
         if (count <= 0) return null
-        if (count == 1) return values[0]
+        var validCount = 0
         var weightedSum = 0.0
         var weightTotal = 0.0
         for (i in 0 until count) {
+            val v = values[i]
+            if (!v.isFinite()) continue
             val w = weights[i]
-            if (w > 0.0) {
-                weightedSum += values[i] * w
+            values[validCount] = v
+            weights[validCount] = w
+            validCount++
+            if (w.isFinite() && w > 0.0) {
+                weightedSum += v * w
                 weightTotal += w
             }
         }
-        return if (weightTotal > 0.0) weightedSum / weightTotal else medianFromBuffer(values, count)
+        if (validCount <= 0) return null
+        if (validCount == 1) return values[0]
+        if (weightTotal > 0.0 && weightTotal.isFinite()) {
+            val result = weightedSum / weightTotal
+            if (result.isFinite()) return result
+        }
+        return medianFromBuffer(values, validCount)
     }
 
     private fun weightedEnvelopeFromBuffer(values: DoubleArray, weights: DoubleArray, count: Int): MetricEnvelope? {
         if (count <= 0) return null
-        if (count == 1) {
+        var validCount = 0
+        for (i in 0 until count) {
+            val v = values[i]
+            if (v.isFinite()) {
+                values[validCount] = v
+                weights[validCount] = weights[i]
+                validCount++
+            }
+        }
+        if (validCount <= 0) return null
+        if (validCount == 1) {
             val v = values[0]
             return MetricEnvelope(median = v, min = v, max = v, spread = 0.0, count = 1, unweightedMedian = v)
         }
-        val weighted = weightedMeanFromBuffer(values, weights, count)
-        values.sort(0, count)
+        val weighted = weightedMeanFromBuffer(values, weights, validCount)
+        values.sort(0, validCount)
         val min = values[0]
-        val max = values[count - 1]
-        val mid = count / 2
-        val unweighted = if (count % 2 == 1) values[mid] else (values[mid - 1] + values[mid]) / 2.0
+        val max = values[validCount - 1]
+        val mid = validCount / 2
+        val unweighted = if (validCount % 2 == 1) values[mid] else (values[mid - 1] + values[mid]) / 2.0
+        val spread = (max - min).let { if (it.isFinite()) it.coerceAtLeast(0.0) else 0.0 }
         return MetricEnvelope(
             median = weighted ?: unweighted,
             min = min,
             max = max,
-            spread = max - min,
-            count = count,
+            spread = spread,
+            count = validCount,
             unweightedMedian = unweighted,
         )
     }
 
     private fun averageWindDirection(directions: DoubleArray, speeds: DoubleArray, count: Int): Double? {
         if (count <= 0) return null
+        var validCount = 0
         var anyPositiveSpeed = false
         for (i in 0 until count) {
-            if (speeds[i] > 0.0) {
-                anyPositiveSpeed = true
-                break
-            }
+            val d = directions[i]
+            val s = speeds[i]
+            if (!d.isFinite() || !s.isFinite()) continue
+            val clampedSpeed = s.coerceAtLeast(0.0)
+            if (clampedSpeed > 0.0) anyPositiveSpeed = true
+            validCount++
         }
+        if (validCount == 0) return null
         var x = 0.0
         var y = 0.0
         for (i in 0 until count) {
-            val weight = if (anyPositiveSpeed) speeds[i] else 1.0
-            val rad = directions[i] * DEG_TO_RAD
+            val d = directions[i]
+            val s = speeds[i]
+            if (!d.isFinite() || !s.isFinite()) continue
+            val weight = if (anyPositiveSpeed) s.coerceAtLeast(0.0) else 1.0
+            val rad = d * DEG_TO_RAD
             x += cos(rad) * weight
             y += sin(rad) * weight
         }
-        if (x * x + y * y < 1e-9) return null
+        if (!x.isFinite() || !y.isFinite() || x * x + y * y < 1e-9) return null
         return ForecastAligner.positiveMod(atan2(y, x) / DEG_TO_RAD, 360.0)
     }
 

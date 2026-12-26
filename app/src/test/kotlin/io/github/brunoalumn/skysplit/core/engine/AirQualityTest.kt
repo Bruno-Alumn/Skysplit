@@ -208,4 +208,41 @@ class AirQualityTest {
         assertFalse(roundTrippedPrefs.effectiveShowAirQuality)
         assertEquals(AqiScale.US, roundTrippedPrefs.toAqiScale())
     }
+
+    @Test
+    fun `AirQualityMetrics and AirQualityPoint guard NaN, Infinity, and negative concentrations`() {
+        assertEquals(PollenLevel.NONE, AirQualityMetrics.pollenLevel(Double.NaN))
+        assertEquals(PollenLevel.NONE, AirQualityMetrics.pollenLevel(Double.POSITIVE_INFINITY))
+        assertEquals(PollenLevel.NONE, AirQualityMetrics.pollenLevel(-10.0))
+
+        // Corrupt Infinity / NaN / negative pollen values must not falsely mark pollen available
+        val corruptOnly = AirQualityPoint(
+            epochMillis = 1_000L,
+            europeanAqi = -5,
+            usAqi = 48,
+            alderPollen = Double.NaN,
+            birchPollen = Double.POSITIVE_INFINITY,
+            grassPollen = -3.0,
+        )
+        val corruptSummary = AirQualityMetrics.summarizePollen(corruptOnly)
+        assertFalse(corruptSummary.isAvailable)
+        assertEquals(PollenLevel.NONE, corruptSummary.level)
+        assertNull(corruptSummary.dominantType)
+
+        // Negative European AQI sentinel falls back to valid US AQI
+        assertEquals(48, corruptOnly.aqiValue(AqiScale.EUROPEAN))
+        assertEquals(AqiScale.US, corruptOnly.resolvedScale(AqiScale.EUROPEAN))
+
+        // Valid pollen survives alongside corrupt sibling species
+        val mixed = corruptOnly.copy(olivePollen = 25.0)
+        val mixedSummary = AirQualityMetrics.summarizePollen(mixed)
+        assertTrue(mixedSummary.isAvailable)
+        assertEquals("Olive", mixedSummary.dominantType)
+        assertEquals(PollenLevel.MODERATE, mixedSummary.level)
+        assertEquals(25.0, mixedSummary.peakGrains, 1e-9)
+
+        // Negative maxDeltaMillis returns null cleanly
+        val forecast = AirQualityForecast(cityId = "test", fetchedAtMillis = 1L, points = listOf(mixed))
+        assertNull(forecast.pointAt(1_000L, maxDeltaMillis = -1L))
+    }
 }

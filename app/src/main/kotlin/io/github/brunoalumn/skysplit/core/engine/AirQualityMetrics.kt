@@ -77,7 +77,7 @@ object AirQualityMetrics {
         var bestName: String? = null
         var bestValue = -1.0
         for ((name, value) in candidates) {
-            if (value == null) continue
+            if (value == null || !value.isFinite() || value < 0.0) continue
             anyPresent = true
             if (value > bestValue) {
                 bestValue = value
@@ -97,7 +97,7 @@ object AirQualityMetrics {
     }
 
     fun pollenLevel(grainsPerM3: Double): PollenLevel = when {
-        grainsPerM3 < 1.0 -> PollenLevel.NONE
+        !grainsPerM3.isFinite() || grainsPerM3 < 1.0 -> PollenLevel.NONE
         grainsPerM3 < 20.0 -> PollenLevel.LOW
         grainsPerM3 < 60.0 -> PollenLevel.MODERATE
         grainsPerM3 < 150.0 -> PollenLevel.HIGH

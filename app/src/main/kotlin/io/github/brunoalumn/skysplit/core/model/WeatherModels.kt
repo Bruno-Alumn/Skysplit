@@ -282,7 +282,11 @@ data class City(
             .joinToString(", ")
 
     val coordKey: String
-        get() = String.format(Locale.US, "%.2f,%.2f", latitude, longitude)
+        get() = if (latitude.isFinite() && longitude.isFinite()) {
+            String.format(Locale.US, "%.2f,%.2f", latitude, longitude)
+        } else {
+            "0.00,0.00"
+        }
 }
 
 /**
@@ -330,7 +334,11 @@ data class ForecastPoint(
 ) {
     /** Rain amount used for wet/dry detection, preserving 3-hour totals spread across hourly slots. */
     val effectiveRainMm: Double?
-        get() = precipitationMm?.let { maxOf(it, precipitationStepTotalMm ?: it) }
+        get() {
+            val precip = precipitationMm?.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: return null
+            val total = precipitationStepTotalMm?.takeIf { it.isFinite() }?.coerceAtLeast(0.0)
+            return if (total != null) maxOf(precip, total) else precip
+        }
 
     fun valueFor(metric: MetricKind): Double? = when (metric) {
         MetricKind.TEMP -> temperatureC
@@ -473,11 +481,12 @@ data class SolarDay(
     val eveningBlueEndMillis: Long? = null,
 ) {
     val isDaylight: Boolean
-        get() = currentElevationDeg > -0.833
+        get() = currentElevationDeg.isFinite() && currentElevationDeg > -0.833
 
     /** Active photographic twilight/light phase at [referenceMillis], if any. */
     val activeLightPhase: SolarLightPhase?
         get() = when {
+            !currentElevationDeg.isFinite() -> null
             currentElevationDeg >= -6.0 && currentElevationDeg <= -0.833 -> SolarLightPhase.BLUE_HOUR
             currentElevationDeg > -0.833 && currentElevationDeg <= 6.0 -> SolarLightPhase.GOLDEN_HOUR
             else -> null
@@ -594,10 +603,14 @@ data class CustomOutdoorThresholds(
     val daylightMode: OutdoorDaylightMode = OutdoorDaylightMode.DAYLIGHT,
 ) {
     fun normalized(): CustomOutdoorThresholds {
-        val wind = maxWindKmh.coerceIn(MIN_WIND_LIMIT_KMH, MAX_WIND_LIMIT_KMH)
-        val cloud = maxCloudPct.coerceIn(10.0, 100.0)
-        val lo = minTempC.coerceIn(-20.0, 35.0)
-        val hi = maxTempC.coerceIn(lo + 2.0, 45.0)
+        val safeWind = if (maxWindKmh.isFinite()) maxWindKmh else DEFAULT_MAX_WIND_KMH
+        val safeCloud = if (maxCloudPct.isFinite()) maxCloudPct else DEFAULT_MAX_CLOUD_PCT
+        val safeMinTemp = if (minTempC.isFinite()) minTempC else DEFAULT_MIN_TEMP_C
+        val safeMaxTemp = if (maxTempC.isFinite()) maxTempC else DEFAULT_MAX_TEMP_C
+        val wind = safeWind.coerceIn(MIN_WIND_LIMIT_KMH, MAX_WIND_LIMIT_KMH)
+        val cloud = safeCloud.coerceIn(10.0, 100.0)
+        val lo = safeMinTemp.coerceIn(-20.0, 35.0)
+        val hi = safeMaxTemp.coerceIn(lo + 2.0, 45.0)
         return copy(
             maxWindKmh = wind,
             maxCloudPct = cloud,
@@ -694,27 +707,29 @@ data class DailyOutlookDay(
         get() = snowWaterEqMm
 
     val hasRain: Boolean
-        get() = rainMm >= 0.05
+        get() = rainMm.isFinite() && rainMm >= 0.05
 
     val hasSnow: Boolean
-        get() = snowWaterEqMm >= 0.05
+        get() = snowWaterEqMm.isFinite() && snowWaterEqMm >= 0.05
 
     val rainShare: Float
         get() {
+            if (!rainMm.isFinite() || !snowWaterEqMm.isFinite()) return 0f
             val total = rainMm + snowWaterEqMm
-            return if (total > 1e-6) (rainMm / total).toFloat().coerceIn(0f, 1f) else 0f
+            return if (total.isFinite() && total > 1e-6) (rainMm / total).toFloat().coerceIn(0f, 1f) else 0f
         }
 
     val snowShare: Float
         get() {
+            if (!rainMm.isFinite() || !snowWaterEqMm.isFinite()) return 0f
             val total = rainMm + snowWaterEqMm
-            return if (total > 1e-6) (snowWaterEqMm / total).toFloat().coerceIn(0f, 1f) else 0f
+            return if (total.isFinite() && total > 1e-6) (snowWaterEqMm / total).toFloat().coerceIn(0f, 1f) else 0f
         }
 
     val hasAccumulation: Boolean
         get() {
-            val med = precipitationEnvelopeMm?.median ?: precipitationMedianMm ?: 0.0
-            val max = precipitationEnvelopeMm?.max ?: med
+            val med = (precipitationEnvelopeMm?.median ?: precipitationMedianMm)?.takeIf { it.isFinite() } ?: 0.0
+            val max = precipitationEnvelopeMm?.max?.takeIf { it.isFinite() } ?: med
             return med >= 0.05 || max >= 0.2
         }
 }
@@ -733,16 +748,24 @@ data class PrecipitationTotals24h(
         get() = snowWaterEqMm
 
     val hasRain: Boolean
-        get() = rainMm >= 0.05
+        get() = rainMm.isFinite() && rainMm >= 0.05
 
     val hasSnow: Boolean
-        get() = snowWaterEqMm >= 0.05
+        get() = snowWaterEqMm.isFinite() && snowWaterEqMm >= 0.05
 
     val rainShare: Float
-        get() = if (medianTotalMm > 1e-6) (rainMm / medianTotalMm).toFloat().coerceIn(0f, 1f) else 0f
+        get() = if (medianTotalMm.isFinite() && rainMm.isFinite() && medianTotalMm > 1e-6) {
+            (rainMm / medianTotalMm).toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
+        }
 
     val snowShare: Float
-        get() = if (medianTotalMm > 1e-6) (snowWaterEqMm / medianTotalMm).toFloat().coerceIn(0f, 1f) else 0f
+        get() = if (medianTotalMm.isFinite() && snowWaterEqMm.isFinite() && medianTotalMm > 1e-6) {
+            (snowWaterEqMm / medianTotalMm).toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
+        }
 }
 
 @Immutable
@@ -837,12 +860,22 @@ data class ModelAccuracyScore(
     val sampleCount: Int = 0,
     val tendencyLabel: String? = null,
     val leadScores: List<LeadScore> = emptyList(),
+    val temperatureSampleCount: Int? = null,
+    val windSampleCount: Int? = null,
+    val rainSampleCount: Int? = null,
 ) {
     fun scoreFor(metric: AccuracyMetric): Double? = when (metric) {
         AccuracyMetric.OVERALL -> overallScore
         AccuracyMetric.TEMPERATURE -> temperatureScore
         AccuracyMetric.RAIN -> rainScore
         AccuracyMetric.WIND -> windScore
+    }
+
+    fun sampleCountFor(metric: AccuracyMetric): Int = when (metric) {
+        AccuracyMetric.OVERALL -> sampleCount
+        AccuracyMetric.TEMPERATURE -> temperatureSampleCount ?: sampleCount
+        AccuracyMetric.RAIN -> rainSampleCount ?: sampleCount
+        AccuracyMetric.WIND -> windSampleCount ?: sampleCount
     }
 }
 
@@ -988,14 +1021,22 @@ data class AirQualityPoint(
     val olivePollen: Double? = null,
     val ragweedPollen: Double? = null,
 ) {
-    fun aqiValue(scale: AqiScale): Int? = when (scale) {
-        AqiScale.EUROPEAN -> europeanAqi ?: usAqi
-        AqiScale.US -> usAqi ?: europeanAqi
+    fun aqiValue(scale: AqiScale): Int? {
+        val eu = europeanAqi?.takeIf { it >= 0 }
+        val us = usAqi?.takeIf { it >= 0 }
+        return when (scale) {
+            AqiScale.EUROPEAN -> eu ?: us
+            AqiScale.US -> us ?: eu
+        }
     }
 
-    fun resolvedScale(preferred: AqiScale): AqiScale = when (preferred) {
-        AqiScale.EUROPEAN -> if (europeanAqi != null) AqiScale.EUROPEAN else AqiScale.US
-        AqiScale.US -> if (usAqi != null) AqiScale.US else AqiScale.EUROPEAN
+    fun resolvedScale(preferred: AqiScale): AqiScale {
+        val eu = europeanAqi?.takeIf { it >= 0 }
+        val us = usAqi?.takeIf { it >= 0 }
+        return when (preferred) {
+            AqiScale.EUROPEAN -> if (eu != null) AqiScale.EUROPEAN else AqiScale.US
+            AqiScale.US -> if (us != null) AqiScale.US else AqiScale.EUROPEAN
+        }
     }
 }
 
@@ -1008,10 +1049,13 @@ data class AirQualityForecast(
 ) {
     /** Returns the hourly air-quality point nearest to [epochMillis] within [maxDeltaMillis]. */
     fun pointAt(epochMillis: Long, maxDeltaMillis: Long = 90L * 60_000L): AirQualityPoint? {
+        if (maxDeltaMillis < 0L || points.isEmpty()) return null
         var best: AirQualityPoint? = null
         var bestDelta = Long.MAX_VALUE
         for (pt in points) {
-            val delta = kotlin.math.abs(pt.epochMillis - epochMillis)
+            val diff = pt.epochMillis - epochMillis
+            // Guard Long.MIN_VALUE negation overflow.
+            val delta = if (diff == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(diff)
             if (delta <= maxDeltaMillis && delta < bestDelta) {
                 bestDelta = delta
                 best = pt

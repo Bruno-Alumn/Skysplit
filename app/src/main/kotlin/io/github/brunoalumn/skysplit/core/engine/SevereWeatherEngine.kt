@@ -37,10 +37,20 @@ object SevereWeatherEngine {
 
     private const val EPSILON = 1e-6
 
+    // Word-boundary regexes prevent short tokens ("ice", "is", "lyn", "rain", "wind", etc.) from
+    // false-matching unrelated words like "advisory", "service", "risk", "notice", or "localized".
+    private val WIND_WORD_REGEX = Regex("""\b(wind|winds|gale|gales)\b""")
+    private val RAIN_WORD_REGEX = Regex("""\b(rain|rainfall|downpour)\b""")
+    private val THUNDER_WORD_REGEX = Regex("""\blyn\b""")
+    private val HEAT_WORD_REGEX = Regex("""\b(heat|heatwave)\b""")
+    private val COLD_WORD_REGEX = Regex("""\b(cold|freeze|freezing|frost)\b""")
+    private val ICE_WORD_REGEX = Regex("""\b(ice|icy|freezing|sleet|glaze|is)\b""")
+
     /**
      * Evaluates active severe-weather advisories for [comparison] combined with [officialWarnings],
-     * filtering out expired warnings, deduplicating consensus hazards already covered by an official
-     * warning, and sorting by severity (Extreme → Severe → Moderate, official warnings first).
+     * filtering out expired or malformed warnings, deduplicating by ID (keeping highest severity)
+     * and suppressing consensus hazards already covered by an official warning, sorted by severity
+     * (Extreme → Severe → Moderate, official warnings first).
      */
     fun evaluate(
         comparison: ComparisonData?,
@@ -53,8 +63,13 @@ object SevereWeatherEngine {
         locale: Locale = Locale.US,
     ): List<WeatherAdvisory> {
         val activeOfficial = officialWarnings
-            .filter { w -> w.expiresMillis == null || w.expiresMillis > nowMillis }
-            .distinctBy { it.id }
+            .filter { w ->
+                w.title.isNotBlank() &&
+                    (w.expiresMillis == null || w.expiresMillis > nowMillis) &&
+                    (w.onsetMillis == null || w.expiresMillis == null || w.expiresMillis > w.onsetMillis)
+            }
+            .sortedByDescending { it.severity.rank }
+            .distinctBy { w -> w.id.trim().ifEmpty { "${w.source}|${w.title}|${w.onsetMillis}" } }
 
         val consensusAdvisories = if (comparison != null) {
             detectConsensusAdvisories(
@@ -64,7 +79,7 @@ object SevereWeatherEngine {
                 precipUnit = precipUnit,
                 clockFormat = clockFormat,
                 locale = locale,
-            )
+            ).filter { it.expiresMillis == null || it.expiresMillis > nowMillis }
         } else {
             emptyList()
         }
@@ -106,14 +121,14 @@ object SevereWeatherEngine {
         var gustTotalModels = 0
         for (i in 0 until limit) {
             val h = hourly[i]
-            val medianGust = h.windGustsMs?.median ?: continue
+            val medianGust = h.windGustsMs?.median?.takeIf { it.isFinite() && it >= 0.0 } ?: continue
             if (medianGust > peakGustMs) {
                 peakGustMs = medianGust
                 peakGustIdx = i
                 var support = 0
                 var total = 0
                 for (pt in h.modelValues.values) {
-                    val g = pt.windGustsMs ?: continue
+                    val g = pt.windGustsMs?.takeIf { it.isFinite() && it >= 0.0 } ?: continue
                     total++
                     if (g >= SEVERE_GUST_MS - EPSILON) support++
                 }
@@ -129,7 +144,7 @@ object SevereWeatherEngine {
             val modelSuffix = if (gustTotalModels >= 2) " · $gustSupportingModels/$gustTotalModels models" else ""
             advisories.add(
                 WeatherAdvisory(
-                    id = "consensus:wind:${peakHour.epochMillis / ForecastAligner.HOUR_MILLIS}",
+                    id = "consensus:wind:${peakHour.epochMillis.floorDiv(ForecastAligner.HOUR_MILLIS)}",
                     kind = WeatherAdvisoryKind.WIND_GUSTS,
                     severity = if (isExtreme) WeatherAdvisorySeverity.EXTREME else WeatherAdvisorySeverity.SEVERE,
                     title = if (isExtreme) "Extreme wind gusts" else "Strong wind gusts",
@@ -148,7 +163,7 @@ object SevereWeatherEngine {
         var peakHourlyRainMm = -1.0
         var peakHourlyRainIdx = -1
         for (i in 0 until limit) {
-            val medianMm = hourly[i].precipitationMm?.median ?: continue
+            val medianMm = hourly[i].precipitationMm?.median?.takeIf { it.isFinite() && it >= 0.0 } ?: continue
             if (medianMm > peakHourlyRainMm) {
                 peakHourlyRainMm = medianMm
                 peakHourlyRainIdx = i
@@ -161,13 +176,13 @@ object SevereWeatherEngine {
                 var sum = 0.0
                 var hasAny = false
                 for (h in start until start + PRECIP_ROLLING_WINDOW_HOURS) {
-                    val v = hourly[h].precipitationMm?.median
+                    val v = hourly[h].precipitationMm?.median?.takeIf { it.isFinite() && it >= 0.0 }
                     if (v != null) {
                         sum += v
                         hasAny = true
                     }
                 }
-                if (hasAny && sum > peak6hRainMm) {
+                if (hasAny && sum.isFinite() && sum > peak6hRainMm) {
                     peak6hRainMm = sum
                     peak6hStartIdx = start
                 }
@@ -176,12 +191,14 @@ object SevereWeatherEngine {
         val hourlyTrigger = peakHourlyRainIdx >= 0 && peakHourlyRainMm >= SEVERE_HOURLY_RAIN_MM - EPSILON
         val rollingTrigger = peak6hStartIdx >= 0 && peak6hRainMm >= SEVERE_6H_RAIN_MM - EPSILON
         if (hourlyTrigger || rollingTrigger) {
-            val isExtreme = peakHourlyRainMm >= EXTREME_HOURLY_RAIN_MM - EPSILON ||
-                peak6hRainMm >= EXTREME_6H_RAIN_MM - EPSILON
-            val idx = if (hourlyTrigger) peakHourlyRainIdx else peak6hStartIdx
+            val hourlyExtreme = hourlyTrigger && peakHourlyRainMm >= EXTREME_HOURLY_RAIN_MM - EPSILON
+            val rollingExtreme = rollingTrigger && peak6hRainMm >= EXTREME_6H_RAIN_MM - EPSILON
+            val isExtreme = hourlyExtreme || rollingExtreme
+            val useHourly = hourlyTrigger && (hourlyExtreme || !rollingExtreme)
+            val idx = if (useHourly) peakHourlyRainIdx else peak6hStartIdx
             val peakHour = hourly[idx]
             val clock = Formatters.formatClockTime(peakHour.epochMillis, timeZone, clockFormat, locale)
-            val detail = if (hourlyTrigger) {
+            val detail = if (useHourly) {
                 val rateText = Formatters.formatPrecipitation(peakHourlyRainMm, precipUnit, locale = locale)
                 "Up to $rateText/h around $clock"
             } else {
@@ -195,7 +212,7 @@ object SevereWeatherEngine {
             }
             advisories.add(
                 WeatherAdvisory(
-                    id = "consensus:rain:${peakHour.epochMillis / ForecastAligner.HOUR_MILLIS}",
+                    id = "consensus:rain:${peakHour.epochMillis.floorDiv(ForecastAligner.HOUR_MILLIS)}",
                     kind = WeatherAdvisoryKind.HEAVY_RAIN,
                     severity = if (isExtreme) WeatherAdvisorySeverity.EXTREME else WeatherAdvisorySeverity.SEVERE,
                     title = if (isExtreme) "Extreme rainfall" else "Heavy precipitation",
@@ -243,7 +260,7 @@ object SevereWeatherEngine {
             val modelSuffix = if (thunderReporting >= 2) " · $thunderCount/$thunderReporting models" else ""
             advisories.add(
                 WeatherAdvisory(
-                    id = "consensus:thunder:${h.epochMillis / ForecastAligner.HOUR_MILLIS}",
+                    id = "consensus:thunder:${h.epochMillis.floorDiv(ForecastAligner.HOUR_MILLIS)}",
                     kind = WeatherAdvisoryKind.THUNDERSTORM,
                     severity = if (thunderHasHail) WeatherAdvisorySeverity.EXTREME else WeatherAdvisorySeverity.SEVERE,
                     title = if (thunderHasHail) "Severe thunderstorm & hail" else "Thunderstorms expected",
@@ -284,7 +301,7 @@ object SevereWeatherEngine {
             val modelSuffix = if (iceReporting >= 2) " · $iceCount/$iceReporting models" else ""
             advisories.add(
                 WeatherAdvisory(
-                    id = "consensus:ice:${h.epochMillis / ForecastAligner.HOUR_MILLIS}",
+                    id = "consensus:ice:${h.epochMillis.floorDiv(ForecastAligner.HOUR_MILLIS)}",
                     kind = WeatherAdvisoryKind.FREEZING_RAIN,
                     severity = WeatherAdvisorySeverity.SEVERE,
                     title = "Freezing rain risk",
@@ -306,7 +323,9 @@ object SevereWeatherEngine {
         var minColdIdx = -1
         for (i in 0 until limit) {
             val h = hourly[i]
-            val effectiveTemp = h.apparentTemperatureC ?: h.temperatureC?.median ?: continue
+            val effectiveTemp = h.apparentTemperatureC?.takeIf { it.isFinite() }
+                ?: h.temperatureC?.median?.takeIf { it.isFinite() }
+                ?: continue
             if (effectiveTemp > maxHeatC) {
                 maxHeatC = effectiveTemp
                 maxHeatIdx = i
@@ -321,11 +340,11 @@ object SevereWeatherEngine {
             val h = hourly[maxHeatIdx]
             val clock = Formatters.formatClockTime(h.epochMillis, timeZone, clockFormat, locale)
             val tempText = Formatters.formatTemperature(maxHeatC, tempUnit, locale = locale)
-            val usedApparent = h.apparentTemperatureC != null
+            val usedApparent = h.apparentTemperatureC?.isFinite() == true
             val prefix = if (usedApparent) "Feels like $tempText" else "Peaks at $tempText"
             advisories.add(
                 WeatherAdvisory(
-                    id = "consensus:heat:${h.epochMillis / ForecastAligner.HOUR_MILLIS}",
+                    id = "consensus:heat:${h.epochMillis.floorDiv(ForecastAligner.HOUR_MILLIS)}",
                     kind = WeatherAdvisoryKind.EXTREME_HEAT,
                     severity = if (isExtreme) WeatherAdvisorySeverity.EXTREME else WeatherAdvisorySeverity.SEVERE,
                     title = if (isExtreme) "Extreme heat" else "Heat advisory",
@@ -344,11 +363,11 @@ object SevereWeatherEngine {
             val h = hourly[minColdIdx]
             val clock = Formatters.formatClockTime(h.epochMillis, timeZone, clockFormat, locale)
             val tempText = Formatters.formatTemperature(minColdC, tempUnit, locale = locale)
-            val usedApparent = h.apparentTemperatureC != null
+            val usedApparent = h.apparentTemperatureC?.isFinite() == true
             val prefix = if (usedApparent) "Wind chill $tempText" else "Drops to $tempText"
             advisories.add(
                 WeatherAdvisory(
-                    id = "consensus:cold:${h.epochMillis / ForecastAligner.HOUR_MILLIS}",
+                    id = "consensus:cold:${h.epochMillis.floorDiv(ForecastAligner.HOUR_MILLIS)}",
                     kind = WeatherAdvisoryKind.EXTREME_COLD,
                     severity = if (isExtreme) WeatherAdvisorySeverity.EXTREME else WeatherAdvisorySeverity.SEVERE,
                     title = if (isExtreme) "Extreme cold" else "Cold advisory",
@@ -385,14 +404,22 @@ object SevereWeatherEngine {
     }
 
     internal fun officialCoversKind(official: WeatherAdvisory, kind: WeatherAdvisoryKind): Boolean {
+        if (kind == WeatherAdvisoryKind.OFFICIAL) return false
+        if (official.kind == kind) return true
         val text = "${official.title} ${official.summary}".lowercase(Locale.ROOT)
         return when (kind) {
-            WeatherAdvisoryKind.WIND_GUSTS -> "wind" in text || "gale" in text || "storm" in text || "böen" in text || "vind" in text
-            WeatherAdvisoryKind.HEAVY_RAIN -> "rain" in text || "flood" in text || "regen" in text || "nedbør" in text
-            WeatherAdvisoryKind.THUNDERSTORM -> "thunder" in text || "gewitter" in text || "lyn" in text || "torden" in text
-            WeatherAdvisoryKind.EXTREME_HEAT -> "heat" in text || "hitze" in text
-            WeatherAdvisoryKind.EXTREME_COLD -> "cold" in text || "freeze" in text || "frost" in text || "kälte" in text
-            WeatherAdvisoryKind.FREEZING_RAIN -> "ice" in text || "freezing" in text || "glätte" in text || "is" in text
+            WeatherAdvisoryKind.WIND_GUSTS ->
+                WIND_WORD_REGEX.containsMatchIn(text) || "storm" in text || "böen" in text || "vind" in text || "kuling" in text
+            WeatherAdvisoryKind.HEAVY_RAIN ->
+                RAIN_WORD_REGEX.containsMatchIn(text) || "flood" in text || "regen" in text || "nedbør" in text
+            WeatherAdvisoryKind.THUNDERSTORM ->
+                "thunder" in text || "gewitter" in text || "torden" in text || THUNDER_WORD_REGEX.containsMatchIn(text)
+            WeatherAdvisoryKind.EXTREME_HEAT ->
+                HEAT_WORD_REGEX.containsMatchIn(text) || "hitze" in text
+            WeatherAdvisoryKind.EXTREME_COLD ->
+                COLD_WORD_REGEX.containsMatchIn(text) || "kälte" in text
+            WeatherAdvisoryKind.FREEZING_RAIN ->
+                ICE_WORD_REGEX.containsMatchIn(text) || "glätte" in text || "glattis" in text || "isdekke" in text || "isingsfare" in text || "underkjølt" in text
             WeatherAdvisoryKind.OFFICIAL -> false
         }
     }

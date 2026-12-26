@@ -709,6 +709,189 @@ class ConsensusEngineTest {
         assertTrue(calmHistory.frontMarkers.isEmpty())
     }
 
+    @Test
+    fun `NaN, Infinity, and invalid weights never poison consensus, envelopes, wind, snow, pressure, or alerts`() {
+        assertEquals(18.0, ConsensusEngine.median(listOf(Double.NaN, 18.0, Double.POSITIVE_INFINITY))!!, 1e-9)
+        assertNull(ConsensusEngine.median(listOf(Double.NaN, Double.NEGATIVE_INFINITY)))
+        val env = ConsensusEngine.envelope(listOf(Double.NaN, 10.0, 20.0, Double.POSITIVE_INFINITY))!!
+        assertEquals(15.0, env.median, 1e-9)
+        assertEquals(10.0, env.spread, 1e-9)
+        assertEquals(2, env.count)
+
+        assertFalse(ConsensusEngine.isRain(Double.NaN))
+        assertFalse(ConsensusEngine.isRain(Double.POSITIVE_INFINITY))
+        assertEquals(RainIntensityTier.LIGHT, ConsensusEngine.rainIntensityTier(Double.NaN))
+        assertEquals(RainIntensityTier.LIGHT, ConsensusEngine.rainIntensityTier(Double.POSITIVE_INFINITY))
+
+        // Circular wind ignores NaN/Inf and clamps negative speeds
+        assertNull(ConsensusEngine.averageWindDirection(listOf(Double.NaN to 5.0)))
+        val safeWindDir = ConsensusEngine.averageWindDirection(
+            listOf(Double.NaN to 5.0, 90.0 to 4.0, 90.0 to Double.POSITIVE_INFINITY, 270.0 to -10.0),
+        )
+        assertEquals(90.0, safeWindDir!!, 1e-6)
+
+        // snowFraction handles WMO 68/69 sleet and non-finite temperatures cleanly
+        assertEquals(0.5, ConsensusEngine.snowFraction(68, 2.5), 1e-9)
+        assertEquals(0.5, ConsensusEngine.snowFraction(69, 3.0), 1e-9)
+        assertEquals(0.0, ConsensusEngine.snowFraction(null, Double.NaN), 1e-9)
+        assertEquals(0.0, ConsensusEngine.snowFraction(61, Double.NaN), 1e-9)
+
+        // NaN CustomOutdoorThresholds normalize safely to finite defaults without throwing
+        val nanCustom = io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds(
+            maxWindKmh = Double.NaN,
+            maxCloudPct = Double.POSITIVE_INFINITY,
+            minTempC = Double.NaN,
+            maxTempC = Double.NEGATIVE_INFINITY,
+        ).normalized()
+        assertTrue(nanCustom.maxWindKmh.isFinite())
+        assertTrue(nanCustom.maxCloudPct.isFinite())
+        assertTrue(nanCustom.minTempC.isFinite())
+        assertTrue(nanCustom.maxTempC.isFinite())
+        assertTrue(nanCustom.maxTempC >= nanCustom.minTempC + 2.0)
+
+        // Accuracy-weighted compute ignores NaN/Infinity/negative weights and corrupt points
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 12) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = 20.0,
+                    windSpeedMs = 4.0,
+                    windDirectionDeg = 180.0,
+                    precipitationMm = 0.0,
+                    pressureHpa = 1015.0,
+                )
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 12) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = if (h == 0) Double.NaN else 18.0,
+                    windSpeedMs = if (h == 0) Double.POSITIVE_INFINITY else 5.0,
+                    windDirectionDeg = if (h == 0) Double.NaN else 180.0,
+                    precipitationMm = 0.0,
+                    pressureHpa = if (h == 0) Double.NaN else 1014.0,
+                )
+            },
+            WeatherModel.ICON to makeForecast(WeatherModel.ICON, 12) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = 16.0,
+                    windSpeedMs = 3.0,
+                    windDirectionDeg = 180.0,
+                    precipitationMm = 0.0,
+                    pressureHpa = 1016.0,
+                )
+            },
+        )
+        val comp = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = forecasts.keys,
+            nowMillis = summerMorningUtc,
+            modelWeights = mapOf(
+                WeatherModel.ECMWF to 2.0,
+                WeatherModel.GFS to Double.POSITIVE_INFINITY,
+                WeatherModel.ICON to 1.0,
+            ),
+        )
+        assertTrue(comp.isAccuracyWeighted)
+        assertTrue(comp.current?.temperatureC?.median?.isFinite() == true)
+        assertEquals((20.0 * 2.0 + 16.0 * 1.0) / 3.0, comp.current?.temperatureC?.median!!, 1e-6)
+        assertTrue(comp.current?.windDirectionDeg?.isFinite() == true)
+        assertNotNull(ConsensusEngine.pressureHistory48h(comp.hourly))
+        assertNull(ConsensusEngine.detectDivergenceAlert(comp, rainThresholdMm = Double.NaN, tempSpreadThresholdC = Double.NaN))
+    }
+
+    @Test
+    fun `dailyOutlook handles half-hour and 45-min timezones across local midnight without yesterday stub or day-8 overflow`() {
+        // 2026-06-20T18:45:00Z = 2026-06-21 00:15 IST in Asia/Kolkata (+05:30).
+        // floorToHour(now) = 18:00Z = 2026-06-20 23:30 IST (yesterday!).
+        val kolkataMidnightRolloverUtc = 1_781_981_100_000L
+        val mumbai = City(
+            id = "mumbai",
+            name = "Mumbai",
+            country = "India",
+            latitude = 19.076,
+            longitude = 72.8777,
+            timeZoneId = "Asia/Kolkata",
+        )
+        val gridStart = ForecastAligner.floorToHour(kolkataMidnightRolloverUtc)
+        val forecasts = listOf(WeatherModel.ECMWF, WeatherModel.GFS).associateWith { model ->
+            makeForecast(model, 175, startMillis = gridStart) { h ->
+                ForecastPoint(
+                    epochMillis = gridStart + h * hourMs,
+                    temperatureC = 28.0 + (h % 24) * 0.2,
+                    precipitationMm = 0.0,
+                )
+            }
+        }
+        val comp = ConsensusEngine.compute(
+            city = mumbai,
+            modelForecasts = forecasts,
+            enabledModels = forecasts.keys,
+            nowMillis = kolkataMidnightRolloverUtc,
+        )
+        assertEquals(7, comp.days.size)
+        // Day 0 must be 2026-06-21 (24 hours, starting at index 1 = 00:30 IST), NOT yesterday's 1-hour 23:30 IST stub!
+        assertEquals(1, comp.days[0].firstHourIndex)
+        assertEquals(24, comp.days[0].lastHourIndex)
+        assertEquals(24, comp.days[0].sparkline.size)
+
+        // Pacific/Chatham (+12:45) at 00:20 local time (2026-06-20T11:35:00Z)
+        val chathamRolloverUtc = 1_781_955_300_000L
+        val chatham = City(
+            id = "chatham",
+            name = "Waitangi",
+            country = "New Zealand",
+            latitude = -43.95,
+            longitude = -176.55,
+            timeZoneId = "Pacific/Chatham",
+        )
+        val chathamStart = ForecastAligner.floorToHour(chathamRolloverUtc)
+        val chathamForecasts = listOf(WeatherModel.ECMWF, WeatherModel.GFS).associateWith { model ->
+            makeForecast(model, 175, startMillis = chathamStart) { h ->
+                ForecastPoint(
+                    epochMillis = chathamStart + h * hourMs,
+                    temperatureC = 11.0,
+                    precipitationMm = 0.0,
+                )
+            }
+        }
+        val chathamComp = ConsensusEngine.compute(
+            city = chatham,
+            modelForecasts = chathamForecasts,
+            enabledModels = chathamForecasts.keys,
+            nowMillis = chathamRolloverUtc,
+        )
+        assertEquals(7, chathamComp.days.size)
+        assertEquals(1, chathamComp.days[0].firstHourIndex)
+    }
+
+    @Test
+    fun `single-model compute handles empty split, no outdoor window, and single-model headlines cleanly`() {
+        val singleForecast = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 24) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = 19.0,
+                    windSpeedMs = 3.0,
+                    precipitationMm = if (h == 4) 1.2 else 0.0,
+                )
+            },
+        )
+        val comp = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = singleForecast,
+            enabledModels = setOf(WeatherModel.ECMWF),
+            nowMillis = summerMorningUtc,
+        )
+        assertEquals(1, comp.models.size)
+        assertEquals("Single model (ECMWF)", comp.summaryHeadline)
+        assertNull(comp.biggestSplit)
+        assertNull(comp.outdoorWindow)
+        assertNotNull(comp.rainTimeline)
+        assertEquals("Rain expected from 14:00", comp.rainTimeline!!.headline)
+    }
+
     private fun utcMidnight(year: Int, month: Int, day: Int): Long {
         return java.util.Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
             clear()

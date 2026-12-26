@@ -164,6 +164,34 @@ class CityGlanceEngineTest {
         assertNull(CityGlanceEngine.stepCity(listOf(lisbon), lisbon, +1))
     }
 
+    @Test
+    fun computeGlanceIgnoresNonFiniteTemperatureAndRainWithoutPoisoningConsensus() {
+        val baseHour = 1_760_000_000_000L.floorDiv(3_600_000L) * 3_600_000L
+        val healthy = buildForecast(WeatherModel.ECMWF, baseHour, tempC = 19.0, rainAtHour = null, fetchedAt = baseHour)
+        val corrupt = ModelForecast(
+            model = WeatherModel.GFS,
+            fetchedAtMillis = baseHour,
+            points = (0 until 12).map { h ->
+                ForecastPoint(
+                    epochMillis = baseHour + h * 3_600_000L,
+                    temperatureC = Double.NaN,
+                    precipitationMm = Double.POSITIVE_INFINITY,
+                )
+            },
+        )
+        val glance = CityGlanceEngine.computeGlance(
+            city = lisbon,
+            forecasts = listOf(healthy, corrupt),
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            fetchedAtMillis = baseHour,
+            nowMillis = baseHour,
+        )
+        assertNotNull(glance)
+        assertEquals(19.0, glance!!.temperatureC!!, 1e-6)
+        assertFalse(glance.isRainExpected)
+        assertEquals(1, glance.rainReportingModelCount)
+    }
+
     private fun buildForecast(
         model: WeatherModel,
         startHourMillis: Long,

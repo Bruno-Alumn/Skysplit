@@ -130,4 +130,122 @@ class ForecastAlignerTest {
         assertTrue(SolarCalculator.isDaylight(noonUtc, 38.72, -9.15))
         assertFalse(SolarCalculator.isDaylight(noonUtc + 12 * hourMs, 38.72, -9.15))
     }
+
+    @Test
+    fun `align rejects NaN, Infinity, and negative precipitation while clamping probability and step hours`() {
+        val points = listOf(
+            ForecastPoint(
+                epochMillis = noonUtc,
+                temperatureC = Double.NaN,
+                windSpeedMs = Double.POSITIVE_INFINITY,
+                windDirectionDeg = Double.NaN,
+                precipitationMm = -0.5,
+                precipitationProbabilityPct = 135.0,
+                cloudCoverPct = Double.NEGATIVE_INFINITY,
+                precipitationStepHours = 999,
+            ),
+            ForecastPoint(
+                epochMillis = noonUtc + hourMs,
+                temperatureC = 14.0,
+                windSpeedMs = 5.0,
+                windDirectionDeg = 180.0,
+                precipitationMm = Double.NaN,
+                precipitationProbabilityPct = Double.NaN,
+                cloudCoverPct = 40.0,
+            ),
+            ForecastPoint(
+                epochMillis = noonUtc + 2 * hourMs,
+                temperatureC = 16.0,
+                windSpeedMs = 6.0,
+                windDirectionDeg = 200.0,
+                precipitationMm = 1.2,
+                precipitationProbabilityPct = -10.0,
+                cloudCoverPct = 50.0,
+            ),
+        )
+        val grid = ForecastAligner.buildHourlyGrid(noonUtc, 3)
+        val aligned = ForecastAligner.align(points, grid)
+
+        // Hour 0: only clamped probability (100%) survives; NaN/Inf/negative precip are dropped
+        assertNull(aligned[0]?.temperatureC)
+        assertNull(aligned[0]?.windSpeedMs)
+        assertNull(aligned[0]?.windDirectionDeg)
+        assertNull(aligned[0]?.precipitationMm)
+        assertEquals(100.0, aligned[0]?.precipitationProbabilityPct!!, 1e-6)
+
+        // Hour 1 & 2: finite values intact; negative probability clamped to 0
+        assertEquals(14.0, aligned[1]?.temperatureC!!, 1e-6)
+        assertNull(aligned[1]?.precipitationMm)
+        assertEquals(1.2, aligned[2]?.precipitationMm!!, 1e-6)
+        assertEquals(0.0, aligned[2]?.precipitationProbabilityPct!!, 1e-6)
+    }
+
+    @Test
+    fun `positiveMod stays strictly within half-open interval even for tiny negatives and non-finite inputs`() {
+        assertEquals(0.0, ForecastAligner.positiveMod(-1e-17, 360.0), 0.0)
+        assertEquals(0.0, ForecastAligner.positiveMod(-0.0, 360.0), 0.0)
+        assertEquals(0.0, ForecastAligner.positiveMod(Double.NaN, 360.0), 0.0)
+        assertEquals(0.0, ForecastAligner.positiveMod(Double.POSITIVE_INFINITY, 360.0), 0.0)
+        assertEquals(0.0, ForecastAligner.positiveMod(45.0, 0.0), 0.0)
+        assertEquals(0.0, ForecastAligner.positiveMod(45.0, -360.0), 0.0)
+        assertEquals(350.0, ForecastAligner.positiveMod(-10.0, 360.0), 1e-9)
+        assertTrue(ForecastAligner.positiveMod(-1e-17, 360.0) < 360.0)
+    }
+
+    @Test
+    fun `localBlocks and buildLocalDaysGrid handle DST fall-back 25h day, half-hour, 45-min, and Southern Hemisphere TZs`() {
+        // 2026-11-01 00:00 EDT (UTC-4) in America/New_York: fall-back 02:00->01:00 EST (25-hour day)
+        val fallBackStartUtc = 1_793_505_600_000L // 2026-11-01T04:00:00Z
+        val nyTz = TimeZone.getTimeZone("America/New_York")
+        val nyGrid = ForecastAligner.buildLocalDaysGrid(fallBackStartUtc, daysAfterToday = 1, timeZone = nyTz)
+        val nyDays = ForecastAligner.localBlocks(nyGrid, stepHours = 24, timeZone = nyTz)
+        assertEquals(2, nyDays.size)
+        assertEquals(25, nyDays[0].count())
+        assertEquals(24, nyDays[1].count())
+        val ny3h = ForecastAligner.localBlocks(nyGrid, stepHours = 3, timeZone = nyTz)
+        // First 3h bucket 00:00..02:59 contains the repeated 01:00 hour (4 hours total)
+        assertEquals(4, ny3h[0].count())
+
+        // Southern Hemisphere DST spring-forward: Australia/Sydney 2026-10-04 (23-hour day)
+        val sydneyTz = TimeZone.getTimeZone("Australia/Sydney")
+        val sydneySpringStart = 1_791_036_000_000L // 2026-10-03T14:00:00Z = 2026-10-04 00:00 AEST
+        val sydneyGrid = ForecastAligner.buildLocalDaysGrid(sydneySpringStart, daysAfterToday = 1, timeZone = sydneyTz)
+        val sydneyDays = ForecastAligner.localBlocks(sydneyGrid, stepHours = 24, timeZone = sydneyTz)
+        assertEquals(2, sydneyDays.size)
+        assertEquals(23, sydneyDays[0].count())
+        assertEquals(24, sydneyDays[1].count())
+
+        // Half-hour timezone: Asia/Kolkata (+05:30) and 45-min timezone: Pacific/Chatham (+12:45)
+        val kolkataTz = TimeZone.getTimeZone("Asia/Kolkata")
+        val kolkataGrid = ForecastAligner.buildLocalDaysGrid(noonUtc, daysAfterToday = 6, timeZone = kolkataTz)
+        val kolkataDays = ForecastAligner.localBlocks(kolkataGrid, stepHours = 24, timeZone = kolkataTz)
+        assertEquals(7, kolkataDays.size)
+
+        val chathamTz = TimeZone.getTimeZone("Pacific/Chatham")
+        val chathamGrid = ForecastAligner.buildLocalDaysGrid(noonUtc, daysAfterToday = 6, timeZone = chathamTz)
+        val chathamDays = ForecastAligner.localBlocks(chathamGrid, stepHours = 24, timeZone = chathamTz)
+        assertEquals(7, chathamDays.size)
+
+        // resolveTimeZone accepts UTC+05:30 / UTC-03:30 offsets and falls back to UTC on garbage
+        assertEquals(5 * 3_600_000 + 30 * 60_000, ForecastAligner.resolveTimeZone("UTC+05:30").rawOffset)
+        assertEquals(-(3 * 3_600_000 + 30 * 60_000), ForecastAligner.resolveTimeZone("UTC-03:30").rawOffset)
+        assertEquals("UTC", ForecastAligner.resolveTimeZone("Mars/Olympus_Mons").id)
+    }
+
+    @Test
+    fun `align preserves active multi-hour precipitation step across intermediate non-precip points`() {
+        val points = listOf(
+            ForecastPoint(epochMillis = noonUtc, temperatureC = 10.0, precipitationMm = 3.0, precipitationStepHours = 3),
+            // Intermediate point carries temperature only (no precipitation)
+            ForecastPoint(epochMillis = noonUtc + hourMs, temperatureC = 11.0, precipitationMm = null),
+            ForecastPoint(epochMillis = noonUtc + 3 * hourMs, temperatureC = 13.0, precipitationMm = 0.0, precipitationStepHours = 1),
+        )
+        val grid = ForecastAligner.buildHourlyGrid(noonUtc, 4)
+        val aligned = ForecastAligner.align(points, grid)
+
+        assertEquals(1.0, aligned[0]?.precipitationMm!!, 1e-6)
+        assertEquals(1.0, aligned[1]?.precipitationMm!!, 1e-6)
+        assertEquals(1.0, aligned[2]?.precipitationMm!!, 1e-6)
+        assertEquals(0.0, aligned[3]?.precipitationMm!!, 1e-6)
+    }
 }

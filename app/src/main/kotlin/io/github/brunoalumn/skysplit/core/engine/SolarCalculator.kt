@@ -6,6 +6,7 @@ import io.github.brunoalumn.skysplit.core.model.SolarDay
 import java.util.Calendar
 import java.util.TimeZone
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -42,6 +43,8 @@ object SolarCalculator {
      * Solar elevation angle above the horizon in degrees at [epochMillis] for ([latitude], [longitude]).
      */
     fun elevationDegrees(epochMillis: Long, latitude: Double, longitude: Double): Double {
+        if (!latitude.isFinite() || !longitude.isFinite()) return 0.0
+        val clampedLat = latitude.coerceIn(-90.0, 90.0)
         val days = epochMillis.toDouble() / MS_PER_DAY - J2000_DAYS_OFFSET
 
         val meanLongitude = ForecastAligner.positiveMod(280.460 + 0.9856474 * days, 360.0)
@@ -51,12 +54,12 @@ object SolarCalculator {
         val obliquity = (23.439 - 0.0000004 * days) * DEG_TO_RAD
 
         val rightAscension = atan2(cos(obliquity) * sin(eclipticLongitude), cos(eclipticLongitude))
-        val declination = asin(sin(obliquity) * sin(eclipticLongitude))
+        val declination = asin((sin(obliquity) * sin(eclipticLongitude)).coerceIn(-1.0, 1.0))
 
         val siderealHours = ForecastAligner.positiveMod(18.697374558 + 24.06570982441908 * days, 24.0)
         val hourAngle = siderealHours * 15.0 * DEG_TO_RAD + longitude * DEG_TO_RAD - rightAscension
 
-        val phi = latitude * DEG_TO_RAD
+        val phi = clampedLat * DEG_TO_RAD
         val sinElevation = (sin(phi) * sin(declination) + cos(phi) * cos(declination) * cos(hourAngle))
             .coerceIn(-1.0, 1.0)
         return asin(sinElevation) / DEG_TO_RAD
@@ -96,6 +99,9 @@ object SolarCalculator {
         val stepMillis = SAMPLE_STEP_MINUTES * MS_PER_MINUTE
         val steps = ((daySpanMillis + stepMillis - 1L) / stepMillis).toInt().coerceAtLeast(4)
 
+        val safeLat = if (latitude.isFinite()) latitude.coerceIn(-90.0, 90.0) else 0.0
+        val safeLon = if (longitude.isFinite()) longitude else 0.0
+
         var sunrise: Long? = null
         var sunset: Long? = null
         var morningBlueStart: Long? = null
@@ -104,42 +110,50 @@ object SolarCalculator {
         var eveningBlueEnd: Long? = null
         var bestPeakTime = dayStart + daySpanMillis / 2L
         var bestPeakElev = Double.NEGATIVE_INFINITY
+        var bestMinTime = dayStart
+        var bestMinElev = Double.POSITIVE_INFINITY
         var allAbove = true
         var allBelow = true
 
         var prevTime = dayStart
-        var prevElev = elevationDegrees(prevTime, latitude, longitude)
+        var prevElev = elevationDegrees(prevTime, safeLat, safeLon)
         if (prevElev > DAYLIGHT_HORIZON_DEG) allBelow = false else allAbove = false
         bestPeakElev = prevElev
         bestPeakTime = prevTime
+        bestMinElev = prevElev
+        bestMinTime = prevTime
 
         for (i in 1..steps) {
             val t = if (i == steps) dayEnd else (dayStart + i * stepMillis).coerceAtMost(dayEnd)
-            val elev = elevationDegrees(t, latitude, longitude)
+            val elev = elevationDegrees(t, safeLat, safeLon)
             if (elev > DAYLIGHT_HORIZON_DEG) allBelow = false else allAbove = false
 
             if (elev > bestPeakElev) {
                 bestPeakElev = elev
                 bestPeakTime = t
             }
+            if (elev < bestMinElev) {
+                bestMinElev = elev
+                bestMinTime = t
+            }
 
             if (morningBlueStart == null && prevElev <= CIVIL_TWILIGHT_DEG && elev > CIVIL_TWILIGHT_DEG) {
-                morningBlueStart = bisectCrossing(prevTime, t, CIVIL_TWILIGHT_DEG, rising = true, latitude = latitude, longitude = longitude)
+                morningBlueStart = bisectCrossing(prevTime, t, CIVIL_TWILIGHT_DEG, rising = true, latitude = safeLat, longitude = safeLon)
             }
             if (sunrise == null && prevElev <= DAYLIGHT_HORIZON_DEG && elev > DAYLIGHT_HORIZON_DEG) {
-                sunrise = bisectCrossing(prevTime, t, DAYLIGHT_HORIZON_DEG, rising = true, latitude = latitude, longitude = longitude)
+                sunrise = bisectCrossing(prevTime, t, DAYLIGHT_HORIZON_DEG, rising = true, latitude = safeLat, longitude = safeLon)
             }
             if (morningGoldenEnd == null && prevElev <= GOLDEN_HOUR_TOP_DEG && elev > GOLDEN_HOUR_TOP_DEG) {
-                morningGoldenEnd = bisectCrossing(prevTime, t, GOLDEN_HOUR_TOP_DEG, rising = true, latitude = latitude, longitude = longitude)
+                morningGoldenEnd = bisectCrossing(prevTime, t, GOLDEN_HOUR_TOP_DEG, rising = true, latitude = safeLat, longitude = safeLon)
             }
             if (eveningGoldenStart == null && prevElev > GOLDEN_HOUR_TOP_DEG && elev <= GOLDEN_HOUR_TOP_DEG) {
-                eveningGoldenStart = bisectCrossing(prevTime, t, GOLDEN_HOUR_TOP_DEG, rising = false, latitude = latitude, longitude = longitude)
+                eveningGoldenStart = bisectCrossing(prevTime, t, GOLDEN_HOUR_TOP_DEG, rising = false, latitude = safeLat, longitude = safeLon)
             }
             if (sunset == null && prevElev > DAYLIGHT_HORIZON_DEG && elev <= DAYLIGHT_HORIZON_DEG) {
-                sunset = bisectCrossing(prevTime, t, DAYLIGHT_HORIZON_DEG, rising = false, latitude = latitude, longitude = longitude)
+                sunset = bisectCrossing(prevTime, t, DAYLIGHT_HORIZON_DEG, rising = false, latitude = safeLat, longitude = safeLon)
             }
             if (eveningBlueEnd == null && prevElev > CIVIL_TWILIGHT_DEG && elev <= CIVIL_TWILIGHT_DEG) {
-                eveningBlueEnd = bisectCrossing(prevTime, t, CIVIL_TWILIGHT_DEG, rising = false, latitude = latitude, longitude = longitude)
+                eveningBlueEnd = bisectCrossing(prevTime, t, CIVIL_TWILIGHT_DEG, rising = false, latitude = safeLat, longitude = safeLon)
             }
 
             prevTime = t
@@ -152,18 +166,56 @@ object SolarCalculator {
         repeat(14) {
             val m1 = lo + (hi - lo) / 3L
             val m2 = hi - (hi - lo) / 3L
-            if (elevationDegrees(m1, latitude, longitude) < elevationDegrees(m2, latitude, longitude)) {
+            if (elevationDegrees(m1, safeLat, safeLon) < elevationDegrees(m2, safeLat, safeLon)) {
                 lo = m1
             } else {
                 hi = m2
             }
         }
         val solarNoon = (lo + hi) / 2L
-        val maxElevation = elevationDegrees(solarNoon, latitude, longitude)
-        val currentElevation = elevationDegrees(referenceMillis, latitude, longitude)
+        val maxElevation = elevationDegrees(solarNoon, safeLat, safeLon)
 
-        val isPolarDay = allAbove
-        val isPolarNight = allBelow
+        // Also refine minimum elevation to catch brief sub-15-minute dips below the horizon near polar day boundaries.
+        var minLo = (bestMinTime - stepMillis).coerceAtLeast(dayStart)
+        var minHi = (bestMinTime + stepMillis).coerceAtMost(dayEnd)
+        repeat(14) {
+            val m1 = minLo + (minHi - minLo) / 3L
+            val m2 = minHi - (minHi - minLo) / 3L
+            if (elevationDegrees(m1, safeLat, safeLon) > elevationDegrees(m2, safeLat, safeLon)) {
+                minLo = m1
+            } else {
+                minHi = m2
+            }
+        }
+        val solarMidnight = (minLo + minHi) / 2L
+        val minElevation = elevationDegrees(solarMidnight, safeLat, safeLon)
+        val currentElevation = elevationDegrees(referenceMillis, safeLat, safeLon)
+
+        var isPolarDay = allAbove && minElevation > DAYLIGHT_HORIZON_DEG
+        var isPolarNight = allBelow && maxElevation <= DAYLIGHT_HORIZON_DEG
+
+        // If solar noon barely grazed above the horizon between 15-min samples, bisect the brief rise/set.
+        if (allBelow && maxElevation > DAYLIGHT_HORIZON_DEG) {
+            isPolarNight = false
+            val riseStart = (solarNoon - stepMillis).coerceAtLeast(dayStart)
+            val setEnd = (solarNoon + stepMillis).coerceAtMost(dayEnd)
+            if (elevationDegrees(riseStart, safeLat, safeLon) <= DAYLIGHT_HORIZON_DEG) {
+                sunrise = bisectCrossing(riseStart, solarNoon, DAYLIGHT_HORIZON_DEG, rising = true, latitude = safeLat, longitude = safeLon)
+            }
+            if (elevationDegrees(setEnd, safeLat, safeLon) <= DAYLIGHT_HORIZON_DEG) {
+                sunset = bisectCrossing(solarNoon, setEnd, DAYLIGHT_HORIZON_DEG, rising = false, latitude = safeLat, longitude = safeLon)
+            }
+        } else if (allAbove && minElevation <= DAYLIGHT_HORIZON_DEG) {
+            isPolarDay = false
+            val setStart = (solarMidnight - stepMillis).coerceAtLeast(dayStart)
+            val riseEnd = (solarMidnight + stepMillis).coerceAtMost(dayEnd)
+            if (elevationDegrees(setStart, safeLat, safeLon) > DAYLIGHT_HORIZON_DEG) {
+                sunset = bisectCrossing(setStart, solarMidnight, DAYLIGHT_HORIZON_DEG, rising = false, latitude = safeLat, longitude = safeLon)
+            }
+            if (elevationDegrees(riseEnd, safeLat, safeLon) > DAYLIGHT_HORIZON_DEG) {
+                sunrise = bisectCrossing(solarMidnight, riseEnd, DAYLIGHT_HORIZON_DEG, rising = true, latitude = safeLat, longitude = safeLon)
+            }
+        }
 
         val daylightMillis: Long = when {
             isPolarDay -> daySpanMillis
@@ -215,10 +267,10 @@ object SolarCalculator {
             maxElevationDeg = maxElevation,
             isPolarDay = isPolarDay,
             isPolarNight = isPolarNight,
-            morningBlueStartMillis = if (isPolarDay || isPolarNight) null else morningBlueStart,
-            morningGoldenEndMillis = if (isPolarDay || isPolarNight) null else morningGoldenEnd,
-            eveningGoldenStartMillis = if (isPolarDay || isPolarNight) null else eveningGoldenStart,
-            eveningBlueEndMillis = if (isPolarDay || isPolarNight) null else eveningBlueEnd,
+            morningBlueStartMillis = morningBlueStart,
+            morningGoldenEndMillis = morningGoldenEnd,
+            eveningGoldenStartMillis = eveningGoldenStart,
+            eveningBlueEndMillis = eveningBlueEnd,
         )
     }
 
@@ -285,8 +337,8 @@ object SolarCalculator {
         val count = sampleCount.coerceAtLeast(2)
         val span = (dayEndMillis - dayStartMillis).coerceAtLeast(1L)
         return DoubleArray(count) { i ->
-            val t = dayStartMillis + (span * i) / (count - 1)
-            elevationDegrees(t, latitude, longitude)
+            val offset = ((span.toDouble() * i.toDouble()) / (count - 1).toDouble()).toLong()
+            elevationDegrees(dayStartMillis + offset, latitude, longitude)
         }
     }
 
@@ -299,10 +351,13 @@ object SolarCalculator {
         val rh = relativeHumidityPct.coerceIn(1.0, 100.0)
         val a = 17.625
         val b = 243.04
-        val gamma = ln(rh / 100.0) + (a * temperatureC) / (b + temperatureC)
+        val tempDenom = b + temperatureC
+        if (abs(tempDenom) <= 1e-6) return null
+        val gamma = ln(rh / 100.0) + (a * temperatureC) / tempDenom
         val denom = a - gamma
-        if (denom == 0.0) return null
-        return (b * gamma) / denom
+        if (!gamma.isFinite() || abs(denom) <= 1e-6) return null
+        val dewPoint = (b * gamma) / denom
+        return dewPoint.takeIf { it.isFinite() }
     }
 
     /**
@@ -311,11 +366,14 @@ object SolarCalculator {
      */
     fun estimateUvIndex(elevationDeg: Double, cloudCoverPct: Double?): Double {
         if (!elevationDeg.isFinite() || elevationDeg <= 0.0) return 0.0
-        val sinElev = sin(elevationDeg * DEG_TO_RAD).coerceIn(0.0, 1.0)
+        val clampedElev = elevationDeg.coerceAtMost(90.0)
+        val sinElev = sin(clampedElev * DEG_TO_RAD).coerceIn(0.0, 1.0)
         val clearSky = 12.5 * sinElev.pow(1.3)
-        val cloudFraction = (cloudCoverPct ?: 0.0).coerceIn(0.0, 100.0) / 100.0
+        val safeCloud = cloudCoverPct?.takeIf { it.isFinite() } ?: 0.0
+        val cloudFraction = safeCloud.coerceIn(0.0, 100.0) / 100.0
         val cloudFactor = 1.0 - 0.75 * cloudFraction.pow(3.4)
-        return (clearSky * cloudFactor).coerceIn(0.0, 14.0)
+        val uv = clearSky * cloudFactor
+        return if (uv.isFinite()) uv.coerceIn(0.0, 14.0) else 0.0
     }
 
     private fun bisectCrossing(

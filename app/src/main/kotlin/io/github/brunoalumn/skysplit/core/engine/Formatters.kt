@@ -127,7 +127,10 @@ object Formatters {
         if (!value.isFinite()) return "--"
         val safeDecimals = decimals.coerceIn(0, 4)
         val scale = 10.0.pow(safeDecimals)
-        val rounded = round(value * scale) / scale
+        val scaled = value * scale
+        if (!scaled.isFinite()) return "--"
+        val rounded = round(scaled) / scale
+        if (!rounded.isFinite()) return "--"
         val normalized = if (rounded == 0.0) 0.0 else rounded
 
         val nf = NumberFormat.getNumberInstance(locale).apply {
@@ -390,7 +393,9 @@ object Formatters {
     }
 
     /**
-     * Formats a time range in [timeZone]: `"Wed 10:00–16:00"` when `< 24h`, or `"Wed 10:00 – Thu 16:00"`.
+     * Formats a time range in [timeZone]: `"Wed 10:00–16:00"` (or `"Wed 21:00–00:00"` when ending at
+     * exact midnight ending the same local day), or `"Wed 22:00 – Thu 02:00"` when crossing past midnight
+     * into another local calendar day.
      */
     fun formatTimeRange(
         startMillis: Long,
@@ -403,7 +408,20 @@ object Formatters {
         val startDay = formatDayName(startMillis, timeZone, dayIndex = null, full = false, locale = locale)
         val startTime = formatClockTime(startMillis, timeZone, clockFormat, locale, systemIs24Hour)
         val endTime = formatClockTime(endMillis, timeZone, clockFormat, locale, systemIs24Hour)
-        return if (endMillis - startMillis < ForecastAligner.DAY_MILLIS) {
+        val sameDay = if (endMillis <= startMillis) {
+            true
+        } else {
+            val cal = Calendar.getInstance(timeZone)
+            cal.timeInMillis = startMillis
+            val startYear = cal.get(Calendar.YEAR)
+            val startDoy = cal.get(Calendar.DAY_OF_YEAR)
+            // Treat exact 00:00 end as the end of start's day unless it wraps a full day (startTime == endTime).
+            cal.timeInMillis = endMillis - 1L
+            val endYear = cal.get(Calendar.YEAR)
+            val endDoy = cal.get(Calendar.DAY_OF_YEAR)
+            startYear == endYear && startDoy == endDoy && startTime != endTime
+        }
+        return if (sameDay) {
             "$startDay $startTime–$endTime"
         } else {
             val endDay = formatDayName(endMillis, timeZone, dayIndex = null, full = false, locale = locale)
@@ -461,12 +479,20 @@ object Formatters {
                 DisambiguatedCity(city, base)
             } else {
                 val coords = formatCoordinates(city.latitude, city.longitude)
-                DisambiguatedCity(city, if (base.isEmpty()) coords else "$base · $coords")
+                val detail = when {
+                    coords.isEmpty() -> base
+                    base.isEmpty() -> coords
+                    else -> "$base · $coords"
+                }
+                DisambiguatedCity(city, detail)
             }
         }
     }
 
     internal fun distanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        if (!lat1.isFinite() || !lon1.isFinite() || !lat2.isFinite() || !lon2.isFinite()) {
+            return Double.POSITIVE_INFINITY
+        }
         val dLat = Math.toRadians(lat2 - lat1)
         val dLon = Math.toRadians(lon2 - lon1)
         val rLat1 = Math.toRadians(lat1)
@@ -482,6 +508,7 @@ object Formatters {
     }
 
     private fun formatCoordinates(latitude: Double, longitude: Double): String {
+        if (!latitude.isFinite() || !longitude.isFinite()) return ""
         val latDir = if (latitude >= 0.0) "N" else "S"
         val lonDir = if (longitude >= 0.0) "E" else "W"
         return String.format(Locale.US, "%.1f°%s %.1f°%s", abs(latitude), latDir, abs(longitude), lonDir)

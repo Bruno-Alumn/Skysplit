@@ -101,6 +101,22 @@ object AccuracyExporter {
             "sample_count,overall_score,temp_score,rain_score,wind_score," +
             "temp_mae_c,temp_bias_c,wind_mae_ms,wind_bias_ms,rain_hit_rate_pct,rain_false_alarms,tendency"
 
+    // Pure numeric CSV columns (indices matching CSV_HEADER) may legitimately start with '-' (negative bias).
+    private val NUMERIC_COLUMN_INDICES: Set<Int> = setOf(2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18)
+    private val SIGNED_NUMBER_REGEX = Regex("""^-?\d+(?:\.\d+)?$""")
+
+    private val utcDateFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+    }
+
+    private val isoUtcFormat = ThreadLocal.withInitial {
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+    }
+
     fun suggestedFilename(
         cityName: String,
         format: AccuracyExportFormat,
@@ -192,7 +208,11 @@ object AccuracyExporter {
             val tempBias = if (bucket.temperatureCount > 0) bucket.temperatureBiasSum / bucket.temperatureCount else null
             val windMae = if (bucket.windCount > 0) bucket.windErrorSum / bucket.windCount else null
             val windBias = if (bucket.windCount > 0) bucket.windBiasSum / bucket.windCount else null
-            val rainHit = if (bucket.rainCount > 0) bucket.rainHits * 100.0 / bucket.rainCount else null
+            val rainHit = if (bucket.rainCount > 0) {
+                (bucket.rainHits.coerceIn(0, bucket.rainCount) * 100.0) / bucket.rainCount
+            } else {
+                null
+            }
 
             appendCsvRow(
                 sb,
@@ -235,8 +255,8 @@ object AccuracyExporter {
             AccuracyExportCity(
                 id = it.id,
                 name = it.name,
-                latitude = it.latitude,
-                longitude = it.longitude,
+                latitude = if (it.latitude.isFinite()) it.latitude else 0.0,
+                longitude = if (it.longitude.isFinite()) it.longitude else 0.0,
                 timeZone = it.timeZoneId,
             )
         }
@@ -246,21 +266,21 @@ object AccuracyExporter {
                 displayName = score.model.displayName,
                 rank = score.rank,
                 sampleCount = score.sampleCount,
-                overallScore = roundTo(score.overallScore, 2),
-                temperatureScore = score.temperatureScore?.let { roundTo(it, 2) },
-                rainScore = score.rainScore?.let { roundTo(it, 2) },
-                windScore = score.windScore?.let { roundTo(it, 2) },
-                temperatureMaeC = score.temperatureMaeC?.let { roundTo(it, 3) },
-                temperatureBiasC = score.temperatureBiasC?.let { roundTo(it, 3) },
-                windMaeMs = score.windMaeMs?.let { roundTo(it, 3) },
-                windBiasMs = score.windBiasMs?.let { roundTo(it, 3) },
-                rainHitRatePct = score.rainHitRatePct?.let { roundTo(it, 2) },
+                overallScore = roundToOrNull(score.overallScore, 2) ?: 0.0,
+                temperatureScore = roundToOrNull(score.temperatureScore, 2),
+                rainScore = roundToOrNull(score.rainScore, 2),
+                windScore = roundToOrNull(score.windScore, 2),
+                temperatureMaeC = roundToOrNull(score.temperatureMaeC, 3),
+                temperatureBiasC = roundToOrNull(score.temperatureBiasC, 3),
+                windMaeMs = roundToOrNull(score.windMaeMs, 3),
+                windBiasMs = roundToOrNull(score.windBiasMs, 3),
+                rainHitRatePct = roundToOrNull(score.rainHitRatePct, 2),
                 tendency = score.tendencyLabel,
                 leads = score.leadScores.map { lead ->
                     AccuracyExportLead(
                         leadHours = lead.leadHours,
                         sampleCount = lead.sampleCount,
-                        score = lead.score?.let { roundTo(it, 2) },
+                        score = roundToOrNull(lead.score, 2),
                     )
                 },
             )
@@ -276,17 +296,21 @@ object AccuracyExporter {
                     utcDate = formatUtcDay(bucket.utcDay),
                     modelId = bucket.modelWireId,
                     leadHours = bucket.leadHours,
-                    sampleCount = bucket.sampleCount,
-                    temperatureCount = bucket.temperatureCount,
-                    temperatureMaeC = if (bucket.temperatureCount > 0) roundTo(bucket.temperatureErrorSum / bucket.temperatureCount, 3) else null,
-                    temperatureBiasC = if (bucket.temperatureCount > 0) roundTo(bucket.temperatureBiasSum / bucket.temperatureCount, 3) else null,
-                    windCount = bucket.windCount,
-                    windMaeMs = if (bucket.windCount > 0) roundTo(bucket.windErrorSum / bucket.windCount, 3) else null,
-                    windBiasMs = if (bucket.windCount > 0) roundTo(bucket.windBiasSum / bucket.windCount, 3) else null,
-                    rainCount = bucket.rainCount,
-                    rainHits = bucket.rainHits,
-                    rainFalseAlarms = bucket.rainFalseAlarms,
-                    rainHitRatePct = if (bucket.rainCount > 0) roundTo(bucket.rainHits * 100.0 / bucket.rainCount, 2) else null,
+                    sampleCount = bucket.sampleCount.coerceAtLeast(0),
+                    temperatureCount = bucket.temperatureCount.coerceAtLeast(0),
+                    temperatureMaeC = if (bucket.temperatureCount > 0) roundToOrNull(bucket.temperatureErrorSum / bucket.temperatureCount, 3) else null,
+                    temperatureBiasC = if (bucket.temperatureCount > 0) roundToOrNull(bucket.temperatureBiasSum / bucket.temperatureCount, 3) else null,
+                    windCount = bucket.windCount.coerceAtLeast(0),
+                    windMaeMs = if (bucket.windCount > 0) roundToOrNull(bucket.windErrorSum / bucket.windCount, 3) else null,
+                    windBiasMs = if (bucket.windCount > 0) roundToOrNull(bucket.windBiasSum / bucket.windCount, 3) else null,
+                    rainCount = bucket.rainCount.coerceAtLeast(0),
+                    rainHits = bucket.rainHits.coerceIn(0, bucket.rainCount.coerceAtLeast(0)),
+                    rainFalseAlarms = bucket.rainFalseAlarms.coerceAtLeast(0),
+                    rainHitRatePct = if (bucket.rainCount > 0) {
+                        roundToOrNull(bucket.rainHits.coerceIn(0, bucket.rainCount) * 100.0 / bucket.rainCount, 2)
+                    } else {
+                        null
+                    },
                 )
             }
 
@@ -303,45 +327,61 @@ object AccuracyExporter {
         return prettyJson.encodeToString(AccuracyExportPayload.serializer(), payload)
     }
 
-    internal fun escapeCsvField(value: String): String {
-        val needsQuoting = value.indexOfAny(charArrayOf(',', '"', '\n', '\r')) >= 0
-        if (!needsQuoting) return value
-        return "\"${value.replace("\"", "\"\"")}\""
+    internal fun escapeCsvField(value: String, allowSignedNumber: Boolean = false): String {
+        val sanitized = neutralizeFormulaInjection(value, allowSignedNumber)
+        val needsQuoting = sanitized.indexOfAny(charArrayOf(',', '"', '\n', '\r')) >= 0
+        if (!needsQuoting) return sanitized
+        return "\"${sanitized.replace("\"", "\"\"")}\""
+    }
+
+    private fun neutralizeFormulaInjection(value: String, allowSignedNumber: Boolean): String {
+        if (value.isEmpty()) return value
+        if (allowSignedNumber && SIGNED_NUMBER_REGEX.matches(value)) return value
+        val first = value[0]
+        if (first == '\t' || first == '\r' || first == '\n') {
+            return "'$value"
+        }
+        val firstNonSpace = value.firstOrNull { it != ' ' && it != '\t' }
+        return if (firstNonSpace == '=' || firstNonSpace == '+' || firstNonSpace == '-' || firstNonSpace == '@') {
+            "'$value"
+        } else {
+            value
+        }
     }
 
     private fun appendCsvRow(sb: StringBuilder, fields: List<String>) {
         for (i in fields.indices) {
             if (i > 0) sb.append(',')
-            sb.append(escapeCsvField(fields[i]))
+            sb.append(escapeCsvField(fields[i], allowSignedNumber = i in NUMERIC_COLUMN_INDICES))
         }
         sb.append("\r\n")
     }
 
     private fun fmt(value: Double?, decimals: Int): String {
         if (value == null || !value.isFinite()) return ""
-        return String.format(Locale.US, "%.${decimals}f", value)
+        val rounded = roundToOrNull(value, decimals) ?: return ""
+        return String.format(Locale.US, "%.${decimals}f", rounded)
     }
 
-    private fun roundTo(value: Double, decimals: Int): Double {
+    private fun roundToOrNull(value: Double?, decimals: Int): Double? {
+        if (value == null || !value.isFinite()) return null
         var scale = 1.0
         repeat(decimals) { scale *= 10.0 }
-        return kotlin.math.round(value * scale) / scale
+        val scaled = value * scale
+        if (!scaled.isFinite()) return null
+        val rounded = kotlin.math.round(scaled) / scale
+        if (!rounded.isFinite()) return null
+        return if (rounded == 0.0) 0.0 else rounded
     }
 
     private fun formatUtcDay(utcDay: Int): String =
         formatUtcDate(utcDay.toLong() * ForecastAligner.DAY_MILLIS)
 
     private fun formatUtcDate(epochMillis: Long): String {
-        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-        return sdf.format(Date(epochMillis))
+        return utcDateFormat.get()!!.format(Date(epochMillis))
     }
 
     private fun formatIsoUtc(epochMillis: Long): String {
-        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-        return sdf.format(Date(epochMillis))
+        return isoUtcFormat.get()!!.format(Date(epochMillis))
     }
 }

@@ -98,4 +98,49 @@ class FormattersTest {
         assertEquals("Central, US · 39.8°N 89.7°W", result[1].detail)
         assertEquals("Central, US · 37.2°N 93.3°W", result[2].detail)
     }
+
+    @Test
+    fun `formatTimeRange distinguishes same-day midnight ends from overnight cross-midnight windows`() {
+        val utc = TimeZone.getTimeZone("UTC")
+        // 2026-12-23T00:00:00Z (Wednesday)
+        val wedMidnight = 1_797_984_000_000L
+        val hourMs = ForecastAligner.HOUR_MILLIS
+
+        // Same day: Wed 10:00..16:00
+        assertEquals(
+            "Wed 10:00–16:00",
+            Formatters.formatTimeRange(wedMidnight + 10 * hourMs, wedMidnight + 16 * hourMs, utc, ClockFormat.H24, Locale.US),
+        )
+        // Ends at exact midnight concluding Wed: Wed 21:00..00:00
+        assertEquals(
+            "Wed 21:00–00:00",
+            Formatters.formatTimeRange(wedMidnight + 21 * hourMs, wedMidnight + 24 * hourMs, utc, ClockFormat.H24, Locale.US),
+        )
+        // Crosses midnight into Thu (e.g. Stargazing): Wed 22:00 – Thu 02:00
+        assertEquals(
+            "Wed 22:00 – Thu 02:00",
+            Formatters.formatTimeRange(wedMidnight + 22 * hourMs, wedMidnight + 26 * hourMs, utc, ClockFormat.H24, Locale.US),
+        )
+        // DST 23h spring-forward full day Sun 00:00 -> Mon 00:00 shows both days
+        val nyTz = TimeZone.getTimeZone("America/New_York")
+        val sunStart = 1_772_946_000_000L // 2026-03-08 00:00 EST
+        assertEquals(
+            "Sun 00:00 – Mon 00:00",
+            Formatters.formatTimeRange(sunStart, sunStart + 23 * hourMs, nyTz, ClockFormat.H24, Locale.US),
+        )
+    }
+
+    @Test
+    fun `formatNumber and disambiguateCities handle huge overflow and non-finite coordinates gracefully`() {
+        assertEquals("--", Formatters.formatNumber(1e307, 2, Locale.US))
+        assertEquals("--", Formatters.formatNumber(Double.NaN, 1, Locale.US))
+        assertEquals("--", Formatters.formatNumber(Double.POSITIVE_INFINITY, 0, Locale.US))
+
+        val bad1 = City(id = "a", name = "Nowhere", country = "X", latitude = Double.NaN, longitude = 0.0)
+        val bad2 = City(id = "b", name = "Nowhere", country = "X", latitude = Double.POSITIVE_INFINITY, longitude = 0.0)
+        val disambiguated = listOf(bad1, bad2).disambiguated()
+        assertEquals(2, disambiguated.size)
+        assertFalse(disambiguated[0].detail.contains("NaN"))
+        assertFalse(disambiguated[1].detail.contains("Infinity"))
+    }
 }

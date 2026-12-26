@@ -51,7 +51,7 @@ data class AccuracySnapshot(
     val maturityEpochMillis: Long
         get() = maxOf(
             targetEpochMillis + ForecastAligner.HOUR_MILLIS,
-            effectiveRainStartMillis + rainHours.coerceAtLeast(1) * ForecastAligner.HOUR_MILLIS,
+            effectiveRainStartMillis + rainHours.coerceIn(1, AccuracyEngine.MAX_SNAPSHOT_RAIN_HOURS) * ForecastAligner.HOUR_MILLIS,
         )
 
     fun isSameTarget(other: AccuracySnapshot): Boolean {
@@ -166,12 +166,21 @@ object AccuracyEngine {
     const val RAIN_PATIENCE_MILLIS = 36L * ForecastAligner.HOUR_MILLIS
     const val MAX_FORECAST_AGE_MILLIS = 3L * ForecastAligner.HOUR_MILLIS
 
+    /** Hard per-city storage caps preventing unbounded JSON growth on offline or corrupted schedules. */
+    const val MAX_PENDING_SNAPSHOTS = 1_536
+    const val MAX_BUCKETS = 1_024
+    const val MAX_SNAPSHOT_RAIN_HOURS = 24
+
     const val WEIGHT_TEMPERATURE = 0.5
     const val WEIGHT_RAIN = 0.3
     const val WEIGHT_WIND = 0.2
 
     private const val WORST_TEMP_ERROR_C = 5.0
     private const val WORST_WIND_ERROR_MS = 5.0
+    private const val MIN_VALID_TEMP_C = -95.0
+    private const val MAX_VALID_TEMP_C = 65.0
+    private const val MAX_VALID_WIND_MS = 120.0
+    private const val MAX_VALID_PRECIP_MM = 500.0
     private const val EPSILON = 1e-6
 
     private val json = Json {
@@ -180,15 +189,16 @@ object AccuracyEngine {
         explicitNulls = false
     }
 
-    /** Serializes [history] to compact JSON without reflection. */
+    /** Serializes [history] to compact JSON without reflection, sanitizing any non-finite values first. */
     fun encodeHistory(history: AccuracyHistoryFile): String {
-        return json.encodeToString(AccuracyHistoryFile.serializer(), history)
+        val safe = sanitizeHistory(history)
+        return json.encodeToString(AccuracyHistoryFile.serializer(), safe)
     }
 
-    /** Deserializes an [AccuracyHistoryFile] from JSON, returning an empty history on failure. */
+    /** Deserializes an [AccuracyHistoryFile] from JSON, sanitizing corrupt fields and enforcing storage bounds. */
     fun decodeHistory(text: String, fallbackCityId: String = ""): AccuracyHistoryFile {
         return runCatching {
-            json.decodeFromString(AccuracyHistoryFile.serializer(), text)
+            sanitizeHistory(json.decodeFromString(AccuracyHistoryFile.serializer(), text))
         }.getOrElse {
             AccuracyHistoryFile(cityId = fallbackCityId)
         }
@@ -202,8 +212,8 @@ object AccuracyEngine {
         AccuracyMetric.OVERALL -> 1.0
     }
 
-    /** True when [precipitationMm] counts as a wet hour (`>= 0.2 mm`). */
-    fun isWet(precipitationMm: Double): Boolean = precipitationMm >= WET_THRESHOLD_MM - EPSILON
+    /** True when [precipitationMm] is finite and counts as a wet hour (`>= 0.2 mm`). */
+    fun isWet(precipitationMm: Double): Boolean = precipitationMm.isFinite() && precipitationMm >= WET_THRESHOLD_MM - EPSILON
 
     /** UTC day number since Unix epoch. */
     fun utcDay(epochMillis: Long): Int = epochMillis.floorDiv(ForecastAligner.DAY_MILLIS).toInt()
@@ -240,12 +250,12 @@ object AccuracyEngine {
                 targetGrid[0] = targetTime
                 val aligned = ForecastAligner.align(forecast, targetGrid)[0] ?: continue
 
-                val temp = aligned.temperatureC?.let(::roundTwoDecimals)
-                val wind = aligned.windSpeedMs?.let(::roundTwoDecimals)
-                val precip = aligned.effectiveRainMm?.let(::roundTwoDecimals)
+                val temp = aligned.temperatureC?.takeIf(::isValidTemp)?.let(::roundTwoDecimalsOrNull)
+                val wind = aligned.windSpeedMs?.takeIf(::isValidWind)?.let(::roundTwoDecimalsOrNull)
+                val precip = aligned.effectiveRainMm?.takeIf(::isValidPrecip)?.let(::roundTwoDecimalsOrNull)
                 if (temp == null && wind == null && precip == null) continue
 
-                val stepHours = aligned.precipitationStepHours.coerceAtLeast(1)
+                val stepHours = aligned.precipitationStepHours.coerceIn(1, MAX_SNAPSHOT_RAIN_HOURS)
                 val rainStart = if (stepHours > 1) {
                     findStepStart(forecast, targetTime, stepHours)
                 } else {
@@ -270,8 +280,10 @@ object AccuracyEngine {
             }
         }
 
-        if (added.isEmpty()) return history
-        return history.copy(pending = history.pending + added)
+        if (added.isEmpty() && history.pending.size <= MAX_PENDING_SNAPSHOTS && history.buckets.size <= MAX_BUCKETS) {
+            return history
+        }
+        return prune(history.copy(pending = history.pending + added), nowMillis)
     }
 
     /** Returns pending snapshots whose verification group has matured by [nowMillis]. */
@@ -308,8 +320,9 @@ object AccuracyEngine {
             bucketIndices[BucketKey(b.modelWireId, b.utcDay, b.leadHours)] = i
         }
 
+        val cleanPending = deduplicatePending(history.pending)
         val verifiedSnapshots = HashSet<AccuracySnapshot>()
-        for (group in groupPending(history.pending)) {
+        for (group in groupPending(cleanPending)) {
             if (!isGroupMatured(group, nowMillis)) continue
             val targetTime = group[0].targetEpochMillis
             val obs = obsByHour[ForecastAligner.floorToHour(targetTime)]
@@ -318,15 +331,22 @@ object AccuracyEngine {
             var waitingForRain = false
             for (snapshot in group) {
                 val observedRain = observedRainFor(snapshot, obsByHour)
-                if (snapshot.precipitationMm != null && observedRain == null && (nowMillis - targetTime) < RAIN_PATIENCE_MILLIS) {
+                val snapPrecip = snapshot.precipitationMm?.takeIf(::isValidPrecip)
+                if (snapPrecip != null && observedRain == null && (nowMillis - targetTime) < RAIN_PATIENCE_MILLIS) {
                     waitingForRain = true
                     break
                 }
                 errors.add(
                     SnapshotError(
-                        tempBias = bias(snapshot.temperatureC, obs?.temperatureC),
-                        windBias = bias(snapshot.windSpeedMs, obs?.windSpeedMs),
-                        rainForecast = snapshot.precipitationMm?.let(::isWet),
+                        tempBias = bias(
+                            snapshot.temperatureC?.takeIf(::isValidTemp),
+                            obs?.temperatureC?.takeIf(::isValidTemp),
+                        ),
+                        windBias = bias(
+                            snapshot.windSpeedMs?.takeIf(::isValidWind),
+                            obs?.windSpeedMs?.takeIf(::isValidWind),
+                        ),
+                        rainForecast = snapPrecip?.let(::isWet),
                         rainObserved = observedRain?.let(::isWet),
                     )
                 )
@@ -384,26 +404,47 @@ object AccuracyEngine {
         }
 
         val remainingPending = if (verifiedSnapshots.isEmpty()) {
-            history.pending
+            cleanPending
         } else {
-            history.pending.filterNot { it in verifiedSnapshots }
+            cleanPending.filterNot { it in verifiedSnapshots }
         }
         return prune(history.copy(pending = remainingPending, buckets = buckets), nowMillis)
     }
 
-    /** Drops stale pending snapshots (>72 h old or far future) and buckets older than 30 days. */
+    /**
+     * Drops stale pending snapshots (>72 h old or far future) and buckets older than 30 days,
+     * sanitizes corrupt/non-finite entries, merges duplicate bucket keys, and enforces hard
+     * per-city storage bounds ([MAX_PENDING_SNAPSHOTS] and [MAX_BUCKETS], keeping newest).
+     */
     fun prune(history: AccuracyHistoryFile, nowMillis: Long): AccuracyHistoryFile {
         val today = utcDay(nowMillis)
         val firstDay = today - WINDOW_DAYS + 1
         val oldestPending = nowMillis - MAX_PENDING_AGE_MILLIS
         val newestPending = nowMillis + (LEAD_HOURS.max() + 1L) * ForecastAligner.HOUR_MILLIS
 
-        val prunedPending = history.pending.filter {
-            it.targetEpochMillis in oldestPending..newestPending
+        val prunedPending = deduplicatePending(
+            history.pending.mapNotNull { snap ->
+                if (snap.targetEpochMillis !in oldestPending..newestPending) return@mapNotNull null
+                sanitizeSnapshot(snap)
+            },
+        ).let { list ->
+            if (list.size <= MAX_PENDING_SNAPSHOTS) {
+                list
+            } else {
+                list.sortedWith(
+                    compareByDescending<AccuracySnapshot> { it.targetEpochMillis }
+                        .thenBy { it.leadHours }
+                        .thenBy { it.modelWireId },
+                ).take(MAX_PENDING_SNAPSHOTS)
+            }
         }
-        val prunedBuckets = history.buckets.filter {
-            it.utcDay in firstDay..today
-        }
+
+        val prunedBuckets = mergeAndCapBuckets(
+            history.buckets.mapNotNull { bucket ->
+                if (bucket.utcDay !in firstDay..today) return@mapNotNull null
+                sanitizeBucket(bucket)
+            },
+        )
         return history.copy(pending = prunedPending, buckets = prunedBuckets)
     }
 
@@ -517,6 +558,9 @@ object AccuracyEngine {
                 sampleCount = entry.total.sampleCount,
                 tendencyLabel = tendency,
                 leadScores = entry.leadScores,
+                temperatureSampleCount = entry.total.temperatureCount,
+                windSampleCount = entry.total.windCount,
+                rainSampleCount = entry.total.rainCount,
             )
         }
 
@@ -611,16 +655,25 @@ object AccuracyEngine {
         metric: AccuracyMetric = AccuracyMetric.OVERALL,
     ): Map<WeatherModel, Double> {
         if (summary == null) return emptyMap()
-        val ranked = summary.scores.filter { it.rank != null && it.scoreFor(metric) != null }
+        val ranked = summary.scores.filter { item ->
+            val score = item.scoreFor(metric)
+            item.rank != null && score != null && score.isFinite()
+        }
         if (ranked.size < 2) return emptyMap()
-        val meanScore = ranked.mapNotNull { it.scoreFor(metric) }.average()
-        val weights = LinkedHashMap<WeatherModel, Double>(summary.scores.size)
+        val meanScore = ranked.mapNotNull { it.scoreFor(metric)?.takeIf { s -> s.isFinite() } }.average()
+        if (!meanScore.isFinite()) return emptyMap()
+        val weights = LinkedHashMap<WeatherModel, Double>(ranked.size)
         for (item in ranked) {
-            val score = item.scoreFor(metric) ?: continue
-            val weight = exp((score - meanScore) / WEIGHT_TEMPERATURE_SCALE).coerceIn(MIN_MODEL_WEIGHT, MAX_MODEL_WEIGHT)
+            val score = item.scoreFor(metric)?.takeIf { it.isFinite() } ?: continue
+            val raw = exp((score - meanScore) / WEIGHT_TEMPERATURE_SCALE)
+            val weight = when {
+                raw.isFinite() -> raw.coerceIn(MIN_MODEL_WEIGHT, MAX_MODEL_WEIGHT)
+                score > meanScore -> MAX_MODEL_WEIGHT
+                else -> MIN_MODEL_WEIGHT
+            }
             weights[item.model] = weight
         }
-        return weights
+        return if (weights.size >= 2) weights else emptyMap()
     }
 
     const val UNRANKED_MODEL_WEIGHT = 0.5
@@ -630,24 +683,29 @@ object AccuracyEngine {
 
     /**
      * Returns the clear leader for [metric] only when >= 2 models are ranked, the #1 model has
-     * at least [CLEAR_LEAD_SAMPLES] (12) checks, and leads #2 by at least [CLEAR_LEAD_MARGIN_POINTS] (5) pts.
+     * at least [CLEAR_LEAD_SAMPLES] (12) checks for [metric], and leads #2 by at least
+     * [CLEAR_LEAD_MARGIN_POINTS] (5) pts.
      */
     fun findLeader(
         summary: AccuracySummary,
         metric: AccuracyMetric = AccuracyMetric.OVERALL,
     ): AccuracyLeader? {
         val ranked = summary.scores
-            .filter { it.rank != null && it.scoreFor(metric) != null }
+            .filter { item ->
+                val s = item.scoreFor(metric)
+                item.rank != null && s != null && s.isFinite()
+            }
             .sortedBy { it.rank }
         if (ranked.size < 2) return null
 
         val first = ranked[0]
         val second = ranked[1]
-        val firstScore = first.scoreFor(metric) ?: return null
-        val secondScore = second.scoreFor(metric) ?: return null
+        val firstScore = first.scoreFor(metric)?.takeIf { it.isFinite() } ?: return null
+        val secondScore = second.scoreFor(metric)?.takeIf { it.isFinite() } ?: return null
         val margin = firstScore - secondScore
+        if (!margin.isFinite()) return null
 
-        if (first.sampleCount < CLEAR_LEAD_SAMPLES) return null
+        if (first.sampleCountFor(metric) < CLEAR_LEAD_SAMPLES) return null
         if (margin < CLEAR_LEAD_MARGIN_POINTS - SCORE_PRECISION) return null
 
         return AccuracyLeader(
@@ -681,7 +739,7 @@ object AccuracyEngine {
         if (metric == AccuracyMetric.OVERALL || metric == AccuracyMetric.RAIN) {
             val rainErrors = bucket.rainCount - bucket.rainHits
             if (bucket.rainCount >= MIN_BIAS_SAMPLES && rainErrors >= MIN_RAIN_ERRORS) {
-                val falseAlarmShare = bucket.rainFalseAlarms.toDouble() / rainErrors.toDouble()
+                val falseAlarmShare = (bucket.rainFalseAlarms.toDouble() / rainErrors.toDouble()).coerceIn(0.0, 1.0)
                 if (maxOf(falseAlarmShare, 1.0 - falseAlarmShare) >= MIN_RAIN_ERROR_SHARE - EPSILON) {
                     notes.add(if (falseAlarmShare >= 0.5) "Over-predicts rain" else "Often misses rain")
                 }
@@ -807,10 +865,11 @@ object AccuracyEngine {
             }
         }
 
-        if (relCount > 0 && allModelsCombined != null) {
+        if (relCount > 0 && relSum.isFinite() && allModelsCombined != null) {
             val average = rawBucketScore(allModelsCombined, metric)
-            if (average != null) {
-                return (average + relSum / relCount.toDouble()).coerceIn(0.0, 100.0)
+            if (average != null && average.isFinite()) {
+                val adjusted = average + relSum / relCount.toDouble()
+                if (adjusted.isFinite()) return adjusted.coerceIn(0.0, 100.0)
             }
         }
         if (metric == AccuracyMetric.OVERALL) {
@@ -818,9 +877,9 @@ object AccuracyEngine {
                 temp = temperatureMae(bucket)?.let { rawTemperatureScore(it).coerceAtLeast(0.0) },
                 rain = rainHitRate(bucket),
                 wind = windMae(bucket)?.let { rawWindScore(it).coerceAtLeast(0.0) },
-            )?.coerceIn(0.0, 100.0)
+            )?.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0)
         }
-        return rawBucketScore(bucket, metric)?.coerceIn(0.0, 100.0)
+        return rawBucketScore(bucket, metric)?.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0)
     }
 
     private fun sampleCountFor(bucket: AccuracyBucket, metric: AccuracyMetric): Int = when (metric) {
@@ -831,19 +890,40 @@ object AccuracyEngine {
     }
 
     private fun temperatureMae(bucket: AccuracyBucket): Double? =
-        if (bucket.temperatureCount > 0) bucket.temperatureErrorSum / bucket.temperatureCount.toDouble() else null
+        if (bucket.temperatureCount > 0 && bucket.temperatureErrorSum.isFinite() && bucket.temperatureErrorSum >= 0.0) {
+            (bucket.temperatureErrorSum / bucket.temperatureCount.toDouble()).takeIf { it.isFinite() }
+        } else {
+            null
+        }
 
     private fun windMae(bucket: AccuracyBucket): Double? =
-        if (bucket.windCount > 0) bucket.windErrorSum / bucket.windCount.toDouble() else null
+        if (bucket.windCount > 0 && bucket.windErrorSum.isFinite() && bucket.windErrorSum >= 0.0) {
+            (bucket.windErrorSum / bucket.windCount.toDouble()).takeIf { it.isFinite() }
+        } else {
+            null
+        }
 
     private fun rainHitRate(bucket: AccuracyBucket): Double? =
-        if (bucket.rainCount > 0) bucket.rainHits.toDouble() * 100.0 / bucket.rainCount.toDouble() else null
+        if (bucket.rainCount > 0) {
+            val safeHits = bucket.rainHits.coerceIn(0, bucket.rainCount)
+            (safeHits.toDouble() * 100.0 / bucket.rainCount.toDouble()).coerceIn(0.0, 100.0)
+        } else {
+            null
+        }
 
     private fun temperatureBias(bucket: AccuracyBucket): Double? =
-        if (bucket.temperatureCount > 0) bucket.temperatureBiasSum / bucket.temperatureCount.toDouble() else null
+        if (bucket.temperatureCount > 0 && bucket.temperatureBiasSum.isFinite()) {
+            (bucket.temperatureBiasSum / bucket.temperatureCount.toDouble()).takeIf { it.isFinite() }
+        } else {
+            null
+        }
 
     private fun windBias(bucket: AccuracyBucket): Double? =
-        if (bucket.windCount > 0) bucket.windBiasSum / bucket.windCount.toDouble() else null
+        if (bucket.windCount > 0 && bucket.windBiasSum.isFinite()) {
+            (bucket.windBiasSum / bucket.windCount.toDouble()).takeIf { it.isFinite() }
+        } else {
+            null
+        }
 
     private fun sumBuckets(buckets: List<AccuracyBucket>): AccuracyBucket? {
         if (buckets.isEmpty()) return null
@@ -873,14 +953,14 @@ object AccuracyEngine {
         observationsByHour: Map<Long, HourlyObservation>,
     ): Double? {
         val firstHour = ForecastAligner.floorToHour(snapshot.effectiveRainStartMillis)
-        val hours = snapshot.rainHours.coerceAtLeast(1)
+        val hours = snapshot.rainHours.coerceIn(1, MAX_SNAPSHOT_RAIN_HOURS)
         var total = 0.0
         for (h in 0 until hours) {
             val time = firstHour + h * ForecastAligner.HOUR_MILLIS
-            val amount = observationsByHour[time]?.precipitationMm ?: return null
+            val amount = observationsByHour[time]?.precipitationMm?.takeIf(::isValidPrecip) ?: return null
             total += amount
         }
-        return total
+        return total.takeIf { it.isFinite() }
     }
 
     private fun computeRankingReadyMillis(
@@ -921,7 +1001,7 @@ object AccuracyEngine {
         }
         val rankedCount = scores.count { it.rank != null }
         if (rankedCount == 0) {
-            val maxChecks = scores.maxOfOrNull { it.sampleCount }?.coerceAtMost(MIN_RANK_SAMPLES) ?: 0
+            val maxChecks = scores.maxOfOrNull { it.sampleCountFor(metric) }?.coerceAtMost(MIN_RANK_SAMPLES) ?: 0
             return "Learning accuracy · $maxChecks/$MIN_RANK_SAMPLES checks"
         }
         if (rankedCount == 1) {
@@ -933,7 +1013,13 @@ object AccuracyEngine {
     }
 
     private fun findStepStart(forecast: ModelForecast, targetTime: Long, stepHours: Int): Long? {
-        val duration = stepHours * ForecastAligner.HOUR_MILLIS
+        val safeStep = stepHours.coerceIn(1, MAX_SNAPSHOT_RAIN_HOURS)
+        val duration = safeStep * ForecastAligner.HOUR_MILLIS
+        for (pt in forecast.points) {
+            if (pt.precipitationStepHours >= safeStep && pt.epochMillis <= targetTime && pt.epochMillis + duration > targetTime) {
+                return pt.epochMillis
+            }
+        }
         for (pt in forecast.points) {
             if (pt.epochMillis <= targetTime && pt.epochMillis + duration > targetTime) {
                 return pt.epochMillis
@@ -943,8 +1029,140 @@ object AccuracyEngine {
     }
 
     private fun bias(predicted: Double?, actual: Double?): Double? {
-        return if (predicted != null && actual != null) predicted - actual else null
+        if (predicted == null || actual == null || !predicted.isFinite() || !actual.isFinite()) return null
+        return (predicted - actual).takeIf { it.isFinite() }
     }
 
-    private fun roundTwoDecimals(value: Double): Double = round(value * 100.0) / 100.0
+    private fun roundTwoDecimalsOrNull(value: Double): Double? {
+        if (!value.isFinite()) return null
+        val rounded = round(value * 100.0) / 100.0
+        return if (rounded.isFinite()) (if (rounded == 0.0) 0.0 else rounded) else null
+    }
+
+    private fun isValidTemp(value: Double): Boolean = value.isFinite() && value in MIN_VALID_TEMP_C..MAX_VALID_TEMP_C
+
+    private fun isValidWind(value: Double): Boolean = value.isFinite() && value in 0.0..MAX_VALID_WIND_MS
+
+    private fun isValidPrecip(value: Double): Boolean = value.isFinite() && value in 0.0..MAX_VALID_PRECIP_MM
+
+    private fun sanitizeHistory(history: AccuracyHistoryFile): AccuracyHistoryFile {
+        val cleanPending = deduplicatePending(history.pending.mapNotNull(::sanitizeSnapshot)).let { list ->
+            if (list.size <= MAX_PENDING_SNAPSHOTS) {
+                list
+            } else {
+                list.sortedWith(
+                    compareByDescending<AccuracySnapshot> { it.targetEpochMillis }
+                        .thenBy { it.leadHours }
+                        .thenBy { it.modelWireId },
+                ).take(MAX_PENDING_SNAPSHOTS)
+            }
+        }
+        val cleanBuckets = mergeAndCapBuckets(history.buckets.mapNotNull(::sanitizeBucket))
+        return history.copy(pending = cleanPending, buckets = cleanBuckets)
+    }
+
+    private fun sanitizeSnapshot(snapshot: AccuracySnapshot): AccuracySnapshot? {
+        val model = WeatherModel.fromWireId(snapshot.modelWireId) ?: return null
+        if (snapshot.leadHours !in LEAD_HOURS) return null
+        val temp = snapshot.temperatureC?.takeIf(::isValidTemp)
+        val wind = snapshot.windSpeedMs?.takeIf(::isValidWind)
+        val precip = snapshot.precipitationMm?.takeIf(::isValidPrecip)
+        if (temp == null && wind == null && precip == null) return null
+        val clampedRainHours = snapshot.rainHours.coerceIn(1, MAX_SNAPSHOT_RAIN_HOURS)
+        return snapshot.copy(
+            modelWireId = model.wireId,
+            temperatureC = temp,
+            windSpeedMs = wind,
+            precipitationMm = precip,
+            rainHours = clampedRainHours,
+        )
+    }
+
+    private fun sanitizeBucket(bucket: AccuracyBucket): AccuracyBucket? {
+        val model = WeatherModel.fromWireId(bucket.modelWireId) ?: return null
+        if (bucket.leadHours !in LEAD_HOURS) return null
+        val sampleCount = bucket.sampleCount.coerceAtLeast(0)
+        if (sampleCount == 0) return null
+        val tempCount = bucket.temperatureCount.coerceAtLeast(0)
+        val tempErr = if (tempCount > 0 && bucket.temperatureErrorSum.isFinite() && bucket.temperatureErrorSum >= 0.0) {
+            bucket.temperatureErrorSum
+        } else {
+            0.0
+        }
+        val safeTempCount = if (tempCount > 0 && bucket.temperatureErrorSum.isFinite() && bucket.temperatureErrorSum >= 0.0) tempCount else 0
+        val tempBias = if (safeTempCount > 0 && bucket.temperatureBiasSum.isFinite()) bucket.temperatureBiasSum else 0.0
+
+        val windCount = bucket.windCount.coerceAtLeast(0)
+        val windErr = if (windCount > 0 && bucket.windErrorSum.isFinite() && bucket.windErrorSum >= 0.0) {
+            bucket.windErrorSum
+        } else {
+            0.0
+        }
+        val safeWindCount = if (windCount > 0 && bucket.windErrorSum.isFinite() && bucket.windErrorSum >= 0.0) windCount else 0
+        val windBias = if (safeWindCount > 0 && bucket.windBiasSum.isFinite()) bucket.windBiasSum else 0.0
+
+        val rainCount = bucket.rainCount.coerceAtLeast(0)
+        val rainHits = bucket.rainHits.coerceIn(0, rainCount)
+        val rainFalseAlarms = bucket.rainFalseAlarms.coerceIn(0, (rainCount - rainHits).coerceAtLeast(0))
+
+        val relCount = if (bucket.relativeCount > 0 && bucket.relativeScoreSum.isFinite()) bucket.relativeCount else 0
+        val relSum = if (relCount > 0) bucket.relativeScoreSum else 0.0
+        val tempRelCount = if (bucket.temperatureRelativeCount > 0 && bucket.temperatureRelativeSum.isFinite()) bucket.temperatureRelativeCount else 0
+        val tempRelSum = if (tempRelCount > 0) bucket.temperatureRelativeSum else 0.0
+        val rainRelCount = if (bucket.rainRelativeCount > 0 && bucket.rainRelativeSum.isFinite()) bucket.rainRelativeCount else 0
+        val rainRelSum = if (rainRelCount > 0) bucket.rainRelativeSum else 0.0
+        val windRelCount = if (bucket.windRelativeCount > 0 && bucket.windRelativeSum.isFinite()) bucket.windRelativeCount else 0
+        val windRelSum = if (windRelCount > 0) bucket.windRelativeSum else 0.0
+
+        return AccuracyBucket(
+            modelWireId = model.wireId,
+            utcDay = bucket.utcDay,
+            leadHours = bucket.leadHours,
+            sampleCount = sampleCount,
+            temperatureCount = safeTempCount,
+            temperatureErrorSum = tempErr,
+            windCount = safeWindCount,
+            windErrorSum = windErr,
+            rainCount = rainCount,
+            rainHits = rainHits,
+            relativeCount = relCount,
+            relativeScoreSum = relSum,
+            temperatureBiasSum = tempBias,
+            windBiasSum = windBias,
+            rainFalseAlarms = rainFalseAlarms,
+            temperatureRelativeCount = tempRelCount,
+            temperatureRelativeSum = tempRelSum,
+            rainRelativeCount = rainRelCount,
+            rainRelativeSum = rainRelSum,
+            windRelativeCount = windRelCount,
+            windRelativeSum = windRelSum,
+        )
+    }
+
+    private fun deduplicatePending(pending: List<AccuracySnapshot>): List<AccuracySnapshot> {
+        if (pending.size <= 1) return pending
+        val seen = LinkedHashMap<Triple<String, Int, Long>, AccuracySnapshot>(pending.size)
+        for (snap in pending) {
+            val key = Triple(snap.modelWireId, snap.leadHours, snap.targetEpochMillis)
+            if (key !in seen) seen[key] = snap
+        }
+        return seen.values.toList()
+    }
+
+    private fun mergeAndCapBuckets(buckets: List<AccuracyBucket>): List<AccuracyBucket> {
+        if (buckets.isEmpty()) return emptyList()
+        val merged = LinkedHashMap<BucketKey, AccuracyBucket>(buckets.size)
+        for (bucket in buckets) {
+            val key = BucketKey(bucket.modelWireId, bucket.utcDay, bucket.leadHours)
+            val existing = merged[key]
+            merged[key] = if (existing == null) bucket else existing + bucket
+        }
+        val list = merged.values.toList()
+        if (list.size <= MAX_BUCKETS) return list
+        return list.sortedWith(
+            compareByDescending<AccuracyBucket> { it.utcDay }
+                .thenBy { it.modelWireId }
+                .thenBy { it.leadHours },
+        ).take(MAX_BUCKETS)
+    }
 }

@@ -22,6 +22,9 @@ object ForecastAligner {
     /** Beyond 6 hours, interpolation would fabricate weather rather than bridge model steps. */
     const val MAX_INTERPOLATION_GAP_MILLIS: Long = 6L * HOUR_MILLIS
 
+    /** Hard cap on multi-hour precipitation step spans to prevent overflow from malformed data. */
+    const val MAX_PRECIP_STEP_HOURS: Int = 24
+
     /**
      * Floors [epochMillis] to the start of its UTC hour.
      */
@@ -68,8 +71,14 @@ object ForecastAligner {
      * Resolves a city's timezone ID cleanly, falling back to UTC if blank or unrecognized.
      */
     fun resolveTimeZone(timeZoneId: String?): TimeZone {
-        val id = timeZoneId?.trim().orEmpty()
-        if (id.isEmpty()) return TimeZone.getTimeZone("UTC")
+        val raw = timeZoneId?.trim().orEmpty()
+        if (raw.isEmpty()) return TimeZone.getTimeZone("UTC")
+        // Java's TimeZone accepts "GMT+05:30" / "GMT-03:00" but not "UTC+05:30".
+        val id = if (raw.length > 3 && raw.startsWith("UTC", ignoreCase = true) && (raw[3] == '+' || raw[3] == '-')) {
+            "GMT" + raw.substring(3)
+        } else {
+            raw
+        }
         val zone = TimeZone.getTimeZone(id)
         // Java returns "GMT" for unknown IDs; accept explicit GMT/UTC/offset IDs, otherwise fall back to UTC.
         return if (zone.id == "GMT" && !id.equals("GMT", ignoreCase = true) && !id.equals("UTC", ignoreCase = true) && !id.startsWith("GMT", ignoreCase = true)) {
@@ -98,11 +107,16 @@ object ForecastAligner {
         val pointCount = ordered.size
         val result = arrayOfNulls<ForecastPoint>(size)
         var cursor = -1
+        var lastPrecipCursor = -1
 
         for (i in 0 until size) {
             val time = gridMillis[i]
             while (cursor + 1 < pointCount && ordered[cursor + 1].epochMillis <= time) {
                 cursor++
+                val candidate = ordered[cursor]
+                if (candidate.precipitationMm != null || candidate.precipitationProbabilityPct != null) {
+                    lastPrecipCursor = cursor
+                }
             }
 
             val prev = if (cursor >= 0) ordered[cursor] else null
@@ -126,35 +140,37 @@ object ForecastAligner {
             var bestStepHours = 1
             var bestStepTotal: Double? = null
 
-            // At most two non-overlapping precipitation intervals can intersect [time, time + 1h).
-            for (offset in 0..1) {
-                val idx = cursor + offset
-                if (idx < 0 || idx >= pointCount) continue
+            fun accumulateIndex(idx: Int) {
+                if (idx < 0 || idx >= pointCount) return
                 val pt = ordered[idx]
                 val nextPt = if (idx + 1 < pointCount) ordered[idx + 1] else null
                 val periodEnd = effectivePrecipitationEnd(pt, nextPt)
-                if (pt.epochMillis >= hourEnd || periodEnd <= time) continue
+                if (pt.epochMillis >= hourEnd || periodEnd <= time) return
 
-                val prob = pt.precipitationProbabilityPct
-                if (prob != null && (maxProb == null || prob > maxProb)) {
+                val prob = pt.precipitationProbabilityPct?.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0)
+                if (prob != null && (maxProb == null || prob > maxProb!!)) {
                     maxProb = prob
                 }
 
-                val amount = pt.precipitationMm
+                val amount = pt.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 }
                 if (amount != null) {
                     val overlapStart = if (pt.epochMillis > time) pt.epochMillis else time
                     val overlapEnd = if (periodEnd < hourEnd) periodEnd else hourEnd
                     val overlap = overlapEnd - overlapStart
                     val periodDuration = periodEnd - pt.epochMillis
                     if (overlap > 0L && periodDuration > 0L) {
-                        precipAccum += amount * overlap.toDouble() / periodDuration.toDouble()
-                        coveredMillis += overlap
+                        val contribution = amount * overlap.toDouble() / periodDuration.toDouble()
+                        if (contribution.isFinite()) {
+                            precipAccum += contribution
+                            coveredMillis += overlap
+                        }
                     }
 
-                    val stepHours = pt.precipitationStepHours.coerceAtLeast(1)
-                    val stepTotal = pt.precipitationStepTotalMm ?: if (stepHours > 1) amount else null
+                    val stepHours = pt.precipitationStepHours.coerceIn(1, MAX_PRECIP_STEP_HOURS)
+                    val stepTotal = pt.precipitationStepTotalMm?.takeIf { it.isFinite() && it >= 0.0 }
+                        ?: if (stepHours > 1) amount else null
                     if (stepHours > 1 && stepTotal != null) {
-                        if (bestStepTotal == null || stepTotal > bestStepTotal) {
+                        if (bestStepTotal == null || stepTotal > bestStepTotal!!) {
                             bestStepHours = stepHours
                             bestStepTotal = stepTotal
                         }
@@ -162,7 +178,19 @@ object ForecastAligner {
                 }
             }
 
-            val precip = if (coveredMillis * 2L >= HOUR_MILLIS) precipAccum else null
+            // At most two non-overlapping precipitation intervals can intersect [time, time + 1h).
+            // Also check lastPrecipCursor when an intermediate non-precip point sits inside an active multi-hour step.
+            val primaryIdx = if (cursor >= 0 && ordered[cursor].precipitationMm == null && ordered[cursor].precipitationProbabilityPct == null && lastPrecipCursor >= 0) {
+                lastPrecipCursor
+            } else {
+                cursor
+            }
+            accumulateIndex(primaryIdx)
+            if (cursor + 1 != primaryIdx) {
+                accumulateIndex(cursor + 1)
+            }
+
+            val precip = if (coveredMillis * 2L >= HOUR_MILLIS && precipAccum.isFinite()) precipAccum else null
             val weatherCode = resolveWeatherCode(time, prev, next)
 
             if (
@@ -237,11 +265,13 @@ object ForecastAligner {
     }
 
     /**
-     * Euclidean modulo for a positive [divisor]: always returns a value in `[0.0, divisor)`.
+     * Euclidean modulo for a positive [divisor]: always returns a finite value strictly in `[0.0, divisor)`.
      */
     fun positiveMod(value: Double, divisor: Double): Double {
+        if (!value.isFinite() || !divisor.isFinite() || divisor <= 0.0) return 0.0
         val rem = value % divisor
-        return if (rem < 0.0) rem + divisor else if (rem == 0.0) 0.0 else rem
+        val shifted = if (rem < 0.0) rem + divisor else rem
+        return if (shifted >= divisor || shifted == 0.0) 0.0 else shifted
     }
 
     private fun isSorted(points: List<ForecastPoint>): Boolean {
@@ -258,13 +288,14 @@ object ForecastAligner {
         from: Double?,
         to: Double?,
     ): Double? {
-        if (prev == null || from == null) return null
+        if (prev == null || from == null || !from.isFinite()) return null
         if (prev.epochMillis == time) return from
-        if (next == null || to == null) return null
+        if (next == null || to == null || !to.isFinite()) return null
         val gap = next.epochMillis - prev.epochMillis
         if (gap <= 0L || gap > MAX_INTERPOLATION_GAP_MILLIS) return null
         val fraction = (time - prev.epochMillis).toDouble() / gap.toDouble()
-        return from + (to - from) * fraction
+        val interpolated = from + (to - from) * fraction
+        return interpolated.takeIf { it.isFinite() }
     }
 
     /**
@@ -275,9 +306,9 @@ object ForecastAligner {
         prev: ForecastPoint?,
         next: ForecastPoint?,
     ): Double? {
-        val from = prev?.windDirectionDeg ?: return null
+        val from = prev?.windDirectionDeg?.takeIf { it.isFinite() } ?: return null
         if (prev.epochMillis == time) return positiveMod(from, 360.0)
-        val to = next?.windDirectionDeg ?: return null
+        val to = next?.windDirectionDeg?.takeIf { it.isFinite() } ?: return null
         val gap = next.epochMillis - prev.epochMillis
         if (gap <= 0L || gap > MAX_INTERPOLATION_GAP_MILLIS) return null
         val delta = positiveMod(positiveMod(to - from, 360.0) + 540.0, 360.0) - 180.0
@@ -286,7 +317,7 @@ object ForecastAligner {
     }
 
     private fun effectivePrecipitationEnd(point: ForecastPoint, nextPoint: ForecastPoint?): Long {
-        val stepHours = point.precipitationStepHours.coerceAtLeast(1)
+        val stepHours = point.precipitationStepHours.coerceIn(1, MAX_PRECIP_STEP_HOURS)
         val naturalEnd = point.epochMillis + stepHours * HOUR_MILLIS
         // If points are already pre-spread onto hourly timestamps while carrying stepTotal metadata,
         // clamp to the next point so overlapping hourly points are never double-counted.
@@ -312,7 +343,7 @@ object ForecastAligner {
             }
         }
         if (prev?.weatherCode != null) {
-            val stepEnd = prev.epochMillis + prev.precipitationStepHours.coerceAtLeast(1) * HOUR_MILLIS
+            val stepEnd = prev.epochMillis + prev.precipitationStepHours.coerceIn(1, MAX_PRECIP_STEP_HOURS) * HOUR_MILLIS
             if (time < stepEnd) return prev.weatherCode
         }
         return null

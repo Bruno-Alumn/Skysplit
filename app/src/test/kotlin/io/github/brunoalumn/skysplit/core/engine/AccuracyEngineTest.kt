@@ -344,4 +344,192 @@ class AccuracyEngineTest {
         assertTrue(fileCsv.startsWith("skysplit-accuracy-new-york-city-"))
         assertTrue(fileCsv.endsWith(".csv"))
     }
+
+    @Test
+    fun `AccuracyEngine enforces storage growth caps, deduplicates buckets, and resists corrupt JSON or outliers`() {
+        val today = AccuracyEngine.utcDay(baseUtc)
+
+        // 1. Cap pending snapshots to MAX_PENDING_SNAPSHOTS keeping newest, and cap huge rainHours
+        val hugePending = (0 until 2_000).map { i ->
+            AccuracySnapshot(
+                modelWireId = WeatherModel.entries[i % WeatherModel.entries.size].wireId,
+                leadHours = AccuracyEngine.LEAD_HOURS[i % AccuracyEngine.LEAD_HOURS.size],
+                targetEpochMillis = baseUtc - 10 * hourMs + (i % 60) * hourMs + (i / 60) * 60_000L,
+                temperatureC = 15.0,
+                rainHours = 1_000_000, // malicious huge rainHours must be clamped to 24
+            )
+        }
+        // Duplicate bucket keys + corrupt negative counts + NaN sums
+        val corruptBuckets = (0 until 1_400).map { i ->
+            AccuracyBucket(
+                modelWireId = WeatherModel.entries[i % WeatherModel.entries.size].wireId,
+                utcDay = today - (i % 25),
+                leadHours = AccuracyEngine.LEAD_HOURS[i % AccuracyEngine.LEAD_HOURS.size],
+                sampleCount = 1,
+                temperatureCount = 1,
+                temperatureErrorSum = 1.0,
+                rainCount = 1,
+                rainHits = 5, // corrupt hits > count
+                rainFalseAlarms = 9, // corrupt false alarms > errors
+            )
+        } + AccuracyBucket(
+            modelWireId = WeatherModel.ECMWF.wireId,
+            utcDay = today,
+            leadHours = 6,
+            sampleCount = 4,
+            temperatureCount = 4,
+            temperatureErrorSum = Double.NaN,
+            temperatureBiasSum = Double.POSITIVE_INFINITY,
+        )
+
+        val pruned = AccuracyEngine.prune(
+            AccuracyHistoryFile(cityId = "stress", pending = hugePending, buckets = corruptBuckets),
+            nowMillis = baseUtc,
+        )
+        assertTrue(pruned.pending.size <= AccuracyEngine.MAX_PENDING_SNAPSHOTS)
+        assertTrue(pruned.pending.all { it.rainHours in 1..AccuracyEngine.MAX_SNAPSHOT_RAIN_HOURS })
+        assertTrue(pruned.buckets.size <= AccuracyEngine.MAX_BUCKETS)
+        // Duplicate (model, day, lead) buckets are merged cleanly, and hits/falseAlarms are clamped
+        val distinctKeys = pruned.buckets.map { Triple(it.modelWireId, it.utcDay, it.leadHours) }.toSet()
+        assertEquals(pruned.buckets.size, distinctKeys.size)
+        assertTrue(pruned.buckets.all { it.rainHits <= it.rainCount && it.rainFalseAlarms <= (it.rainCount - it.rainHits) })
+        assertTrue(pruned.buckets.all { it.temperatureErrorSum.isFinite() && it.temperatureBiasSum.isFinite() })
+
+        // Encoding & decoding never throw even when given raw NaN snapshots/buckets
+        val encoded = AccuracyEngine.encodeHistory(
+            AccuracyHistoryFile(cityId = "stress", pending = pruned.pending, buckets = corruptBuckets),
+        )
+        val decoded = AccuracyEngine.decodeHistory(encoded, fallbackCityId = "stress")
+        assertTrue(decoded.pending.size <= AccuracyEngine.MAX_PENDING_SNAPSHOTS)
+        assertTrue(decoded.buckets.all { it.temperatureErrorSum.isFinite() })
+
+        // Extreme outlier observation (999°C) does not poison verified score
+        val pendingOne = AccuracySnapshot(
+            modelWireId = WeatherModel.ECMWF.wireId,
+            leadHours = 6,
+            targetEpochMillis = baseUtc - 2 * hourMs,
+            temperatureC = 15.0,
+            windSpeedMs = 4.0,
+            precipitationMm = 0.0,
+        )
+        val verified = AccuracyEngine.verify(
+            history = AccuracyHistoryFile(cityId = "stress", pending = listOf(pendingOne)),
+            observations = listOf(
+                HourlyObservation(
+                    epochMillis = baseUtc - 2 * hourMs,
+                    temperatureC = 999.0, // corrupt sensor outlier
+                    windSpeedMs = 4.0,
+                    precipitationMm = 0.0,
+                ),
+            ),
+            nowMillis = baseUtc,
+        )
+        assertEquals(1, verified.buckets.size)
+        assertEquals(0, verified.buckets[0].temperatureCount) // outlier temp ignored
+        assertEquals(1, verified.buckets[0].windCount) // valid wind still verified
+    }
+
+    @Test
+    fun `findLeader enforces per-metric 12-check threshold and modelWeights guards NaN scores`() {
+        val today = AccuracyEngine.utcDay(baseUtc)
+        // Models have 14 overall/temp checks, but only 8 rain checks (< 12 required for RAIN leader!)
+        val history = AccuracyHistoryFile(
+            cityId = "lisbon",
+            buckets = listOf(
+                AccuracyBucket(
+                    modelWireId = WeatherModel.ECMWF.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 14,
+                    temperatureCount = 14,
+                    temperatureErrorSum = 2.8,
+                    rainCount = 8,
+                    rainHits = 8,
+                ),
+                AccuracyBucket(
+                    modelWireId = WeatherModel.GFS.wireId,
+                    utcDay = today,
+                    leadHours = 6,
+                    sampleCount = 14,
+                    temperatureCount = 14,
+                    temperatureErrorSum = 28.0,
+                    rainCount = 8,
+                    rainHits = 2,
+                ),
+            ),
+        )
+        val tempSummary = AccuracyEngine.summarize(history, "Lisbon", metric = AccuracyMetric.TEMPERATURE)
+        assertNotNull(AccuracyEngine.findLeader(tempSummary, AccuracyMetric.TEMPERATURE))
+
+        val rainSummary = AccuracyEngine.summarize(history, "Lisbon", metric = AccuracyMetric.RAIN)
+        // Only 8 rain checks < 12 -> no clear leader on RAIN despite 14 overall checks
+        assertNull(AccuracyEngine.findLeader(rainSummary, AccuracyMetric.RAIN))
+
+        // modelWeights ignores NaN scores instead of producing NaN weights
+        val nanSummary = tempSummary.copy(
+            scores = tempSummary.scores.mapIndexed { idx, s ->
+                if (idx == 0) s.copy(overallScore = Double.NaN) else s
+            },
+        )
+        assertTrue(AccuracyEngine.modelWeights(nanSummary).isEmpty())
+    }
+
+    @Test
+    fun `AccuracyExporter neutralizes CSV formula injection while preserving negative numeric bias and valid JSON`() {
+        val baseDay = AccuracyEngine.utcDay(baseUtc)
+        val history = AccuracyHistoryFile(
+            cityId = "evil",
+            buckets = listOf(
+                AccuracyBucket(
+                    modelWireId = WeatherModel.ECMWF.wireId,
+                    utcDay = baseDay,
+                    leadHours = 6,
+                    sampleCount = 8,
+                    temperatureCount = 8,
+                    temperatureErrorSum = 6.4,
+                    temperatureBiasSum = -6.4, // -0.800°C negative numeric bias!
+                    windCount = 8,
+                    windErrorSum = 12.0,
+                    windBiasSum = -12.0, // -1.500 m/s negative numeric bias!
+                ),
+            ),
+        )
+        val maliciousCity = io.github.brunoalumn.skysplit.core.model.City(
+            id = "evil",
+            name = "=CMD|' /C calc'!A0",
+            latitude = Double.NaN,
+            longitude = Double.POSITIVE_INFINITY,
+            timeZoneId = "UTC",
+        )
+        val summary = AccuracyEngine.summarize(history, cityName = maliciousCity.name, locale = Locale.US)
+
+        val csv = AccuracyExporter.exportCsv(city = maliciousCity, summary = summary, history = history)
+        val dataLines = csv.trim().split("\r\n").drop(1)
+        assertTrue(dataLines.isNotEmpty())
+        // Malicious city name is neutralized with leading single quote
+        assertTrue(dataLines.all { it.contains("'=CMD|' /C calc'!A0") })
+        // Negative numeric bias columns remain pure numbers (NOT prefixed with ')
+        val modelRow = dataLines.first { it.startsWith("model_summary,") }
+        assertTrue(modelRow.contains(",-0.800,"), "Expected unquoted negative temp_bias_c in: $modelRow")
+        assertTrue(modelRow.contains(",-1.500,"), "Expected unquoted negative wind_bias_ms in: $modelRow")
+
+        // Direct formula-injection unit cases
+        assertEquals("'=SUM(A1)", AccuracyExporter.escapeCsvField("=SUM(A1)"))
+        assertEquals("'+1+1", AccuracyExporter.escapeCsvField("+1+1"))
+        assertEquals("'-2+3", AccuracyExporter.escapeCsvField("-2+3"))
+        assertEquals("'@SUM(1)", AccuracyExporter.escapeCsvField("@SUM(1)"))
+        assertEquals("'\t=1+1", AccuracyExporter.escapeCsvField("\t=1+1"))
+        assertEquals("' =1+1", AccuracyExporter.escapeCsvField(" =1+1"))
+        assertEquals("-0.850", AccuracyExporter.escapeCsvField("-0.850", allowSignedNumber = true))
+        assertEquals("'-1+1", AccuracyExporter.escapeCsvField("-1+1", allowSignedNumber = true))
+
+        // JSON export handles NaN/Inf without throwing
+        val nanSummary = summary.copy(
+            scores = summary.scores.map { it.copy(overallScore = Double.NaN, temperatureMaeC = Double.POSITIVE_INFINITY) },
+        )
+        val json = AccuracyExporter.exportJson(city = maliciousCity, summary = nanSummary, history = history, exportedAtMillis = baseUtc)
+        assertTrue(json.contains("\"overallScore\": 0.0"))
+        assertTrue(json.contains("\"temperatureMaeC\": null"))
+        assertTrue(json.contains("\"latitude\": 0.0"))
+    }
 }

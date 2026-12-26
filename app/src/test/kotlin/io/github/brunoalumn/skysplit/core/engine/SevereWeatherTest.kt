@@ -221,4 +221,103 @@ class SevereWeatherTest {
         assertNull(ForecastEndpoints.officialWarningsEndpoint(testCity.copy(countryCode = "JP")))
         assertNull(ForecastEndpoints.officialWarningsEndpoint(testCity.copy(countryCode = "")))
     }
+
+    @Test
+    fun `officialCoversKind avoids substring false positives on advisory or service and still deduplicates true ice warnings`() {
+        val iceComp = buildComparison(weatherCode = 66) // Freezing rain
+        val unrelatedAdvisory = WeatherAdvisory(
+            id = "nws:fog-1",
+            kind = WeatherAdvisoryKind.OFFICIAL,
+            severity = WeatherAdvisorySeverity.MODERATE,
+            title = "Dense Fog Advisory",
+            summary = "National Weather Service localized mist risk",
+            source = "NWS",
+            onsetMillis = baseMillis,
+            expiresMillis = baseMillis + 6L * ForecastAligner.HOUR_MILLIS,
+            isOfficial = true,
+        )
+        // Must NOT suppress consensus FREEZING_RAIN due to "is" in Advisory/mist/risk or "ice" in Service!
+        assertFalse(SevereWeatherEngine.officialCoversKind(unrelatedAdvisory, WeatherAdvisoryKind.FREEZING_RAIN))
+        val mergedWithFog = SevereWeatherEngine.evaluate(
+            comparison = iceComp,
+            officialWarnings = listOf(unrelatedAdvisory),
+            nowMillis = baseMillis,
+        )
+        assertTrue(mergedWithFog.any { it.kind == WeatherAdvisoryKind.FREEZING_RAIN })
+
+        // Genuine ice / Norwegian isdekke / German Glätte warnings DO suppress duplicate consensus freezing rain
+        val realIce = unrelatedAdvisory.copy(id = "nws:ice-1", title = "Ice Storm Warning", summary = "Heavy freezing rain")
+        val norwegianIce = unrelatedAdvisory.copy(id = "metno:ice-1", title = "Isdekke", summary = "Underkjølt regn")
+        assertTrue(SevereWeatherEngine.officialCoversKind(realIce, WeatherAdvisoryKind.FREEZING_RAIN))
+        assertTrue(SevereWeatherEngine.officialCoversKind(norwegianIce, WeatherAdvisoryKind.FREEZING_RAIN))
+        val mergedWithIce = SevereWeatherEngine.evaluate(
+            comparison = iceComp,
+            officialWarnings = listOf(realIce),
+            nowMillis = baseMillis,
+        )
+        assertFalse(mergedWithIce.any { it.kind == WeatherAdvisoryKind.FREEZING_RAIN })
+    }
+
+    @Test
+    fun `evaluate filters malformed timestamps, deduplicates keeping highest severity, and ignores NaN metrics`() {
+        val invertedWindow = WeatherAdvisory(
+            id = "bad:inverted",
+            kind = WeatherAdvisoryKind.OFFICIAL,
+            severity = WeatherAdvisorySeverity.EXTREME,
+            title = "Inverted Window",
+            summary = "Invalid",
+            source = "NWS",
+            onsetMillis = baseMillis + 5L * ForecastAligner.HOUR_MILLIS,
+            expiresMillis = baseMillis + 2L * ForecastAligner.HOUR_MILLIS,
+            isOfficial = true,
+        )
+        val blankTitle = invertedWindow.copy(id = "bad:blank", title = "   ", onsetMillis = baseMillis, expiresMillis = baseMillis + 4L * ForecastAligner.HOUR_MILLIS)
+        val dupLow = WeatherAdvisory(
+            id = "nws:dup-1",
+            kind = WeatherAdvisoryKind.OFFICIAL,
+            severity = WeatherAdvisorySeverity.MODERATE,
+            title = "Wind Advisory",
+            summary = "Moderate",
+            source = "NWS",
+            onsetMillis = baseMillis,
+            expiresMillis = baseMillis + 6L * ForecastAligner.HOUR_MILLIS,
+            isOfficial = true,
+        )
+        val dupHigh = dupLow.copy(severity = WeatherAdvisorySeverity.EXTREME, title = "High Wind Warning")
+
+        val evaluated = SevereWeatherEngine.evaluate(
+            comparison = null,
+            officialWarnings = listOf(invertedWindow, blankTitle, dupLow, dupHigh),
+            nowMillis = baseMillis,
+        )
+        assertEquals(1, evaluated.size)
+        assertEquals(WeatherAdvisorySeverity.EXTREME, evaluated[0].severity)
+        assertEquals("High Wind Warning", evaluated[0].title)
+
+        // NaN gusts/rain/apparentTemp do not trigger bogus extreme alerts; apparent NaN falls back to finite temp
+        val nanComp = ConsensusEngine.compute(
+            city = testCity,
+            modelForecasts = mapOf(
+                WeatherModel.ECMWF to ModelForecast(
+                    model = WeatherModel.ECMWF,
+                    fetchedAtMillis = baseMillis,
+                    points = (0 until 6).map { h ->
+                        ForecastPoint(
+                            epochMillis = baseMillis + h * ForecastAligner.HOUR_MILLIS,
+                            temperatureC = if (h == 1) 41.0 else 20.0,
+                            apparentTemperatureC = Double.NaN,
+                            windGustsMs = Double.POSITIVE_INFINITY,
+                            precipitationMm = Double.POSITIVE_INFINITY,
+                        )
+                    },
+                ),
+            ),
+            enabledModels = setOf(WeatherModel.ECMWF),
+            nowMillis = baseMillis,
+        )
+        val consensus = SevereWeatherEngine.evaluate(nanComp, nowMillis = baseMillis)
+        assertEquals(1, consensus.size)
+        assertEquals(WeatherAdvisoryKind.EXTREME_HEAT, consensus[0].kind)
+        assertEquals(WeatherAdvisorySeverity.EXTREME, consensus[0].severity)
+    }
 }

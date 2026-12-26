@@ -253,4 +253,49 @@ class AtmosphereAndSolarTest {
         assertEquals(0.0, ConsensusEngine.modelDeltaAgainstConsensus(h0, WeatherModel.ICON, MetricKind.TEMP)!!, 1e-6)
         assertNull(ConsensusEngine.modelDeltaAgainstConsensus(h0, WeatherModel.GEM, MetricKind.TEMP))
     }
+
+    @Test
+    fun `solar calculator guards NaN, Infinity, -243C singularity, polar twilight, and Southern Hemisphere seasons`() {
+        // Non-finite coordinates and dew-point singularity at -243.04°C
+        assertEquals(0.0, SolarCalculator.elevationDegrees(utcMillis(2026, 6, 21, 12, 0), Double.NaN, 0.0), 1e-9)
+        assertEquals(0.0, SolarCalculator.elevationDegrees(utcMillis(2026, 6, 21, 12, 0), 40.0, Double.POSITIVE_INFINITY), 1e-9)
+        assertNull(SolarCalculator.dewPointFromHumidity(-243.04, 50.0))
+        assertNull(SolarCalculator.dewPointFromHumidity(Double.NaN, 50.0))
+        assertNull(SolarCalculator.dewPointFromHumidity(20.0, Double.POSITIVE_INFINITY))
+        assertTrue(SolarCalculator.estimateUvIndex(60.0, Double.NaN) > 8.0)
+        assertEquals(0.0, SolarCalculator.estimateUvIndex(Double.NaN, 0.0), 1e-9)
+
+        // Polar night in Tromso on Nov 30: sun never rises above -0.833°, but civil twilight (-6°) DOES occur!
+        val osloTz = TimeZone.getTimeZone("Europe/Oslo")
+        val tromsoNov30 = SolarCalculator.computeSolarDay(utcMillis(2026, 11, 30, 11, 0), 69.65, 18.96, osloTz)
+        assertTrue(tromsoNov30.isPolarNight)
+        assertNull(tromsoNov30.sunriseMillis)
+        assertNull(tromsoNov30.sunsetMillis)
+        assertNotNull(tromsoNov30.morningBlueStartMillis)
+        assertNotNull(tromsoNov30.eveningBlueEndMillis)
+
+        // Polar day in Tromso on June 21: sun stays above -0.833° all day, but dips below +6° (golden hour) around midnight!
+        val tromsoJun21 = SolarCalculator.computeSolarDay(utcMillis(2026, 6, 21, 12, 0), 69.65, 18.96, osloTz)
+        assertTrue(tromsoJun21.isPolarDay)
+        assertNull(tromsoJun21.sunriseMillis)
+        assertNull(tromsoJun21.sunsetMillis)
+        assertNotNull(tromsoJun21.morningGoldenEndMillis)
+        assertNotNull(tromsoJun21.eveningGoldenStartMillis)
+
+        // Southern Hemisphere Antarctica (McMurdo -77.85, 166.67): polar day in December, polar night in June
+        val aucklandTz = TimeZone.getTimeZone("Pacific/Auckland")
+        val mcMurdoDec = SolarCalculator.computeSolarDay(utcMillis(2026, 12, 21, 0, 0), -77.85, 166.67, aucklandTz)
+        assertTrue(mcMurdoDec.isPolarDay)
+        assertEquals(1440, mcMurdoDec.daylightDurationMinutes)
+        val mcMurdoJun = SolarCalculator.computeSolarDay(utcMillis(2026, 6, 21, 0, 0), -77.85, 166.67, aucklandTz)
+        assertTrue(mcMurdoJun.isPolarNight)
+        assertEquals(0, mcMurdoJun.daylightDurationMinutes)
+
+        // DST 23h spring-forward day in America/New_York (2026-03-08)
+        val nyTz = TimeZone.getTimeZone("America/New_York")
+        val dstDay = SolarCalculator.computeSolarDay(utcMillis(2026, 3, 8, 16, 0), 40.71, -74.01, nyTz)
+        assertEquals(23L * ForecastAligner.HOUR_MILLIS, dstDay.dayEndMillis - dstDay.dayStartMillis)
+        assertNotNull(dstDay.sunriseMillis)
+        assertNotNull(dstDay.sunsetMillis)
+    }
 }
