@@ -1,6 +1,5 @@
 package io.github.brunoalumn.skysplit.widget
 
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
@@ -13,21 +12,22 @@ import android.text.format.DateFormat
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
-import androidx.core.content.ContextCompat
-import io.github.brunoalumn.skysplit.MainActivity
+import androidx.core.content.edit
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Interactive 4×2 home-screen & lock-screen consensus sparkline widget built on pure Android
  * [RemoteViews] and an offscreen [android.graphics.Canvas] bitmap rendered strictly from disk cache.
  *
  * Tapping the subtle `12 h` / `48 h` horizon pill toggles the plotted window per widget instance
- * immediately without waking the network or scheduling background alarms.
+ * immediately on [Dispatchers.IO] without waking the network or scheduling background alarms.
  */
 class SparklineWidgetProvider : AppWidgetProvider() {
 
@@ -38,17 +38,7 @@ class SparklineWidgetProvider : AppWidgetProvider() {
                 AppWidgetManager.INVALID_APPWIDGET_ID,
             )
             if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-                val appContext = context.applicationContext
-                val manager = runCatching { AppWidgetManager.getInstance(appContext) }.getOrNull()
-                val activeIds = manager?.let {
-                    runCatching {
-                        it.getAppWidgetIds(ComponentName(appContext, SparklineWidgetProvider::class.java))
-                    }.getOrNull()
-                }
-                if (manager != null && activeIds != null && appWidgetId in activeIds) {
-                    toggleHorizon(appContext, appWidgetId)
-                    updateWidgetsAsync(appContext, manager, intArrayOf(appWidgetId))
-                }
+                toggleAndUpdateWidgetAsync(context, appWidgetId)
             }
             return
         }
@@ -74,12 +64,52 @@ class SparklineWidgetProvider : AppWidgetProvider() {
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         super.onDeleted(context, appWidgetIds)
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val editor = prefs.edit()
-        for (id in appWidgetIds) {
-            editor.remove(horizonKey(id))
+        if (appWidgetIds.isEmpty()) return
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
+        widgetScope.launch {
+            try {
+                withTimeoutOrNull(WIDGET_UPDATE_TIMEOUT_MILLIS) {
+                    val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    prefs.edit {
+                        for (id in appWidgetIds) {
+                            remove(horizonKey(id))
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            } finally {
+                pendingResult?.finish()
+            }
         }
-        editor.apply()
+    }
+
+    private fun toggleAndUpdateWidgetAsync(context: Context, appWidgetId: Int) {
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
+        widgetScope.launch {
+            try {
+                withTimeoutOrNull(WIDGET_UPDATE_TIMEOUT_MILLIS) {
+                    val manager = runCatching { AppWidgetManager.getInstance(appContext) }.getOrNull()
+                        ?: return@withTimeoutOrNull
+                    val activeIds = runCatching {
+                        manager.getAppWidgetIds(ComponentName(appContext, SparklineWidgetProvider::class.java))
+                    }.getOrNull() ?: return@withTimeoutOrNull
+                    if (appWidgetId !in activeIds) return@withTimeoutOrNull
+
+                    toggleHorizon(appContext, appWidgetId)
+                    renderAndPushWidgets(appContext, manager, intArrayOf(appWidgetId), overrideOptions = null)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep previous widget frame intact on transient I/O errors.
+            } finally {
+                pendingResult?.finish()
+            }
+        }
     }
 
     private fun updateWidgetsAsync(
@@ -93,33 +123,46 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         val pendingResult = goAsync()
         widgetScope.launch {
             try {
-                val cached = ConsensusWidgetProvider.loadCachedWidgetData(appContext)
-                val systemIs24Hour = DateFormat.is24HourFormat(appContext)
-                for (appWidgetId in appWidgetIds) {
-                    val options = overrideOptions ?: appWidgetManager.getAppWidgetOptions(appWidgetId)
-                    val horizon = readHorizon(appContext, appWidgetId)
-                    val model = SparklineWidgetFormatter.format(
-                        city = cached.city,
-                        comparison = cached.comparison,
-                        settings = cached.settings,
-                        horizon = horizon,
-                        nowMillis = cached.nowMillis,
-                        systemIs24Hour = systemIs24Hour,
-                    )
-                    val views = buildRemoteViews(
-                        context = appContext,
-                        appWidgetId = appWidgetId,
-                        model = model,
-                        themeMode = cached.settings.themeMode,
-                        options = options,
-                    )
-                    appWidgetManager.updateAppWidget(appWidgetId, views)
+                withTimeoutOrNull(WIDGET_UPDATE_TIMEOUT_MILLIS) {
+                    renderAndPushWidgets(appContext, appWidgetManager, appWidgetIds, overrideOptions)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 // Keep previous widget frame intact on transient I/O errors.
             } finally {
                 pendingResult?.finish()
             }
+        }
+    }
+
+    private suspend fun renderAndPushWidgets(
+        appContext: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray,
+        overrideOptions: Bundle?,
+    ) {
+        val cached = ConsensusWidgetProvider.loadCachedWidgetData(appContext)
+        val systemIs24Hour = DateFormat.is24HourFormat(appContext)
+        for (appWidgetId in appWidgetIds) {
+            val options = overrideOptions ?: appWidgetManager.getAppWidgetOptions(appWidgetId)
+            val horizon = readHorizon(appContext, appWidgetId)
+            val model = SparklineWidgetFormatter.format(
+                city = cached.city,
+                comparison = cached.comparison,
+                settings = cached.settings,
+                horizon = horizon,
+                nowMillis = cached.nowMillis,
+                systemIs24Hour = systemIs24Hour,
+            )
+            val views = buildRemoteViews(
+                context = appContext,
+                appWidgetId = appWidgetId,
+                model = model,
+                themeMode = cached.settings.themeMode,
+                options = options,
+            )
+            appWidgetManager.updateAppWidget(appWidgetId, views)
         }
     }
 
@@ -132,33 +175,42 @@ class SparklineWidgetProvider : AppWidgetProvider() {
     ): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_sparkline)
         val base = model.base
+        val configuration = context.resources.configuration
+        val (effectiveWidthDp, effectiveHeightDp) = WidgetDeepLink.resolveWidgetSizeDp(
+            options = options,
+            configuration = configuration,
+            defaultWidthDp = DEFAULT_WIDTH_DP,
+            defaultHeightDp = DEFAULT_HEIGHT_DP,
+        )
+        val layoutSpec = ConsensusWidgetFormatter.computeSparklineLayoutSpec(
+            widthDp = effectiveWidthDp,
+            heightDp = effectiveHeightDp,
+            fontScale = configuration.fontScale,
+            model = model,
+        )
 
-        val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
-        val minHeightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0
-        val effectiveWidthDp = if (minWidthDp > 0) minWidthDp else DEFAULT_WIDTH_DP
-        val effectiveHeightDp = if (minHeightDp > 0) minHeightDp else DEFAULT_HEIGHT_DP
-        val isCompactWidth = minWidthDp in 1 until COMPACT_WIDTH_THRESHOLD_DP
-        val fontScale = context.resources.configuration.fontScale.coerceIn(0.85f, 2.5f)
-        val fontDampen = if (fontScale > 1.25f) (1.25f / fontScale).coerceAtLeast(0.64f) else 1f
-
-        // Tap anywhere on the card to launch Skysplit cleanly.
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val launchPendingIntent = PendingIntent.getActivity(
-            context,
-            WIDGET_CLICK_REQUEST_CODE,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        // Tap anywhere on the card to launch Skysplit directly on the displayed city.
+        val launchPendingIntent = WidgetDeepLink.buildLaunchPendingIntent(
+            context = context,
+            appWidgetId = appWidgetId,
+            cityId = base.cityId,
+            source = WidgetDeepLink.SOURCE_WIDGET_SPARKLINE,
+            requestCode = WidgetDeepLink.sparklineLaunchRequestCode(appWidgetId),
         )
         views.setOnClickPendingIntent(R.id.widget_sparkline_root, launchPendingIntent)
         views.setContentDescription(R.id.widget_sparkline_root, model.contentDescription)
 
-        // Header: city + interactive 12 h / 48 h horizon pill
+        // Header: city + interactive 12 h / 48 h horizon pill (both font-dampened for 2x scale safety)
         views.setTextViewText(R.id.widget_sparkline_city, base.cityName)
+        views.setTextViewTextSize(R.id.widget_sparkline_city, TypedValue.COMPLEX_UNIT_SP, layoutSpec.cityTextSizeSp)
         if (model.hasSparkline) {
             views.setViewVisibility(R.id.widget_sparkline_horizon, View.VISIBLE)
             views.setTextViewText(R.id.widget_sparkline_horizon, model.horizon.badgeLabel)
+            views.setTextViewTextSize(
+                R.id.widget_sparkline_horizon,
+                TypedValue.COMPLEX_UNIT_SP,
+                layoutSpec.horizonTextSizeSp,
+            )
             views.setContentDescription(
                 R.id.widget_sparkline_horizon,
                 context.getString(
@@ -167,15 +219,10 @@ class SparklineWidgetProvider : AppWidgetProvider() {
                     model.horizon.toggled().spokenLabel,
                 ),
             )
-            val toggleIntent = Intent(context, SparklineWidgetProvider::class.java).apply {
-                action = ACTION_TOGGLE_HORIZON
-                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
-            }
-            val togglePendingIntent = PendingIntent.getBroadcast(
-                context,
-                TOGGLE_REQUEST_CODE_BASE + appWidgetId,
-                toggleIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            val togglePendingIntent = WidgetDeepLink.buildSparklineTogglePendingIntent(
+                context = context,
+                appWidgetId = appWidgetId,
+                action = ACTION_TOGGLE_HORIZON,
             )
             views.setOnClickPendingIntent(R.id.widget_sparkline_horizon, togglePendingIntent)
         } else {
@@ -184,10 +231,9 @@ class SparklineWidgetProvider : AppWidgetProvider() {
 
         // Hero temperature + agreement & rain line (safe under narrow width & 2x font scale)
         views.setTextViewText(R.id.widget_sparkline_temp, base.temperatureText)
-        val tempTextSizeSp = (if (isCompactWidth) 25f else 30f) * fontDampen
-        views.setTextViewTextSize(R.id.widget_sparkline_temp, TypedValue.COMPLEX_UNIT_SP, tempTextSizeSp)
-        views.setTextViewTextSize(R.id.widget_sparkline_badge, TypedValue.COMPLEX_UNIT_SP, 11.5f * fontDampen)
-        views.setTextViewTextSize(R.id.widget_sparkline_rain, TypedValue.COMPLEX_UNIT_SP, 11f * fontDampen)
+        views.setTextViewTextSize(R.id.widget_sparkline_temp, TypedValue.COMPLEX_UNIT_SP, layoutSpec.tempTextSizeSp)
+        views.setTextViewTextSize(R.id.widget_sparkline_badge, TypedValue.COMPLEX_UNIT_SP, layoutSpec.badgeTextSizeSp)
+        views.setTextViewTextSize(R.id.widget_sparkline_rain, TypedValue.COMPLEX_UNIT_SP, layoutSpec.rainTextSizeSp)
 
         val dotDrawableRes = when (base.agreementTone) {
             WidgetAgreementTone.HIGH -> R.drawable.widget_dot_high
@@ -201,27 +247,28 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         val secondaryLine = when {
             base.isPlaceholder -> base.updatedText
             base.isStale && base.updatedText.isNotBlank() ->
-                listOfNotNull(base.rainOutlookText?.takeIf { !isCompactWidth }, "Cached · ${base.updatedText}")
-                    .joinToString(" · ")
+                listOfNotNull(
+                    base.rainOutlookText?.takeIf { !layoutSpec.isCompactWidth },
+                    "Cached · ${base.updatedText}",
+                ).joinToString(" · ")
+            base.isStale -> "Cached"
             else -> base.rainOutlookText
         }
-        if (!secondaryLine.isNullOrBlank()) {
+        if (layoutSpec.showRainLine && !secondaryLine.isNullOrBlank()) {
             views.setViewVisibility(R.id.widget_sparkline_rain, View.VISIBLE)
             views.setTextViewText(R.id.widget_sparkline_rain, secondaryLine)
         } else {
             views.setViewVisibility(R.id.widget_sparkline_rain, View.GONE)
         }
 
-        // Offscreen Canvas sparkline bitmap
+        // Offscreen Canvas sparkline bitmap (hidden cleanly when vertical space is too tight)
         val isDark = resolveIsDark(context, themeMode)
-        val chartWidthDp = (effectiveWidthDp - 28).coerceIn(160, 360)
-        val chartHeightDp = (effectiveHeightDp - 78).coerceIn(52, 92)
-        val bitmap = if (model.hasSparkline) {
+        val bitmap = if (layoutSpec.showChart) {
             SparklineBitmapRenderer.render(
                 context = context,
                 model = model,
-                widthDp = chartWidthDp,
-                heightDp = chartHeightDp,
+                widthDp = layoutSpec.chartWidthDp,
+                heightDp = layoutSpec.chartHeightDp,
                 isDark = isDark,
             )
         } else {
@@ -244,40 +291,49 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         themeMode: ThemeMode,
         base: WidgetDisplayModel,
     ) {
+        val light = WidgetThemePalettes.LIGHT
+        val dark = WidgetThemePalettes.DARK
         val rainColorRes = if (base.isRainLikely && !base.isStale) R.color.widget_rain else R.color.widget_soft_ink
-        if (themeMode == ThemeMode.SYSTEM) {
+
+        if (themeMode == ThemeMode.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             views.setInt(R.id.widget_sparkline_root, "setBackgroundResource", R.drawable.widget_bg)
             views.setInt(R.id.widget_sparkline_horizon, "setBackgroundResource", R.drawable.widget_pill_bg)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                views.setColor(R.id.widget_sparkline_rain, "setTextColor", rainColorRes)
-            } else {
-                views.setTextColor(R.id.widget_sparkline_rain, ContextCompat.getColor(context, rainColorRes))
-            }
+            views.setColorInt(R.id.widget_sparkline_city, "setTextColor", light.ink, dark.ink)
+            views.setColorInt(R.id.widget_sparkline_horizon, "setTextColor", light.ink, dark.ink)
+            views.setColorInt(R.id.widget_sparkline_temp, "setTextColor", light.ink, dark.ink)
+            views.setColorInt(R.id.widget_sparkline_badge, "setTextColor", light.ink, dark.ink)
+            views.setColor(R.id.widget_sparkline_rain, "setTextColor", rainColorRes)
+            views.setColorInt(
+                R.id.widget_sparkline_dot,
+                "setColorFilter",
+                light.dotColor(base.agreementTone),
+                dark.dotColor(base.agreementTone),
+            )
             return
         }
 
-        val themed = createThemedContext(context, themeMode)
-        val bgRes = if (themeMode == ThemeMode.DARK) R.drawable.widget_bg_dark else R.drawable.widget_bg_light
-        val pillBgRes = if (themeMode == ThemeMode.DARK) R.drawable.widget_pill_bg_dark else R.drawable.widget_pill_bg_light
+        val isDark = resolveIsDark(context, themeMode)
+        val palette = if (isDark) dark else light
+        val bgRes = when (themeMode) {
+            ThemeMode.SYSTEM -> R.drawable.widget_bg
+            ThemeMode.DARK -> R.drawable.widget_bg_dark
+            ThemeMode.LIGHT -> R.drawable.widget_bg_light
+        }
+        val pillBgRes = when (themeMode) {
+            ThemeMode.SYSTEM -> R.drawable.widget_pill_bg
+            ThemeMode.DARK -> R.drawable.widget_pill_bg_dark
+            ThemeMode.LIGHT -> R.drawable.widget_pill_bg_light
+        }
+        val rainOrSoft = if (base.isRainLikely && !base.isStale) palette.rain else palette.softInk
+
         views.setInt(R.id.widget_sparkline_root, "setBackgroundResource", bgRes)
         views.setInt(R.id.widget_sparkline_horizon, "setBackgroundResource", pillBgRes)
-
-        val ink = ContextCompat.getColor(themed, R.color.widget_ink)
-        val softInk = ContextCompat.getColor(themed, R.color.widget_soft_ink)
-        val rainOrSoft = ContextCompat.getColor(themed, rainColorRes)
-        val dotColorRes = when (base.agreementTone) {
-            WidgetAgreementTone.HIGH -> R.color.widget_agreement_high
-            WidgetAgreementTone.MEDIUM -> R.color.widget_agreement_medium
-            WidgetAgreementTone.LOW -> R.color.widget_agreement_low
-            WidgetAgreementTone.NEUTRAL -> R.color.widget_agreement_neutral
-        }
-
-        views.setTextColor(R.id.widget_sparkline_city, ink)
-        views.setTextColor(R.id.widget_sparkline_horizon, ink)
-        views.setTextColor(R.id.widget_sparkline_temp, ink)
-        views.setTextColor(R.id.widget_sparkline_badge, ink)
+        views.setTextColor(R.id.widget_sparkline_city, palette.ink)
+        views.setTextColor(R.id.widget_sparkline_horizon, palette.ink)
+        views.setTextColor(R.id.widget_sparkline_temp, palette.ink)
+        views.setTextColor(R.id.widget_sparkline_badge, palette.ink)
         views.setTextColor(R.id.widget_sparkline_rain, rainOrSoft)
-        views.setInt(R.id.widget_sparkline_dot, "setColorFilter", ContextCompat.getColor(themed, dotColorRes))
+        views.setInt(R.id.widget_sparkline_dot, "setColorFilter", palette.dotColor(base.agreementTone))
     }
 
     private fun resolveIsDark(context: Context, themeMode: ThemeMode): Boolean = when (themeMode) {
@@ -289,18 +345,6 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    private fun createThemedContext(context: Context, themeMode: ThemeMode): Context {
-        val nightMask = when (themeMode) {
-            ThemeMode.DARK -> Configuration.UI_MODE_NIGHT_YES
-            ThemeMode.LIGHT -> Configuration.UI_MODE_NIGHT_NO
-            ThemeMode.SYSTEM -> return context
-        }
-        val config = Configuration(context.resources.configuration).apply {
-            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or nightMask
-        }
-        return context.createConfigurationContext(config)
-    }
-
     private fun readHorizon(context: Context, appWidgetId: Int): WidgetHorizon {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return WidgetHorizon.fromStored(prefs.getString(horizonKey(appWidgetId), null))
@@ -309,15 +353,13 @@ class SparklineWidgetProvider : AppWidgetProvider() {
     private fun toggleHorizon(context: Context, appWidgetId: Int) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val next = WidgetHorizon.fromStored(prefs.getString(horizonKey(appWidgetId), null)).toggled()
-        prefs.edit().putString(horizonKey(appWidgetId), next.name).apply()
+        prefs.edit { putString(horizonKey(appWidgetId), next.name) }
     }
 
     companion object {
         private const val ACTION_TOGGLE_HORIZON = "io.github.brunoalumn.skysplit.widget.TOGGLE_HORIZON"
         private const val PREFS_NAME = "skysplit_sparkline_widgets"
-        private const val WIDGET_CLICK_REQUEST_CODE = 28001
-        private const val TOGGLE_REQUEST_CODE_BASE = 28100
-        private const val COMPACT_WIDTH_THRESHOLD_DP = 210
+        private const val WIDGET_UPDATE_TIMEOUT_MILLIS = 8_000L
         private const val DEFAULT_WIDTH_DP = 276
         private const val DEFAULT_HEIGHT_DP = 140
 

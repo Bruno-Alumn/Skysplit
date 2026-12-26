@@ -16,24 +16,78 @@ import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.ui.theme.DarkSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.LightSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
+/** Uniformly scaled pixel dimensions and scale factor for [SparklineBitmapRenderer]. */
+data class SparklineBitmapGeometry(
+    val widthPx: Int,
+    val heightPx: Int,
+    val scale: Float,
+) {
+    val estimatedBytes: Long
+        get() = widthPx.toLong() * heightPx.toLong() * 4L
+}
+
 /**
  * Pure Android [Canvas] renderer producing a lightweight, high-DPI multi-model sparkline [Bitmap]
  * for [SparklineWidgetProvider].
  *
- * Dimensions are strictly bounded (<= 640×180 px, ~350 KB max) so RemoteViews Binder IPC
- * stays well below Android's 1 MB transaction limit across API 24–37.
+ * Dimensions are uniformly scaled and strictly bounded (<= 420 KB ARGB_8888) so RemoteViews
+ * Binder IPC stays well below Android's 1 MB transaction limit across API 24–37 without aspect
+ * ratio distortion.
  */
 object SparklineBitmapRenderer {
 
-    private const val MAX_WIDTH_PX = 640
-    private const val MAX_HEIGHT_PX = 180
-    private const val MIN_WIDTH_PX = 240
-    private const val MIN_HEIGHT_PX = 84
+    internal const val MIN_WIDTH_DP = 140
+    internal const val MAX_WIDTH_DP = 480
+    internal const val MIN_HEIGHT_DP = 44
+    internal const val MAX_HEIGHT_DP = 220
+
+    internal const val MAX_WIDTH_PX = 640
+    internal const val MAX_HEIGHT_PX = 240
+    internal const val MAX_BITMAP_BYTES = 420_000L
+
+    /**
+     * Computes uniform `(widthPx, heightPx, scale)` matching `(widthDp, heightDp)` aspect ratio
+     * while strictly respecting [MAX_WIDTH_PX], [MAX_HEIGHT_PX], and [MAX_BITMAP_BYTES].
+     */
+    fun computeRenderGeometry(
+        widthDp: Int,
+        heightDp: Int,
+        density: Float,
+    ): SparklineBitmapGeometry? {
+        if (widthDp < MIN_WIDTH_DP || heightDp < MIN_HEIGHT_DP) return null
+        val safeW = widthDp.coerceIn(MIN_WIDTH_DP, MAX_WIDTH_DP)
+        val safeH = heightDp.coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP)
+        val safeDensity = if (density.isFinite()) density.coerceIn(1f, 3f) else 1f
+
+        var scale = minOf(
+            safeDensity,
+            MAX_WIDTH_PX.toFloat() / safeW.toFloat(),
+            MAX_HEIGHT_PX.toFloat() / safeH.toFloat(),
+        ).coerceAtLeast(0.5f)
+
+        var pxW = (safeW * scale).roundToInt().coerceIn(1, MAX_WIDTH_PX)
+        var pxH = (safeH * scale).roundToInt().coerceIn(1, MAX_HEIGHT_PX)
+
+        val bytes = pxW.toLong() * pxH.toLong() * 4L
+        if (bytes > MAX_BITMAP_BYTES) {
+            val shrink = sqrt(MAX_BITMAP_BYTES.toDouble() / bytes.toDouble()).toFloat()
+            scale *= shrink
+            pxW = floor(pxW * shrink).toInt().coerceAtLeast(1)
+            pxH = floor(pxH * shrink).toInt().coerceAtLeast(1)
+        }
+
+        return SparklineBitmapGeometry(
+            widthPx = pxW,
+            heightPx = pxH,
+            scale = scale,
+        )
+    }
 
     fun render(
         context: Context,
@@ -43,14 +97,29 @@ object SparklineBitmapRenderer {
         isDark: Boolean,
     ): Bitmap? {
         if (!model.hasSparkline) return null
+        val finiteSamples = model.samples.filter { s ->
+            s.minTemp.isFinite() && s.medianTemp.isFinite() && s.maxTemp.isFinite()
+        }
+        if (finiteSamples.size < 2 || !model.minBound.isFinite() || !model.maxBound.isFinite()) {
+            return null
+        }
 
-        val density = context.resources.displayMetrics.density.coerceIn(1f, 3f)
-        val rawW = (widthDp * density).roundToInt().coerceIn(MIN_WIDTH_PX, MAX_WIDTH_PX)
-        val rawH = (heightDp * density).roundToInt().coerceIn(MIN_HEIGHT_PX, MAX_HEIGHT_PX)
-        val scale = rawW.toFloat() / widthDp.coerceAtLeast(120).toFloat()
+        val geometry = computeRenderGeometry(
+            widthDp = widthDp,
+            heightDp = heightDp,
+            density = context.resources.displayMetrics.density,
+        ) ?: return null
+
+        val rawW = geometry.widthPx
+        val rawH = geometry.heightPx
+        val scale = geometry.scale
 
         val colors = if (isDark) DarkSkysplitColors else LightSkysplitColors
-        val bitmap = createBitmap(rawW, rawH)
+        val bitmap = try {
+            createBitmap(rawW, rawH)
+        } catch (_: OutOfMemoryError) {
+            return null
+        }
         val canvas = Canvas(bitmap)
 
         val typeface = loadTypeface(context)
@@ -79,16 +148,17 @@ object SparklineBitmapRenderer {
             rawH - bottomAxisHeight,
         )
         if (plot.width() <= 16f || plot.height() <= 16f) {
-            return bitmap
+            bitmap.recycle()
+            return null
         }
 
-        val samples = model.samples
-        val lastIdx = (samples.size - 1).coerceAtLeast(1)
-        val span = (model.maxBound - model.minBound).coerceAtLeast(0.1)
+        val lastIdx = (finiteSamples.size - 1).coerceAtLeast(1)
+        val span = (model.maxBound - model.minBound).takeIf { it.isFinite() && it > 0.0 }?.coerceAtLeast(0.1) ?: 1.0
 
         fun xFor(index: Int): Float = plot.left + plot.width() * index / lastIdx
         fun yFor(temp: Double): Float {
-            val normalized = ((temp - model.minBound) / span).coerceIn(0.0, 1.0).toFloat()
+            val safeTemp = if (temp.isFinite()) temp else model.minBound
+            val normalized = ((safeTemp - model.minBound) / span).coerceIn(0.0, 1.0).toFloat()
             return plot.bottom - plot.height() * normalized
         }
 
@@ -110,20 +180,21 @@ object SparklineBitmapRenderer {
         }
 
         // Precipitation capsules along the baseline whenever rain is forecast
-        if (model.peakRainMm >= ConsensusEngine.RAIN_THRESHOLD_MM) {
+        val safePeakRain = if (model.peakRainMm.isFinite()) model.peakRainMm else 0.0
+        if (safePeakRain >= ConsensusEngine.RAIN_THRESHOLD_MM) {
             val rainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = colors.rainColor.copy(alpha = if (isDark) 0.55f else 0.45f).toArgb()
                 style = Paint.Style.FILL
             }
-            val rainScaleMax = max(model.peakRainMm, 3.0)
+            val rainScaleMax = max(safePeakRain, 3.0)
             val maxBarHeight = plot.height() * 0.34f
-            val stepPx = plot.width() / samples.size.coerceAtLeast(1)
+            val stepPx = plot.width() / finiteSamples.size.coerceAtLeast(1)
             val barHalfW = (stepPx * 0.28f).coerceIn(1.5f * scale, 4.5f * scale)
             val barRadius = barHalfW
             val barRect = RectF()
-            for (i in samples.indices) {
-                val rain = samples[i].rainMm
-                if (rain < ConsensusEngine.RAIN_THRESHOLD_MM) continue
+            for (i in finiteSamples.indices) {
+                val rain = finiteSamples[i].rainMm
+                if (!rain.isFinite() || rain < ConsensusEngine.RAIN_THRESHOLD_MM) continue
                 val ratio = sqrt((rain / rainScaleMax).coerceIn(0.0, 1.0)).toFloat()
                 val h = max(3f * scale, maxBarHeight * ratio)
                 val cx = xFor(i)
@@ -139,12 +210,12 @@ object SparklineBitmapRenderer {
 
         // Translucent multi-model spread band
         val bandPath = Path()
-        bandPath.moveTo(xFor(0), yFor(samples[0].maxTemp))
-        for (i in 1 until samples.size) {
-            bandPath.lineTo(xFor(i), yFor(samples[i].maxTemp))
+        bandPath.moveTo(xFor(0), yFor(finiteSamples[0].maxTemp))
+        for (i in 1 until finiteSamples.size) {
+            bandPath.lineTo(xFor(i), yFor(finiteSamples[i].maxTemp))
         }
-        for (i in samples.indices.reversed()) {
-            bandPath.lineTo(xFor(i), yFor(samples[i].minTemp))
+        for (i in finiteSamples.indices.reversed()) {
+            bandPath.lineTo(xFor(i), yFor(finiteSamples[i].minTemp))
         }
         bandPath.close()
         val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -166,8 +237,9 @@ object SparklineBitmapRenderer {
             modelPaint.color = colors.modelColor(series.model).copy(alpha = modelAlpha).toArgb()
             path.reset()
             var started = false
-            for (i in series.values.indices) {
-                val value = series.values[i]
+            val limit = minOf(series.values.size, finiteSamples.size)
+            for (i in 0 until limit) {
+                val value = series.values[i]?.takeIf { it.isFinite() }
                 if (value == null) {
                     started = false
                     continue
@@ -195,9 +267,9 @@ object SparklineBitmapRenderer {
             strokeJoin = Paint.Join.ROUND
         }
         path.reset()
-        path.moveTo(xFor(0), yFor(samples[0].medianTemp))
-        for (i in 1 until samples.size) {
-            path.lineTo(xFor(i), yFor(samples[i].medianTemp))
+        path.moveTo(xFor(0), yFor(finiteSamples[0].medianTemp))
+        for (i in 1 until finiteSamples.size) {
+            path.lineTo(xFor(i), yFor(finiteSamples[i].medianTemp))
         }
         canvas.drawPath(path, consensusPaint)
 
@@ -211,7 +283,7 @@ object SparklineBitmapRenderer {
             style = Paint.Style.FILL
         }
         val nowX = xFor(0)
-        val nowY = yFor(samples[0].medianTemp)
+        val nowY = yFor(finiteSamples[0].medianTemp)
         canvas.drawCircle(nowX, nowY, 4.2f * scale, dotHaloPaint)
         canvas.drawCircle(nowX, nowY, 2.7f * scale, dotPaint)
 
@@ -226,18 +298,20 @@ object SparklineBitmapRenderer {
         var lastTickRight = Float.NEGATIVE_INFINITY
         val lastTickIdx = model.axisTicks.lastIndex
         for ((idx, tick) in model.axisTicks.withIndex()) {
-            val rawX = plot.left + plot.width() * tick.fraction
+            if (!tick.fraction.isFinite() || tick.label.isBlank()) continue
+            val clampedFraction = tick.fraction.coerceIn(0f, 1f)
+            val rawX = plot.left + plot.width() * clampedFraction
             axisPaint.typeface = if (idx == 0) mediumTypeface else typeface
             val labelWidth = axisPaint.measureText(tick.label)
             val leftEdge: Float
             val drawX: Float
             when {
-                tick.fraction <= 0.02f -> {
+                clampedFraction <= 0.02f -> {
                     axisPaint.textAlign = Paint.Align.LEFT
                     drawX = rawX
                     leftEdge = rawX
                 }
-                tick.fraction >= 0.98f -> {
+                clampedFraction >= 0.98f -> {
                     axisPaint.textAlign = Paint.Align.RIGHT
                     drawX = rawX
                     leftEdge = rawX - labelWidth
@@ -253,7 +327,7 @@ object SparklineBitmapRenderer {
             val collidesWithEnd = idx in 1 until lastTickIdx && lastTickIdx > 0 && run {
                 val endTick = model.axisTicks[lastTickIdx]
                 val endWidth = axisPaint.measureText(endTick.label)
-                val endLeft = plot.left + plot.width() * endTick.fraction - endWidth
+                val endLeft = plot.left + plot.width() * endTick.fraction.coerceIn(0f, 1f) - endWidth
                 (leftEdge + labelWidth + minTickGapPx) > endLeft
             }
             if (!collidesWithPrev && !collidesWithEnd) {

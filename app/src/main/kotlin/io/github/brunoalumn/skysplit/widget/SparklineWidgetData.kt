@@ -1,5 +1,6 @@
 package io.github.brunoalumn.skysplit.widget
 
+import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.engine.convert
@@ -70,7 +71,7 @@ data class SparklineWidgetModel(
     val contentDescription: String,
 ) {
     val hasSparkline: Boolean
-        get() = !base.isPlaceholder && samples.size >= 2
+        get() = !base.isPlaceholder && samples.size >= 2 && minBound.isFinite() && maxBound.isFinite()
 }
 
 /**
@@ -128,10 +129,16 @@ object SparklineWidgetFormatter {
         for (i in slice.indices) {
             val hour = slice[i]
             val tempEnv = hour.temperatureC ?: continue
+            if (!tempEnv.min.isFinite() || !tempEnv.median.isFinite() || !tempEnv.max.isFinite()) {
+                continue
+            }
             val minConverted = unit.convert(tempEnv.min)
             val medianConverted = unit.convert(tempEnv.median)
             val maxConverted = unit.convert(tempEnv.max)
-            val rainMm = (hour.precipitationMm?.median ?: 0.0).coerceAtLeast(0.0)
+            if (!minConverted.isFinite() || !medianConverted.isFinite() || !maxConverted.isFinite()) {
+                continue
+            }
+            val rainMm = (hour.precipitationMm?.median?.takeIf { it.isFinite() } ?: 0.0).coerceAtLeast(0.0)
 
             validIndices.add(i)
             samples.add(
@@ -150,7 +157,7 @@ object SparklineWidgetFormatter {
             if (rainMm > peakRainMm) peakRainMm = rainMm
         }
 
-        if (samples.size < 2) {
+        if (samples.size < 2 || !rawMin.isFinite() || !rawMax.isFinite()) {
             return SparklineWidgetModel(
                 base = base,
                 horizon = horizon,
@@ -168,7 +175,10 @@ object SparklineWidgetFormatter {
 
         val modelSeries = comparison.models.map { model ->
             val values = validIndices.map { idx ->
-                slice[idx].modelValues[model]?.temperatureC?.let { unit.convert(it) }
+                slice[idx].modelValues[model]?.temperatureC
+                    ?.takeIf { it.isFinite() }
+                    ?.let { unit.convert(it) }
+                    ?.takeIf { it.isFinite() }
             }
             SparklineModelSeries(model = model, values = values)
         }
@@ -199,6 +209,16 @@ object SparklineWidgetFormatter {
         } else {
             null
         }
+        val spokenLowTemp = if (minMedianC.isFinite()) {
+            Formatters.formatTemperature(minMedianC, unit, decimals = 0, includeUnitSymbol = true, locale = locale)
+        } else {
+            null
+        }
+        val spokenHighTemp = if (maxMedianC.isFinite()) {
+            Formatters.formatTemperature(maxMedianC, unit, decimals = 0, includeUnitSymbol = true, locale = locale)
+        } else {
+            null
+        }
 
         val resolvedCity = city ?: comparison.city
         val timeZone = ForecastAligner.resolveTimeZone(resolvedCity.timeZoneId)
@@ -211,14 +231,26 @@ object SparklineWidgetFormatter {
             systemIs24Hour = systemIs24Hour,
         )
 
-        val rangeSummary = if (lowTempLabel != null && highTempLabel != null) {
-            "Next ${horizon.spokenLabel}: $lowTempLabel to $highTempLabel"
+        val rangeSummary = if (spokenLowTemp != null && spokenHighTemp != null) {
+            "Next ${horizon.spokenLabel}: $spokenLowTemp to $spokenHighTemp"
+        } else {
+            null
+        }
+        val peakRainSummary = if (peakRainMm >= ConsensusEngine.RAIN_THRESHOLD_MM) {
+            val formattedPeak = Formatters.formatPrecipitation(
+                millimeters = peakRainMm,
+                unit = settings.precipUnit,
+                includeUnit = true,
+                locale = locale,
+            )
+            "Peak rain $formattedPeak/h"
         } else {
             null
         }
         val contentDescription = buildList {
             add(base.contentDescription)
             if (rangeSummary != null) add(rangeSummary)
+            if (peakRainSummary != null) add(peakRainSummary)
         }.joinToString(". ")
 
         return SparklineWidgetModel(

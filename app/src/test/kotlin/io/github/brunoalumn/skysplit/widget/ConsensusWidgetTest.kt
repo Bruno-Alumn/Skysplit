@@ -5,17 +5,25 @@ import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.ForecastPoint
+import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
+import io.github.brunoalumn.skysplit.core.model.MetricEnvelope
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.Locale
+import kotlin.math.abs
 
 class ConsensusWidgetTest {
 
@@ -561,5 +569,333 @@ class ConsensusWidgetTest {
         assertTrue(staleNarrowSpec.showUpdatedInHeader)
         assertTrue(staleNarrowSpec.tempTextSizeSp < 20f)
         assertTrue(staleNarrowSpec.badgeTextSizeSp < 10f)
+        assertTrue(staleNarrowSpec.headerTextSizeSp < 10f)
+        assertTrue(staleNarrowSpec.updatedTextSizeSp < 10f)
+        assertTrue(staleNarrowSpec.footerTextSizeSp < 10f)
+        assertFalse(staleNarrowSpec.showRainOutlook)
+        assertTrue(staleNarrowSpec.useCompactStaleBadge)
+        assertEquals("Cached", stale.headerUpdatedText(compact = true))
+        assertEquals("Cached · 3 h ago", stale.headerUpdatedText(compact = false))
+        assertEquals("30 min ago", fresh.headerUpdatedText(compact = false))
+    }
+
+    @Test
+    fun `contentDescription includes explicit temperature and precipitation units`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to buildForecast(
+                model = WeatherModel.ECMWF,
+                hours = 12,
+                tempAt = { 10.0 + it * 0.5 },
+                rainAt = { if (it == 3) 2.54 else 0.0 },
+            ),
+            WeatherModel.GFS to buildForecast(
+                model = WeatherModel.GFS,
+                hours = 12,
+                tempAt = { 10.0 + it * 0.5 },
+                rainAt = { if (it == 3) 2.54 else 0.0 },
+            ),
+        )
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = dayStartUtc,
+        )
+
+        val imperial = SparklineWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(
+                tempUnit = TempUnit.FAHRENHEIT,
+                precipUnit = PrecipUnit.INCHES,
+                clockFormat = ClockFormat.H12,
+            ),
+            horizon = WidgetHorizon.H12,
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+        )
+        assertEquals("lisbon", imperial.base.cityId)
+        assertTrue(imperial.base.contentDescription.contains("50°F"))
+        assertTrue(imperial.contentDescription.contains("°F"))
+        assertTrue(imperial.contentDescription.contains("0.10 in/h"))
+
+        val metric = SparklineWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(
+                tempUnit = TempUnit.CELSIUS,
+                precipUnit = PrecipUnit.MM,
+                clockFormat = ClockFormat.H24,
+            ),
+            horizon = WidgetHorizon.H12,
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+        )
+        assertTrue(metric.base.contentDescription.contains("10°C"))
+        assertTrue(metric.contentDescription.contains("2.5 mm/h"))
+    }
+
+    @Test
+    fun `sparkline axis ticks honor 12h 24h and system clock preferences`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to buildForecast(WeatherModel.ECMWF, hours = 12, tempAt = { 14.0 + it }),
+        )
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = setOf(WeatherModel.ECMWF),
+            nowMillis = dayStartUtc,
+        )
+
+        val h12Clock = SparklineWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(clockFormat = ClockFormat.H12),
+            horizon = WidgetHorizon.H12,
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+            systemIs24Hour = true,
+        )
+        assertEquals("5a", h12Clock.axisTicks[1].label)
+        assertEquals("11a", h12Clock.axisTicks[2].label)
+
+        val h24Clock = SparklineWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(clockFormat = ClockFormat.H24),
+            horizon = WidgetHorizon.H12,
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+            systemIs24Hour = false,
+        )
+        assertEquals("05", h24Clock.axisTicks[1].label)
+        assertEquals("11", h24Clock.axisTicks[2].label)
+
+        val sys12 = SparklineWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(clockFormat = ClockFormat.SYSTEM),
+            horizon = WidgetHorizon.H12,
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+            systemIs24Hour = false,
+        )
+        assertEquals("5a", sys12.axisTicks[1].label)
+    }
+
+    @Test
+    fun `formatters guard non-finite NaN and Infinity values without crashing`() {
+        val corruptedHourly = listOf(
+            HourlyConsensus(
+                epochMillis = dayStartUtc,
+                temperatureC = MetricEnvelope(
+                    median = Double.NaN,
+                    min = Double.NEGATIVE_INFINITY,
+                    max = Double.POSITIVE_INFINITY,
+                    spread = Double.NaN,
+                    count = 2,
+                ),
+                precipitationMm = MetricEnvelope(
+                    median = Double.NaN,
+                    min = 0.0,
+                    max = Double.NaN,
+                    spread = Double.NaN,
+                    count = 2,
+                ),
+                modelValues = mapOf(
+                    WeatherModel.ECMWF to ForecastPoint(dayStartUtc, temperatureC = Double.NaN, precipitationMm = Double.NaN),
+                ),
+            ),
+            HourlyConsensus(
+                epochMillis = dayStartUtc + hourMs,
+                temperatureC = MetricEnvelope(
+                    median = 15.0,
+                    min = 14.0,
+                    max = 16.0,
+                    spread = 2.0,
+                    count = 2,
+                ),
+            ),
+        )
+        val corrupted = ComparisonData(
+            city = lisbon,
+            models = listOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            forecasts = emptyMap(),
+            hourly = corruptedHourly,
+            days = emptyList(),
+            rainTimeline = null,
+            biggestSplit = null,
+            outdoorWindow = null,
+            summaryHeadline = "",
+            lastUpdatedMillis = dayStartUtc,
+        )
+
+        val display = ConsensusWidgetFormatter.format(
+            city = lisbon,
+            comparison = corrupted,
+            settings = AppSettings(),
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+        )
+        assertEquals("--°", display.temperatureText)
+        assertNull(display.spreadText)
+
+        // Only 1 finite hour -> sparkline gracefully disables instead of rendering NaN paths.
+        val sparkline = SparklineWidgetFormatter.format(
+            city = lisbon,
+            comparison = corrupted,
+            settings = AppSettings(),
+            horizon = WidgetHorizon.H12,
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+        )
+        assertFalse(sparkline.hasSparkline)
+        assertTrue(sparkline.minBound.isFinite())
+        assertTrue(sparkline.maxBound.isFinite())
+        assertTrue(sparkline.peakRainMm.isFinite())
+    }
+
+    @Test
+    fun `sparkline layout spec dampens all text under 2x font and hides chart when height is too tight`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to buildForecast(WeatherModel.ECMWF, hours = 12, tempAt = { 15.0 + it * 0.2 }),
+            WeatherModel.GFS to buildForecast(WeatherModel.GFS, hours = 12, tempAt = { 16.0 + it * 0.2 }),
+        )
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = dayStartUtc,
+        )
+        val model = SparklineWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(),
+            horizon = WidgetHorizon.H12,
+            nowMillis = dayStartUtc,
+            locale = Locale.US,
+        )
+
+        val compact2x = ConsensusWidgetFormatter.computeSparklineLayoutSpec(
+            widthDp = 180,
+            heightDp = 96,
+            fontScale = 2.0f,
+            model = model,
+        )
+        assertTrue(compact2x.isCompactWidth)
+        assertFalse(compact2x.showChart)
+        assertTrue(compact2x.cityTextSizeSp < 9f)
+        assertTrue(compact2x.horizonTextSizeSp < 8f)
+        assertTrue(compact2x.tempTextSizeSp < 18f)
+
+        val wideTablet = ConsensusWidgetFormatter.computeSparklineLayoutSpec(
+            widthDp = 440,
+            heightDp = 200,
+            fontScale = 1.0f,
+            model = model,
+        )
+        assertFalse(wideTablet.isCompactWidth)
+        assertTrue(wideTablet.showChart)
+        assertTrue(wideTablet.chartWidthDp >= 380)
+        assertTrue(wideTablet.chartHeightDp >= 90)
+    }
+
+    @Test
+    fun `sparkline bitmap geometry preserves aspect ratio and enforces strict Binder byte budget`() {
+        assertNull(SparklineBitmapRenderer.computeRenderGeometry(widthDp = 100, heightDp = 60, density = 2f))
+        assertNull(SparklineBitmapRenderer.computeRenderGeometry(widthDp = 240, heightDp = 30, density = 2f))
+
+        val medium = SparklineBitmapRenderer.computeRenderGeometry(widthDp = 250, heightDp = 70, density = 2.5f)
+        assertNotNull(medium)
+        assertTrue(medium!!.estimatedBytes <= SparklineBitmapRenderer.MAX_BITMAP_BYTES)
+        val expectedAspect = 250.0 / 70.0
+        val actualAspect = medium.widthPx.toDouble() / medium.heightPx.toDouble()
+        assertTrue(abs(actualAspect - expectedAspect) / expectedAspect < 0.04)
+
+        val largeTabletHighDpi = SparklineBitmapRenderer.computeRenderGeometry(
+            widthDp = 480,
+            heightDp = 220,
+            density = 3.0f,
+        )
+        assertNotNull(largeTabletHighDpi)
+        assertTrue(largeTabletHighDpi!!.estimatedBytes <= SparklineBitmapRenderer.MAX_BITMAP_BYTES)
+        assertTrue(largeTabletHighDpi.widthPx <= SparklineBitmapRenderer.MAX_WIDTH_PX)
+        assertTrue(largeTabletHighDpi.heightPx <= SparklineBitmapRenderer.MAX_HEIGHT_PX)
+        val tabletExpectedAspect = 480.0 / 220.0
+        val tabletActualAspect = largeTabletHighDpi.widthPx.toDouble() / largeTabletHighDpi.heightPx.toDouble()
+        assertTrue(abs(tabletActualAspect - tabletExpectedAspect) / tabletExpectedAspect < 0.04)
+
+        val nanDensity = SparklineBitmapRenderer.computeRenderGeometry(widthDp = 260, heightDp = 80, density = Float.NaN)
+        assertNotNull(nanDensity)
+        assertTrue(nanDensity!!.scale.isFinite() && nanDensity.scale > 0f)
+    }
+
+    @Test
+    fun `widget palettes pass WCAG contrast ratios in light and dark modes`() {
+        for (palette in listOf(WidgetThemePalettes.LIGHT, WidgetThemePalettes.DARK)) {
+            assertTrue(WidgetThemePalettes.contrastRatio(palette.ink, palette.paper) >= 7.0)
+            assertTrue(WidgetThemePalettes.contrastRatio(palette.softInk, palette.paper) >= 4.5)
+            assertTrue(WidgetThemePalettes.contrastRatio(palette.rain, palette.paper) >= 4.5)
+            for (tone in WidgetAgreementTone.entries) {
+                assertTrue(
+                    WidgetThemePalettes.contrastRatio(palette.dotColor(tone), palette.paper) >= 3.0,
+                    "Expected >= 3.0:1 contrast for $tone",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `widget deep-link request codes URIs and orientation size resolver are collision-free`() {
+        val c1 = WidgetDeepLink.consensusLaunchRequestCode(1)
+        val c2 = WidgetDeepLink.consensusLaunchRequestCode(2)
+        val s1 = WidgetDeepLink.sparklineLaunchRequestCode(1)
+        val t1 = WidgetDeepLink.sparklineToggleRequestCode(1)
+        assertNotEquals(c1, c2)
+        assertNotEquals(c1, s1)
+        assertNotEquals(s1, t1)
+        assertNotEquals(c1, t1)
+
+        assertNotEquals(
+            WidgetDeepLink.launchUri(WidgetDeepLink.SOURCE_WIDGET_CONSENSUS, 1),
+            WidgetDeepLink.launchUri(WidgetDeepLink.SOURCE_WIDGET_CONSENSUS, 2),
+        )
+        assertNotEquals(
+            WidgetDeepLink.launchUri(WidgetDeepLink.SOURCE_WIDGET_SPARKLINE, 1),
+            WidgetDeepLink.toggleUri(1),
+        )
+
+        val portrait = WidgetDeepLink.resolveWidgetSizeDp(
+            minWidthDp = 200,
+            maxWidthDp = 320,
+            minHeightDp = 90,
+            maxHeightDp = 150,
+            isLandscape = false,
+            defaultWidthDp = 250,
+            defaultHeightDp = 110,
+        )
+        assertEquals(200 to 150, portrait)
+
+        val landscape = WidgetDeepLink.resolveWidgetSizeDp(
+            minWidthDp = 200,
+            maxWidthDp = 320,
+            minHeightDp = 90,
+            maxHeightDp = 150,
+            isLandscape = true,
+            defaultWidthDp = 250,
+            defaultHeightDp = 110,
+        )
+        assertEquals(320 to 90, landscape)
+
+        val fallback = WidgetDeepLink.resolveWidgetSizeDp(
+            minWidthDp = 0,
+            maxWidthDp = 0,
+            minHeightDp = 0,
+            maxHeightDp = 0,
+            isLandscape = false,
+            defaultWidthDp = 276,
+            defaultHeightDp = 140,
+        )
+        assertEquals(276 to 140, fallback)
     }
 }

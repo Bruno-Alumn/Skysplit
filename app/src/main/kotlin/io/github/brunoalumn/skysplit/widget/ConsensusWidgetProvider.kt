@@ -1,6 +1,5 @@
 package io.github.brunoalumn.skysplit.widget
 
-import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
@@ -12,8 +11,6 @@ import android.os.Bundle
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
-import androidx.core.content.ContextCompat
-import io.github.brunoalumn.skysplit.MainActivity
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
@@ -23,10 +20,12 @@ import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Battery-friendly, zero-Glance home-screen consensus widget built on pure Android [RemoteViews].
@@ -64,12 +63,22 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
         val pendingResult = goAsync()
         widgetScope.launch {
             try {
-                val snapshot = loadWidgetSnapshot(appContext)
-                for (appWidgetId in appWidgetIds) {
-                    val options = overrideOptions ?: appWidgetManager.getAppWidgetOptions(appWidgetId)
-                    val views = buildRemoteViews(appContext, snapshot.model, snapshot.themeMode, options)
-                    appWidgetManager.updateAppWidget(appWidgetId, views)
+                withTimeoutOrNull(WIDGET_UPDATE_TIMEOUT_MILLIS) {
+                    val snapshot = loadWidgetSnapshot(appContext)
+                    for (appWidgetId in appWidgetIds) {
+                        val options = overrideOptions ?: appWidgetManager.getAppWidgetOptions(appWidgetId)
+                        val views = buildRemoteViews(
+                            context = appContext,
+                            appWidgetId = appWidgetId,
+                            model = snapshot.model,
+                            themeMode = snapshot.themeMode,
+                            options = options,
+                        )
+                        appWidgetManager.updateAppWidget(appWidgetId, views)
+                    }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 // Keep previous widget frame intact on transient I/O errors.
             } finally {
@@ -96,40 +105,47 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
 
     private fun buildRemoteViews(
         context: Context,
+        appWidgetId: Int,
         model: WidgetDisplayModel,
         themeMode: ThemeMode,
         options: Bundle?,
     ): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_consensus)
-
-        val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
-        val minHeightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0
-        val fontScale = context.resources.configuration.fontScale
+        val configuration = context.resources.configuration
+        val (effectiveWidthDp, effectiveHeightDp) = WidgetDeepLink.resolveWidgetSizeDp(
+            options = options,
+            configuration = configuration,
+            defaultWidthDp = DEFAULT_WIDTH_DP,
+            defaultHeightDp = DEFAULT_HEIGHT_DP,
+        )
         val layoutSpec = ConsensusWidgetFormatter.computeLayoutSpec(
-            minWidthDp = minWidthDp,
-            minHeightDp = minHeightDp,
-            fontScale = fontScale,
+            minWidthDp = effectiveWidthDp,
+            minHeightDp = effectiveHeightDp,
+            fontScale = configuration.fontScale,
             model = model,
         )
 
-        // Click anywhere on the card to open Skysplit cleanly.
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            WIDGET_CLICK_REQUEST_CODE,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        // Tap anywhere on the card to open Skysplit directly on the displayed city.
+        val pendingIntent = WidgetDeepLink.buildLaunchPendingIntent(
+            context = context,
+            appWidgetId = appWidgetId,
+            cityId = model.cityId,
+            source = WidgetDeepLink.SOURCE_WIDGET_CONSENSUS,
+            requestCode = WidgetDeepLink.consensusLaunchRequestCode(appWidgetId),
         )
         views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
         views.setContentDescription(R.id.widget_root, model.contentDescription)
 
-        // Header
+        // Header (dampened under 2x font scale + explicit stale indicator)
         views.setTextViewText(R.id.widget_city, model.cityName)
+        views.setTextViewTextSize(R.id.widget_city, TypedValue.COMPLEX_UNIT_SP, layoutSpec.headerTextSizeSp)
         views.setViewVisibility(R.id.widget_updated, if (layoutSpec.showUpdatedInHeader) View.VISIBLE else View.GONE)
         if (layoutSpec.showUpdatedInHeader) {
-            views.setTextViewText(R.id.widget_updated, model.updatedText)
+            views.setTextViewText(
+                R.id.widget_updated,
+                model.headerUpdatedText(compact = layoutSpec.useCompactStaleBadge),
+            )
+            views.setTextViewTextSize(R.id.widget_updated, TypedValue.COMPLEX_UNIT_SP, layoutSpec.updatedTextSizeSp)
         }
 
         // Hero temperature & responsive sizing (narrow/2x1 compact vs 4x2 wide + 2x font safety)
@@ -149,7 +165,7 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
 
         // Rain outlook (or placeholder subtitle)
         val secondaryLine = if (model.isPlaceholder) model.updatedText else model.rainOutlookText
-        if (!secondaryLine.isNullOrBlank()) {
+        if (layoutSpec.showRainOutlook && !secondaryLine.isNullOrBlank()) {
             views.setViewVisibility(R.id.widget_rain_outlook, View.VISIBLE)
             views.setTextViewText(R.id.widget_rain_outlook, secondaryLine)
             views.setTextViewTextSize(R.id.widget_rain_outlook, TypedValue.COMPLEX_UNIT_SP, layoutSpec.badgeTextSizeSp)
@@ -161,9 +177,11 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
         views.setViewVisibility(R.id.widget_footer, if (layoutSpec.showFooter) View.VISIBLE else View.GONE)
         if (layoutSpec.showFooter) {
             views.setTextViewText(R.id.widget_high_low, model.highLowText.orEmpty())
+            views.setTextViewTextSize(R.id.widget_high_low, TypedValue.COMPLEX_UNIT_SP, layoutSpec.footerTextSizeSp)
             views.setViewVisibility(R.id.widget_models_count, if (layoutSpec.showModelCount) View.VISIBLE else View.GONE)
             if (layoutSpec.showModelCount) {
                 views.setTextViewText(R.id.widget_models_count, model.modelCountText.orEmpty())
+                views.setTextViewTextSize(R.id.widget_models_count, TypedValue.COMPLEX_UNIT_SP, layoutSpec.footerTextSizeSp)
             }
         }
 
@@ -177,56 +195,60 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
         themeMode: ThemeMode,
         model: WidgetDisplayModel,
     ) {
-        val rainColorRes = if (model.isRainLikely) R.color.widget_rain else R.color.widget_soft_ink
-        if (themeMode == ThemeMode.SYSTEM) {
+        val light = WidgetThemePalettes.LIGHT
+        val dark = WidgetThemePalettes.DARK
+        val rainColorRes = if (model.isRainLikely && !model.isStale) R.color.widget_rain else R.color.widget_soft_ink
+
+        if (themeMode == ThemeMode.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             views.setInt(R.id.widget_root, "setBackgroundResource", R.drawable.widget_bg)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                views.setColor(R.id.widget_rain_outlook, "setTextColor", rainColorRes)
-            } else {
-                views.setTextColor(R.id.widget_rain_outlook, ContextCompat.getColor(context, rainColorRes))
-            }
+            views.setColorInt(R.id.widget_city, "setTextColor", light.ink, dark.ink)
+            views.setColorInt(R.id.widget_updated, "setTextColor", light.softInk, dark.softInk)
+            views.setColorInt(R.id.widget_temp, "setTextColor", light.ink, dark.ink)
+            views.setColorInt(R.id.widget_badge_text, "setTextColor", light.ink, dark.ink)
+            views.setColor(R.id.widget_rain_outlook, "setTextColor", rainColorRes)
+            views.setColorInt(R.id.widget_high_low, "setTextColor", light.softInk, dark.softInk)
+            views.setColorInt(R.id.widget_models_count, "setTextColor", light.softInk, dark.softInk)
+            views.setColorInt(
+                R.id.widget_agreement_dot,
+                "setColorFilter",
+                light.dotColor(model.agreementTone),
+                dark.dotColor(model.agreementTone),
+            )
             return
         }
 
-        val themed = createThemedContext(context, themeMode)
-        val bgRes = if (themeMode == ThemeMode.DARK) R.drawable.widget_bg_dark else R.drawable.widget_bg_light
+        val isDark = when (themeMode) {
+            ThemeMode.DARK -> true
+            ThemeMode.LIGHT -> false
+            ThemeMode.SYSTEM -> {
+                val mask = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+                mask == Configuration.UI_MODE_NIGHT_YES
+            }
+        }
+        val palette = if (isDark) dark else light
+        val bgRes = when (themeMode) {
+            ThemeMode.SYSTEM -> R.drawable.widget_bg
+            ThemeMode.DARK -> R.drawable.widget_bg_dark
+            ThemeMode.LIGHT -> R.drawable.widget_bg_light
+        }
+        val rainOrSoft = if (model.isRainLikely && !model.isStale) palette.rain else palette.softInk
+
         views.setInt(R.id.widget_root, "setBackgroundResource", bgRes)
-
-        val ink = ContextCompat.getColor(themed, R.color.widget_ink)
-        val softInk = ContextCompat.getColor(themed, R.color.widget_soft_ink)
-        val rainOrSoft = ContextCompat.getColor(themed, rainColorRes)
-        val dotColorRes = when (model.agreementTone) {
-            WidgetAgreementTone.HIGH -> R.color.widget_agreement_high
-            WidgetAgreementTone.MEDIUM -> R.color.widget_agreement_medium
-            WidgetAgreementTone.LOW -> R.color.widget_agreement_low
-            WidgetAgreementTone.NEUTRAL -> R.color.widget_agreement_neutral
-        }
-
-        views.setTextColor(R.id.widget_city, ink)
-        views.setTextColor(R.id.widget_updated, softInk)
-        views.setTextColor(R.id.widget_temp, ink)
-        views.setTextColor(R.id.widget_badge_text, ink)
+        views.setTextColor(R.id.widget_city, palette.ink)
+        views.setTextColor(R.id.widget_updated, palette.softInk)
+        views.setTextColor(R.id.widget_temp, palette.ink)
+        views.setTextColor(R.id.widget_badge_text, palette.ink)
         views.setTextColor(R.id.widget_rain_outlook, rainOrSoft)
-        views.setTextColor(R.id.widget_high_low, softInk)
-        views.setTextColor(R.id.widget_models_count, softInk)
-        views.setInt(R.id.widget_agreement_dot, "setColorFilter", ContextCompat.getColor(themed, dotColorRes))
-    }
-
-    private fun createThemedContext(context: Context, themeMode: ThemeMode): Context {
-        val nightMask = when (themeMode) {
-            ThemeMode.DARK -> Configuration.UI_MODE_NIGHT_YES
-            ThemeMode.LIGHT -> Configuration.UI_MODE_NIGHT_NO
-            ThemeMode.SYSTEM -> return context
-        }
-        val config = Configuration(context.resources.configuration).apply {
-            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or nightMask
-        }
-        return context.createConfigurationContext(config)
+        views.setTextColor(R.id.widget_high_low, palette.softInk)
+        views.setTextColor(R.id.widget_models_count, palette.softInk)
+        views.setInt(R.id.widget_agreement_dot, "setColorFilter", palette.dotColor(model.agreementTone))
     }
 
     companion object {
-        private const val WIDGET_CLICK_REQUEST_CODE = 21001
         private const val WIDGET_MAX_CACHE_AGE_MILLIS = 24L * 3_600_000L
+        private const val WIDGET_UPDATE_TIMEOUT_MILLIS = 8_000L
+        private const val DEFAULT_WIDTH_DP = 250
+        private const val DEFAULT_HEIGHT_DP = 110
 
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -265,6 +287,7 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
                         outdoorPreset = persisted.settings.outdoorPreset,
                         nowMillis = nowMillis,
                         modelWeights = weights,
+                        customOutdoorThresholds = persisted.settings.customOutdoorThresholds,
                     )
                 } else {
                     null
