@@ -556,6 +556,8 @@ enum RunTests {
         pass3HardeningTests()
         print("Pass 4 Hardening, Sync & Extreme-Data Craft")
         await pass4HardeningTests()
+        print("Pass 5 Hardening, Parity, Security & Resilience")
+        await pass5HardeningTests()
 
         print("")
         if failures.isEmpty {
@@ -2136,9 +2138,9 @@ enum RunTests {
             expectEqual(timeline.compactOffsetLabel(at: 4), "+10m")
 
             // Duplicate or older nowcast timestamps are deduplicated cleanly.
-            let overlapping = #"{"host": "https://a.b/", "radar": {"past": [{"time": 600, "path": "/p1"}], "nowcast": [{"time": 600, "path": "/dup"}, {"time": 1200, "path": "/f1"}, {"time": 1200, "path": "/f1b"}]}}"#
+            let overlapping = #"{"host": "https://tilecache.rainviewer.com/", "radar": {"past": [{"time": 600, "path": "/p1"}], "nowcast": [{"time": 600, "path": "/dup"}, {"time": 1200, "path": "/f1"}, {"time": 1200, "path": "/f1b"}]}}"#
             let deduped = try RainViewerParser.timeline(from: Data(overlapping.utf8))
-            expectEqual(deduped.host, "https://a.b")
+            expectEqual(deduped.host, "https://tilecache.rainviewer.com")
             expectEqual(deduped.frames.map(\.path), ["/p1", "/f1"])
             expectEqual(deduped.frames.map(\.isForecast), [false, true])
         }
@@ -2165,15 +2167,15 @@ enum RunTests {
                     return error as? RadarParseError
                 }
             }
-            expectEqual(error(#"{"host": "https://a.b", "radar": {"past": []}}"#), .noFrames)
-            expectEqual(error(#"{"host": "https://a.b"}"#), .noFrames)
-            let nowcastOnly = try parse(#"{"host": "https://a.b", "radar": {"nowcast": [{"time": 600, "path": "/n"}]}}"#)
+            expectEqual(error(#"{"host": "https://tilecache.rainviewer.com", "radar": {"past": []}}"#), .noFrames)
+            expectEqual(error(#"{"host": "https://tilecache.rainviewer.com"}"#), .noFrames)
+            let nowcastOnly = try parse(#"{"host": "https://tilecache.rainviewer.com", "radar": {"nowcast": [{"time": 600, "path": "/n"}]}}"#)
             expectEqual(nowcastOnly.frames.count, 1)
             expect(nowcastOnly.hasForecast)
-            expectEqual(error(#"{"host": "http://a.b", "radar": {"past": [{"time": 1, "path": "/a"}]}}"#), .invalidHost)
+            expectEqual(error(#"{"host": "http://tilecache.rainviewer.com", "radar": {"past": [{"time": 1, "path": "/a"}]}}"#), .invalidHost)
             expectEqual(error(#"{"radar": {"past": [{"time": 1, "path": "/a"}]}}"#), .invalidHost)
             // A path that could lead to another server is left out.
-            expectEqual(error(#"{"host": "https://a.b", "radar": {"past": [{"time": 1, "path": "@evil.example/a"}]}}"#), .noFrames)
+            expectEqual(error(#"{"host": "https://tilecache.rainviewer.com", "radar": {"past": [{"time": 1, "path": "@evil.example/a"}]}}"#), .noFrames)
             var isRejected = false
             do { _ = try parse("not json") } catch { isRejected = true }
             expect(isRejected)
@@ -7627,6 +7629,540 @@ enum RunTests {
             let goodCamera = RadarCamera(center: WorldPoint(latitude: 38.7, longitude: -9.1), zoom: 7)
             expectEqual(goodCamera.panned(byX: .nan, y: 10, tileSize: 256), goodCamera)
             expectEqual(goodCamera.zoomed(to: .nan, tileSize: 256), goodCamera)
+        }
+    }
+
+    // MARK: Pass 5 Hardening, Parity, Security & Resilience
+
+    static func pass5HardeningTests() async {
+        func utcDate(_ year: Int, _ month: Int, _ day: Int, _ hour: Int) -> Date {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = utc
+            return cal.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
+        }
+
+        test("DST spring-forward (23h) & fall-back (25h) across Madrid, Canary, New York, Sydney & Auckland") {
+            let zones: [(id: String, spring: (Int, Int, Int), fall: (Int, Int, Int))] = [
+                ("Europe/Madrid", (2026, 3, 29), (2026, 10, 25)),
+                ("Atlantic/Canary", (2026, 3, 29), (2026, 10, 25)),
+                ("America/New_York", (2026, 3, 8), (2026, 11, 1)),
+                ("Australia/Sydney", (2026, 10, 4), (2026, 4, 5)),
+                ("Pacific/Auckland", (2026, 9, 27), (2026, 4, 5)),
+            ]
+            for spec in zones {
+                let tz = TimeZone(identifier: spec.id)!
+                var cal = Calendar(identifier: .gregorian)
+                cal.timeZone = tz
+
+                // Spring-forward: 23-hour civil day
+                let springStart = cal.date(from: DateComponents(year: spec.spring.0, month: spec.spring.1, day: spec.spring.2, hour: 0))!
+                let springGrid = TimeGrid(start: springStart, size: 48)
+                let springBlocks = springGrid.blocks(stepHours: 24, timeZone: tz)
+                expectEqual(springBlocks.first?.count, 23)
+
+                // Fall-back: 25-hour civil day & single-day TimeLabels.range across midnight
+                let fallStart = cal.date(from: DateComponents(year: spec.fall.0, month: spec.fall.1, day: spec.fall.2, hour: 0))!
+                let fallGrid = TimeGrid(start: fallStart, size: 48)
+                let fallBlocks = fallGrid.blocks(stepHours: 24, timeZone: tz)
+                expectEqual(fallBlocks.first?.count, 25)
+
+                let labels = TimeLabels(timeZone: tz, uses24Hours: true)
+                let fallNextMidnight = fallStart.addingTimeInterval(25 * 3600)
+                let fullDayRange = labels.range(from: fallStart, to: fallNextMidnight)
+                expect(!fullDayRange.contains(" – "), "25h fall-back day should format as single-day range in \(spec.id): \(fullDayRange)")
+                expect(fullDayRange.hasSuffix("–00:00"))
+            }
+
+            // Repeated-hour fall-back span (01:00 EDT -> 01:00 EST in America/New_York) stays single-day
+            let ny = TimeZone(identifier: "America/New_York")!
+            let nyLabels = TimeLabels(timeZone: ny, uses24Hours: true)
+            let edt01 = Date(timeIntervalSince1970: 1_793_509_200) // 2026-11-01 05:00Z = 01:00 EDT
+            let est01 = edt01.addingTimeInterval(3600)           // 2026-11-01 06:00Z = 01:00 EST
+            expectEqual(nyLabels.range(from: edt01, to: est01), "Sun 01:00–01:00")
+
+            // AEMET fall-back DST: combined wind+gust on first 02:00 followed by separate gust on second 02:00
+            let madrid = TimeZone(identifier: "Europe/Madrid")!
+            let aemetFallbackJSON = """
+            [{"prediccion":{"dia":[{"fecha":"2026-10-25T00:00:00","temperatura":[{"periodo":"02","value":"14"},{"periodo":"02","value":"13"}],"vientoAndRachaMax":[{"periodo":"02","direccion":["N"],"velocidad":["18"],"value":"36"},{"periodo":"02","direccion":["NO"],"velocidad":["20"]},{"periodo":"02","value":"54"}]}]}}]
+            """.data(using: .utf8)!
+            let aemetPts = try! AEMET.parseHourlyForecast(aemetFallbackJSON, timeZone: madrid)
+            expectEqual(aemetPts.count, 2)
+            expect(aemetPts[1].time > aemetPts[0].time)
+            expectClose(aemetPts[0].windGusts, 36.0 / 3.6, accuracy: 1e-6)
+            expectClose(aemetPts[1].windGusts, 54.0 / 3.6, accuracy: 1e-6)
+        }
+
+        test("Polar, midnight-sun, Southern Hemisphere (lat < 0), midnight-DST & UV clamping parity") {
+            var utcCal = Calendar(identifier: .gregorian)
+            utcCal.timeZone = utc
+
+            // Southern Hemisphere: Sydney Dec summer vs Jun winter
+            let sydneyTZ = TimeZone(identifier: "Australia/Sydney")!
+            let decNoonSydney = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 2))! // ~13:00 AEDT
+            let junNoonSydney = utcCal.date(from: DateComponents(year: 2026, month: 6, day: 21, hour: 2))!  // ~12:00 AEST
+            let sydneySummer = Solar.day(at: decNoonSydney, latitude: -33.8688, longitude: 151.2093, timeZone: sydneyTZ)
+            let sydneyWinter = Solar.day(at: junNoonSydney, latitude: -33.8688, longitude: 151.2093, timeZone: sydneyTZ)
+            expect(!sydneySummer.isPolarDay && !sydneySummer.isPolarNight)
+            expect(sydneySummer.maxElevation > 75 && sydneyWinter.maxElevation < 36)
+            expect(sydneySummer.daylightMinutes > sydneyWinter.daylightMinutes + 200)
+            expect(sydneySummer.sunrise != nil && sydneySummer.sunset != nil && sydneySummer.sunset! > sydneySummer.sunrise!)
+
+            // Antarctic McMurdo (-77.85°S): polar day in Dec (no blue hour), polar night in Jun (no golden hour)
+            let aucklandTZ = TimeZone(identifier: "Pacific/Auckland")!
+            let antSummer = Solar.day(at: decNoonSydney, latitude: -77.8419, longitude: 166.6863, timeZone: aucklandTZ)
+            expect(antSummer.isPolarDay)
+            expect(!antSummer.isPolarNight)
+            expectEqual(antSummer.sunrise, nil)
+            expectEqual(antSummer.sunset, nil)
+            expectEqual(antSummer.morningBlueStart, nil)
+            expectEqual(antSummer.eveningBlueEnd, nil)
+            expect(antSummer.daylightMinutes >= 1439)
+
+            let antWinter = Solar.day(at: junNoonSydney, latitude: -77.8419, longitude: 166.6863, timeZone: aucklandTZ)
+            expect(antWinter.isPolarNight)
+            expect(!antWinter.isPolarDay)
+            expectEqual(antWinter.sunrise, nil)
+            expectEqual(antWinter.sunset, nil)
+            expectEqual(antWinter.morningGoldenEnd, nil)
+            expectEqual(antWinter.eveningGoldenStart, nil)
+            expectEqual(antWinter.daylightMinutes, 0)
+
+            // Arctic Tromsø June polar day clears morningBlueStart/eveningBlueEnd
+            let osloTZ = TimeZone(identifier: "Europe/Oslo")!
+            let junArctic = utcCal.date(from: DateComponents(year: 2026, month: 6, day: 21, hour: 12))!
+            let tromsoSummer = Solar.day(at: junArctic, latitude: 69.65, longitude: 18.96, timeZone: osloTZ)
+            expect(tromsoSummer.isPolarDay)
+            expectEqual(tromsoSummer.morningBlueStart, nil)
+            expectEqual(tromsoSummer.eveningBlueEnd, nil)
+
+            // High-latitude midnight-crossing sunset (Reykjavik June): sunset after midnight -> sunrise -> exact sunlit total, no inverted ranges
+            let reykTZ = TimeZone(identifier: "Atlantic/Reykjavik")!
+            let junReyk = utcCal.date(from: DateComponents(year: 2026, month: 6, day: 21, hour: 12))!
+            let reykDay = Solar.day(at: junReyk, latitude: 64.1466, longitude: -21.9426, timeZone: reykTZ)
+            expect(!reykDay.isPolarDay && !reykDay.isPolarNight)
+            expect(reykDay.daylightMinutes > 1200 && reykDay.daylightMinutes < 1440)
+            if let r = reykDay.morningGoldenRange { expect(r.end > r.start) }
+            if let r = reykDay.eveningGoldenRange { expect(r.end > r.start) }
+            if let r = reykDay.morningBlueRange { expect(r.end > r.start) }
+            if let r = reykDay.eveningBlueRange { expect(r.end > r.start) }
+
+            // Midnight-DST spring-forward zone (America/Santiago 2026-09-06): dayEnd must be exact 23h next midnight
+            let santiagoTZ = TimeZone(identifier: "America/Santiago")!
+            let santiagoRef = utcCal.date(from: DateComponents(year: 2026, month: 9, day: 6, hour: 16))!
+            let santiagoDay = Solar.day(at: santiagoRef, latitude: -33.4489, longitude: -70.6693, timeZone: santiagoTZ)
+            expectClose(santiagoDay.dayEnd.timeIntervalSince(santiagoDay.dayStart), 23 * 3600, accuracy: 60)
+
+            // UV clamping for elevation > 90° and NaN safety
+            expectClose(Solar.estimateUVIndex(elevation: 110, cloudCover: 0), Solar.estimateUVIndex(elevation: 90, cloudCover: 0), accuracy: 1e-9)
+            expectEqual(Solar.estimateUVIndex(elevation: .nan, cloudCover: 0), 0)
+            expect(Solar.estimateUVIndex(elevation: 45, cloudCover: .nan) > 0)
+
+            // Moon phase stays bounded & finite
+            let moon = Solar.moonPhase(at: decNoonSydney)
+            expect((0.0..<1.0).contains(moon.phaseFraction))
+            expect((0...100).contains(moon.illuminationPct))
+        }
+
+        test("Short-horizon model blending falls back smoothly to unweighted median without cliff jumps") {
+            // AEMET (ranked, 48h horizon) + MET Norway (ranked, 48h horizon) + 3 unranked 72h models (one extreme outlier)
+            let grid = TimeGrid(start: noon, size: 72)
+            let aemetHours: [HourlySample?] = (0..<72).map { $0 < 48 ? sample(22.0, wind: 4.0, rain: 0.0) : nil }
+            let metnoHours: [HourlySample?] = (0..<72).map { $0 < 48 ? sample(20.0, wind: 4.0, rain: 0.0) : nil }
+            let ecmwfHours: [HourlySample?] = Array(repeating: sample(16.0, wind: 4.0, rain: 0.0), count: 72)
+            let gfsHours: [HourlySample?] = Array(repeating: sample(17.0, wind: 4.0, rain: 0.0), count: 72)
+            let iconHours: [HourlySample?] = Array(repeating: sample(35.0, wind: 4.0, rain: 0.0), count: 72) // outlier
+
+            let weights: [String: Double] = [
+                WeatherModel.aemet.id: 2.4,
+                WeatherModel.metNorway.id: 1.2,
+                "bogus_nan": .nan,
+                "bogus_inf": .infinity,
+                "bogus_zero": 0.0,
+            ]
+            let ids = [WeatherModel.aemet.id, WeatherModel.metNorway.id, WeatherModel.ecmwf.id, WeatherModel.gfs.id, WeatherModel.icon.id]
+            let comp = Comparison(
+                grid: grid,
+                modelIDs: ids,
+                samples: [
+                    WeatherModel.aemet.id: aemetHours,
+                    WeatherModel.metNorway.id: metnoHours,
+                    WeatherModel.ecmwf.id: ecmwfHours,
+                    WeatherModel.gfs.id: gfsHours,
+                    WeatherModel.icon.id: iconHours,
+                ],
+                modelWeights: weights
+            )
+            expect(comp.isAccuracyWeighted)
+            expectEqual(comp.modelWeights["bogus_nan"], nil)
+            expectEqual(comp.modelWeights["bogus_inf"], nil)
+            expectEqual(comp.modelWeights["bogus_zero"], nil)
+
+            // Hour 12: both ranked models present -> weighted consensus active (preserves unweightedMedian)
+            expect(comp.consensus[12][.temperature]?.unweightedMedian != nil)
+
+            // Hour 50: both ranked short-horizon models dropped off -> falls back cleanly to unweighted median (17.0), NOT arithmetic mean (22.67)!
+            let postDrop = comp.consensus[50][.temperature]
+            expectClose(postDrop?.median, 17.0, accuracy: 1e-6)
+            expectEqual(postDrop?.unweightedMedian, nil)
+
+            // DailyOutlook on Day 2 (after 48h dropoff) also falls back to unweighted median (17.0)
+            let dayGrid = TimeGrid(start: utcDate(2026, 6, 1, 0), size: 72)
+            let dayComp = Comparison(
+                grid: dayGrid,
+                modelIDs: ids,
+                samples: [
+                    WeatherModel.aemet.id: aemetHours,
+                    WeatherModel.metNorway.id: metnoHours,
+                    WeatherModel.ecmwf.id: ecmwfHours,
+                    WeatherModel.gfs.id: gfsHours,
+                    WeatherModel.icon.id: iconHours,
+                ],
+                modelWeights: weights
+            )
+            let days = DailyOutlook.days(in: dayComp, timeZone: utc)
+            expectEqual(days.count, 3)
+            expectClose(days[2].high?.median, 17.0, accuracy: 1e-6)
+            expectEqual(days[2].high?.unweightedMedian, nil)
+        }
+
+        test("Precipitation probability vs accumulation, outlier-proof snow split & SevereWeather edge cases") {
+            let grid = TimeGrid(start: noon, size: 12)
+
+            // 100% probability + 0.0 mm trace -> dry in rainAgreement, 100% prob preserved, REJECTED for outdoor window
+            let traceHighProb = HourlySample(
+                temperature: 20, windSpeed: 3, windGusts: 5, precipitation: 0.0,
+                precipitationProbability: 100.0, cloudCover: 20
+            )
+            let dryLowProb = HourlySample(
+                temperature: 20, windSpeed: 3, windGusts: 5, precipitation: 0.0,
+                precipitationProbability: 10.0, cloudCover: 20
+            )
+            let traceComp = Comparison(
+                grid: grid,
+                modelIDs: ["a", "b"],
+                samples: [
+                    "a": Array(repeating: traceHighProb, count: 12),
+                    "b": Array(repeating: traceHighProb, count: 12),
+                ]
+            )
+            expectEqual(traceComp.consensus[0].rainAgreement?.rainyModels, 0)
+            expectClose(traceComp.consensus[0].precipitationProbability, 100.0)
+            expect(!ConsensusEngine.isSuitableForOutdoor(traceComp.consensus[0], isDaylight: true))
+            expectEqual(ConsensusEngine.bestOutdoorWindow(in: traceComp, isDaylight: { _ in true }), nil)
+
+            // 45% prob + 0.0 mm trace -> suitable (0.5) but loses tie to 10% prob (1.0)
+            let moderateProb = HourlySample(
+                temperature: 20, windSpeed: 3, windGusts: 5, precipitation: 0.0,
+                precipitationProbability: 45.0, cloudCover: 20
+            )
+            let splitProbSamples: [HourlySample?] = [
+                moderateProb, moderateProb, nil, dryLowProb, dryLowProb, nil, nil, nil, nil, nil, nil, nil,
+            ]
+            let splitProbComp = Comparison(
+                grid: grid,
+                modelIDs: ["a", "b"],
+                samples: ["a": splitProbSamples, "b": splitProbSamples]
+            )
+            let chosen = ConsensusEngine.bestOutdoorWindow(in: splitProbComp, isDaylight: { _ in true })
+            expectEqual(chosen?.hours, 3..<5)
+
+            // Heavy rain (12 mm) + missing probability -> rainy & triggers SevereWeather advisory
+            let heavyNoProb = HourlySample(temperature: 15, windSpeed: 5, precipitation: 12.0, precipitationProbability: nil, cloudCover: 90, weatherCode: 65)
+            let heavyComp = Comparison(
+                grid: grid,
+                modelIDs: ["a", "b"],
+                samples: ["a": [heavyNoProb] + Array(repeating: dryLowProb, count: 11), "b": [heavyNoProb] + Array(repeating: dryLowProb, count: 11)]
+            )
+            expectEqual(heavyComp.consensus[0].rainAgreement?.rainyModels, 2)
+            expectEqual(heavyComp.consensus[0].precipitationProbability, nil)
+            let heavyAdvisories = SevereWeatherEngine.evaluate(comparison: heavyComp, now: noon)
+            expect(heavyAdvisories.contains { $0.kind == .heavyRain && $0.severity == .severe })
+
+            // 6h cumulative extreme rain (>= 40 mm) while hourly peak is only severe (8.5 mm/h) -> Extreme rainfall reporting 6h total
+            let steadyHeavy = HourlySample(temperature: 15, windSpeed: 4, precipitation: 8.5, cloudCover: 95, weatherCode: 63)
+            let steadyDry = HourlySample(temperature: 15, windSpeed: 4, precipitation: 0.0, cloudCover: 40, weatherCode: 2)
+            let sixHourSamples: [HourlySample?] = [steadyDry, steadyHeavy, steadyHeavy, steadyHeavy, steadyHeavy, steadyHeavy, steadyDry, steadyDry, steadyDry, steadyDry, steadyDry, steadyDry]
+            let sixHourComp = Comparison(grid: grid, modelIDs: ["a", "b"], samples: ["a": sixHourSamples, "b": sixHourSamples])
+            let sixHourAdv = SevereWeatherEngine.detectConsensusAdvisories(in: sixHourComp, timeZone: utc, uses24Hours: true)
+            let rainAdv = sixHourAdv.first { $0.kind == .heavyRain }
+            expectEqual(rainAdv?.severity, .extreme)
+            expect(rainAdv?.summary.contains("over 6 h") == true)
+            expect(rainAdv?.summary.contains("2/2 models") == true)
+
+            // Invalid weatherCode 100 must NOT trigger thunderstorm; valid WMO 95 triggers; expired consensus advisory filtered
+            let bogusCode = HourlySample(temperature: 20, windSpeed: 4, precipitation: 0.0, cloudCover: 50, weatherCode: 100)
+            let bogusComp = Comparison(grid: grid, modelIDs: ["a", "b"], samples: ["a": [bogusCode], "b": [bogusCode]])
+            expect(!SevereWeatherEngine.detectConsensusAdvisories(in: bogusComp).contains { $0.kind == .thunderstorm })
+
+            let expiredEval = SevereWeatherEngine.evaluate(comparison: heavyComp, now: noon.addingTimeInterval(24 * 3600))
+            expectEqual(expiredEval, [])
+
+            // Outlier-proof snow/rain split in DailyOutlook & RainTimeline: 1 model 50mm snow vs 4 models 1mm rain -> rain dominates
+            let dayGrid = TimeGrid(start: utcDate(2026, 1, 15, 0), size: 24)
+            let rainHour = HourlySample(temperature: 5.0, windSpeed: 3, precipitation: 1.0, cloudCover: 80, weatherCode: 61)
+            let snowOutlierHour = HourlySample(temperature: -2.0, windSpeed: 3, precipitation: 50.0, cloudCover: 100, weatherCode: 75)
+            let splitDayComp = Comparison(
+                grid: dayGrid,
+                modelIDs: ["m1", "m2", "m3", "m4", "outlier"],
+                samples: [
+                    "m1": Array(repeating: rainHour, count: 24),
+                    "m2": Array(repeating: rainHour, count: 24),
+                    "m3": Array(repeating: rainHour, count: 24),
+                    "m4": Array(repeating: rainHour, count: 24),
+                    "outlier": Array(repeating: snowOutlierHour, count: 24),
+                ]
+            )
+            let splitDays = DailyOutlook.days(in: splitDayComp, timeZone: utc)
+            expectEqual(splitDays.count, 1)
+            expectClose(splitDays[0].snowWaterEqMm, 0.0, accuracy: 1e-6)
+            expect(splitDays[0].rainMm > 20.0)
+            let totals24 = RainTimeline(comparison: splitDayComp).totals24h
+            expectClose(totals24?.snowWaterEqMm, 0.0, accuracy: 1e-6)
+            expect((totals24?.rainMm ?? 0) > 20.0)
+        }
+
+        test("Cold-start & sparse-history accuracy: 0/1 checks, single model, all-dry, tie-breaking, shrinkage & outlier guard") {
+            let today = AccuracyEngine.day(of: noon)
+
+            // 0 checks
+            let emptyReport = AccuracyEngine.report(AccuracyHistory())
+            expect(emptyReport.isLearning())
+            expectEqual(emptyReport.bestModelID(), nil)
+            expectEqual(AccuracyEngine.modelWeights(from: emptyReport), [:])
+
+            // 1 check & single verified model (even 12 checks)
+            let oneCheck = AccuracyHistory(buckets: [
+                AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 1, temperatureCount: 1, temperatureErrorSum: 0.5)
+            ])
+            expect(AccuracyEngine.report(oneCheck).isLearning())
+            expectEqual(AccuracyEngine.modelWeights(from: AccuracyEngine.report(oneCheck)), [:])
+
+            let singleVerified = AccuracyHistory(buckets: [
+                AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 12, temperatureCount: 12, temperatureErrorSum: 6.0, rainCount: 12, rainHits: 12)
+            ])
+            let singleReport = AccuracyEngine.report(singleVerified)
+            expect(!singleReport.isLearning())
+            expectEqual(singleReport.bestModelID(), nil)
+            expectEqual(singleReport.leader(), nil)
+            expectEqual(AccuracyEngine.modelWeights(from: singleReport), [:])
+            expectEqual(singleReport.models.first?.tendencies, []) // all-dry 100% hit rate -> no rain tendency
+
+            // Deterministic tie-breaking across floating-point jitter (1e-12 difference)
+            let tiedHistory = AccuracyHistory(buckets: [
+                AccuracyBucket(modelID: "z_model", day: today, leadHours: 6, sampleCount: 10, temperatureCount: 10, temperatureErrorSum: 10.0),
+                AccuracyBucket(modelID: "a_model", day: today, leadHours: 6, sampleCount: 10, temperatureCount: 10, temperatureErrorSum: 10.0 + 1e-12),
+            ])
+            let tiedReport = AccuracyEngine.report(tiedHistory)
+            expectEqual(tiedReport.models.map(\.modelID), ["a_model", "z_model"])
+
+            // Cold-start shrinkage: 6 samples shrinks weight closer to 1.0 than 12 samples for identical score delta
+            let sparse6 = AccuracyHistory(buckets: [
+                AccuracyBucket(modelID: "m_good", day: today, leadHours: 6, sampleCount: 6, temperatureCount: 6, temperatureErrorSum: 3.0),
+                AccuracyBucket(modelID: "m_poor", day: today, leadHours: 6, sampleCount: 6, temperatureCount: 6, temperatureErrorSum: 15.0),
+            ])
+            let mature12 = AccuracyHistory(buckets: [
+                AccuracyBucket(modelID: "m_good", day: today, leadHours: 6, sampleCount: 12, temperatureCount: 12, temperatureErrorSum: 6.0),
+                AccuracyBucket(modelID: "m_poor", day: today, leadHours: 6, sampleCount: 12, temperatureCount: 12, temperatureErrorSum: 30.0),
+            ])
+            let w6 = AccuracyEngine.modelWeights(from: AccuracyEngine.report(sparse6))
+            let w12 = AccuracyEngine.modelWeights(from: AccuracyEngine.report(mature12))
+            expectEqual(w6.count, 2)
+            expectEqual(w12.count, 2)
+            expect((w6["m_good"] ?? 0) > 1.0 && (w6["m_good"] ?? 9) < (w12["m_good"] ?? 0))
+            expect((w6["m_poor"] ?? 9) < 1.0 && (w6["m_poor"] ?? 0) > (w12["m_poor"] ?? 9))
+
+            // Solo + co-verified proportional blending & outlier-bounded relativeScores
+            let mixedBucket = AccuracyBucket(
+                modelID: "m_mix", day: today, leadHours: 6,
+                sampleCount: 11, temperatureCount: 11, temperatureErrorSum: 11.0, // MAE 1.0 -> solo 80
+                relativeCount: 1, relativeScoreSum: -30.0,
+                temperatureRelativeCount: 1, temperatureRelativeSum: -30.0
+            )
+            let peerBucket = AccuracyBucket(
+                modelID: "m_peer", day: today, leadHours: 6,
+                sampleCount: 11, temperatureCount: 11, temperatureErrorSum: 11.0,
+                relativeCount: 1, relativeScoreSum: 30.0,
+                temperatureRelativeCount: 1, temperatureRelativeSum: 30.0
+            )
+            let mixedReport = AccuracyEngine.report(AccuracyHistory(buckets: [mixedBucket, peerBucket]))
+            let mixScore = mixedReport.models.first { $0.modelID == "m_mix" }?.score ?? 0
+            // 10 solo checks (80) + 1 relative check (50) => ~77.3 (does NOT discard 10 solo checks down to 50!)
+            expect(mixScore > 74.0 && mixScore < 80.0)
+
+            // AccuracyStore.sanitize clamps corrupt |biasSum| > errorSum
+            let corrupt = AccuracyHistory(buckets: [
+                AccuracyBucket(
+                    modelID: "ecmwf_ifs025", day: today, leadHours: 6,
+                    sampleCount: 6, temperatureCount: 6, temperatureErrorSum: 4.0,
+                    windCount: 6, windErrorSum: 3.0,
+                    temperatureBiasSum: 20.0, windBiasSum: -15.0
+                )
+            ])
+            let sanitized = AccuracyStore.sanitize(corrupt)
+            expectClose(sanitized.buckets.first?.temperatureBiasSum, 4.0)
+            expectClose(sanitized.buckets.first?.windBiasSum, -3.0)
+        }
+
+        test("HTTP-date Retry-After, jittered backoff, secret/URL redaction & redirect host validation") {
+            // Retry-After: delta-seconds, decimal, zero, overflow, negative, RFC 1123, RFC 850, ANSI asctime (double space), past date
+            expectEqual(HTTPResilience.parseRetryAfter("90", now: noon), 90)
+            expectEqual(HTTPResilience.parseRetryAfter("45.5", now: noon), 45.5)
+            expectEqual(HTTPResilience.parseRetryAfter("0", now: noon), 15)
+            expectEqual(HTTPResilience.parseRetryAfter("-10", now: noon), nil)
+            expectEqual(HTTPResilience.parseRetryAfter("999999999999999999999999999999", now: noon), 600)
+            expectEqual(HTTPResilience.parseRetryAfter("Tue, 22 Dec 2026 12:03:00 GMT", now: noon), 180)
+            expectEqual(HTTPResilience.parseRetryAfter("Tuesday, 22-Dec-26 12:02:30 GMT", now: noon), 150)
+            expectEqual(HTTPResilience.parseRetryAfter("Tue Dec 22 12:01:00 2026", now: noon), 60)
+            // ANSI asctime with double space before single-digit day
+            let nov6 = utcDate(2026, 11, 6, 8)
+            expectEqual(HTTPResilience.parseRetryAfter("Fri Nov  6 08:02:00 2026", now: nov6), 120)
+            // Past HTTP-date clamps cleanly to minSeconds
+            expectEqual(HTTPResilience.parseRetryAfter("Tue, 22 Dec 2026 11:00:00 GMT", now: noon), 15)
+            expectEqual(HTTPResilience.parseRetryAfter("garbage", now: noon), nil)
+
+            // Retry eligibility & jittered backoff
+            expect(HTTPResilience.isRetryableHTTPStatus(500))
+            expect(HTTPResilience.isRetryableHTTPStatus(502))
+            expect(HTTPResilience.isRetryableHTTPStatus(503))
+            expect(HTTPResilience.isRetryableHTTPStatus(504))
+            expect(!HTTPResilience.isRetryableHTTPStatus(400))
+            expect(!HTTPResilience.isRetryableHTTPStatus(401))
+            expect(!HTTPResilience.isRetryableHTTPStatus(429))
+            expect(HTTPResilience.isRetryableTransportError(URLError(.timedOut)))
+            expect(HTTPResilience.isRetryableTransportError(URLError(.networkConnectionLost)))
+            expect(!HTTPResilience.isRetryableTransportError(URLError(.notConnectedToInternet)))
+            expect(!HTTPResilience.isRetryableTransportError(URLError(.cannotFindHost)))
+            expect(!HTTPResilience.isRetryableTransportError(URLError(.secureConnectionFailed)))
+            expect(!HTTPResilience.isRetryableTransportError(CancellationError()))
+            let d0Low = HTTPResilience.retryDelay(attempt: 0, randomUnit: 0.0)
+            let d0High = HTTPResilience.retryDelay(attempt: 0, randomUnit: 1.0)
+            expect(d0Low < d0High && d0Low >= 0.25 && d0High <= 0.6)
+            expectClose(HTTPResilience.retryDelay(attempt: 0, retryAfter: 2.0), 2.0, accuracy: 1e-6)
+
+            // Redirect host validation & sensitive-header stripping
+            var aemetReq = URLRequest(url: URL(string: "https://opendata.aemet.es/opendata/api/maestro/municipios")!)
+            aemetReq.setValue("eyJhbGciOiJIUzI1NiJ9.secretpayload.signature12345", forHTTPHeaderField: "api_key")
+            aemetReq.setValue("Bearer supersecret", forHTTPHeaderField: "Authorization")
+
+            // Cross-host redirect from opendata.aemet.es -> evil.com MUST be rejected
+            let evilRedirect = URLRequest(url: URL(string: "https://evil.example.com/steal")!)
+            expectEqual(
+                NetworkSecurity.validatedRedirectRequest(from: aemetReq, to: evilRedirect, hopCount: 0, policy: .openDataAEMET),
+                nil
+            )
+            // HTTP downgrade MUST be rejected
+            let httpDowngrade = URLRequest(url: URL(string: "http://opendata.aemet.es/opendata/sh/abc")!)
+            expectEqual(
+                NetworkSecurity.validatedRedirectRequest(from: aemetReq, to: httpDowngrade, hopCount: 0, policy: .openDataAEMET),
+                nil
+            )
+            // URL userinfo trick MUST be rejected
+            let userinfoTrick = URL(string: "https://opendata.aemet.es@evil.example.com/steal")!
+            expect(!NetworkSecurity.isAllowedURL(userinfoTrick, policy: .openDataAEMET))
+
+            // Same-host AEMET redirect is allowed ONLY within hop budget AND strips api_key & Authorization
+            var sameHostRedirect = URLRequest(url: URL(string: "https://opendata.aemet.es/opendata/sh/abc123")!)
+            sameHostRedirect.setValue("eyJhbGciOiJIUzI1NiJ9.secretpayload.signature12345", forHTTPHeaderField: "api_key")
+            sameHostRedirect.setValue("Bearer supersecret", forHTTPHeaderField: "Authorization")
+            let validatedSameHost = NetworkSecurity.validatedRedirectRequest(
+                from: aemetReq, to: sameHostRedirect, hopCount: 0, policy: .openDataAEMET
+            )
+            expect(validatedSameHost != nil)
+            expectEqual(validatedSameHost?.value(forHTTPHeaderField: "api_key"), nil)
+            expectEqual(validatedSameHost?.value(forHTTPHeaderField: "Authorization"), nil)
+
+            // Exceeding maxHops (5) is rejected
+            expectEqual(
+                NetworkSecurity.validatedRedirectRequest(from: aemetReq, to: sameHostRedirect, hopCount: 5, policy: .openDataAEMET),
+                nil
+            )
+
+            // GitHub updates allow github.com -> objects.githubusercontent.com, reject untrusted CDN
+            let ghReq = URLRequest(url: URL(string: "https://github.com/Bruno-Alumn/Skysplit/releases/download/v2.14.0/SkysplitBar-macos-v2.14.0.zip")!)
+            let ghCDN = URLRequest(url: URL(string: "https://objects.githubusercontent.com/github-production-release-asset-123/file.zip")!)
+            expect(NetworkSecurity.validatedRedirectRequest(from: ghReq, to: ghCDN, hopCount: 0, policy: .githubUpdates) != nil)
+            expectEqual(
+                NetworkSecurity.validatedRedirectRequest(from: ghReq, to: evilRedirect, hopCount: 0, policy: .githubUpdates),
+                nil
+            )
+
+            // ReleaseCheck & RainViewerParser reject untrusted asset/tile hosts
+            let evilReleaseJSON = #"{"tag_name":"v9.9.9","html_url":"https://evil.example.com/r","assets":[{"name":"SkysplitBar-macos-v9.9.9.zip","browser_download_url":"https://evil.example.com/SkysplitBar-macos-v9.9.9.zip"}]}"#.data(using: .utf8)!
+            expectEqual(try! ReleaseCheck.latestRelease(from: evilReleaseJSON), nil)
+            let evilRadarJSON = #"{"host":"https://evil.example.com","radar":{"past":[{"time":1700000000,"path":"/v2/radar/1700000000"}]}}"#.data(using: .utf8)!
+            var radarRejected = false
+            do { _ = try RainViewerParser.timeline(from: evilRadarJSON) } catch RadarParseError.invalidHost { radarRejected = true } catch {}
+            expect(radarRejected)
+
+            // Secret & URL redaction scrubs JWT, api_key, Bearer, passphrase, and URL queries
+            let secretJWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+            let rawError = "Request failed for https://opendata.aemet.es/api?api_key=\(secretJWT)&lat=40.4 with Authorization: Bearer topsecret123 and passphrase=my-sync-pass"
+            let redacted = NetworkSecurity.redactSecrets(rawError, knownSecrets: ["my-sync-pass", secretJWT])
+            expect(!redacted.contains(secretJWT))
+            expect(!redacted.contains("topsecret123"))
+            expect(!redacted.contains("my-sync-pass"))
+            expect(!redacted.contains("lat=40.4"))
+            expectEqual(
+                NetworkSecurity.redactedURL(URL(string: "https://opendata.aemet.es/opendata/api/test?api_key=secret")!),
+                "https://opendata.aemet.es/opendata/api/test"
+            )
+
+            // AEMET envelope rejection redacts secrets embedded in descripcion
+            let leakyEnvelope = #"{"estado":500,"descripcion":"Failed with api_key=\#(secretJWT) at https://opendata.aemet.es/api?api_key=abc123"}"#.data(using: .utf8)!
+            do {
+                _ = try AEMET.parseEnvelope(leakyEnvelope)
+                expect(false, "Expected AEMETError.rejected")
+            } catch let AEMETError.rejected(desc) {
+                expect(!desc.contains(secretJWT))
+                expect(!desc.contains("abc123"))
+            } catch {
+                expect(false, "Unexpected error: \(error)")
+            }
+        }
+
+        await asyncTest("Offline SWR cache hydration preserves valid stale forecasts and expires stale entries beyond 6h") {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("SkysplitTests-swr-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let cache = ForecastCache(directory: dir)
+            let city = City(
+                id: 3117735, name: "Madrid", region: "Madrid", country: "Spain",
+                countryCode: "ES", latitude: 40.4168, longitude: -3.7038, timeZoneID: "Europe/Madrid"
+            )
+            let freshFetch = noon.addingTimeInterval(-10 * 60)       // 10 min old (fresh)
+            let staleFetch = noon.addingTimeInterval(-2 * 3600)      // 2 h old (valid offline SWR)
+            let expiredFetch = noon.addingTimeInterval(-8 * 3600)    // 8 h old (beyond 6h offline limit)
+
+            let pt = ForecastPoint(time: noon, temperature: 21.0, windSpeed: 3.0, precipitation: 0.0, cloudCover: 15.0)
+            await cache.store(
+                ModelForecast(modelID: WeatherModel.ecmwf.id, fetchedAt: freshFetch, points: [pt]),
+                for: ForecastCache.key(modelID: WeatherModel.ecmwf.id, latitude: city.latitude, longitude: city.longitude)
+            )
+            await cache.store(
+                ModelForecast(modelID: WeatherModel.gfs.id, fetchedAt: staleFetch, points: [pt]),
+                for: ForecastCache.key(modelID: WeatherModel.gfs.id, latitude: city.latitude, longitude: city.longitude)
+            )
+            await cache.store(
+                ModelForecast(modelID: WeatherModel.icon.id, fetchedAt: expiredFetch, points: [pt]),
+                for: ForecastCache.key(modelID: WeatherModel.icon.id, latitude: city.latitude, longitude: city.longitude)
+            )
+
+            // Cold-start SWR read from disk (new ForecastCache instance over same directory)
+            let coldCache = ForecastCache(directory: dir)
+            let hydrated = await coldCache.cachedForecasts(
+                for: city,
+                models: [.ecmwf, .gfs, .icon],
+                maxAge: ForecastCache.offlineReadableFor,
+                now: noon
+            )
+            expectEqual(hydrated.map(\.modelID), [WeatherModel.ecmwf.id, WeatherModel.gfs.id])
+            // Fresh lookup only returns ECMWF; GFS stays available for offline SWR fallback
+            let freshOnly = await coldCache.cachedForecasts(
+                for: city,
+                models: [.ecmwf, .gfs, .icon],
+                maxAge: ForecastCache.freshFor,
+                now: noon
+            )
+            expectEqual(freshOnly.map(\.modelID), [WeatherModel.ecmwf.id])
         }
     }
 }

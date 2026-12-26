@@ -79,10 +79,19 @@ struct AccuracyStore: Sendable {
                   bucket.relativeScoreSum.isFinite,
                   bucket.temperatureBiasSum.isFinite,
                   bucket.windBiasSum.isFinite,
+                  bucket.temperatureErrorSum >= 0,
+                  bucket.windErrorSum >= 0,
                   bucket.temperatureRelativeSum.isFinite,
                   bucket.rainRelativeSum.isFinite,
                   bucket.windRelativeSum.isFinite else { continue }
-            cleanBuckets.append(bucket)
+            var copy = bucket
+            if abs(copy.temperatureBiasSum) > copy.temperatureErrorSum {
+                copy.temperatureBiasSum = min(max(copy.temperatureBiasSum, -copy.temperatureErrorSum), copy.temperatureErrorSum)
+            }
+            if abs(copy.windBiasSum) > copy.windErrorSum {
+                copy.windBiasSum = min(max(copy.windBiasSum, -copy.windErrorSum), copy.windErrorSum)
+            }
+            cleanBuckets.append(copy)
             if cleanBuckets.count >= AccuracyEngine.maxBuckets { break }
         }
         return AccuracyHistory(pending: cleanPending, buckets: cleanBuckets)

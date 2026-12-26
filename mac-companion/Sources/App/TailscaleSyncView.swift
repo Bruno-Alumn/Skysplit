@@ -31,6 +31,11 @@ struct TailscaleSyncView: View {
         // What is typed is only a draft until it is saved.
         .onReceive(service.$passphrase) { passphraseDraft = $0 }
         .onReceive(service.$aemetKey) { keyDraft = $0 }
+        .task(id: hasCopied) {
+            guard hasCopied else { return }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if !Task.isCancelled { hasCopied = false }
+        }
     }
 
     // MARK: - Header
@@ -193,10 +198,6 @@ struct TailscaleSyncView: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(service.passphrase, forType: .string)
         hasCopied = true
-        Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            hasCopied = false
-        }
     }
 
     // MARK: - API keys
@@ -575,6 +576,23 @@ final class SyncWindowController: NSObject, NSWindowDelegate {
     init(service: TailscaleSyncService) {
         self.service = service
         super.init()
+    }
+
+    deinit {
+        guard let closing = window else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                closing.delegate = nil
+                closing.contentViewController = nil
+                closing.close()
+            }
+        } else {
+            DispatchQueue.main.async {
+                closing.delegate = nil
+                closing.contentViewController = nil
+                closing.close()
+            }
+        }
     }
 
     func show() {

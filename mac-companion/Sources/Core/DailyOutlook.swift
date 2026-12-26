@@ -114,16 +114,17 @@ struct DailyOutlook: Equatable, Sendable {
 
     private static func day(_ hours: Range<Int>, in comparison: Comparison) -> DailyOutlook? {
         let useWeights = comparison.isAccuracyWeighted
-        var highs: [(Double, Double)] = []
-        var lows: [(Double, Double)] = []
+        var highs: [(value: Double, weight: Double, isRanked: Bool)] = []
+        var lows: [(value: Double, weight: Double, isRanked: Bool)] = []
         var rainPeaks: [Double] = []
-        var totals: [(Double, Double)] = []
-        var allPrecipSum = 0.0
-        var allSnowSum = 0.0
+        var totals: [(value: Double, weight: Double, isRanked: Bool)] = []
+        var wetSnowRatios: [(value: Double, weight: Double, isRanked: Bool)] = []
         var modelSummaries: [DailyModelSummary] = []
 
         for id in comparison.modelIDs {
-            let weight = useWeights ? (comparison.modelWeights[id] ?? AccuracyEngine.unrankedModelWeight) : 1.0
+            let explicitWeight = comparison.modelWeights[id]
+            let isRanked = useWeights && explicitWeight != nil
+            let weight = useWeights ? (explicitWeight ?? AccuracyEngine.unrankedModelWeight) : 1.0
             let hourSamples: [(hour: Int, sample: HourlySample)] = hours.compactMap { hour in
                 comparison.sample(id, at: hour).map { (hour, $0) }
             }
@@ -135,8 +136,8 @@ struct DailyOutlook: Equatable, Sendable {
             let modelHigh = temperatures.max()
             let modelLow = temperatures.min()
             if hasTemp, let high = modelHigh, let low = modelLow {
-                highs.append((high, weight))
-                lows.append((low, weight))
+                highs.append((high, weight, isRanked))
+                lows.append((low, weight, isRanked))
             }
 
             let amounts = hourSamples.compactMap { item -> Double? in
@@ -155,9 +156,10 @@ struct DailyOutlook: Equatable, Sendable {
             let rainPeak = amounts.max()
             if hasRain, let peak = rainPeak {
                 rainPeaks.append(peak)
-                totals.append((precipSum, weight))
-                allPrecipSum += precipSum
-                allSnowSum += snowSum
+                totals.append((precipSum, weight, isRanked))
+                if precipSum > 1e-6 {
+                    wetSnowRatios.append((min(max(snowSum / precipSum, 0), 1), weight, isRanked))
+                }
             }
 
             if hasTemp || hasRain {
@@ -174,12 +176,31 @@ struct DailyOutlook: Equatable, Sendable {
         }
         if highs.isEmpty && rainPeaks.isEmpty { return nil }
 
-        let high = useWeights ? ConsensusEngine.weightedEnvelope(of: highs) : ConsensusEngine.envelope(of: highs.map(\.0))
-        let low = useWeights ? ConsensusEngine.weightedEnvelope(of: lows) : ConsensusEngine.envelope(of: lows.map(\.0))
+        func dayEnvelope(_ items: [(value: Double, weight: Double, isRanked: Bool)]) -> Envelope? {
+            guard !items.isEmpty else { return nil }
+            if useWeights && items.filter(\.isRanked).count >= 2 {
+                return ConsensusEngine.weightedEnvelope(of: items.map { ($0.value, $0.weight) })
+            }
+            return ConsensusEngine.envelope(of: items.map(\.value))
+        }
+
+        let high = dayEnvelope(highs)
+        let low = dayEnvelope(lows)
         let rain = ConsensusEngine.rainAgreement(of: rainPeaks)
-        let precipEnv = useWeights ? ConsensusEngine.weightedEnvelope(of: totals) : ConsensusEngine.envelope(of: totals.map(\.0))
+        let precipEnv = dayEnvelope(totals)
         let precip = precipEnv?.median
-        let snowRatio = allPrecipSum > 1e-6 ? min(max(allSnowSum / allPrecipSum, 0), 1) : 0.0
+        // Outlier-proof phase split: median (or accuracy-weighted when >= 2 ranked wet models contribute)
+        // of per-wet-model snow ratios instead of an unweighted precipitation-volume sum.
+        let snowRatio: Double = {
+            guard !wetSnowRatios.isEmpty else { return 0.0 }
+            let raw: Double?
+            if useWeights && wetSnowRatios.filter(\.isRanked).count >= 2 {
+                raw = ConsensusEngine.weightedMean(of: wetSnowRatios.map { ($0.value, $0.weight) })
+            } else {
+                raw = ConsensusEngine.median(wetSnowRatios.map(\.value))
+            }
+            return min(max(raw ?? 0.0, 0), 1)
+        }()
         let rainMm = (precip ?? 0.0) * (1.0 - snowRatio)
         let snowWaterEqMm = (precip ?? 0.0) * snowRatio
 
@@ -187,21 +208,18 @@ struct DailyOutlook: Equatable, Sendable {
             let cons = comparison.consensus[hour]
             let tempEnv = cons[.temperature]
             let rainEnv = cons[.rain]
-            var hourPrecip = 0.0
-            var hourSnow = 0.0
+            var hourWetRatios: [Double] = []
             for id in comparison.modelIDs {
                 guard let sample = comparison.sample(id, at: hour),
                       let p = sample.precipitation,
                       p.isFinite,
                       p > 0
                 else { continue }
-                hourPrecip += p
                 let t = sample.temperature ?? tempEnv?.median
-                hourSnow += p * RainTimeline.snowFraction(weatherCode: sample.weatherCode, temperatureC: t)
+                hourWetRatios.append(RainTimeline.snowFraction(weatherCode: sample.weatherCode, temperatureC: t))
             }
-            let hourSnowFrac = hourPrecip > 1e-6
-                ? min(max(hourSnow / hourPrecip, 0), 1)
-                : RainTimeline.snowFraction(weatherCode: nil, temperatureC: tempEnv?.median)
+            let hourSnowFrac = ConsensusEngine.median(hourWetRatios).map { min(max($0, 0), 1) }
+                ?? RainTimeline.snowFraction(weatherCode: nil, temperatureC: tempEnv?.median)
             return DailySparklinePoint(
                 time: comparison.grid.time(at: hour),
                 tempMedian: tempEnv?.median,

@@ -168,56 +168,69 @@ enum Solar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let dayStart = calendar.startOfDay(for: reference)
-        let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
+        // Step via midday before taking startOfDay so midnight-DST spring-forward zones (e.g. America/Santiago)
+        // never shift `dayEnd` by +1h.
+        let middayAnchor = dayStart.addingTimeInterval(12 * 3600)
+        let nextDayStart = calendar.date(byAdding: .day, value: 1, to: middayAnchor).map { calendar.startOfDay(for: $0) }
+        let dayEnd: Date = {
+            if let nextDayStart, nextDayStart > dayStart { return nextDayStart }
+            return calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
+        }()
         let daySpan = max(dayEnd.timeIntervalSince(dayStart), 60)
+
+        let safeLat = latitude.isFinite ? min(max(latitude, -90), 90) : 0
+        let safeLon = longitude.isFinite ? longitude : 0
 
         let step: TimeInterval = 15 * 60
         let steps = max(Int(ceil(daySpan / step)), 4)
 
-        var sunrise: Date?
-        var sunset: Date?
-        var morningBlueStart: Date?
-        var morningGoldenEnd: Date?
-        var eveningGoldenStart: Date?
-        var eveningBlueEnd: Date?
-        var bestPeakTime = dayStart
-        var bestPeakElevation = -Double.infinity
-        var allAbove = true
-        var allBelow = true
+        var rises: [Date] = []
+        var sets: [Date] = []
+        var blueRises: [Date] = []
+        var blueSets: [Date] = []
+        var goldenRises: [Date] = []
+        var goldenSets: [Date] = []
 
         var prevTime = dayStart
-        var prevElevation = elevation(at: prevTime, latitude: latitude, longitude: longitude)
-        if prevElevation > daylightHorizonDegrees { allBelow = false } else { allAbove = false }
-        bestPeakElevation = prevElevation
-        bestPeakTime = prevTime
+        var prevElevation = elevation(at: prevTime, latitude: safeLat, longitude: safeLon)
+        var bestPeakTime = prevTime
+        var bestPeakElevation = prevElevation
+        var bestMinTime = prevTime
+        var bestMinElevation = prevElevation
+        var allAbove = prevElevation > daylightHorizonDegrees
+        var allBelow = prevElevation <= daylightHorizonDegrees
 
         for i in 1...steps {
             let t = i == steps ? dayEnd : min(dayStart.addingTimeInterval(Double(i) * step), dayEnd)
-            let elev = elevation(at: t, latitude: latitude, longitude: longitude)
+            let elev = elevation(at: t, latitude: safeLat, longitude: safeLon)
             if elev > daylightHorizonDegrees { allBelow = false } else { allAbove = false }
 
             if elev > bestPeakElevation {
                 bestPeakElevation = elev
                 bestPeakTime = t
             }
+            if elev < bestMinElevation {
+                bestMinElevation = elev
+                bestMinTime = t
+            }
 
-            if morningBlueStart == nil, prevElevation <= civilTwilightDegrees, elev > civilTwilightDegrees {
-                morningBlueStart = bisectCrossing(from: prevTime, to: t, threshold: civilTwilightDegrees, rising: true, latitude: latitude, longitude: longitude)
+            if prevElevation <= civilTwilightDegrees, elev > civilTwilightDegrees {
+                blueRises.append(bisectCrossing(from: prevTime, to: t, threshold: civilTwilightDegrees, rising: true, latitude: safeLat, longitude: safeLon))
             }
-            if sunrise == nil, prevElevation <= daylightHorizonDegrees, elev > daylightHorizonDegrees {
-                sunrise = bisectCrossing(from: prevTime, to: t, threshold: daylightHorizonDegrees, rising: true, latitude: latitude, longitude: longitude)
+            if prevElevation <= daylightHorizonDegrees, elev > daylightHorizonDegrees {
+                rises.append(bisectCrossing(from: prevTime, to: t, threshold: daylightHorizonDegrees, rising: true, latitude: safeLat, longitude: safeLon))
             }
-            if morningGoldenEnd == nil, prevElevation <= goldenHourTopDegrees, elev > goldenHourTopDegrees {
-                morningGoldenEnd = bisectCrossing(from: prevTime, to: t, threshold: goldenHourTopDegrees, rising: true, latitude: latitude, longitude: longitude)
+            if prevElevation <= goldenHourTopDegrees, elev > goldenHourTopDegrees {
+                goldenRises.append(bisectCrossing(from: prevTime, to: t, threshold: goldenHourTopDegrees, rising: true, latitude: safeLat, longitude: safeLon))
             }
-            if eveningGoldenStart == nil, prevElevation > goldenHourTopDegrees, elev <= goldenHourTopDegrees {
-                eveningGoldenStart = bisectCrossing(from: prevTime, to: t, threshold: goldenHourTopDegrees, rising: false, latitude: latitude, longitude: longitude)
+            if prevElevation > goldenHourTopDegrees, elev <= goldenHourTopDegrees {
+                goldenSets.append(bisectCrossing(from: prevTime, to: t, threshold: goldenHourTopDegrees, rising: false, latitude: safeLat, longitude: safeLon))
             }
-            if sunset == nil, prevElevation > daylightHorizonDegrees, elev <= daylightHorizonDegrees {
-                sunset = bisectCrossing(from: prevTime, to: t, threshold: daylightHorizonDegrees, rising: false, latitude: latitude, longitude: longitude)
+            if prevElevation > daylightHorizonDegrees, elev <= daylightHorizonDegrees {
+                sets.append(bisectCrossing(from: prevTime, to: t, threshold: daylightHorizonDegrees, rising: false, latitude: safeLat, longitude: safeLon))
             }
-            if eveningBlueEnd == nil, prevElevation > civilTwilightDegrees, elev <= civilTwilightDegrees {
-                eveningBlueEnd = bisectCrossing(from: prevTime, to: t, threshold: civilTwilightDegrees, rising: false, latitude: latitude, longitude: longitude)
+            if prevElevation > civilTwilightDegrees, elev <= civilTwilightDegrees {
+                blueSets.append(bisectCrossing(from: prevTime, to: t, threshold: civilTwilightDegrees, rising: false, latitude: safeLat, longitude: safeLon))
             }
 
             prevTime = t
@@ -231,8 +244,8 @@ enum Solar {
             let span = hi.timeIntervalSince(lo)
             let m1 = lo.addingTimeInterval(span / 3)
             let m2 = hi.addingTimeInterval(-span / 3)
-            if elevation(at: m1, latitude: latitude, longitude: longitude)
-                < elevation(at: m2, latitude: latitude, longitude: longitude)
+            if elevation(at: m1, latitude: safeLat, longitude: safeLon)
+                < elevation(at: m2, latitude: safeLat, longitude: safeLon)
             {
                 lo = m1
             } else {
@@ -240,48 +253,112 @@ enum Solar {
             }
         }
         let solarNoon = lo.addingTimeInterval(hi.timeIntervalSince(lo) / 2)
-        let maxElevation = elevation(at: solarNoon, latitude: latitude, longitude: longitude)
-        let currentElevation = elevation(at: reference, latitude: latitude, longitude: longitude)
+        let maxElevation = elevation(at: solarNoon, latitude: safeLat, longitude: safeLon)
 
-        // Cross-check coarse sweep against refined peak so brief high-latitude horizon peeks aren't misclassified.
-        let isPolarDay = allAbove && sunrise == nil && sunset == nil
-        let isPolarNight = allBelow && maxElevation <= daylightHorizonDegrees && sunrise == nil && sunset == nil
+        // Refine minimum elevation (solar midnight) to catch brief sub-15-minute dips below horizon near polar day.
+        var minLo = max(bestMinTime.addingTimeInterval(-step), dayStart)
+        var minHi = min(bestMinTime.addingTimeInterval(step), dayEnd)
+        for _ in 0..<14 {
+            let span = minHi.timeIntervalSince(minLo)
+            let m1 = minLo.addingTimeInterval(span / 3)
+            let m2 = minHi.addingTimeInterval(-span / 3)
+            if elevation(at: m1, latitude: safeLat, longitude: safeLon)
+                > elevation(at: m2, latitude: safeLat, longitude: safeLon)
+            {
+                minLo = m1
+            } else {
+                minHi = m2
+            }
+        }
+        let solarMidnight = minLo.addingTimeInterval(minHi.timeIntervalSince(minLo) / 2)
+        let minElevation = elevation(at: solarMidnight, latitude: safeLat, longitude: safeLon)
+        let currentElevation = elevation(at: reference, latitude: safeLat, longitude: safeLon)
 
-        let daylightSeconds: TimeInterval
-        if isPolarDay {
-            daylightSeconds = daySpan
-        } else if isPolarNight {
-            daylightSeconds = 0
-        } else if let sunrise, let sunset, sunset >= sunrise {
-            daylightSeconds = sunset.timeIntervalSince(sunrise)
-        } else if let sunrise, sunset == nil {
-            daylightSeconds = max(dayEnd.timeIntervalSince(sunrise), 0)
-        } else if sunrise == nil, let sunset {
-            daylightSeconds = max(sunset.timeIntervalSince(dayStart), 0)
-        } else if let sunrise, let sunset {
-            daylightSeconds = max(sunset.timeIntervalSince(dayStart), 0) + max(dayEnd.timeIntervalSince(sunrise), 0)
-        } else {
-            daylightSeconds = 0
+        var isPolarDay = allAbove && minElevation > daylightHorizonDegrees && rises.isEmpty && sets.isEmpty
+        var isPolarNight = allBelow && maxElevation <= daylightHorizonDegrees && rises.isEmpty && sets.isEmpty
+
+        // Bisect brief sub-15-minute grazing above or below the horizon so polar transitions never drop daylight.
+        if allBelow && maxElevation > daylightHorizonDegrees {
+            isPolarNight = false
+            let riseStart = max(solarNoon.addingTimeInterval(-step), dayStart)
+            let setEnd = min(solarNoon.addingTimeInterval(step), dayEnd)
+            if elevation(at: riseStart, latitude: safeLat, longitude: safeLon) <= daylightHorizonDegrees {
+                rises.append(bisectCrossing(from: riseStart, to: solarNoon, threshold: daylightHorizonDegrees, rising: true, latitude: safeLat, longitude: safeLon))
+            }
+            if elevation(at: setEnd, latitude: safeLat, longitude: safeLon) <= daylightHorizonDegrees {
+                sets.append(bisectCrossing(from: solarNoon, to: setEnd, threshold: daylightHorizonDegrees, rising: false, latitude: safeLat, longitude: safeLon))
+            }
+        } else if allAbove && minElevation <= daylightHorizonDegrees {
+            isPolarDay = false
+            let setStart = max(solarMidnight.addingTimeInterval(-step), dayStart)
+            let riseEnd = min(solarMidnight.addingTimeInterval(step), dayEnd)
+            if elevation(at: setStart, latitude: safeLat, longitude: safeLon) > daylightHorizonDegrees {
+                sets.append(bisectCrossing(from: setStart, to: solarMidnight, threshold: daylightHorizonDegrees, rising: false, latitude: safeLat, longitude: safeLon))
+            }
+            if elevation(at: riseEnd, latitude: safeLat, longitude: safeLon) > daylightHorizonDegrees {
+                rises.append(bisectCrossing(from: solarMidnight, to: riseEnd, threshold: daylightHorizonDegrees, rising: true, latitude: safeLat, longitude: safeLon))
+            }
         }
 
-        let remainingSeconds: TimeInterval
+        // Canonical sunrise/sunset ordered around solar noon.
+        let sunrise = rises.last(where: { $0 <= solarNoon }) ?? rises.first
+        let sunset = sets.first(where: { $0 >= solarNoon }) ?? sets.last
+
+        // Twilight crossings ordered around solar noon; clear physically impossible crossings on polar days/nights.
+        let morningBlueStart: Date? = isPolarDay
+            ? nil
+            : (blueRises.last(where: { $0 <= solarNoon }) ?? blueRises.first)
+        let eveningBlueEnd: Date? = isPolarDay
+            ? nil
+            : (blueSets.first(where: { $0 >= solarNoon }) ?? blueSets.last)
+        let morningGoldenEnd: Date? = isPolarNight
+            ? nil
+            : (goldenRises.last(where: { $0 <= solarNoon }) ?? goldenRises.first)
+        let eveningGoldenStart: Date? = isPolarNight
+            ? nil
+            : (goldenSets.first(where: { $0 >= solarNoon }) ?? goldenSets.last)
+
+        // Exact sunlit intervals across `[dayStart, dayEnd]` (handles midnight-crossing days accurately).
+        var events: [(time: Date, isRise: Bool)] = rises.map { ($0, true) } + sets.map { ($0, false) }
+        events.sort { $0.time < $1.time }
+        var sunlitIntervals: [(start: Date, end: Date)] = []
         if isPolarDay {
-            remainingSeconds = min(max(dayEnd.timeIntervalSince(reference), 0), daySpan)
-        } else if isPolarNight {
-            remainingSeconds = 0
-        } else if let sunrise, let sunset, sunset >= sunrise {
-            remainingSeconds = (reference >= sunrise && reference <= sunset) ? sunset.timeIntervalSince(reference) : 0
-        } else if currentElevation > daylightHorizonDegrees, let sunset, sunset > reference {
-            remainingSeconds = sunset.timeIntervalSince(reference)
-        } else if currentElevation > daylightHorizonDegrees {
-            remainingSeconds = max(dayEnd.timeIntervalSince(reference), 0)
-        } else {
-            remainingSeconds = 0
+            sunlitIntervals = [(dayStart, dayEnd)]
+        } else if !isPolarNight {
+            var isUp = elevation(at: dayStart, latitude: safeLat, longitude: safeLon) > daylightHorizonDegrees
+            var segStart = dayStart
+            for event in events {
+                if event.isRise && !isUp {
+                    segStart = event.time
+                    isUp = true
+                } else if !event.isRise && isUp {
+                    if event.time > segStart {
+                        sunlitIntervals.append((segStart, event.time))
+                    }
+                    isUp = false
+                }
+            }
+            if isUp && dayEnd > segStart {
+                sunlitIntervals.append((segStart, dayEnd))
+            }
         }
+
+        let daylightSeconds = sunlitIntervals.reduce(0.0) { $0 + max($1.end.timeIntervalSince($1.start), 0) }
+        let remainingSeconds: TimeInterval = {
+            if isPolarDay {
+                return min(max(dayEnd.timeIntervalSince(reference), 0), daySpan)
+            }
+            if isPolarNight { return 0 }
+            if let active = sunlitIntervals.first(where: { reference >= $0.start && reference <= $0.end }) {
+                return max(active.end.timeIntervalSince(reference), 0)
+            }
+            return 0
+        }()
 
         let minutesUntilSunrise: Int?
-        if currentElevation <= daylightHorizonDegrees, !isPolarNight, let sunrise, reference < sunrise {
-            minutesUntilSunrise = max(Int((sunrise.timeIntervalSince(reference) / 60).rounded()), 1)
+        if currentElevation <= daylightHorizonDegrees, !isPolarNight,
+           let nextRise = rises.first(where: { $0 > reference }) {
+            minutesUntilSunrise = max(Int((nextRise.timeIntervalSince(reference) / 60).rounded()), 1)
         } else {
             minutesUntilSunrise = nil
         }
@@ -309,8 +386,10 @@ enum Solar {
 
     /// Offline astronomical Moon phase & illumination (Meeus Ch. 48 principal terms, identical to Android).
     static func moonPhase(at date: Date) -> MoonPhase {
+        let ts = date.timeIntervalSince1970
+        let safeTs = ts.isFinite ? ts : 0
         let radians = Double.pi / 180
-        let days = date.timeIntervalSince1970 / 86_400 - 10_957.5
+        let days = safeTs / 86_400 - 10_957.5
         let meanElongDeg = positiveRemainder(297.8502 + 12.19074912 * days, 360)
         let sunAnomalyRad = positiveRemainder(357.5291 + 0.98560028 * days, 360) * radians
         let moonAnomalyRad = positiveRemainder(134.9634 + 13.06499295 * days, 360) * radians
@@ -393,12 +472,14 @@ enum Solar {
     /// Fallback clear-sky + Kasten-Czeplak cloud-attenuated UV index used only when no enabled model supplies UV.
     static func estimateUVIndex(elevation: Double, cloudCover: Double?) -> Double {
         guard elevation.isFinite, elevation > 0 else { return 0 }
-        let sinElev = min(max(sin(elevation * .pi / 180), 0), 1)
+        let clampedElev = min(elevation, 90)
+        let sinElev = min(max(sin(clampedElev * .pi / 180), 0), 1)
         let clearSky = 12.5 * pow(sinElev, 1.3)
         let safeCloud = cloudCover.flatMap { $0.isFinite ? $0 : nil } ?? 0
         let cloudFraction = min(max(safeCloud, 0), 100) / 100
         let cloudFactor = 1 - 0.75 * pow(cloudFraction, 3.4)
-        return min(max(clearSky * cloudFactor, 0), 14)
+        let uv = clearSky * cloudFactor
+        return uv.isFinite ? min(max(uv, 0), 14) : 0
     }
 
     private static func bisectCrossing(

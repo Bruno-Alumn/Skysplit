@@ -94,12 +94,17 @@ struct HourlySample: Equatable, Sendable {
         guard let first = samples.first, var merged = first else { return nil }
         if samples.count == 1 { return merged }
         let others = samples.compactMap { $0 }
-        let amounts = others.compactMap(\.precipitation)
-        merged.windGusts = others.compactMap(\.windGusts).max()
+        let amounts = others.compactMap(\.precipitation).filter { $0.isFinite && $0 >= 0 }
+        merged.windGusts = others.compactMap(\.windGusts).filter { $0.isFinite && $0 >= 0 }.max()
         // Don't pretend the block is dry when part of it is unknown.
         merged.precipitation = amounts.count == samples.count ? amounts.reduce(0, +) : nil
-        merged.precipitationStep = others.compactMap(\.precipitationStep).max { $0.total < $1.total }
-        merged.precipitationProbability = others.compactMap(\.precipitationProbability).max()
+        merged.precipitationStep = others.compactMap(\.precipitationStep)
+            .filter { $0.total.isFinite && $0.total >= 0 }
+            .max { $0.total < $1.total }
+        merged.precipitationProbability = others.compactMap(\.precipitationProbability)
+            .filter(\.isFinite)
+            .map { min(max($0, 0), 100) }
+            .max()
         return merged
     }
 }

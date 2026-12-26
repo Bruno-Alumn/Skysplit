@@ -24,6 +24,19 @@ final class NotificationService: NSObject, ObservableObject {
         center?.delegate = self
     }
 
+    deinit {
+        evaluationTask?.cancel()
+        center?.delegate = nil
+    }
+
+    func shutdown() {
+        evaluationTask?.cancel()
+        evaluationTask = nil
+        onOpenTab = nil
+        onOpenCityAndTab = nil
+        center?.delegate = nil
+    }
+
     /// Requests macOS notification authorization when alerts are enabled.
     /// Returns true if permission is granted (or running in a non-bundled test environment).
     func requestAuthorization() async -> Bool {

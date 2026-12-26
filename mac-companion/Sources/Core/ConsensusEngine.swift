@@ -170,12 +170,18 @@ struct Comparison: Equatable, Sendable {
         self.grid = grid
         self.modelIDs = modelIDs
         self.samples = samples
-        let weightedActiveCount = modelIDs.filter { (modelWeights[$0] ?? 0) > 0 }.count
+        let sanitizedWeights: [String: Double] = modelWeights.reduce(into: [:]) { acc, entry in
+            if entry.value.isFinite && entry.value > 0 {
+                acc[entry.key] = entry.value
+            }
+        }
+        let weightedActiveCount = modelIDs.filter { sanitizedWeights[$0] != nil }.count
         let useWeights = weightedActiveCount >= 2
-        self.modelWeights = useWeights ? modelWeights : [:]
+        self.modelWeights = useWeights ? sanitizedWeights : [:]
         self.isAccuracyWeighted = useWeights
+        let explicitWeightFlags: [Bool] = modelIDs.map { sanitizedWeights[$0] != nil }
         let weightsByIndex: [Double] = modelIDs.map { id in
-            useWeights ? (modelWeights[id] ?? AccuracyEngine.unrankedModelWeight) : 1.0
+            useWeights ? (sanitizedWeights[id] ?? AccuracyEngine.unrankedModelWeight) : 1.0
         }
         self.consensus = grid.indices.map { index in
             let hourSamples = modelIDs.map { id -> HourlySample? in
@@ -183,7 +189,14 @@ struct Comparison: Equatable, Sendable {
                 return hours[index]
             }
             if useWeights {
-                return ConsensusEngine.consensus(of: hourSamples, weights: weightsByIndex)
+                let rankedPresentAtHour = zip(hourSamples, explicitWeightFlags).filter { $0.0 != nil && $0.1 }.count
+                if rankedPresentAtHour >= 2 {
+                    return ConsensusEngine.consensus(
+                        of: hourSamples,
+                        weights: weightsByIndex,
+                        rankedFlags: explicitWeightFlags
+                    )
+                }
             }
             return ConsensusEngine.consensus(of: hourSamples)
         }
@@ -218,6 +231,7 @@ struct Comparison: Equatable, Sendable {
 
     /// Groups hours to get one column every `stepHours` hours.
     func columns(stepHours: Int, timeZone: TimeZone) -> [Column] {
+        let explicitWeightFlags: [Bool] = modelIDs.map { modelWeights[$0] != nil }
         let weightsByIndex: [Double] = modelIDs.map { id in
             isAccuracyWeighted ? (modelWeights[id] ?? AccuracyEngine.unrankedModelWeight) : 1.0
         }
@@ -227,13 +241,19 @@ struct Comparison: Equatable, Sendable {
                 guard let hours = samples[id] else { continue }
                 merged[id] = HourlySample.merge(Array(hours[block]))
             }
+            let columnSamples = modelIDs.map { merged[$0] }
             let columnConsensus: Consensus
             if block.count == 1 {
                 columnConsensus = consensus[block.lowerBound]
-            } else if isAccuracyWeighted {
-                columnConsensus = ConsensusEngine.consensus(of: modelIDs.map { merged[$0] }, weights: weightsByIndex)
+            } else if isAccuracyWeighted,
+                      zip(columnSamples, explicitWeightFlags).filter({ $0.0 != nil && $0.1 }).count >= 2 {
+                columnConsensus = ConsensusEngine.consensus(
+                    of: columnSamples,
+                    weights: weightsByIndex,
+                    rankedFlags: explicitWeightFlags
+                )
             } else {
-                columnConsensus = ConsensusEngine.consensus(of: modelIDs.map { merged[$0] })
+                columnConsensus = ConsensusEngine.consensus(of: columnSamples)
             }
             return Column(
                 time: grid.time(at: block.lowerBound),
@@ -412,6 +432,10 @@ enum ConsensusEngine {
     static let maxOutdoorWindGusts = 45.0 / 3.6
     /// At most one model out of five can forecast rain.
     static let maxOutdoorRainyModelsRatio = 0.2
+    /// High precipitation probability rejects an outdoor window even when accumulation is 0 mm trace.
+    static let maxOutdoorPrecipProbabilityPct = 60.0
+    /// Moderate precipitation probability downgrades an ideal outdoor hour to suitable (0.5).
+    static let idealMaxOutdoorPrecipProbabilityPct = 40.0
     static let minOutdoorWindowHours = 2
 
     /// 3-hour barometric tendency threshold in hPa (±1.0 hPa marks rising or falling).
@@ -440,7 +464,7 @@ enum ConsensusEngine {
         for metric in Metric.allCases {
             envelopes[metric] = envelope(of: available.compactMap { $0[metric] })
         }
-        let humidityMedian = median(available.compactMap(\.humidity))
+        let humidityMedian = median(available.compactMap { $0.humidity.flatMap { $0.isFinite ? min(max($0, 0), 100) : nil } })
         let dewPointMedian = median(available.compactMap(\.dewPoint)) ?? {
             if let temp = envelopes[.temperature]?.median, let humidityMedian {
                 return Solar.dewPoint(temperature: temp, humidity: humidityMedian)
@@ -454,55 +478,96 @@ enum ConsensusEngine {
             dewPoint: dewPointMedian,
             humidity: humidityMedian,
             surfacePressure: median(available.compactMap(\.surfacePressure)),
-            uvIndex: median(available.compactMap(\.uvIndex)),
-            windGusts: envelope(of: available.compactMap(\.windGusts)),
+            uvIndex: median(available.compactMap { $0.uvIndex.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }),
+            windGusts: envelope(of: available.compactMap { $0.windGusts.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }),
             windDirection: averageDirection(
                 available.compactMap { sample in
-                    sample.windDirection.map { (direction: $0, speed: sample.windSpeed ?? 0) }
+                    sample.windDirection.map { (direction: $0, speed: max(sample.windSpeed ?? 0, 0)) }
                 }
             ),
-            precipitationProbability: median(available.compactMap(\.precipitationProbability)),
+            precipitationProbability: median(available.compactMap {
+                $0.precipitationProbability.flatMap { $0.isFinite ? min(max($0, 0), 100) : nil }
+            }),
             rainAgreement: rain,
             confidence: confidence(temperature: envelopes[.temperature], rain: rain)
         )
     }
 
     /// Accuracy-weighted consensus preserving each metric's unweighted median in `Envelope.unweightedMedian`.
-    static func consensus(of samples: [HourlySample?], weights: [Double]) -> Consensus {
-        let paired: [(sample: HourlySample, weight: Double)] = zip(samples, weights).compactMap { sample, weight in
-            guard let sample else { return nil }
-            return (sample, weight)
+    /// When `rankedFlags` is provided, each metric requires at least 2 explicitly ranked models contributing
+    /// data to apply weighted mean, falling back cleanly to the unweighted median when short-horizon models
+    /// drop off mid-week so unranked models never suffer an arithmetic-mean cliff.
+    static func consensus(
+        of samples: [HourlySample?],
+        weights: [Double],
+        rankedFlags: [Bool]? = nil
+    ) -> Consensus {
+        let flags = rankedFlags ?? Array(repeating: true, count: samples.count)
+        let paired: [(sample: HourlySample, weight: Double, isRanked: Bool)] = zip(zip(samples, weights), flags).compactMap { pair, isRanked in
+            guard let sample = pair.0 else { return nil }
+            let safeWeight = pair.1.isFinite && pair.1 > 0 ? pair.1 : AccuracyEngine.unrankedModelWeight
+            return (sample, safeWeight, isRanked)
         }
         if paired.isEmpty { return Consensus() }
 
+        func envFor(_ extract: (HourlySample) -> Double?) -> Envelope? {
+            let items: [(value: Double, weight: Double, isRanked: Bool)] = paired.compactMap { item in
+                guard let v = extract(item.sample), v.isFinite else { return nil }
+                return (v, item.weight, item.isRanked)
+            }
+            guard !items.isEmpty else { return nil }
+            let rankedCount = items.filter(\.isRanked).count
+            if rankedCount >= 2 {
+                return weightedEnvelope(of: items.map { ($0.value, $0.weight) })
+            }
+            return envelope(of: items.map(\.value))
+        }
+
+        func scalarFor(_ extract: (HourlySample) -> Double?) -> Double? {
+            let items: [(value: Double, weight: Double, isRanked: Bool)] = paired.compactMap { item in
+                guard let v = extract(item.sample), v.isFinite else { return nil }
+                return (v, item.weight, item.isRanked)
+            }
+            guard !items.isEmpty else { return nil }
+            let rankedCount = items.filter(\.isRanked).count
+            if rankedCount >= 2 {
+                return weightedMean(of: items.map { ($0.value, $0.weight) })
+            }
+            return median(items.map(\.value))
+        }
+
         var envelopes: [Metric: Envelope] = [:]
         for metric in Metric.allCases {
-            envelopes[metric] = weightedEnvelope(
-                of: paired.compactMap { item in item.sample[metric].map { ($0, item.weight) } }
-            )
+            envelopes[metric] = envFor { $0[metric] }
         }
-        let humidityWeighted = weightedMean(of: paired.compactMap { item in item.sample.humidity.map { ($0, item.weight) } })
-        let dewPointWeighted = weightedMean(of: paired.compactMap { item in item.sample.dewPoint.map { ($0, item.weight) } }) ?? {
+        let humidityWeighted = scalarFor { $0.humidity.flatMap { $0.isFinite ? min(max($0, 0), 100) : nil } }
+        let dewPointWeighted = scalarFor(\.dewPoint) ?? {
             if let temp = envelopes[.temperature]?.median, let humidityWeighted {
                 return Solar.dewPoint(temperature: temp, humidity: humidityWeighted)
             }
             return nil
         }()
         let rain = rainAgreement(of: paired.compactMap { $0.sample.rainAmount })
+        let rankedWindCount = paired.filter { $0.isRanked && $0.sample.windDirection?.isFinite == true }.count
         return Consensus(
             envelopes: envelopes,
-            apparentTemperature: weightedMean(of: paired.compactMap { item in item.sample.apparentTemperature.map { ($0, item.weight) } }),
+            apparentTemperature: scalarFor(\.apparentTemperature),
             dewPoint: dewPointWeighted,
             humidity: humidityWeighted,
-            surfacePressure: weightedMean(of: paired.compactMap { item in item.sample.surfacePressure.map { ($0, item.weight) } }),
-            uvIndex: weightedMean(of: paired.compactMap { item in item.sample.uvIndex.map { ($0, item.weight) } }),
-            windGusts: weightedEnvelope(of: paired.compactMap { item in item.sample.windGusts.map { ($0, item.weight) } }),
+            surfacePressure: scalarFor(\.surfacePressure),
+            uvIndex: scalarFor { $0.uvIndex.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } },
+            windGusts: envFor { $0.windGusts.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } },
             windDirection: averageDirection(
                 paired.compactMap { item in
-                    item.sample.windDirection.map { (direction: $0, speed: (item.sample.windSpeed ?? 0) * item.weight) }
+                    item.sample.windDirection.map { dir in
+                        let safeSpeed = (item.sample.windSpeed.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }) ?? 0
+                        return (direction: dir, speed: safeSpeed * (rankedWindCount >= 2 ? item.weight : 1.0))
+                    }
                 }
             ),
-            precipitationProbability: weightedMean(of: paired.compactMap { item in item.sample.precipitationProbability.map { ($0, item.weight) } }),
+            precipitationProbability: scalarFor {
+                $0.precipitationProbability.flatMap { $0.isFinite ? min(max($0, 0), 100) : nil }
+            },
             rainAgreement: rain,
             confidence: confidence(temperature: envelopes[.temperature], rain: rain)
         )
@@ -1081,13 +1146,23 @@ enum ConsensusEngine {
             precipitation.median < rainThreshold - epsilon
         else { return 0.0 }
 
+        if let prob = consensus.precipitationProbability, prob.isFinite,
+           prob >= maxOutdoorPrecipProbabilityPct - epsilon {
+            return 0.0
+        }
+
         let gusts = consensus.windGusts?.median
         let clouds = consensus[.clouds]?.median
         let tempC = consensus[.temperature]?.median
         guard profile.accepts(windMs: wind.median, gustsMs: gusts, cloudPct: clouds, tempC: tempC) else {
             return 0.0
         }
-        return profile.isIdeal(windMs: wind.median, gustsMs: gusts, cloudPct: clouds, tempC: tempC) ? 1.0 : 0.5
+        let precipProbIdeal = consensus.precipitationProbability.map {
+            !$0.isFinite || $0 < idealMaxOutdoorPrecipProbabilityPct - epsilon
+        } ?? true
+        return (precipProbIdeal && profile.isIdeal(windMs: wind.median, gustsMs: gusts, cloudPct: clouds, tempC: tempC))
+            ? 1.0
+            : 0.5
     }
 
     private static func nextHours(of comparison: Comparison) -> Range<Int> {

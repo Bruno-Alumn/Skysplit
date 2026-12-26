@@ -5,10 +5,15 @@ import Security
 
 /// Downloads a release, checks who signed it, and puts it in place of the app.
 enum UpdateInstaller {
+    private static let maxArchiveBytes: Int64 = 64 * 1024 * 1024
+
     /// Nothing is changed unless every check passes, and the app that was there stays if it can't be replaced.
     ///
     /// - Returns: where the new app is.
     static func install(_ release: AppRelease, current: String, session: URLSession) async throws -> URL {
+        guard NetworkSecurity.isAllowedURL(release.downloadURL, policy: .githubUpdates) else {
+            throw UpdateFailure.download
+        }
         let files = FileManager.default
         let destination = UpdateRules.destination(for: Bundle.main.bundleURL) { files.isWritableFile(atPath: $0.path) }
         guard files.isWritableFile(atPath: destination.deletingLastPathComponent().path) else {
@@ -24,8 +29,20 @@ enum UpdateInstaller {
         let archive = work.appendingPathComponent("update.zip")
         do {
             let (file, response) = try await session.download(from: release.downloadURL)
-            if let code = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(code) {
-                throw URLError(.badServerResponse)
+            if let http = response as? HTTPURLResponse {
+                if !(200..<300).contains(http.statusCode) {
+                    try? files.removeItem(at: file)
+                    throw URLError(.badServerResponse)
+                }
+                if http.expectedContentLength > maxArchiveBytes {
+                    try? files.removeItem(at: file)
+                    throw URLError(.dataLengthExceedsMaximum)
+                }
+            }
+            let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+            if size <= 0 || size > maxArchiveBytes {
+                try? files.removeItem(at: file)
+                throw URLError(.dataLengthExceedsMaximum)
             }
             try files.moveItem(at: file, to: archive)
         } catch {

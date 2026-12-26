@@ -199,37 +199,14 @@ enum AEMET {
         URL(string: "\(openDataBase)/api/prediccion/especifica/municipio/horaria/\(municipalityID)")!
     }
 
-    /// Strict HTTPS + host check for AEMET OpenData `datos` redirect URLs (prevents API-key exfiltration).
+    /// Strict HTTPS + host + no-userinfo check for AEMET OpenData `datos` redirect URLs (prevents API-key exfiltration).
     static func isAllowedDatosURL(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "https" && url.host?.lowercased() == allowedOpenDataHost
+        NetworkSecurity.isAllowedURL(url, policy: .openDataAEMET)
     }
 
     /// Parses an HTTP `Retry-After` header (delta-seconds or RFC 7231 HTTP-date) clamped to `15s...600s`.
     static func parseRetryAfter(_ header: String?, now: Date = Date()) -> TimeInterval? {
-        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
-        }
-        if let seconds = Double(raw), seconds.isFinite {
-            return min(max(seconds, 15), 600)
-        }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        for format in [
-            "EEE, dd MMM yyyy HH:mm:ss zzz",
-            "EEEE, dd-MMM-yy HH:mm:ss zzz",
-            "EEE MMM d HH:mm:ss yyyy",
-        ] {
-            formatter.dateFormat = format
-            if let date = formatter.date(from: raw) {
-                let delta = date.timeIntervalSince(now)
-                if delta > 0 {
-                    return min(max(delta, 15), 600)
-                }
-                return 15
-            }
-        }
-        return nil
+        HTTPResilience.parseRetryAfter(header, now: now, minSeconds: 15, maxSeconds: 600)
     }
 
     /// True iff `id` is strictly a 5-digit ASCII INE municipality code (e.g. `"28079"`).
@@ -410,7 +387,9 @@ enum AEMET {
             switch estado {
             case 401, 403: throw AEMETError.unauthorized
             case 429: throw AEMETError.rateLimited(retryAfter: nil)
-            default: throw AEMETError.rejected(envelope.descripcion ?? "HTTP \(estado)")
+            default:
+                let sanitized = NetworkSecurity.redactSecrets(envelope.descripcion ?? "HTTP \(estado)")
+                throw AEMETError.rejected(sanitized)
             }
         }
         guard let rawURL = envelope.datos?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -689,6 +668,7 @@ enum AEMET {
                         }
                         if hasGust, let gustKmh = parseDouble(entry.value) {
                             bucket.windGusts = max(gustKmh, 0) / 3.6
+                            gustSeen[h] = max(gustSeen[h, default: 0], windSeen[h, default: 0])
                         }
                         buckets[date] = bucket
                     } else if hasGust {

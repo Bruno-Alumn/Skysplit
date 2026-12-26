@@ -117,7 +117,8 @@ enum SevereWeatherEngine {
         }
 
         let filteredConsensus = consensusAdvisories.filter { consensus in
-            !activeOfficial.contains { official in officialCoversKind(official, kind: consensus.kind) }
+            if let expires = consensus.expires, expires <= now { return false }
+            return !activeOfficial.contains { official in officialCoversKind(official, kind: consensus.kind) }
         }
 
         return (activeOfficial + filteredConsensus).sorted { lhs, rhs in
@@ -214,18 +215,42 @@ enum SevereWeatherEngine {
         let hourlyTrigger = peakHourlyIdx >= 0 && peakHourlyRain >= severeHourlyRainMm - epsilon
         let rollingTrigger = peak6hStart >= 0 && peak6hRain >= severe6hRainMm - epsilon
         if hourlyTrigger || rollingTrigger {
-            let isExtreme = peakHourlyRain >= extremeHourlyRainMm - epsilon || peak6hRain >= extreme6hRainMm - epsilon
-            let idx = hourlyTrigger ? peakHourlyIdx : peak6hStart
+            let hourlyExtreme = peakHourlyIdx >= 0 && peakHourlyRain >= extremeHourlyRainMm - epsilon
+            let rollingExtreme = peak6hStart >= 0 && peak6hRain >= extreme6hRainMm - epsilon
+            let isExtreme = hourlyExtreme || rollingExtreme
+            // When 6h cumulative rainfall is extreme while hourly peak is only severe, report the extreme 6h total.
+            let useHourly = hourlyExtreme || (!rollingExtreme && hourlyTrigger)
+            let idx = useHourly ? peakHourlyIdx : peak6hStart
             let peakDate = comparison.grid.time(at: idx)
             let clock = labels.time(peakDate)
-            let detail = hourlyTrigger
+            let detail = useHourly
                 ? "Up to \(formatter.detailed(peakHourlyRain, metric: .rain))/h around \(clock)"
                 : "\(formatter.detailed(peak6hRain, metric: .rain)) over 6 h from \(clock)"
             let rainSuffix: String
-            if let ra = comparison.consensus[idx].rainAgreement, ra.totalModels >= 2 {
-                rainSuffix = " · \(ra.rainyModels)/\(ra.totalModels) models"
+            if useHourly {
+                if let ra = comparison.consensus[idx].rainAgreement, ra.totalModels >= 2 {
+                    rainSuffix = " · \(ra.rainyModels)/\(ra.totalModels) models"
+                } else {
+                    rainSuffix = ""
+                }
             } else {
-                rainSuffix = ""
+                var rainyIn6h = 0
+                var reportingIn6h = 0
+                let windowEnd = min(peak6hStart + precipRollingWindowHours, count)
+                for id in comparison.modelIDs {
+                    var modelReported = false
+                    var modelRainy = false
+                    for h in peak6hStart..<windowEnd {
+                        guard let amt = comparison.sample(id, at: h)?.rainAmount, amt.isFinite else { continue }
+                        modelReported = true
+                        if ConsensusEngine.isRain(amt) { modelRainy = true }
+                    }
+                    if modelReported {
+                        reportingIn6h += 1
+                        if modelRainy { rainyIn6h += 1 }
+                    }
+                }
+                rainSuffix = reportingIn6h >= 2 ? " · \(rainyIn6h)/\(reportingIn6h) models" : ""
             }
             advisories.append(
                 WeatherAdvisory(
@@ -244,7 +269,7 @@ enum SevereWeatherEngine {
             )
         }
 
-        // 3. Thunderstorms / Hail (WMO 95/96/99)
+        // 3. Thunderstorms / Hail (WMO 95..99)
         var thunderIdx = -1
         var thunderHail = false
         var thunderCount = 0
@@ -256,7 +281,7 @@ enum SevereWeatherEngine {
             for id in comparison.modelIDs {
                 guard let code = comparison.sample(id, at: i)?.weatherCode else { continue }
                 reporting += 1
-                if code >= 95 {
+                if (95...99).contains(code) {
                     tCount += 1
                     if code == 96 || code == 99 { hailCount += 1 }
                 }

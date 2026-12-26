@@ -276,7 +276,9 @@ enum ForecastParser {
     /// - Parameter stepHours: step of the model. Open-Meteo always turns it into an hourly forecast.
     static func openMeteo(_ data: Data, stepHours: Int = 1) throws -> [ForecastPoint] {
         let response = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
-        if response.error == true { throw ForecastParseError.rejected(response.reason ?? "Unknown error") }
+        if response.error == true {
+            throw ForecastParseError.rejected(NetworkSecurity.redactSecrets(response.reason ?? "Unknown error"))
+        }
         guard let hourly = response.hourly else { throw ForecastParseError.noForecast }
 
         func value(_ values: [Double?]?, _ index: Int) -> Double? {
@@ -320,7 +322,9 @@ enum ForecastParser {
     /// What the weather was, hour by hour. The rain of an hour is the one of the next entry, so the last one has none.
     static func observations(_ data: Data) throws -> [HourlyObservation] {
         let response = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
-        if response.error == true { throw ForecastParseError.rejected(response.reason ?? "Unknown error") }
+        if response.error == true {
+            throw ForecastParseError.rejected(NetworkSecurity.redactSecrets(response.reason ?? "Unknown error"))
+        }
         guard let hourly = response.hourly else { throw ForecastParseError.noForecast }
 
         func value(_ values: [Double?]?, _ index: Int) -> Double? {
@@ -511,7 +515,9 @@ enum ForecastParser {
 
     static func airQuality(_ data: Data, fetchedAt: Date = Date()) throws -> AirQualityForecast {
         let response = try JSONDecoder().decode(OpenMeteoAirQualityResponse.self, from: data)
-        if response.error == true { throw ForecastParseError.rejected(response.reason ?? "Unknown error") }
+        if response.error == true {
+            throw ForecastParseError.rejected(NetworkSecurity.redactSecrets(response.reason ?? "Unknown error"))
+        }
         guard let hourly = response.hourly, !hourly.time.isEmpty else { throw ForecastParseError.noForecast }
 
         func value(_ values: [Double?]?, _ index: Int) -> Double? {
@@ -579,7 +585,9 @@ enum ForecastParser {
 
     static func geocoding(_ data: Data) throws -> [City] {
         let response = try JSONDecoder().decode(GeocodingResponse.self, from: data)
-        if response.error == true { throw ForecastParseError.rejected(response.reason ?? "Unknown error") }
+        if response.error == true {
+            throw ForecastParseError.rejected(NetworkSecurity.redactSecrets(response.reason ?? "Unknown error"))
+        }
         func cleaned(_ value: String?) -> String? {
             let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty ? nil : trimmed.precomposedStringWithCanonicalMapping

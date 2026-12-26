@@ -26,9 +26,13 @@ final class UpdateChecker: ObservableObject {
     /// `CFBundleShortVersionString`. Nil when the app is not run from its bundle.
     let currentVersion: String?
 
+    private static let maxReleaseJSONBytes = 512 * 1024
+    private static let maxTransientRetries = 2
+
     private let preferences: Preferences
-    private let session: URLSession
+    private let managedSession: ManagedURLSession
     private let isAutomatic: Bool
+    private var autoCheckTask: Task<Void, Never>?
 
     /// - Parameter isAutomatic: false never asks GitHub by itself, for snapshots.
     init(
@@ -42,18 +46,30 @@ final class UpdateChecker: ObservableObject {
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 60
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         // GitHub rejects requests that don't say who they come from.
         configuration.httpAdditionalHeaders = [
             "User-Agent": ForecastAPI.userAgent,
             "Accept": "application/vnd.github+json",
         ]
-        session = URLSession(configuration: configuration)
+        managedSession = ManagedURLSession(configuration: configuration, policy: .githubUpdates)
 
         // What the last check found is still true after the app is opened again, unless it was updated since.
         if isAutomatic, let release = preferences.latestRelease, isNewer(release) {
             status = .available(release)
         }
+    }
+
+    func shutdown() {
+        autoCheckTask?.cancel()
+        autoCheckTask = nil
+        managedSession.invalidate()
+    }
+
+    deinit {
+        autoCheckTask?.cancel()
+        managedSession.invalidate()
     }
 
     var availableRelease: AppRelease? {
@@ -72,7 +88,10 @@ final class UpdateChecker: ObservableObject {
     func checkIfDue(now: Date = Date()) {
         guard isAutomatic, currentVersion != nil, !isBusy else { return }
         guard ReleaseCheck.isDue(lastCheck: preferences.lastUpdateCheck, now: now) else { return }
-        Task { await check(isManual: false) }
+        autoCheckTask?.cancel()
+        autoCheckTask = Task { [weak self] in
+            _ = await self?.check(isManual: false)
+        }
     }
 
     /// - Parameter isManual: the user asked: the answer is shown even when there is nothing new.
@@ -85,10 +104,7 @@ final class UpdateChecker: ObservableObject {
         // A failure counts too: GitHub is not asked again every minute while offline.
         preferences.lastUpdateCheck = Date()
         do {
-            let (data, response) = try await session.data(from: ReleaseCheck.latestReleaseURL)
-            if let code = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(code) {
-                throw URLError(.badServerResponse)
-            }
+            let data = try await fetchLatestReleaseData()
             let release = try ReleaseCheck.latestRelease(from: data)
             preferences.latestRelease = release
             if let release, isNewer(release) {
@@ -107,6 +123,47 @@ final class UpdateChecker: ObservableObject {
         return status
     }
 
+    private func fetchLatestReleaseData() async throws -> Data {
+        guard NetworkSecurity.isAllowedURL(ReleaseCheck.latestReleaseURL, policy: .githubUpdates) else {
+            throw URLError(.badURL)
+        }
+        for attempt in 0...Self.maxTransientRetries {
+            try Task.checkCancellation()
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await managedSession.session.data(from: ReleaseCheck.latestReleaseURL)
+            } catch {
+                if attempt < Self.maxTransientRetries && HTTPResilience.isRetryableTransportError(error) {
+                    let delay = HTTPResilience.retryDelay(attempt: attempt)
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    continue
+                }
+                throw error
+            }
+            if let http = response as? HTTPURLResponse {
+                if http.expectedContentLength > Int64(Self.maxReleaseJSONBytes) || data.count > Self.maxReleaseJSONBytes {
+                    throw URLError(.dataLengthExceedsMaximum)
+                }
+                if (200..<300).contains(http.statusCode) {
+                    return data
+                }
+                if HTTPResilience.isRetryableHTTPStatus(http.statusCode), attempt < Self.maxTransientRetries {
+                    let headerRetry = http.statusCode == 503
+                        ? HTTPResilience.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"), minSeconds: 0.1, maxSeconds: 4.0)
+                        : nil
+                    let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    continue
+                }
+                throw URLError(.badServerResponse)
+            }
+            guard data.count <= Self.maxReleaseJSONBytes else { throw URLError(.dataLengthExceedsMaximum) }
+            return data
+        }
+        throw URLError(.badServerResponse)
+    }
+
     /// Hides "You're up to date" and the like, once read.
     func dismiss() {
         if status == .upToDate || status == .failed { status = .idle }
@@ -120,7 +177,7 @@ final class UpdateChecker: ObservableObject {
         guard !isBusy, let currentVersion else { return nil }
         status = .installing(release)
         do {
-            let app = try await UpdateInstaller.install(release, current: currentVersion, session: session)
+            let app = try await UpdateInstaller.install(release, current: currentVersion, session: managedSession.session)
             UpdateInstaller.relaunch(app)
             return nil
         } catch {
@@ -132,7 +189,11 @@ final class UpdateChecker: ObservableObject {
 
     /// When the app can't do it by itself.
     func openPage(of release: AppRelease) {
-        NSWorkspace.shared.open(release.pageURL ?? release.downloadURL)
+        if let page = release.pageURL, NetworkSecurity.isAllowedURL(page, policy: .githubReleasePage) {
+            NSWorkspace.shared.open(page)
+        } else if NetworkSecurity.isAllowedURL(release.downloadURL, policy: .githubUpdates) {
+            NSWorkspace.shared.open(release.downloadURL)
+        }
     }
 
     private func isNewer(_ release: AppRelease) -> Bool {

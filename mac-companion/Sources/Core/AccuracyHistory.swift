@@ -364,9 +364,9 @@ struct AccuracyReport: Equatable, Sendable {
                 .map { ModelRanking(accuracy: $0, score: $0.score(of: metric), sampleCount: $0.count(of: metric)) }
                 .sorted { first, second in
                     if isRankable(first) != isRankable(second) { return isRankable(first) }
-                    let firstScore = first.score ?? -.infinity
-                    let secondScore = second.score ?? -.infinity
-                    if firstScore != secondScore { return firstScore > secondScore }
+                    let firstQ = first.score.map(AccuracyEngine.quantizedScore) ?? Int64.min
+                    let secondQ = second.score.map(AccuracyEngine.quantizedScore) ?? Int64.min
+                    if firstQ != secondQ { return firstQ > secondQ }
                     if first.sampleCount != second.sampleCount { return first.sampleCount > second.sampleCount }
                     return first.modelID < second.modelID
                 }

@@ -120,7 +120,8 @@ struct TimeLabels: Equatable, Sendable {
     func range(from start: Date, to end: Date) -> String {
         let sameCalendarDay = isSameDay(start, end)
         let endsAtNextMidnight: Bool = {
-            guard end > start, end.timeIntervalSince(start) <= 24 * secondsPerHour else { return false }
+            // Allow up to 26 hours so 25-hour DST fall-back days ending at local 00:00 stay single-day.
+            guard end > start, end.timeIntervalSince(start) <= 26 * secondsPerHour else { return false }
             let parts = calendar.dateComponents([.hour, .minute, .second], from: end)
             guard (parts.hour ?? -1) == 0, (parts.minute ?? -1) == 0, (parts.second ?? -1) == 0 else { return false }
             return isSameDay(start, end.addingTimeInterval(-1))

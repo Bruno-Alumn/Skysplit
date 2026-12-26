@@ -308,6 +308,9 @@ final class WeatherStore: ObservableObject {
     private var alertPermissionTask: Task<Void, Never>?
     private var glancesTask: Task<Void, Never>?
     private var diagnosticsTask: Task<Void, Never>?
+    private var suggestTask: Task<Void, Never>?
+    private var exportTask: Task<Void, Never>?
+    private var clearTilesTask: Task<Void, Never>?
     private var lastAttempt: Date?
     private var lastCachePruneAt: Date?
     private var failedAttempts = 0
@@ -368,6 +371,42 @@ final class WeatherStore: ObservableObject {
             self?.radarNowcastPeakMmH = peak
             self?.evaluateAlerts()
         }
+    }
+
+    deinit {
+        startTask?.cancel()
+        refreshTask?.cancel()
+        aemetTask?.cancel()
+        airQualityTask?.cancel()
+        warningsTask?.cancel()
+        accuracyTask?.cancel()
+        alertPermissionTask?.cancel()
+        glancesTask?.cancel()
+        diagnosticsTask?.cancel()
+        suggestTask?.cancel()
+        exportTask?.cancel()
+        clearTilesTask?.cancel()
+        service.invalidate()
+    }
+
+    /// Cancels all active tasks, invalidates URLSessions, and stops location/radar monitors on app termination.
+    func shutdown() {
+        startTask?.cancel()
+        refreshTask?.cancel()
+        aemetTask?.cancel()
+        airQualityTask?.cancel()
+        warningsTask?.cancel()
+        accuracyTask?.cancel()
+        alertPermissionTask?.cancel()
+        glancesTask?.cancel()
+        diagnosticsTask?.cancel()
+        suggestTask?.cancel()
+        exportTask?.cancel()
+        clearTilesTask?.cancel()
+        location?.shutdown()
+        notifications?.shutdown()
+        radar.shutdown()
+        service.invalidate()
     }
 
     /// The city that was last picked.
@@ -535,14 +574,16 @@ final class WeatherStore: ObservableObject {
         exportNotice = nil
     }
 
-    /// Exports the active city's accuracy verification data as RFC-4180 CSV or structured JSON
-    /// and copies it directly to the macOS pasteboard.
+    /// Copies the active city's accuracy verification data as RFC-4180 CSV or structured JSON
+    /// directly to the macOS pasteboard.
     func copyAccuracyExport(format: AccuracyExportFormat, metric: AccuracyMetric) {
         guard let city, let report = accuracy else { return }
         let fmt = formatter
-        Task { [weak self] in
+        exportTask?.cancel()
+        exportTask = Task { [weak self] in
             guard let self else { return }
             let history = await self.tracker.history(latitude: city.latitude, longitude: city.longitude)
+            guard !Task.isCancelled else { return }
             let content = Self.renderAccuracyExport(
                 format: format,
                 city: city,
@@ -564,9 +605,11 @@ final class WeatherStore: ObservableObject {
         guard let city, let report = accuracy else { return }
         let fmt = formatter
         let now = Date()
-        Task { [weak self] in
+        exportTask?.cancel()
+        exportTask = Task { [weak self] in
             guard let self else { return }
             let history = await self.tracker.history(latitude: city.latitude, longitude: city.longitude)
+            guard !Task.isCancelled else { return }
             let content = Self.renderAccuracyExport(
                 format: format,
                 city: city,
@@ -662,6 +705,16 @@ final class WeatherStore: ObservableObject {
 
     func status(of model: WeatherModel) -> ModelStatus {
         statuses[model.id] ?? .loading
+    }
+
+    /// True when the displayed consensus comes exclusively from stale offline cache fallback.
+    var isShowingStaleForecasts: Bool {
+        guard comparison != nil else { return false }
+        let loadedStatuses: [Bool] = visibleModels.filter(isEnabled).compactMap { model in
+            if case let .loaded(_, isStale) = status(of: model) { return isStale }
+            return nil
+        }
+        return !loadedStatuses.isEmpty && loadedStatuses.allSatisfy { $0 }
     }
 
     /// What went wrong when there is nothing to show.
@@ -931,7 +984,10 @@ final class WeatherStore: ObservableObject {
                 show(saved)
             } else {
                 city = nil
-                Task { await suggestCity() }
+                suggestTask?.cancel()
+                suggestTask = Task { [weak self] in
+                    await self?.suggestCity()
+                }
             }
         }
     }
@@ -1140,6 +1196,37 @@ final class WeatherStore: ObservableObject {
 
         refreshTask = Task { [weak self] in
             guard let self else { return }
+            // Stale-while-revalidate: immediately hydrate any valid cached forecasts before network I/O
+            // so switching cities or launching offline never flashes a blank loading screen.
+            if self.forecasts.isEmpty {
+                let applicable = self.visibleModels.filter { $0.source != .aemet || !key.isEmpty }
+                let cached = await self.cache.cachedForecasts(
+                    for: city,
+                    models: applicable,
+                    maxAge: ForecastService.staleFor
+                )
+                guard !Task.isCancelled,
+                      self.cityGeneration == cGen,
+                      self.refreshGeneration == rGen,
+                      self.city?.id == city.id else { return }
+                if !cached.isEmpty {
+                    let now = Date()
+                    var latestCached: Date?
+                    for item in cached {
+                        let age = now.timeIntervalSince(item.fetchedAt)
+                        let isStale = age < 0 || age >= ForecastCache.freshFor
+                        self.forecasts[item.modelID] = item
+                        self.statuses[item.modelID] = .loaded(fetchedAt: item.fetchedAt, isStale: isStale)
+                        if latestCached == nil || item.fetchedAt > latestCached! {
+                            latestCached = item.fetchedAt
+                        }
+                    }
+                    if self.lastUpdated == nil, let latestCached {
+                        self.lastUpdated = latestCached
+                    }
+                    self.rebuild(now: now)
+                }
+            }
             await self.service.fetchAll(for: city, aemetAPIKey: key.isEmpty ? nil : key, force: force) { [weak self] model, outcome in
                 // Strict generation + city-ID guard prevents slow responses from a previous city/refresh overwriting newer state.
                 guard let self, !Task.isCancelled,
@@ -1263,8 +1350,14 @@ final class WeatherStore: ObservableObject {
             if case let .loaded(fetchedAt, false) = status { return fetchedAt }
             return nil
         }
+        let anyLoaded: [Date] = statuses.values.compactMap { status in
+            if case let .loaded(fetchedAt, _) = status { return fetchedAt }
+            return nil
+        }
         failedAttempts = fresh.isEmpty ? failedAttempts + 1 : 0
-        if let latest = fresh.max() { lastUpdated = latest }
+        if let latest = fresh.max() ?? anyLoaded.max() {
+            lastUpdated = latest
+        }
         isRefreshing = false
         updateAccuracy()
         refreshCityGlances()
@@ -1489,9 +1582,11 @@ final class WeatherStore: ObservableObject {
     }
 
     func clearRadarTileCache() {
-        Task { [weak self] in
+        clearTilesTask?.cancel()
+        clearTilesTask = Task { [weak self] in
             guard let self else { return }
             await self.radar.clearTileCache()
+            guard !Task.isCancelled else { return }
             self.refreshCacheDiagnostics()
             self.showExportNotice("Cleared radar tile cache")
         }

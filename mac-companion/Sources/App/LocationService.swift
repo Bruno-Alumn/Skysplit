@@ -32,6 +32,20 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
     }
 
+    deinit {
+        geocodeTask?.cancel()
+        manager.stopUpdatingLocation()
+        manager.delegate = nil
+    }
+
+    func shutdown() {
+        geocodeTask?.cancel()
+        geocodeTask = nil
+        onEvent = nil
+        manager.stopUpdatingLocation()
+        manager.delegate = nil
+    }
+
     var isUndecided: Bool { manager.authorizationStatus == .notDetermined }
 
     /// Asks for the permission when the user was never asked.
@@ -119,9 +133,10 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     // MARK: - CLLocationManagerDelegate
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             // Still no answer: asking again would be endless.
-            if !isUndecided { proceed() }
+            if !self.isUndecided { self.proceed() }
         }
     }
 
@@ -138,6 +153,8 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         let isDenied = (error as? CLError)?.code == .denied
-        Task { @MainActor in onEvent?(isDenied ? .denied : .failed) }
+        Task { @MainActor [weak self] in
+            self?.onEvent?(isDenied ? .denied : .failed)
+        }
     }
 }

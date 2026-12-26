@@ -17,7 +17,7 @@ actor RadarTileLoader {
     private static let maxTileBytes = 2 * 1024 * 1024
     private static let maxTilePixelDimension = 1024
 
-    private let session: URLSession
+    private let managedSession: ManagedURLSession
     private let disk: TileDiskCache?
     /// The limit of RainViewer is 100 requests a minute for an IP address, which may be shared.
     private var limiter = RateLimiter(maxRequests: 90, window: 60)
@@ -32,17 +32,28 @@ actor RadarTileLoader {
         configuration.httpMaximumConnectionsPerHost = 4
         // OpenStreetMap wants to know who asks for its tiles.
         configuration.httpAdditionalHeaders = ["User-Agent": ForecastAPI.userAgent]
-        session = URLSession(configuration: configuration)
+        managedSession = ManagedURLSession(configuration: configuration, policy: .radar)
         self.disk = disk
+    }
+
+    func invalidate() {
+        managedSession.invalidate()
+    }
+
+    deinit {
+        managedSession.invalidate()
     }
 
     func timeline() async throws -> RadarTimeline {
         if let until = rainViewerCooldownUntil, Date() < until {
             throw URLError(.resourceUnavailable)
         }
+        guard NetworkSecurity.isAllowedURL(RainViewerParser.timelineURL, policy: .radar) else {
+            throw URLError(.badURL)
+        }
         var request = URLRequest(url: RainViewerParser.timelineURL)
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await managedSession.session.data(for: request)
         try check(response, isRainViewer: true, byteCount: data.count, maxBytes: Self.maxTimelineBytes)
         return try RainViewerParser.timeline(from: data)
     }
@@ -54,7 +65,9 @@ actor RadarTileLoader {
             // Better to download it again than to never display it.
             disk?.remove(address)
         }
-        guard let url = URL(string: address) else { throw URLError(.badURL) }
+        guard let url = URL(string: address), NetworkSecurity.isAllowedURL(url, policy: .radar) else {
+            throw URLError(.badURL)
+        }
 
         if !isMap {
             if let until = rainViewerCooldownUntil, Date() < until {
@@ -63,7 +76,7 @@ actor RadarTileLoader {
             let wait = limiter.reserve(now: Date())
             if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
         }
-        let (data, response) = try await session.data(from: url)
+        let (data, response) = try await managedSession.session.data(from: url)
         try check(response, isRainViewer: !isMap, byteCount: data.count, maxBytes: Self.maxTileBytes)
         guard let tile = Self.decode(data, isMap: isMap) else { throw URLError(.cannotDecodeContentData) }
         disk?.store(
@@ -90,8 +103,12 @@ actor RadarTileLoader {
             }
             if http.statusCode == 429 {
                 if isRainViewer {
-                    let retryAfter = AEMET.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
-                    let wait = min(max(retryAfter ?? 30, 15), 120)
+                    let retryAfter = HTTPResilience.parseRetryAfter(
+                        http.value(forHTTPHeaderField: "Retry-After"),
+                        minSeconds: 10,
+                        maxSeconds: 300
+                    )
+                    let wait = min(max(retryAfter ?? 30, 10), 300)
                     rainViewerCooldownUntil = Date().addingTimeInterval(wait)
                 }
                 throw URLError(.resourceUnavailable)
@@ -254,6 +271,24 @@ final class RadarStore: ObservableObject {
         self.loader = loader
     }
 
+    deinit {
+        pathMonitor?.pathUpdateHandler = nil
+        pathMonitor?.cancel()
+        playTask?.cancel()
+        settleTask?.cancel()
+        cameraTask?.cancel()
+        retryTask?.cancel()
+        stormTrackTask?.cancel()
+        downloads.values.forEach { $0.cancel() }
+    }
+
+    func shutdown() {
+        onNowcastChange = nil
+        stop()
+        let loader = self.loader
+        Task { await loader.invalidate() }
+    }
+
     // MARK: - Lifetime
 
     /// Keeps the radar up to date for as long as it is on screen: call it from a task tied to the view.
@@ -311,6 +346,7 @@ final class RadarStore: ObservableObject {
     private func stop() {
         isActive = false
         isPlaying = false
+        pathMonitor?.pathUpdateHandler = nil
         pathMonitor?.cancel()
         pathMonitor = nil
         playTask?.cancel()

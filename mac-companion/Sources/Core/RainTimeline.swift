@@ -124,37 +124,47 @@ struct RainTimeline: Equatable, Sendable {
 
     static func computeTotals24h(comparison: Comparison, hours: Range<Int>) -> PrecipitationTotals24h? {
         guard !hours.isEmpty, !comparison.modelIDs.isEmpty else { return nil }
-        var modelTotals: [Double] = []
-        var allPrecipSum = 0.0
-        var allSnowSum = 0.0
+        struct ModelPrecip {
+            let totalMm: Double
+            let snowRatio: Double?
+            let coveredHours: Int
+        }
+        var collected: [ModelPrecip] = []
 
         for modelID in comparison.modelIDs {
-            var hasData = false
+            var coveredHours = 0
             var totalMm = 0.0
             var snowMm = 0.0
             for hour in hours {
                 guard let sample = comparison.sample(modelID, at: hour),
                       let precip = sample.precipitation,
-                      precip.isFinite
+                      precip.isFinite, precip >= 0
                 else { continue }
-                hasData = true
+                coveredHours += 1
                 if precip > 0 {
                     totalMm += precip
                     let temp = sample.temperature ?? comparison.consensus[hour][.temperature]?.median
                     snowMm += precip * snowFraction(weatherCode: sample.weatherCode, temperatureC: temp)
                 }
             }
-            if hasData {
-                modelTotals.append(totalMm)
-                allPrecipSum += totalMm
-                allSnowSum += snowMm
+            if coveredHours > 0 {
+                let ratio: Double? = totalMm > 1e-6 ? min(max(snowMm / totalMm, 0), 1) : nil
+                collected.append(ModelPrecip(totalMm: totalMm, snowRatio: ratio, coveredHours: coveredHours))
             }
         }
+        guard !collected.isEmpty else { return nil }
 
-        guard let env = ConsensusEngine.envelope(of: modelTotals) else { return nil }
+        // Prefer models covering >= 75% of the 24h window so short-horizon dropouts don't skew totals;
+        // fall back to all reporting models only when none reaches 75%.
+        let minCovered = Double(hours.count) * DailyOutlook.minCoverage - 1e-6
+        let fullCoverage = collected.filter { Double($0.coveredHours) >= minCovered }
+        let selected = fullCoverage.isEmpty ? collected : fullCoverage
+
+        guard let env = ConsensusEngine.envelope(of: selected.map(\.totalMm)) else { return nil }
         if env.median < 0.05 && env.max < 0.2 { return nil }
 
-        let snowRatio = allPrecipSum > 1e-6 ? min(max(allSnowSum / allPrecipSum, 0), 1) : 0.0
+        let wetRatios = selected.compactMap(\.snowRatio)
+        let snowRatio = min(max(ConsensusEngine.median(wetRatios) ?? 0.0, 0), 1)
         let rainMm = env.median * (1.0 - snowRatio)
         let snowWaterEqMm = env.median * snowRatio
         return PrecipitationTotals24h(

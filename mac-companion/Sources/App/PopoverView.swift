@@ -698,7 +698,8 @@ private struct FooterView: View {
                 } label: {
                     HStack(spacing: 3) {
                         if let updated = store.lastUpdated {
-                            Text("Updated \(store.localTimeLabels.time(updated))").monospacedDigit()
+                            let prefix = store.isShowingStaleForecasts ? "Offline · " : "Updated "
+                            Text("\(prefix)\(store.localTimeLabels.time(updated))").monospacedDigit()
                         } else {
                             Text("Diagnostics")
                         }

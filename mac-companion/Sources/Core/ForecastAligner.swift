@@ -35,7 +35,7 @@ enum ForecastAligner {
                 precipitation: precip,
                 precipitationProbability: overlapping.compactMap { entry in
                     guard let prob = entry.point.precipitationProbability, prob.isFinite else { return nil }
-                    return prob
+                    return min(max(prob, 0), 100)
                 }.max(),
                 cloudCover: interpolate(time, previous, next, \.cloudCover),
                 weatherCode: resolveWeatherCode(time, previous, next),

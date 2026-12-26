@@ -107,6 +107,10 @@ final class TailscaleSyncService: ObservableObject {
     private let syncListener = SyncListener()
     private var browser: NWBrowser?
     private var launchBrowseTask: Task<Void, Never>?
+    private var startTask: Task<Void, Never>?
+    private var windowOpenTask: Task<Void, Never>?
+    private var syncAllTask: Task<Void, Never>?
+    private var quickSyncTask: Task<Void, Never>?
     private var isWindowOpen = false
     private var tailnet: [TailscalePeer] = []
     private var services: [(name: String, domain: String)] = []
@@ -143,6 +147,31 @@ final class TailscaleSyncService: ObservableObject {
         lastSynced = preferences.syncLastSynced
     }
 
+    deinit {
+        observation?.cancel()
+        launchBrowseTask?.cancel()
+        startTask?.cancel()
+        windowOpenTask?.cancel()
+        syncAllTask?.cancel()
+        quickSyncTask?.cancel()
+        browser?.cancel()
+        syncListener.stop()
+    }
+
+    func shutdown() {
+        observation?.cancel()
+        observation = nil
+        startTask?.cancel()
+        startTask = nil
+        windowOpenTask?.cancel()
+        windowOpenTask = nil
+        syncAllTask?.cancel()
+        syncAllTask = nil
+        quickSyncTask?.cancel()
+        quickSyncTask = nil
+        deactivate()
+    }
+
     // MARK: - Starting and stopping
 
     /// Called once, when the app opens. Loads saved secrets (including any AEMET API key) immediately,
@@ -153,10 +182,13 @@ final class TailscaleSyncService: ObservableObject {
         observation = store.objectWillChange
             .debounce(for: .seconds(1.5), scheduler: RunLoop.main)
             .sink { [weak self] _ in self?.storeDidChange() }
-        Task {
-            await loadSecrets()
-            if isEnabled {
-                activate()
+        startTask?.cancel()
+        startTask = Task { [weak self] in
+            guard let self else { return }
+            await self.loadSecrets()
+            guard !Task.isCancelled else { return }
+            if self.isEnabled {
+                self.activate()
             }
         }
     }
@@ -170,15 +202,20 @@ final class TailscaleSyncService: ObservableObject {
         if isLive, isEnabled {
             startBrowser()
         }
-        Task {
-            await loadSecrets()
-            await refreshPeers()
+        windowOpenTask?.cancel()
+        windowOpenTask = Task { [weak self] in
+            guard let self else { return }
+            await self.loadSecrets()
+            guard !Task.isCancelled else { return }
+            await self.refreshPeers()
         }
     }
 
     /// Called when the Tailscale Sync window closes: stops Bonjour discovery immediately for ~0% idle mDNS CPU.
     func windowDidClose() {
         isWindowOpen = false
+        windowOpenTask?.cancel()
+        windowOpenTask = nil
         launchBrowseTask?.cancel()
         launchBrowseTask = nil
         stopBrowser()
@@ -197,7 +234,7 @@ final class TailscaleSyncService: ObservableObject {
             startListener(forceRestart: true)
         }
         if lastAutoSync.map({ now.timeIntervalSince($0) >= Self.autoSyncInterval }) ?? true {
-            Task { await syncAllPeers() }
+            scheduleSyncAll()
         }
     }
 
@@ -211,7 +248,7 @@ final class TailscaleSyncService: ObservableObject {
             stopBrowser()
             startBrowser()
         }
-        Task { await syncAllPeers() }
+        scheduleSyncAll()
     }
 
     func setEnabled(_ isOn: Bool) {
@@ -219,12 +256,22 @@ final class TailscaleSyncService: ObservableObject {
         isEnabled = isOn
         preferences.isSyncEnabled = isOn
         if isOn {
-            Task {
-                await loadSecrets()
-                activate()
+            startTask?.cancel()
+            startTask = Task { [weak self] in
+                guard let self else { return }
+                await self.loadSecrets()
+                guard !Task.isCancelled, self.isEnabled else { return }
+                self.activate()
             }
         } else {
             deactivate()
+        }
+    }
+
+    private func scheduleSyncAll() {
+        syncAllTask?.cancel()
+        syncAllTask = Task { [weak self] in
+            await self?.syncAllPeers()
         }
     }
 
@@ -235,11 +282,14 @@ final class TailscaleSyncService: ObservableObject {
         if isWindowOpen {
             startBrowser()
         }
-        Task {
-            await syncAllPeers()
+        syncAllTask?.cancel()
+        syncAllTask = Task { [weak self] in
+            guard let self else { return }
+            await self.syncAllPeers()
+            guard !Task.isCancelled else { return }
             // Zero background mDNS drain: only run a brief 8s Bonjour burst on launch when no peers are known yet.
-            if isEnabled, isLive, !isWindowOpen, peers.isEmpty {
-                startLaunchDiscoveryBurst()
+            if self.isEnabled, self.isLive, !self.isWindowOpen, self.peers.isEmpty {
+                self.startLaunchDiscoveryBurst()
             }
         }
     }
@@ -247,6 +297,8 @@ final class TailscaleSyncService: ObservableObject {
     private func deactivate() {
         launchBrowseTask?.cancel()
         launchBrowseTask = nil
+        syncAllTask?.cancel()
+        syncAllTask = nil
         syncListener.stop()
         listener = .off
         lastListenerLocalAddress = nil
@@ -301,7 +353,7 @@ final class TailscaleSyncService: ObservableObject {
         activity = [:]
         if isEnabled {
             startListener(forceRestart: false)
-            Task { await syncAllPeers() }
+            scheduleSyncAll()
         }
     }
 
@@ -313,7 +365,7 @@ final class TailscaleSyncService: ObservableObject {
         guard isOn != syncsAPIKeys else { return }
         syncsAPIKeys = isOn
         preferences.syncsAPIKeys = isOn
-        if isOn, isEnabled { Task { await syncAllPeers() } }
+        if isOn, isEnabled { scheduleSyncAll() }
     }
 
     /// An empty key removes it from this Mac. Other devices keep theirs: nothing never replaces a key.
@@ -330,7 +382,7 @@ final class TailscaleSyncService: ObservableObject {
         saveAPIKeys(keys)
         record.apiKeysUpdatedAt = SyncReconciler.stamp(SyncCrypto.milliseconds(), after: record.apiKeysUpdatedAt)
         preferences.syncRecord = record
-        if isEnabled, syncsAPIKeys { Task { await syncAllPeers() } }
+        if isEnabled, syncsAPIKeys { scheduleSyncAll() }
     }
 
     private func saveAPIKeys(_ keys: [String: String]) {
@@ -424,7 +476,7 @@ final class TailscaleSyncService: ObservableObject {
         lastObservedSyncSettings = current
         guard SyncReconciler.hasLocalChanges(current, since: record) else { return }
         _ = outgoingBundle(now: SyncCrypto.milliseconds(), withKeys: false)
-        Task { await syncAllPeers() }
+        scheduleSyncAll()
     }
 
     // MARK: - Listening
@@ -460,7 +512,7 @@ final class TailscaleSyncService: ObservableObject {
         case .ready:
             listener = .listening
         case let .failed(reason):
-            listener = .failed(reason)
+            listener = .failed(NetworkSecurity.redactSecrets(reason, knownSecrets: [passphrase, aemetKey]))
         case .stopped:
             break
         }
@@ -595,12 +647,15 @@ final class TailscaleSyncService: ObservableObject {
             } catch {
                 return nil
             }
-            // It answers in a few milliseconds, or not at all.
-            DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
+            // It answers in a few milliseconds, or not at all; cancel the watchdog as soon as it exits.
+            let watchdog = DispatchWorkItem {
                 if process.isRunning { process.terminate() }
             }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5, execute: watchdog)
             let data = output.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
+            watchdog.cancel()
+            try? output.fileHandleForReading.close()
             return process.terminationStatus == 0 && !data.isEmpty ? data : nil
         }.value
     }
@@ -772,18 +827,21 @@ final class TailscaleSyncService: ObservableObject {
 
     /// One-click menu helper: enables sync if needed and syncs all online tailnet peers immediately.
     func triggerQuickSync(onComplete: (@MainActor (String) -> Void)? = nil) {
-        Task {
-            if !isEnabled {
-                setEnabled(true)
+        quickSyncTask?.cancel()
+        quickSyncTask = Task { [weak self] in
+            guard let self else { return }
+            if !self.isEnabled {
+                self.setEnabled(true)
                 onComplete?("Tailnet sync enabled")
             } else {
-                await syncAllPeers()
-                if localAddress == nil && peers.isEmpty {
+                await self.syncAllPeers()
+                guard !Task.isCancelled else { return }
+                if self.localAddress == nil && self.peers.isEmpty {
                     onComplete?("Tailscale not connected")
-                } else if peers.isEmpty {
+                } else if self.peers.isEmpty {
                     onComplete?("Listening for tailnet peers")
-                } else if let last = lastSyncDate, Date().timeIntervalSince(last) < 15 {
-                    let count = peers.filter { $0.isOnline != false }.count
+                } else if let last = self.lastSyncDate, Date().timeIntervalSince(last) < 15 {
+                    let count = self.peers.filter { $0.isOnline != false }.count
                     onComplete?(count == 1 ? "Synced 1 device" : "Synced \(count) devices")
                 } else {
                     onComplete?("No online peers answered")

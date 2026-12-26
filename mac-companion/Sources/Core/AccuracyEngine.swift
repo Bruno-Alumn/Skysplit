@@ -29,6 +29,12 @@ enum AccuracyEngine {
     static let clearLeadMargin = 5.0
     /// Scores are made from sums of floating-point numbers.
     static let scorePrecision = 1e-9
+    /// Quantized score key (`1e-7` resolution) guaranteeing strictly transitive tie-breaks.
+    static func quantizedScore(_ score: Double) -> Int64 {
+        guard score.isFinite else { return Int64.min }
+        let scaled = min(max(score, -1e6), 1e6) * 1e7
+        return Int64(scaled.rounded())
+    }
 
     /// Older forecasts can no longer be verified.
     static let maxPendingAge: TimeInterval = 72 * secondsPerHour
@@ -382,12 +388,14 @@ enum AccuracyEngine {
     }
 
     /// How much better than the average of `all` models it is, for each criterion they have in common.
+    /// Individual snapshot scores are bounded to `[-100, 100]` so a single extreme outlier cannot distort peers.
     private static func relativeScores(of error: SnapshotError, among all: [SnapshotError]) -> [AccuracyMetric: Double] {
         var relative: [AccuracyMetric: Double] = [:]
+        func bounded(_ score: Double) -> Double { min(max(score, -100), 100) }
         for (metric, score) in error.scores {
-            let others = all.compactMap { $0.scores[metric] }
+            let others = all.compactMap { $0.scores[metric].map(bounded) }
             if others.count >= 2 {
-                relative[metric] = score - others.reduce(0, +) / Double(others.count)
+                relative[metric] = bounded(score) - others.reduce(0, +) / Double(others.count)
             }
         }
         return relative
@@ -428,7 +436,9 @@ enum AccuracyEngine {
                 let isFirstRanked = first.sampleCount >= minSamples
                 let isSecondRanked = second.sampleCount >= minSamples
                 if isFirstRanked != isSecondRanked { return isFirstRanked }
-                if first.score != second.score { return first.score > second.score }
+                let firstQ = quantizedScore(first.score)
+                let secondQ = quantizedScore(second.score)
+                if firstQ != secondQ { return firstQ > secondQ }
                 if first.sampleCount != second.sampleCount { return first.sampleCount > second.sampleCount }
                 return first.modelID < second.modelID
             }
@@ -497,7 +507,9 @@ enum AccuracyEngine {
             return ModelAccuracyTrend(modelID: modelID, points: pts, latestScore: latest, deltaPoints: delta)
         }
         .sorted { first, second in
-            if first.latestScore != second.latestScore { return first.latestScore > second.latestScore }
+            let firstQ = quantizedScore(first.latestScore)
+            let secondQ = quantizedScore(second.latestScore)
+            if firstQ != secondQ { return firstQ > secondQ }
             return first.modelID < second.modelID
         }
 
@@ -511,11 +523,12 @@ enum AccuracyEngine {
     private static let weightScale = 12.0
 
     /// Derives bounded accuracy weights when at least 2 models are ranked (`>= 6` checks).
-    /// Matches Skysplit for Android's `AccuracyEngine.modelWeights` formula exactly.
+    /// Applies smooth cold-start shrinkage toward neutral `1.0` for sparse histories (`6..<12` checks)
+    /// and guards exponent overflow cleanly. Matches Android's `AccuracyEngine.modelWeights` formula.
     static func modelWeights(from report: AccuracyReport?, metric: AccuracyMetric = .overall) -> [String: Double] {
         guard let report else { return [:] }
         let ranked = report.ranking(of: metric).filter { item in
-            item.rank != nil && (item.score?.isFinite == true)
+            item.rank != nil && item.sampleCount >= minSamples && (item.score?.isFinite == true)
         }
         guard ranked.count >= 2 else { return [:] }
         let meanScore = ranked.compactMap(\.score).reduce(0, +) / Double(ranked.count)
@@ -523,11 +536,13 @@ enum AccuracyEngine {
         var weights: [String: Double] = [:]
         for item in ranked {
             guard let score = item.score, score.isFinite else { continue }
-            let raw = exp((score - meanScore) / weightScale)
-            guard raw.isFinite else { continue }
-            weights[item.modelID] = min(max(raw, minModelWeight), maxModelWeight)
+            let shrinkage = min(max(Double(item.sampleCount) / Double(clearLeadSamples), 0), 1)
+            let exponent = min(max(((score - meanScore) / weightScale) * shrinkage, -20.0), 20.0)
+            let raw = exp(exponent)
+            let clamped = raw.isFinite ? min(max(raw, minModelWeight), maxModelWeight) : (exponent >= 0 ? maxModelWeight : minModelWeight)
+            weights[item.modelID] = clamped
         }
-        return weights
+        return weights.count >= 2 ? weights : [:]
     }
 
     /// When the first model will have been verified `minSamples` times, if observations are available by then.
@@ -592,24 +607,46 @@ enum AccuracyEngine {
         }
     }
 
+    private static func metricCount(_ bucket: AccuracyBucket, _ metric: AccuracyMetric) -> Int {
+        switch metric {
+        case .overall: return bucket.sampleCount
+        case .temperature: return bucket.temperatureCount
+        case .rain: return bucket.rainCount
+        case .wind: return bucket.windCount
+        }
+    }
+
     /// Models are not always verified for the same hours: one could seem to be the best only because it was verified
     /// on calm days. So its score is the average of all models, plus how much better it was than others for the same
-    /// forecasts. That's the same as `score` when they were all verified for the same hours.
+    /// forecasts. When a model has both co-verified and solo checks, blends them proportionally instead of discarding
+    /// solo history.
     ///
     /// - Parameter all: sum of all models, for the same forecasts as this bucket.
     private static func adjustedScore(_ bucket: AccuracyBucket, _ metric: AccuracyMetric, all: AccuracyBucket?) -> Double? {
-        let relative = relative(bucket, metric)
-        if relative.count > 0, let average = all.flatMap({ rawScore($0, metric) }) {
-            return min(max(average + relative.sum / Double(relative.count), 0), 100)
+        let soloScore: Double? = {
+            if metric == .overall {
+                return score(
+                    temperatureError: temperatureError(bucket),
+                    windError: windError(bucket),
+                    rainHitRate: rainHitRate(bucket)
+                )
+            }
+            return rawScore(bucket, metric).map { min(max($0, 0), 100) }
+        }()
+
+        let rel = relative(bucket, metric)
+        if rel.count > 0, let average = all.flatMap({ rawScore($0, metric) }) {
+            let clampedAvg = min(max(average, -100), 100)
+            let relAdjusted = min(max(clampedAvg + rel.sum / Double(rel.count), 0), 100)
+            let totalCount = metricCount(bucket, metric)
+            if totalCount > rel.count, let soloScore {
+                let soloCount = totalCount - rel.count
+                let blended = (Double(rel.count) * relAdjusted + Double(soloCount) * soloScore) / Double(totalCount)
+                return min(max(blended, 0), 100)
+            }
+            return relAdjusted
         }
-        if metric == .overall {
-            return score(
-                temperatureError: temperatureError(bucket),
-                windError: windError(bucket),
-                rainHitRate: rainHitRate(bucket)
-            )
-        }
-        return rawScore(bucket, metric).map { min(max($0, 0), 100) }
+        return soloScore
     }
 
     /// - Parameters:
@@ -662,11 +699,15 @@ enum AccuracyEngine {
     }
 
     private static func temperatureBias(_ bucket: AccuracyBucket) -> Double? {
-        bucket.temperatureCount > 0 ? bucket.temperatureBiasSum / Double(bucket.temperatureCount) : nil
+        guard bucket.temperatureCount > 0 else { return nil }
+        let clamped = min(max(bucket.temperatureBiasSum, -bucket.temperatureErrorSum), bucket.temperatureErrorSum)
+        return clamped / Double(bucket.temperatureCount)
     }
 
     private static func windBias(_ bucket: AccuracyBucket) -> Double? {
-        bucket.windCount > 0 ? bucket.windBiasSum / Double(bucket.windCount) : nil
+        guard bucket.windCount > 0 else { return nil }
+        let clamped = min(max(bucket.windBiasSum, -bucket.windErrorSum), bucket.windErrorSum)
+        return clamped / Double(bucket.windCount)
     }
 
     /// Errors that mostly go the same way, when there are enough of them to be sure.

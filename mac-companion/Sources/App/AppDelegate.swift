@@ -16,6 +16,9 @@ enum SkysplitBar {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var store: WeatherStore?
+    private var updates: UpdateChecker?
+    private var sync: TailscaleSyncService?
     private var controller: StatusController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -41,16 +44,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             location: LocationService(),
             notifications: notifications
         )
+        let updates = UpdateChecker()
+        let sync = TailscaleSyncService(store: store)
         let controller = StatusController(
             store: store,
-            updates: UpdateChecker(),
+            updates: updates,
             loginItem: LoginItem(),
-            sync: TailscaleSyncService(store: store),
+            sync: sync,
             notifications: notifications
         )
         controller.start()
+        self.store = store
+        self.updates = updates
+        self.sync = sync
         self.controller = controller
         installEditMenu()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        sync?.shutdown()
+        store?.shutdown()
+        updates?.shutdown()
+        controller = nil
+        sync = nil
+        store = nil
+        updates = nil
     }
 
     /// The app has no menu bar of its own, so this menu is never seen. It is what makes ⌘X, ⌘C, ⌘V, ⌘A and ⌘Z work

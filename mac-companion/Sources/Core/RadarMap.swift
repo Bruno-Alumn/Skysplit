@@ -404,7 +404,9 @@ enum RainViewerParser {
     /// Parses observed past scans and optional nowcast/forecast frames, keeping past frames strictly before forecast.
     static func timeline(from data: Data) throws -> RadarTimeline {
         let response = try JSONDecoder().decode(Response.self, from: data)
-        guard let host = response.host, host.hasPrefix("https://"), URL(string: host)?.host != nil else {
+        guard let host = response.host,
+              let hostURL = URL(string: host),
+              NetworkSecurity.isAllowedURL(hostURL, policy: .radar) else {
             throw RadarParseError.invalidHost
         }
         let cleanHost = host.hasSuffix("/") ? String(host.dropLast()) : host

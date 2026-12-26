@@ -28,9 +28,10 @@ enum ModelOutcome: Sendable {
     case failed(FetchFailure)
 }
 
-/// Tracks per-host HTTP 429 cooldowns so rate-limited providers aren't hammered on retries.
+/// Tracks per-host HTTP 429 cooldowns with exponential escalation so rate-limited providers aren't hammered on retries.
 private actor HostRateLimiter {
     private var cooldowns: [String: Date] = [:]
+    private var consecutiveHits: [String: Int] = [:]
 
     func isRateLimited(host: String, now: Date = Date()) -> Bool {
         guard let until = cooldowns[host] else { return false }
@@ -42,17 +43,25 @@ private actor HostRateLimiter {
     }
 
     func recordRateLimit(host: String, retryAfter: TimeInterval?, now: Date = Date()) {
-        let duration = min(max(retryAfter ?? 60, 15), 300)
-        cooldowns[host] = now.addingTimeInterval(duration)
+        let hits = min(consecutiveHits[host, default: 0] + 1, 6)
+        consecutiveHits[host] = hits
+        let fallback = min(60.0 * pow(2.0, Double(hits - 1)), 600.0)
+        let duration = min(max(retryAfter ?? fallback, 15), 600)
+        let nextUntil = now.addingTimeInterval(duration)
+        if let existing = cooldowns[host], existing > nextUntil {
+            return
+        }
+        cooldowns[host] = nextUntil
     }
 
     func recordSuccess(host: String) {
         cooldowns.removeValue(forKey: host)
+        consecutiveHits.removeValue(forKey: host)
     }
 }
 
 /// Talks to Open-Meteo, MET Norway, and AEMET. Each model has its own request, so that one failing leaves the others alone.
-struct ForecastService: Sendable {
+final class ForecastService: Sendable {
     /// When the network is down, an old forecast is better than none. Up to a point.
     static let staleFor: TimeInterval = 6 * 3600
     /// Clicking Refresh over and over doesn't hammer the servers.
@@ -60,24 +69,47 @@ struct ForecastService: Sendable {
     /// Bounds response payloads so malformed or hostile endpoints cannot exhaust RAM.
     static let maxResponseBytes = 4 * 1024 * 1024
     static let maxAEMETMaestroBytes = 8 * 1024 * 1024
+    /// Maximum inline retries for transient 5xx/transport blips (total attempts = 1 + maxRetries).
+    private static let maxTransientRetries = 2
+    private static let maxInlineRetryAfterSeconds: TimeInterval = 4.0
 
     private let cache: ForecastCache
     private let aemetMunicipalities: AEMETMunicipalityCache
     private let hostRateLimiter = HostRateLimiter()
-    private let session: URLSession
+    private let providerSession: ManagedURLSession
+    private let aemetOpenDataSession: ManagedURLSession
 
     init(
         cache: ForecastCache,
         aemetMunicipalities: AEMETMunicipalityCache = AEMETMunicipalityCache()
     ) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 15
-        configuration.timeoutIntervalForResource = 30
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.httpAdditionalHeaders = ["User-Agent": ForecastAPI.userAgent]
-        self.session = URLSession(configuration: configuration)
+        func makeConfig() -> URLSessionConfiguration {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 15
+            configuration.timeoutIntervalForResource = 30
+            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+            configuration.httpAdditionalHeaders = ["User-Agent": ForecastAPI.userAgent]
+            return configuration
+        }
+        self.providerSession = ManagedURLSession(
+            configuration: makeConfig(),
+            policy: .forecastProviders
+        )
+        self.aemetOpenDataSession = ManagedURLSession(
+            configuration: makeConfig(),
+            policy: .openDataAEMET
+        )
         self.cache = cache
         self.aemetMunicipalities = aemetMunicipalities
+    }
+
+    func invalidate() {
+        providerSession.invalidate()
+        aemetOpenDataSession.invalidate()
+    }
+
+    deinit {
+        invalidate()
     }
 
     /// Fetches every applicable model at the same time, and reports each one as soon as it is known.
@@ -99,9 +131,9 @@ struct ForecastService: Sendable {
                 group.addTask {
                     if Task.isCancelled { return (model, nil) }
                     if model.source == .aemet {
-                        return (model, await fetchAEMET(for: city, apiKey: cleanKey, force: force))
+                        return (model, await self.fetchAEMET(for: city, apiKey: cleanKey, force: force))
                     }
-                    return (model, await fetch(model, for: city, force: force))
+                    return (model, await self.fetch(model, for: city, force: force))
                 }
             }
             for await (model, outcome) in group {
@@ -172,7 +204,8 @@ struct ForecastService: Sendable {
                 apiKey: apiKey
             )
             let datosURL = try AEMET.parseEnvelope(envelopeData)
-            let hourlyData = try await aemetData(from: datosURL, apiKey: apiKey)
+            // Never attach `api_key` header on `datos` temporary-token URLs (prevents key exposure).
+            let hourlyData = try await aemetData(from: datosURL, apiKey: nil)
             if Task.isCancelled { return nil }
             let tz = AEMET.timeZone(
                 forLatitude: city.latitude,
@@ -241,7 +274,8 @@ struct ForecastService: Sendable {
             if firstByte == UInt8(ascii: "{") {
                 // Propagate envelope 401/403/429 errors explicitly instead of swallowing them into noMunicipality.
                 let datosURL = try AEMET.parseEnvelope(normalized)
-                maestroJSON = try await aemetData(from: datosURL, apiKey: apiKey, maxBytes: Self.maxAEMETMaestroBytes)
+                // Never attach `api_key` header on `datos` URLs.
+                maestroJSON = try await aemetData(from: datosURL, apiKey: nil, maxBytes: Self.maxAEMETMaestroBytes)
             } else {
                 maestroJSON = normalized
             }
@@ -275,29 +309,66 @@ struct ForecastService: Sendable {
 
     private func aemetData(
         from url: URL,
-        apiKey: String,
+        apiKey: String?,
         maxBytes: Int = ForecastService.maxResponseBytes
     ) async throws -> Data {
+        guard NetworkSecurity.isAllowedURL(url, policy: .openDataAEMET) else {
+            throw AEMETError.invalidEnvelope
+        }
         var request = URLRequest(url: url)
-        request.setValue(apiKey, forHTTPHeaderField: "api_key")
+        if let apiKey, !apiKey.isEmpty {
+            request.setValue(apiKey, forHTTPHeaderField: "api_key")
+        }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            guard data.count <= maxBytes else { throw FetchFailure.server }
-            return data
+
+        for attempt in 0...Self.maxTransientRetries {
+            try Task.checkCancellation()
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await aemetOpenDataSession.session.data(for: request)
+            } catch {
+                if Self.isCancellation(error) { throw CancellationError() }
+                if attempt < Self.maxTransientRetries && HTTPResilience.isRetryableTransportError(error) {
+                    let delay = HTTPResilience.retryDelay(attempt: attempt)
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    continue
+                }
+                throw error
+            }
+            guard let http = response as? HTTPURLResponse else {
+                guard data.count <= maxBytes else { throw FetchFailure.server }
+                return data
+            }
+            if http.expectedContentLength > Int64(maxBytes) || data.count > maxBytes {
+                throw FetchFailure.server
+            }
+            switch http.statusCode {
+            case 200..<300:
+                return data
+            case 401, 403:
+                throw AEMETError.unauthorized
+            case 429:
+                let retryAfter = AEMET.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
+                throw AEMETError.rateLimited(retryAfter: retryAfter)
+            case 400..<500:
+                throw FetchFailure.notAvailable
+            default:
+                if HTTPResilience.isRetryableHTTPStatus(http.statusCode), attempt < Self.maxTransientRetries {
+                    let headerRetry = http.statusCode == 503
+                        ? HTTPResilience.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"), minSeconds: 0.1, maxSeconds: 600)
+                        : nil
+                    if let headerRetry, headerRetry > Self.maxInlineRetryAfterSeconds {
+                        throw AEMETError.rateLimited(retryAfter: min(max(headerRetry, 15), 600))
+                    }
+                    let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    continue
+                }
+                throw FetchFailure.server
+            }
         }
-        if http.expectedContentLength > Int64(maxBytes) || data.count > maxBytes {
-            throw FetchFailure.server
-        }
-        switch http.statusCode {
-        case 200..<300: return data
-        case 401, 403: throw AEMETError.unauthorized
-        case 429:
-            let retryAfter = AEMET.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
-            throw AEMETError.rateLimited(retryAfter: retryAfter)
-        case 400..<500: throw FetchFailure.notAvailable
-        default: throw FetchFailure.server
-        }
+        throw FetchFailure.server
     }
 
     /// Fetches optional lightweight Open-Meteo Air Quality & Pollen hourly data (1h fresh, 6h stale fallback).
@@ -368,10 +439,25 @@ struct ForecastService: Sendable {
     }
 
     private func data(from url: URL, maxBytes: Int = ForecastService.maxResponseBytes) async throws -> Data {
+        guard NetworkSecurity.isAllowedURL(url, policy: .forecastProviders) else {
+            throw FetchFailure.server
+        }
         let host = url.host?.lowercased() ?? ""
-        for attempt in 0..<2 {
+        for attempt in 0...Self.maxTransientRetries {
             try Task.checkCancellation()
-            let (data, response) = try await session.data(from: url)
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await providerSession.session.data(from: url)
+            } catch {
+                if Self.isCancellation(error) { throw CancellationError() }
+                if attempt < Self.maxTransientRetries && HTTPResilience.isRetryableTransportError(error) {
+                    let delay = HTTPResilience.retryDelay(attempt: attempt)
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    continue
+                }
+                throw error
+            }
             guard let http = response as? HTTPURLResponse else {
                 guard data.count <= maxBytes else { throw FetchFailure.server }
                 return data
@@ -390,14 +476,21 @@ struct ForecastService: Sendable {
             // Open-Meteo answers 400 when a model has nothing for these coordinates.
             case 400..<500:
                 throw FetchFailure.notAvailable
-            case 502, 503, 504:
-                if attempt == 0 {
-                    // Single brief cancellation-aware backoff retry on transient upstream gateway blips.
-                    try await Task.sleep(nanoseconds: 400_000_000)
+            default:
+                if HTTPResilience.isRetryableHTTPStatus(http.statusCode), attempt < Self.maxTransientRetries {
+                    let headerRetry = http.statusCode == 503
+                        ? HTTPResilience.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"), minSeconds: 0.1, maxSeconds: 600)
+                        : nil
+                    if let headerRetry, headerRetry > Self.maxInlineRetryAfterSeconds {
+                        if !host.isEmpty {
+                            await hostRateLimiter.recordRateLimit(host: host, retryAfter: min(max(headerRetry, 15), 600))
+                        }
+                        throw FetchFailure.rateLimited
+                    }
+                    let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                     continue
                 }
-                throw FetchFailure.server
-            default:
                 throw FetchFailure.server
             }
         }

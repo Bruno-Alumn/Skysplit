@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import Foundation
+
+/// Host allowlist policy enforced on initial requests and every HTTP redirect hop.
+enum NetworkRedirectPolicy: Equatable, Sendable {
+    /// AEMET OpenData API endpoints (`horaria`, `maestro`, `datos`): strictly `opendata.aemet.es`.
+    case openDataAEMET
+    /// AEMET public web geolocation endpoint: `www.aemet.es` / `aemet.es`.
+    case aemetWeb
+    /// Forecast, air quality, geocoding, and official severe-weather APIs.
+    case forecastProviders
+    /// RainViewer timeline & radar tiles + OpenStreetMap base tiles.
+    case radar
+    /// GitHub Releases API & release-asset CDN downloads.
+    case githubUpdates
+    /// External browser release page links.
+    case githubReleasePage
+}
+
+/// HTTPS enforcement, strict host allowlists, bounded redirect validation, and secret/URL redaction.
+/// Parity-aligned with Android Pass 5 network security hardening.
+enum NetworkSecurity {
+    static let defaultMaxRedirects = 5
+
+    private static let sensitiveHeaderNames: Set<String> = [
+        "api_key",
+        "x-api-key",
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+    ]
+
+    private static let sensitiveQueryKeyNames: Set<String> = [
+        "api_key",
+        "apikey",
+        "key",
+        "token",
+        "access_token",
+        "auth",
+        "passphrase",
+        "secret",
+        "password",
+        "sig",
+        "signature",
+        "x-amz-signature",
+        "x-amz-credential",
+        "x-amz-security-token",
+    ]
+
+    private static let openDataAEMETHosts: Set<String> = [
+        "opendata.aemet.es",
+    ]
+
+    private static let aemetWebHosts: Set<String> = [
+        "www.aemet.es",
+        "aemet.es",
+    ]
+
+    private static let forecastProviderHosts: Set<String> = [
+        "api.open-meteo.com",
+        "air-quality-api.open-meteo.com",
+        "geocoding-api.open-meteo.com",
+        "api.met.no",
+        "api.weather.gov",
+        "api.brightsky.dev",
+        "www.aemet.es",
+        "aemet.es",
+        "opendata.aemet.es",
+    ]
+
+    private static let radarExactHosts: Set<String> = [
+        "api.rainviewer.com",
+        "tilecache.rainviewer.com",
+        "tile.openstreetmap.org",
+        "a.tile.openstreetmap.org",
+        "b.tile.openstreetmap.org",
+        "c.tile.openstreetmap.org",
+    ]
+
+    private static let githubUpdateHosts: Set<String> = [
+        "api.github.com",
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+        "uploads.github.com",
+        "codeload.github.com",
+    ]
+
+    private static let githubReleasePageHosts: Set<String> = [
+        "github.com",
+    ]
+
+    /// Enforces HTTPS-only, no URL userinfo, standard port (443 or omitted), and exact host allowlist.
+    static func isAllowedURL(_ url: URL, policy: NetworkRedirectPolicy) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil,
+              url.password == nil,
+              let rawHost = url.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawHost.isEmpty
+        else {
+            return false
+        }
+        if let port = url.port, port != 443 {
+            return false
+        }
+        let host = rawHost.lowercased()
+        guard !host.hasSuffix("."), !host.contains("..") else { return false }
+
+        switch policy {
+        case .openDataAEMET:
+            return openDataAEMETHosts.contains(host)
+        case .aemetWeb:
+            return aemetWebHosts.contains(host)
+        case .forecastProviders:
+            return forecastProviderHosts.contains(host)
+        case .radar:
+            if radarExactHosts.contains(host) { return true }
+            return host.hasSuffix(".rainviewer.com") && host.count > ".rainviewer.com".count
+        case .githubUpdates:
+            return githubUpdateHosts.contains(host)
+        case .githubReleasePage:
+            return githubReleasePageHosts.contains(host)
+        }
+    }
+
+    /// Validates an HTTP redirect target against `policy` and `maxHops`, and strips ALL sensitive headers
+    /// (`api_key`, `Authorization`, `Cookie`, etc.) from every redirect hop.
+    /// Returns `nil` to block the redirect cleanly.
+    static func validatedRedirectRequest(
+        from originalRequest: URLRequest?,
+        to proposedRequest: URLRequest,
+        hopCount: Int,
+        policy: NetworkRedirectPolicy,
+        maxHops: Int = defaultMaxRedirects
+    ) -> URLRequest? {
+        guard hopCount >= 0, hopCount < maxHops else { return nil }
+        guard let targetURL = proposedRequest.url, isAllowedURL(targetURL, policy: policy) else {
+            return nil
+        }
+        if let origURL = originalRequest?.url,
+           origURL.host?.lowercased() != targetURL.host?.lowercased(),
+           urlContainsSensitiveQueryParam(targetURL) {
+            return nil
+        }
+        var sanitized = proposedRequest
+        if let headers = sanitized.allHTTPHeaderFields {
+            for headerName in headers.keys where sensitiveHeaderNames.contains(headerName.lowercased()) {
+                sanitized.setValue(nil, forHTTPHeaderField: headerName)
+            }
+        }
+        return sanitized
+    }
+
+    private static func urlContainsSensitiveQueryParam(_ url: URL) -> Bool {
+        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else {
+            return false
+        }
+        return items.contains { item in
+            sensitiveQueryKeyNames.contains(item.name.lowercased()) && !(item.value ?? "").isEmpty
+        }
+    }
+
+    // MARK: - Secret & URL redaction
+
+    private static let jwtRegex = try! NSRegularExpression(
+        pattern: #"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"#,
+        options: []
+    )
+    private static let bearerRegex = try! NSRegularExpression(
+        pattern: #"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}"#,
+        options: []
+    )
+    private static let querySecretRegex = try! NSRegularExpression(
+        pattern: #"(?i)([?&](?:api_key|apikey|key|token|access_token|auth|passphrase|secret|password|sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token)=)([^&\s'"<>#]+)"#,
+        options: []
+    )
+    private static let keyValueSecretRegex = try! NSRegularExpression(
+        pattern: #"(?i)\b(api_key|x-api-key|apikey|passphrase|authorization|access_token|secret)\s*([:=])\s*([^\s,;'"<>]+)"#,
+        options: []
+    )
+    private static let urlWithQueryRegex = try! NSRegularExpression(
+        pattern: #"https?://[^\s'"<>?#]+\?[^\s'"<>#]+"#,
+        options: []
+    )
+
+    /// Returns `"scheme://host/path"` with userinfo and query parameters stripped so URLs in logs/errors
+    /// never expose coordinates, query tokens, or credentials.
+    static func redactedURL(_ url: URL) -> String {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return "<redacted-url>"
+        }
+        components.user = nil
+        components.password = nil
+        components.query = nil
+        components.fragment = nil
+        return components.string ?? "<redacted-url>"
+    }
+
+    /// Scrubs raw URL query strings, known runtime secrets, JWTs (AEMET OpenData keys), Bearer tokens,
+    /// and sensitive key/value pairs from any error message, diagnostic string, or log text.
+    static func redactSecrets(_ text: String, knownSecrets: [String] = []) -> String {
+        guard !text.isEmpty else { return text }
+        var output = text
+
+        // Strip query strings from embedded http(s) URLs FIRST so `<redacted>` placeholders
+        // inserted later cannot prematurely terminate URL query matching.
+        let initialRange = NSRange(output.startIndex..<output.endIndex, in: output)
+        let matches = urlWithQueryRegex.matches(in: output, options: [], range: initialRange)
+        for match in matches.reversed() {
+            guard let range = Range(match.range, in: output),
+                  let parsed = URL(string: String(output[range])) else { continue }
+            output.replaceSubrange(range, with: redactedURL(parsed) + "?<redacted>")
+        }
+
+        for rawSecret in knownSecrets {
+            let trimmed = rawSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count >= 4 else { continue }
+            output = output.replacingOccurrences(of: trimmed, with: "<redacted>")
+            if let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+               encoded != trimmed {
+                output = output.replacingOccurrences(of: encoded, with: "<redacted>")
+            }
+        }
+
+        output = replacingMatches(jwtRegex, in: output, withTemplate: "<redacted-token>")
+        output = replacingMatches(bearerRegex, in: output, withTemplate: "$1 <redacted>")
+        output = replacingMatches(querySecretRegex, in: output, withTemplate: "$1<redacted>")
+        output = replacingMatches(keyValueSecretRegex, in: output, withTemplate: "$1$2<redacted>")
+        return output
+    }
+
+    private static func replacingMatches(
+        _ regex: NSRegularExpression,
+        in text: String,
+        withTemplate template: String
+    ) -> String {
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
+    }
+}
+
+/// `URLSessionTaskDelegate` enforcing HTTPS, bounded hops, host allowlists, and sensitive-header stripping on redirects.
+final class SecureRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    let policy: NetworkRedirectPolicy
+    let maxHops: Int
+
+    private let lock = NSLock()
+    private var hopsByTaskID: [Int: Int] = [:]
+
+    init(policy: NetworkRedirectPolicy, maxHops: Int = NetworkSecurity.defaultMaxRedirects) {
+        self.policy = policy
+        self.maxHops = maxHops
+        super.init()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let taskID = task.taskIdentifier
+        lock.lock()
+        let priorHops = hopsByTaskID[taskID, default: 0]
+        hopsByTaskID[taskID] = priorHops + 1
+        lock.unlock()
+
+        let validated = NetworkSecurity.validatedRedirectRequest(
+            from: task.currentRequest ?? task.originalRequest,
+            to: request,
+            hopCount: priorHops,
+            policy: policy,
+            maxHops: maxHops
+        )
+        completionHandler(validated)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        hopsByTaskID.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+    }
+}
+
+/// Owns a `URLSession` paired with a `SecureRedirectDelegate` and breaks the session->delegate retain cycle
+/// deterministically on `invalidate()` and `deinit`.
+final class ManagedURLSession: @unchecked Sendable {
+    let session: URLSession
+    private let delegate: SecureRedirectDelegate
+    private let lock = NSLock()
+    private var isInvalidated = false
+
+    init(
+        configuration: URLSessionConfiguration,
+        policy: NetworkRedirectPolicy,
+        maxHops: Int = NetworkSecurity.defaultMaxRedirects
+    ) {
+        let delegate = SecureRedirectDelegate(policy: policy, maxHops: maxHops)
+        self.delegate = delegate
+        self.session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    }
+
+    func invalidate() {
+        lock.lock()
+        guard !isInvalidated else {
+            lock.unlock()
+            return
+        }
+        isInvalidated = true
+        lock.unlock()
+        session.invalidateAndCancel()
+    }
+
+    deinit {
+        invalidate()
+    }
+}
+
+/// Shared HTTP retry, backoff, and RFC 7231 `Retry-After` parsing utilities.
+enum HTTPResilience {
+    private static let formatterLock = NSLock()
+    private static let httpDateFormatters: [DateFormatter] = {
+        let locale = Locale(identifier: "en_US_POSIX")
+        let gmt = TimeZone(secondsFromGMT: 0)!
+        return [
+            "EEE, dd MMM yyyy HH:mm:ss zzz",
+            "EEE, d MMM yyyy HH:mm:ss zzz",
+            "EEEE, dd-MMM-yy HH:mm:ss zzz",
+            "EEE MMM d HH:mm:ss yyyy",
+        ].map { format in
+            let f = DateFormatter()
+            f.locale = locale
+            f.timeZone = gmt
+            f.dateFormat = format
+            return f
+        }
+    }()
+
+    /// Parses an HTTP `Retry-After` header (non-negative delta-seconds or RFC 7231 HTTP-date:
+    /// RFC 1123, RFC 850, ANSI C asctime) and clamps it to `[minSeconds, maxSeconds]`.
+    static func parseRetryAfter(
+        _ header: String?,
+        now: Date = Date(),
+        minSeconds: TimeInterval = 15,
+        maxSeconds: TimeInterval = 600
+    ) -> TimeInterval? {
+        guard let trimmed = header?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+
+        // Delta-seconds: non-negative integer/decimal; overflow of pure digits clamps safely to maxSeconds.
+        if let seconds = Double(trimmed) {
+            if seconds.isNaN { return nil }
+            if seconds.isInfinite {
+                return seconds > 0 ? maxSeconds : nil
+            }
+            guard seconds >= 0 else { return nil }
+            return min(max(seconds, minSeconds), maxSeconds)
+        }
+        if trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            return maxSeconds
+        }
+
+        // Normalize runs of whitespace so ANSI C asctime ("Sun Nov  6 08:49:37 1994") parses reliably.
+        let collapsed = trimmed.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        for formatter in httpDateFormatters {
+            if let date = formatter.date(from: collapsed) {
+                let delta = date.timeIntervalSince(now)
+                if delta > 0 {
+                    return min(max(delta, minSeconds), maxSeconds)
+                }
+                return minSeconds
+            }
+        }
+        return nil
+    }
+
+    /// Computes bounded jittered exponential backoff for transient retry attempt `attempt` (0-indexed).
+    /// When `retryAfter` is provided and fits within `maxDelay`, honors it cleanly.
+    static func retryDelay(
+        attempt: Int,
+        retryAfter: TimeInterval? = nil,
+        baseDelay: TimeInterval = 0.4,
+        maxDelay: TimeInterval = 4.0,
+        jitterFraction: Double = 0.25,
+        randomUnit: Double? = nil
+    ) -> TimeInterval {
+        if let retryAfter, retryAfter.isFinite, retryAfter > 0 {
+            return min(max(retryAfter, 0.1), maxDelay)
+        }
+        let expFactor = pow(2.0, Double(min(max(attempt, 0), 8)))
+        let raw = min(max(baseDelay * expFactor, 0.05), maxDelay)
+        let jitter = min(max(jitterFraction, 0), 0.5)
+        let u = min(max(randomUnit ?? Double.random(in: 0...1), 0), 1)
+        let multiplier = 1.0 + (u * 2.0 - 1.0) * jitter
+        return min(max(raw * multiplier, 0.05), maxDelay)
+    }
+
+    /// Only transient server errors (500/502/503/504) are eligible for inline retry; NEVER 4xx or 429.
+    static func isRetryableHTTPStatus(_ statusCode: Int) -> Bool {
+        statusCode == 500 || statusCode == 502 || statusCode == 503 || statusCode == 504
+    }
+
+    /// Only transient mid-flight transport drops / timeouts are eligible for inline retry.
+    /// Offline DNS/route errors, TLS errors, redirect rejections, and cancellations are NEVER retried.
+    static func isRetryableTransportError(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .timedOut, .networkConnectionLost:
+            return true
+        default:
+            return false
+        }
+    }
+}

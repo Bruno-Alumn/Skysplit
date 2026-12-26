@@ -119,7 +119,8 @@ enum ReleaseCheck {
         let candidates: [(version: SemanticVersion, url: URL)] = (response.assets ?? []).compactMap { asset in
             guard
                 asset.name.hasPrefix(assetPrefix), asset.name.hasSuffix(assetSuffix),
-                let url = asset.url.flatMap(URL.init(string:)), url.scheme == "https"
+                let url = asset.url.flatMap(URL.init(string:)),
+                NetworkSecurity.isAllowedURL(url, policy: .githubUpdates)
             else { return nil }
             let name = asset.name.dropFirst(assetPrefix.count).dropLast(assetSuffix.count)
             guard let version = SemanticVersion(String(name)) ?? response.tagName.flatMap(SemanticVersion.init) else {
@@ -131,7 +132,9 @@ enum ReleaseCheck {
         return AppRelease(
             version: newest.version.description,
             downloadURL: newest.url,
-            pageURL: response.pageURL.flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
+            pageURL: response.pageURL.flatMap(URL.init(string:)).flatMap {
+                NetworkSecurity.isAllowedURL($0, policy: .githubReleasePage) ? $0 : nil
+            }
         )
     }
 
