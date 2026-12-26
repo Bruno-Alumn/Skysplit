@@ -11,8 +11,14 @@ import io.github.brunoalumn.skysplit.BuildConfig
 import io.github.brunoalumn.skysplit.core.model.UpdateState
 import io.github.brunoalumn.skysplit.core.updater.ReleaseAsset
 import io.github.brunoalumn.skysplit.core.updater.ReleaseCheck
+import io.github.brunoalumn.skysplit.data.network.HostAllowlist
+import io.github.brunoalumn.skysplit.data.network.HttpRetryPolicy
+import io.github.brunoalumn.skysplit.data.network.HttpStatusException
+import io.github.brunoalumn.skysplit.data.network.RedirectSecurityException
+import io.github.brunoalumn.skysplit.data.network.RetryAfterParser
+import io.github.brunoalumn.skysplit.data.network.SecretRedactor
 import io.github.brunoalumn.skysplit.data.network.SkysplitHttp
-import io.github.brunoalumn.skysplit.data.network.awaitString
+import io.github.brunoalumn.skysplit.data.network.ValidatedHttp
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,11 +29,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
@@ -45,7 +51,10 @@ class AppUpdater(
     private val currentVersionName: String = BuildConfig.VERSION_NAME,
     private val currentVersionCode: Long = BuildConfig.VERSION_CODE.toLong(),
     private val supportedAbis: List<String> = Build.SUPPORTED_ABIS.toList(),
+    private val retryPolicy: HttpRetryPolicy = HttpRetryPolicy.DEFAULT,
 ) {
+    private val safeHttpClient: OkHttpClient = ValidatedHttp.noRedirectClient(httpClient)
+    private val rateLimitedUntilMillis = AtomicLong(0L)
     private val _updateState = MutableStateFlow(UpdateState())
     val updateState: StateFlow<UpdateState> = _updateState.asStateFlow()
 
@@ -62,6 +71,12 @@ class AppUpdater(
             _updateState.update { it.copy(lastCheckedMillis = persisted.lastUpdateCheckMillis) }
             return
         }
+        if (nowMillis < rateLimitedUntilMillis.get()) {
+            if (manual) {
+                _updateState.update { it.copy(errorMessage = "GitHub update check rate limited. Try again shortly.") }
+            }
+            return
+        }
 
         _updateState.update {
             it.copy(
@@ -71,13 +86,17 @@ class AppUpdater(
         }
 
         try {
-            val request = Request.Builder()
-                .url(LATEST_RELEASE_URL)
-                .header("Accept", "application/vnd.github+json")
-                .get()
-                .build()
             val body = withContext(Dispatchers.IO) {
-                httpClient.newCall(request).awaitString()
+                retryPolicy.execute {
+                    ValidatedHttp.getString(
+                        client = safeHttpClient,
+                        url = LATEST_RELEASE_URL,
+                        allowlist = HostAllowlist.GITHUB_API,
+                        redirectAllowlist = HostAllowlist.GITHUB_API,
+                        headers = mapOf("Accept" to "application/vnd.github+json"),
+                        maxBytes = MAX_RELEASE_METADATA_BYTES,
+                    )
+                }
             }
             val parsed = ReleaseCheck.parseLatestRelease(body)
                 ?: throw IOException("Could not parse release metadata")
@@ -101,7 +120,7 @@ class AppUpdater(
             }
 
             val bestApk = ReleaseCheck.selectBestApk(parsed, supportedAbis)
-            if (bestApk == null) {
+            if (bestApk == null || !isAllowedDownloadUrl(bestApk.downloadUrl)) {
                 selectedAsset = null
                 _updateState.update {
                     it.copy(
@@ -110,7 +129,11 @@ class AppUpdater(
                         releaseNotes = parsed.releaseNotes,
                         downloadUrl = null,
                         readyApkPath = null,
-                        errorMessage = "No compatible APK found for this device",
+                        errorMessage = if (bestApk == null) {
+                            "No compatible APK found for this device"
+                        } else {
+                            "Update download host is not trusted"
+                        },
                         lastCheckedMillis = nowMillis,
                     )
                 }
@@ -132,12 +155,37 @@ class AppUpdater(
         } catch (ce: CancellationException) {
             _updateState.update { it.copy(isChecking = false) }
             throw ce
+        } catch (e: HttpStatusException) {
+            if (e.code == 429 || (e.code == 503 && !e.retryAfterHeader.isNullOrBlank())) {
+                recordRateLimit(e.retryAfterHeader, nowMillis)
+            }
+            _updateState.update {
+                it.copy(
+                    isChecking = false,
+                    errorMessage = if (manual) {
+                        when (e.code) {
+                            429 -> "GitHub update check rate limited. Try again shortly."
+                            in 500..599 -> "GitHub Releases temporarily unavailable (HTTP ${e.code})"
+                            else -> "Update check failed (HTTP ${e.code})"
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        } catch (_: RedirectSecurityException) {
+            _updateState.update {
+                it.copy(
+                    isChecking = false,
+                    errorMessage = if (manual) "Blocked untrusted update redirect" else null,
+                )
+            }
         } catch (e: Exception) {
             _updateState.update {
                 it.copy(
                     isChecking = false,
                     errorMessage = if (manual) {
-                        e.message?.takeIf { msg -> msg.isNotBlank() } ?: "Update check failed"
+                        SecretRedactor.sanitizeErrorMessage(e.message, fallback = "Update check failed")
                     } else {
                         null
                     },
@@ -150,6 +198,10 @@ class AppUpdater(
         val current = _updateState.value
         val downloadUrl = current.downloadUrl ?: return
         if (current.isDownloading) return
+        if (!isAllowedDownloadUrl(downloadUrl)) {
+            _updateState.update { it.copy(errorMessage = "Update download host is not trusted") }
+            return
+        }
 
         val asset = selectedAsset
         val updatesDir = File(context.cacheDir, "updates")
@@ -170,42 +222,46 @@ class AppUpdater(
                 if (!updatesDir.exists()) updatesDir.mkdirs()
                 cleanStaleUpdates(updatesDir, keepName = null)
 
-                val request = Request.Builder().url(downloadUrl).get().build()
-                val actualSha256 = httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IOException("Download failed (HTTP ${response.code})")
-                    }
-                    val body = response.body
-                    val totalBytes = body.contentLength().takeIf { it > 0L } ?: (asset?.sizeBytes ?: -1L)
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    var downloaded = 0L
-                    var lastReportedProgress = -1f
+                val actualSha256 = retryPolicy.execute {
+                    tempFile.delete()
+                    ValidatedHttp.executeValidatedStream(
+                        client = safeHttpClient,
+                        url = downloadUrl,
+                        allowlist = HostAllowlist.GITHUB_RELEASE_DOWNLOAD,
+                        redirectAllowlist = HostAllowlist.GITHUB_RELEASE_DOWNLOAD,
+                    ) { response ->
+                        val body = response.body
+                        val totalBytes = body.contentLength().takeIf { it > 0L } ?: (asset?.sizeBytes ?: -1L)
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        var downloaded = 0L
+                        var lastReportedProgress = -1f
 
-                    body.byteStream().use { input ->
-                        FileOutputStream(tempFile).use { output ->
-                            val buffer = ByteArray(16 * 1024)
-                            while (true) {
-                                ensureActive()
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                downloaded += read
-                                if (downloaded > MAX_APK_BYTES) {
-                                    throw IOException("Downloaded APK exceeds maximum allowed size")
-                                }
-                                output.write(buffer, 0, read)
-                                digest.update(buffer, 0, read)
-                                if (totalBytes > 0L) {
-                                    val progress = (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                                    if (lastReportedProgress < 0f || abs(progress - lastReportedProgress) >= 0.02f || progress >= 1f) {
-                                        lastReportedProgress = progress
-                                        _updateState.update { it.copy(downloadProgress = progress) }
+                        body.byteStream().use { input ->
+                            FileOutputStream(tempFile).use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                while (true) {
+                                    ensureActive()
+                                    val read = input.read(buffer)
+                                    if (read < 0) break
+                                    downloaded += read
+                                    if (downloaded > MAX_APK_BYTES) {
+                                        throw IOException("Downloaded APK exceeds maximum allowed size")
+                                    }
+                                    output.write(buffer, 0, read)
+                                    digest.update(buffer, 0, read)
+                                    if (totalBytes > 0L) {
+                                        val progress = (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                        if (lastReportedProgress < 0f || abs(progress - lastReportedProgress) >= 0.02f || progress >= 1f) {
+                                            lastReportedProgress = progress
+                                            _updateState.update { it.copy(downloadProgress = progress) }
+                                        }
                                     }
                                 }
+                                output.flush()
                             }
-                            output.flush()
                         }
+                        bytesToHex(digest.digest())
                     }
-                    bytesToHex(digest.digest())
                 }
 
                 // 1. Verify SHA-256 digest if published in release metadata.
@@ -252,6 +308,29 @@ class AppUpdater(
             tempFile.delete()
             _updateState.update { it.copy(isDownloading = false, downloadProgress = 0f) }
             throw ce
+        } catch (_: RedirectSecurityException) {
+            tempFile.delete()
+            _updateState.update {
+                it.copy(
+                    isDownloading = false,
+                    downloadProgress = 0f,
+                    readyApkPath = null,
+                    errorMessage = "Blocked untrusted download redirect",
+                )
+            }
+        } catch (e: HttpStatusException) {
+            tempFile.delete()
+            if (e.code == 429 || (e.code == 503 && !e.retryAfterHeader.isNullOrBlank())) {
+                recordRateLimit(e.retryAfterHeader, System.currentTimeMillis())
+            }
+            _updateState.update {
+                it.copy(
+                    isDownloading = false,
+                    downloadProgress = 0f,
+                    readyApkPath = null,
+                    errorMessage = "Download failed (HTTP ${e.code})",
+                )
+            }
         } catch (e: Exception) {
             tempFile.delete()
             _updateState.update {
@@ -259,9 +338,25 @@ class AppUpdater(
                     isDownloading = false,
                     downloadProgress = 0f,
                     readyApkPath = null,
-                    errorMessage = e.message?.takeIf { msg -> msg.isNotBlank() } ?: "Download failed",
+                    errorMessage = SecretRedactor.sanitizeErrorMessage(e.message, fallback = "Download failed"),
                 )
             }
+        }
+    }
+
+    private fun recordRateLimit(retryAfterHeader: String?, nowMillis: Long) {
+        val delay = RetryAfterParser.resolveCooldownMillis(
+            header = retryAfterHeader,
+            nowMillis = nowMillis,
+            defaultMillis = DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS,
+            minMillis = MIN_RATE_LIMIT_COOLDOWN_MILLIS,
+            maxMillis = MAX_RATE_LIMIT_COOLDOWN_MILLIS,
+        )
+        val until = nowMillis + delay
+        while (true) {
+            val prev = rateLimitedUntilMillis.get()
+            if (until <= prev) break
+            if (rateLimitedUntilMillis.compareAndSet(prev, until)) break
         }
     }
 
@@ -292,7 +387,10 @@ class AppUpdater(
         } catch (e: Exception) {
             _updateState.update {
                 it.copy(
-                    errorMessage = e.message?.takeIf { msg -> msg.isNotBlank() } ?: "Could not open package installer",
+                    errorMessage = SecretRedactor.sanitizeErrorMessage(
+                        e.message,
+                        fallback = "Could not open package installer",
+                    ),
                 )
             }
         }
@@ -323,6 +421,13 @@ class AppUpdater(
             "https://api.github.com/repos/${BuildConfig.GITHUB_ORG}/${BuildConfig.GITHUB_REPO}/releases/latest"
         private const val APK_MIME_TYPE: String = "application/vnd.android.package-archive"
         private const val MAX_APK_BYTES: Long = 150L * 1024L * 1024L
+        private const val MAX_RELEASE_METADATA_BYTES: Long = 2L * 1024L * 1024L
+        private const val DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS: Long = 60_000L
+        private const val MIN_RATE_LIMIT_COOLDOWN_MILLIS: Long = 15_000L
+        private const val MAX_RATE_LIMIT_COOLDOWN_MILLIS: Long = 10L * 60_000L
+
+        internal fun isAllowedDownloadUrl(url: String): Boolean =
+            runCatching { ValidatedHttp.validateUrl(url, HostAllowlist.GITHUB_RELEASE_DOWNLOAD) }.isSuccess
 
         internal fun validateApkArchive(
             archivePackageName: String?,

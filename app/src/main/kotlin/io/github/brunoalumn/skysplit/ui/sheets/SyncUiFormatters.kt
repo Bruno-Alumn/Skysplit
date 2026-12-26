@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import io.github.brunoalumn.skysplit.core.model.AemetCoverage
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.SyncPeer
+import io.github.brunoalumn.skysplit.data.network.SecretRedactor
 
 @Immutable
 internal enum class PeerReachability {
@@ -157,7 +158,7 @@ internal fun humanizeSyncError(rawError: String): String {
             "Timed out — check that Tailscale is connected on both devices"
         "unreachable" in lower || "no route" in lower ->
             "Unreachable — verify Tailscale is connected"
-        else -> trimmed
+        else -> SecretRedactor.sanitizeErrorMessage(trimmed, fallback = "Sync failed")
     }
 }
 

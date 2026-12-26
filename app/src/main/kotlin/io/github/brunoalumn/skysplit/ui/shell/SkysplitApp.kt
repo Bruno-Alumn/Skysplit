@@ -42,6 +42,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,6 +101,10 @@ fun SkysplitApp(
     val backdrop = rememberOptionalGlassBackdrop()
     val onOpenCities = remember(actions) { { actions.openSheet(ActiveSheet.CITY) } }
     val onOpenSettings = remember(actions) { { actions.openSheet(ActiveSheet.SETTINGS) } }
+    val onStepCity = remember(actions) { actions::stepCity }
+    val onRefresh = remember(actions) { actions::refresh }
+    val onSelectTab = remember(actions) { actions::selectTab }
+    val onDismissSheet = remember(actions) { actions::dismissSheet }
 
     val canHandleBack = state.activeSheet != ActiveSheet.NONE ||
         (state.activeTab == SkysplitTab.MODELS && (state.selectedHourIndex != null || state.selectedDayIndex != 0)) ||
@@ -143,8 +148,8 @@ fun SkysplitApp(
                         isRefreshing = state.isRefreshing,
                         hasUpdate = state.updateState.availableVersion != null,
                         onOpenCities = onOpenCities,
-                        onStepCity = actions::stepCity,
-                        onRefresh = actions::refresh,
+                        onStepCity = onStepCity,
+                        onRefresh = onRefresh,
                         onOpenSettings = onOpenSettings,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -188,7 +193,7 @@ fun SkysplitApp(
             if (postureState.usesSideRail) {
                 GlassRail(
                     selectedTab = state.activeTab,
-                    onSelectTab = actions::selectTab,
+                    onSelectTab = onSelectTab,
                     backdrop = backdrop,
                     modifier = Modifier
                         .align(Alignment.CenterStart)
@@ -200,7 +205,7 @@ fun SkysplitApp(
                 val navHorizontalPad = if (maxWidth < 340.dp) 12.dp else 24.dp
                 GlassNavBar(
                     selectedTab = state.activeTab,
-                    onSelectTab = actions::selectTab,
+                    onSelectTab = onSelectTab,
                     backdrop = backdrop,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -218,17 +223,17 @@ fun SkysplitApp(
             ActiveSheet.CITY -> CitySheet(
                 state = state,
                 actions = actions,
-                onDismiss = actions::dismissSheet,
+                onDismiss = onDismissSheet,
             )
             ActiveSheet.MODELS -> ModelsSheet(
                 state = state,
                 actions = actions,
-                onDismiss = actions::dismissSheet,
+                onDismiss = onDismissSheet,
             )
             ActiveSheet.SETTINGS -> SettingsSheet(
                 state = state,
                 actions = actions,
-                onDismiss = actions::dismissSheet,
+                onDismiss = onDismissSheet,
             )
         }
     }
@@ -269,6 +274,8 @@ private fun SkysplitTopBar(
 
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     var lastStepDirection by remember { mutableIntStateOf(1) }
+    val latestActiveCity by rememberUpdatedState(activeCity)
+    val latestOnStepCity by rememberUpdatedState(onStepCity)
     val swipeThresholdPx = with(density) { 40.dp.toPx() }
     val maxNudgePx = with(density) { 14.dp.toPx() }
 
@@ -343,11 +350,11 @@ private fun SkysplitTopBar(
                                 dragOffsetPx = 0f
                                 totalDrag = 0f
                                 if (delta != 0) {
-                                    val target = CityGlanceEngine.stepCity(switchableCities, activeCity, delta)
+                                    val target = CityGlanceEngine.stepCity(switchableCities, latestActiveCity, delta)
                                     if (target != null) {
                                         lastStepDirection = delta
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onStepCity(delta)
+                                        latestOnStepCity(delta)
                                     }
                                 }
                             },

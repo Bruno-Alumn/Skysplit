@@ -111,7 +111,8 @@ fun ModelsTab(
     val onToggleFocusedModel: (WeatherModel) -> Unit = remember {
         { model -> focusedModel = if (focusedModel == model) null else model }
     }
-    val window = remember(comparison, state.selectedDayIndex) {
+    // Key on structural hourly/days fields so metric-only switches (biggestSplit update) don't recompute window/advisories.
+    val window = remember(comparison?.hourly, comparison?.days, comparison?.city?.timeZoneId, state.selectedDayIndex) {
         comparison?.let { hourlyWindowForSelection(it, state.selectedDayIndex) }
     }
 
@@ -131,7 +132,10 @@ fun ModelsTab(
     }
 
     val severeAdvisories = remember(
-        comparison,
+        comparison?.hourly,
+        comparison?.models,
+        comparison?.city?.id,
+        comparison?.lastUpdatedMillis,
         state.officialWarnings,
         state.settings.tempUnit,
         state.settings.windUnit,
@@ -178,6 +182,20 @@ fun ModelsTab(
 
     val latestSelectedDayIndex by rememberUpdatedState(state.selectedDayIndex)
     val latestSelectedHourIndex by rememberUpdatedState(state.selectedHourIndex)
+    val latestComparison by rememberUpdatedState(comparison)
+    val latestSelectedMetric by rememberUpdatedState(state.selectedMetric)
+    val latestSettings by rememberUpdatedState(state.settings)
+    val latestIsDark by rememberUpdatedState(colors.isDark)
+    val latestUse24Hour by rememberUpdatedState(use24Hour)
+
+    val onRefresh = remember(actions) { actions::refresh }
+    val onUseCurrentLocation = remember(actions) { actions::useCurrentLocation }
+    val onSelectMetric = remember(actions) { actions::selectMetric }
+    val onSelectDay = remember(actions) { actions::selectDay }
+    val onSetMatrixStepHours = remember(actions) { actions::setMatrixStepHours }
+    val onSelectOutdoorPreset = remember(actions) { actions::selectOutdoorPreset }
+    val onUpdateCustomOutdoorThresholds = remember(actions) { actions::updateCustomOutdoorThresholds }
+    val onSetAqiScale = remember(actions) { actions::setAqiScale }
 
     val onScrubActiveChange: (Boolean) -> Unit = remember { { isScrubbingActively = it } }
     val onClearPinnedHour: () -> Unit = remember(actions) { { actions.selectHour(null) } }
@@ -198,18 +216,19 @@ fun ModelsTab(
         }
     }
 
-    val onShareClick: () -> Unit = remember(comparison, state.selectedMetric, state.selectedDayIndex, state.settings, colors.isDark, use24Hour, actions) {
+    val onShareClick: () -> Unit = remember(actions, context, scope) {
         {
-            if (comparison != null) {
+            val currentComparison = latestComparison
+            if (currentComparison != null) {
                 scope.launch {
                     val shared = ShareCardRenderer.shareComparisonCard(
                         context = context,
-                        comparison = comparison,
-                        metric = state.selectedMetric,
-                        selectedDayIndex = state.selectedDayIndex,
-                        settings = state.settings,
-                        isDark = colors.isDark,
-                        use24Hour = use24Hour,
+                        comparison = currentComparison,
+                        metric = latestSelectedMetric,
+                        selectedDayIndex = latestSelectedDayIndex,
+                        settings = latestSettings,
+                        isDark = latestIsDark,
+                        use24Hour = latestUse24Hour,
                     )
                     if (!shared) actions.shareComparison()
                 }
@@ -219,9 +238,29 @@ fun ModelsTab(
         }
     }
 
+    val stableCallbacks = remember(
+        onRefresh,
+        onSelectMetric,
+        onSelectDay,
+        onSetMatrixStepHours,
+        onSelectOutdoorPreset,
+        onUpdateCustomOutdoorThresholds,
+        onSetAqiScale,
+    ) {
+        ModelsTabCallbacks(
+            onRefresh = onRefresh,
+            onSelectMetric = onSelectMetric,
+            onSelectDay = onSelectDay,
+            onSetMatrixStepHours = onSetMatrixStepHours,
+            onSelectOutdoorPreset = onSelectOutdoorPreset,
+            onUpdateCustomOutdoorThresholds = onUpdateCustomOutdoorThresholds,
+            onSetAqiScale = onSetAqiScale,
+        )
+    }
+
     PullToRefreshBox(
         isRefreshing = state.isRefreshing && comparison != null,
-        onRefresh = actions::refresh,
+        onRefresh = onRefresh,
         state = pullState,
         indicator = {
             PullToRefreshDefaults.Indicator(
@@ -237,7 +276,7 @@ fun ModelsTab(
             .background(colors.paper),
     ) {
         when {
-            comparison == null && state.isRefreshing -> {
+            comparison == null && (!state.isHydrated || state.isRefreshing) -> {
                 ModelsSkeletonLoading(
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -245,7 +284,7 @@ fun ModelsTab(
             comparison == null && state.errorMessage != null -> {
                 ModelsErrorState(
                     message = state.errorMessage,
-                    onRetry = actions::refresh,
+                    onRetry = onRefresh,
                     onChooseCity = onOpenCities,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -253,7 +292,7 @@ fun ModelsTab(
             comparison == null -> {
                 ModelsEmptyState(
                     onChooseCity = onOpenCities,
-                    onUseCurrentLocation = actions::useCurrentLocation,
+                    onUseCurrentLocation = onUseCurrentLocation,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -284,7 +323,7 @@ fun ModelsTab(
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         posture = posture,
-                        actions = actions,
+                        callbacks = stableCallbacks,
                     )
 
                     LayoutPosture.TABLETOP -> TabletopModelsContent(
@@ -309,7 +348,7 @@ fun ModelsTab(
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         posture = posture,
-                        actions = actions,
+                        callbacks = stableCallbacks,
                     )
 
                     LayoutPosture.COMPACT,
@@ -335,13 +374,24 @@ fun ModelsTab(
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         bottomClearance = bottomChromeClearance,
-                        actions = actions,
+                        callbacks = stableCallbacks,
                     )
                 }
             }
         }
     }
 }
+
+@androidx.compose.runtime.Immutable
+private data class ModelsTabCallbacks(
+    val onRefresh: () -> Unit,
+    val onSelectMetric: (io.github.brunoalumn.skysplit.core.model.MetricKind) -> Unit,
+    val onSelectDay: (Int) -> Unit,
+    val onSetMatrixStepHours: (Int) -> Unit,
+    val onSelectOutdoorPreset: (io.github.brunoalumn.skysplit.core.model.OutdoorPreset) -> Unit,
+    val onUpdateCustomOutdoorThresholds: (io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds) -> Unit,
+    val onSetAqiScale: (io.github.brunoalumn.skysplit.core.model.AqiScale) -> Unit,
+)
 
 @Composable
 private fun CompactModelsContent(
@@ -366,7 +416,7 @@ private fun CompactModelsContent(
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     bottomClearance: androidx.compose.ui.unit.Dp,
-    actions: SkysplitActions,
+    callbacks: ModelsTabCallbacks,
 ) {
     val colors = LocalSkysplitColors.current
 
@@ -389,7 +439,7 @@ private fun CompactModelsContent(
                 OfflineOrPartialBanner(
                     comparison = comparison,
                     errorMessage = state.errorMessage,
-                    onRetry = actions::refresh,
+                    onRetry = callbacks.onRefresh,
                 )
             }
 
@@ -432,9 +482,11 @@ private fun CompactModelsContent(
             item(key = "chart") {
                 if (state.selectedDayIndex > 0) {
                     val selectedDay = comparison.days.getOrNull(state.selectedDayIndex)
-                    val label = selectedDay?.let {
-                        formatWeekday(it.startMillis, comparison.city.timeZoneId, short = true)
-                    } ?: "Day ${state.selectedDayIndex + 1}"
+                    val label = remember(selectedDay?.startMillis, comparison.city.timeZoneId, state.selectedDayIndex) {
+                        selectedDay?.let {
+                            formatWeekday(it.startMillis, comparison.city.timeZoneId, short = true)
+                        } ?: "Day ${state.selectedDayIndex + 1}"
+                    }
                     SelectedDayBanner(
                         dayLabel = label,
                         onBackTo48h = onBackTo48h,
@@ -458,7 +510,7 @@ private fun CompactModelsContent(
                 ChartThumbControls(
                     selectedMetric = state.selectedMetric,
                     enabledModelCount = state.settings.enabledModels.size,
-                    onSelectMetric = actions::selectMetric,
+                    onSelectMetric = callbacks.onSelectMetric,
                     onOpenModels = onOpenModels,
                     onShare = onShareClick,
                 )
@@ -473,8 +525,8 @@ private fun CompactModelsContent(
                     use24Hour = use24Hour,
                     selectedGlobalHourIndex = state.selectedHourIndex,
                     onJumpToHour = onToggleHour,
-                    onSelectOutdoorPreset = actions::selectOutdoorPreset,
-                    onUpdateCustomOutdoorThresholds = actions::updateCustomOutdoorThresholds,
+                    onSelectOutdoorPreset = callbacks.onSelectOutdoorPreset,
+                    onUpdateCustomOutdoorThresholds = callbacks.onUpdateCustomOutdoorThresholds,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -486,7 +538,7 @@ private fun CompactModelsContent(
                     settings = state.settings,
                     use24Hour = use24Hour,
                     airQuality = state.airQuality,
-                    onSetAqiScale = actions::setAqiScale,
+                    onSetAqiScale = callbacks.onSetAqiScale,
                     onSelectHour = onToggleHour,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -511,7 +563,7 @@ private fun CompactModelsContent(
                         comparison = comparison,
                         selectedDayIndex = state.selectedDayIndex,
                         settings = state.settings,
-                        onSelectDay = actions::selectDay,
+                        onSelectDay = callbacks.onSelectDay,
                         use24Hour = use24Hour,
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -527,7 +579,7 @@ private fun CompactModelsContent(
                     activeLocalIndex = activeLocalIndex,
                     settings = state.settings,
                     use24Hour = use24Hour,
-                    onStepHoursChange = actions::setMatrixStepHours,
+                    onStepHoursChange = callbacks.onSetMatrixStepHours,
                     onSelectLocalIndex = onScrubLocalIndex,
                 )
             }
@@ -568,7 +620,7 @@ private fun WideSplitModelsContent(
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     posture: FoldPostureState,
-    actions: SkysplitActions,
+    callbacks: ModelsTabCallbacks,
 ) {
     val colors = LocalSkysplitColors.current
     val hingeGap = posture.hingeBoundsDp
@@ -590,7 +642,7 @@ private fun WideSplitModelsContent(
             OfflineOrPartialBanner(
                 comparison = comparison,
                 errorMessage = state.errorMessage,
-                onRetry = actions::refresh,
+                onRetry = callbacks.onRefresh,
             )
 
             if (severeAdvisories.isNotEmpty() && scrubbedHour == null) {
@@ -629,9 +681,11 @@ private fun WideSplitModelsContent(
 
             if (state.selectedDayIndex > 0) {
                 val selectedDay = comparison.days.getOrNull(state.selectedDayIndex)
-                val label = selectedDay?.let {
-                    formatWeekday(it.startMillis, comparison.city.timeZoneId, short = true)
-                } ?: "Day ${state.selectedDayIndex + 1}"
+                val label = remember(selectedDay?.startMillis, comparison.city.timeZoneId, state.selectedDayIndex) {
+                    selectedDay?.let {
+                        formatWeekday(it.startMillis, comparison.city.timeZoneId, short = true)
+                    } ?: "Day ${state.selectedDayIndex + 1}"
+                }
                 SelectedDayBanner(
                     dayLabel = label,
                     onBackTo48h = onBackTo48h,
@@ -656,7 +710,7 @@ private fun WideSplitModelsContent(
             ChartThumbControls(
                 selectedMetric = state.selectedMetric,
                 enabledModelCount = state.settings.enabledModels.size,
-                onSelectMetric = actions::selectMetric,
+                onSelectMetric = callbacks.onSelectMetric,
                 onOpenModels = onOpenModels,
                 onShare = onShareClick,
             )
@@ -694,8 +748,8 @@ private fun WideSplitModelsContent(
                     use24Hour = use24Hour,
                     selectedGlobalHourIndex = state.selectedHourIndex,
                     onJumpToHour = onToggleHour,
-                    onSelectOutdoorPreset = actions::selectOutdoorPreset,
-                    onUpdateCustomOutdoorThresholds = actions::updateCustomOutdoorThresholds,
+                    onSelectOutdoorPreset = callbacks.onSelectOutdoorPreset,
+                    onUpdateCustomOutdoorThresholds = callbacks.onUpdateCustomOutdoorThresholds,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -707,7 +761,7 @@ private fun WideSplitModelsContent(
                     settings = state.settings,
                     use24Hour = use24Hour,
                     airQuality = state.airQuality,
-                    onSetAqiScale = actions::setAqiScale,
+                    onSetAqiScale = callbacks.onSetAqiScale,
                     onSelectHour = onToggleHour,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -732,7 +786,7 @@ private fun WideSplitModelsContent(
                         comparison = comparison,
                         selectedDayIndex = state.selectedDayIndex,
                         settings = state.settings,
-                        onSelectDay = actions::selectDay,
+                        onSelectDay = callbacks.onSelectDay,
                         use24Hour = use24Hour,
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -748,7 +802,7 @@ private fun WideSplitModelsContent(
                     activeLocalIndex = activeLocalIndex,
                     settings = state.settings,
                     use24Hour = use24Hour,
-                    onStepHoursChange = actions::setMatrixStepHours,
+                    onStepHoursChange = callbacks.onSetMatrixStepHours,
                     onSelectLocalIndex = onScrubLocalIndex,
                 )
                 Spacer(modifier = Modifier.navigationBarsPadding())
@@ -785,7 +839,7 @@ private fun TabletopModelsContent(
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     posture: FoldPostureState,
-    actions: SkysplitActions,
+    callbacks: ModelsTabCallbacks,
 ) {
     val colors = LocalSkysplitColors.current
     val topWeight = posture.splitRatio.coerceIn(0.36f, 0.56f)
@@ -830,9 +884,11 @@ private fun TabletopModelsContent(
             ) {
                 if (state.selectedDayIndex > 0) {
                     val selectedDay = comparison.days.getOrNull(state.selectedDayIndex)
-                    val label = selectedDay?.let {
-                        formatWeekday(it.startMillis, comparison.city.timeZoneId, short = true)
-                    } ?: "Day ${state.selectedDayIndex + 1}"
+                    val label = remember(selectedDay?.startMillis, comparison.city.timeZoneId, state.selectedDayIndex) {
+                        selectedDay?.let {
+                            formatWeekday(it.startMillis, comparison.city.timeZoneId, short = true)
+                        } ?: "Day ${state.selectedDayIndex + 1}"
+                    }
                     SelectedDayBanner(
                         dayLabel = label,
                         onBackTo48h = onBackTo48h,
@@ -895,7 +951,7 @@ private fun TabletopModelsContent(
                 ChartThumbControls(
                     selectedMetric = state.selectedMetric,
                     enabledModelCount = state.settings.enabledModels.size,
-                    onSelectMetric = actions::selectMetric,
+                    onSelectMetric = callbacks.onSelectMetric,
                     onOpenModels = onOpenModels,
                     onShare = onShareClick,
                 )
@@ -910,8 +966,8 @@ private fun TabletopModelsContent(
                     use24Hour = use24Hour,
                     selectedGlobalHourIndex = state.selectedHourIndex,
                     onJumpToHour = onToggleHour,
-                    onSelectOutdoorPreset = actions::selectOutdoorPreset,
-                    onUpdateCustomOutdoorThresholds = actions::updateCustomOutdoorThresholds,
+                    onSelectOutdoorPreset = callbacks.onSelectOutdoorPreset,
+                    onUpdateCustomOutdoorThresholds = callbacks.onUpdateCustomOutdoorThresholds,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -923,7 +979,7 @@ private fun TabletopModelsContent(
                     settings = state.settings,
                     use24Hour = use24Hour,
                     airQuality = state.airQuality,
-                    onSetAqiScale = actions::setAqiScale,
+                    onSetAqiScale = callbacks.onSetAqiScale,
                     onSelectHour = onToggleHour,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -948,7 +1004,7 @@ private fun TabletopModelsContent(
                         comparison = comparison,
                         selectedDayIndex = state.selectedDayIndex,
                         settings = state.settings,
-                        onSelectDay = actions::selectDay,
+                        onSelectDay = callbacks.onSelectDay,
                         use24Hour = use24Hour,
                     )
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -964,7 +1020,7 @@ private fun TabletopModelsContent(
                     activeLocalIndex = activeLocalIndex,
                     settings = state.settings,
                     use24Hour = use24Hour,
-                    onStepHoursChange = actions::setMatrixStepHours,
+                    onStepHoursChange = callbacks.onSetMatrixStepHours,
                     onSelectLocalIndex = onScrubLocalIndex,
                 )
                 Spacer(modifier = Modifier.navigationBarsPadding())
@@ -982,31 +1038,34 @@ private fun RainApproachingChip(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    val countdown = ConsensusEngine.formatNowcastCountdown(
-        minutesUntilStart = nowcast.minutesUntilStart,
-        approximate = nowcast.source == RainNowcastSource.MODELS,
-    )
-    val startClock = formatClockTime(nowcast.startMillis, timeZoneId, use24Hour)
-    val detail = buildString {
-        append(startClock)
-        when (nowcast.source) {
-            RainNowcastSource.RADAR -> append(" · Radar")
-            RainNowcastSource.RADAR_AND_MODELS -> {
-                if (nowcast.totalModelCount > 0) {
-                    append(" · Radar & ${nowcast.rainyModelCount}/${nowcast.totalModelCount} models")
-                } else {
-                    append(" · Radar & models")
+    val (countdown, detail) = remember(nowcast, timeZoneId, use24Hour) {
+        val cd = ConsensusEngine.formatNowcastCountdown(
+            minutesUntilStart = nowcast.minutesUntilStart,
+            approximate = nowcast.source == RainNowcastSource.MODELS,
+        )
+        val startClock = formatClockTime(nowcast.startMillis, timeZoneId, use24Hour)
+        val d = buildString {
+            append(startClock)
+            when (nowcast.source) {
+                RainNowcastSource.RADAR -> append(" · Radar")
+                RainNowcastSource.RADAR_AND_MODELS -> {
+                    if (nowcast.totalModelCount > 0) {
+                        append(" · Radar & ${nowcast.rainyModelCount}/${nowcast.totalModelCount} models")
+                    } else {
+                        append(" · Radar & models")
+                    }
+                }
+                RainNowcastSource.MODELS -> {
+                    if (nowcast.totalModelCount > 0) {
+                        append(" · ${nowcast.rainyModelCount}/${nowcast.totalModelCount} models")
+                    }
                 }
             }
-            RainNowcastSource.MODELS -> {
-                if (nowcast.totalModelCount > 0) {
-                    append(" · ${nowcast.rainyModelCount}/${nowcast.totalModelCount} models")
-                }
+            if (nowcast.intensityTier != io.github.brunoalumn.skysplit.core.model.RainIntensityTier.LIGHT) {
+                append(" · ${nowcast.intensityTier.label}")
             }
         }
-        if (nowcast.intensityTier != io.github.brunoalumn.skysplit.core.model.RainIntensityTier.LIGHT) {
-            append(" · ${nowcast.intensityTier.label}")
-        }
+        cd to d
     }
 
     Row(
@@ -1072,6 +1131,9 @@ private fun OfflineOrPartialBanner(
     val nowMillis = remember(comparison.lastUpdatedMillis, errorMessage) { System.currentTimeMillis() }
     val isStale = comparison.lastUpdatedMillis > 0L && (nowMillis - comparison.lastUpdatedMillis) > STALE_CACHE_MILLIS
     val failed = comparison.failedModels
+    val failedSummary = remember(failed) {
+        if (failed.isEmpty()) "" else "${failed.joinToString(", ") { it.shortName }} unavailable"
+    }
 
     val bannerText = when {
         errorMessage != null -> {
@@ -1079,7 +1141,7 @@ private fun OfflineOrPartialBanner(
             if (age.isNotEmpty()) "${stringResource(R.string.offline_cached, age)} · $errorMessage" else errorMessage
         }
         isStale -> stringResource(R.string.offline_cached, formatRelativeAge(comparison.lastUpdatedMillis, nowMillis))
-        failed.isNotEmpty() -> "${failed.joinToString(", ") { it.shortName }} unavailable"
+        failedSummary.isNotEmpty() -> failedSummary
         else -> null
     } ?: return
 

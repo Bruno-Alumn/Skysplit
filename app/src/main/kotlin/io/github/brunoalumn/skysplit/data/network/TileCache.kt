@@ -21,16 +21,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
-import okhttp3.Call
-import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -45,8 +41,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * Wi-Fi-only preload policy for adjacent radar animation frames.
@@ -247,7 +241,10 @@ class TileDiskStore(
         private const val TILE_EXT = ".tile"
         private val tempFileSeq = AtomicLong(0L)
 
-        fun isOsmTile(url: String): Boolean = url.startsWith("https://tile.openstreetmap.org/")
+        fun isOsmTile(url: String): Boolean {
+            val parsed = url.toHttpUrlOrNull() ?: return false
+            return parsed.isHttps && HostAllowlist.OSM_TILES.isAllowed(parsed.host)
+        }
     }
 }
 
@@ -263,7 +260,9 @@ class TileCache internal constructor(
     private val httpClient: OkHttpClient = SkysplitHttp.client,
     memoryLimitBytes: Int = DEFAULT_MEMORY_BYTES,
     diskLimitBytes: Long = TileDiskStore.DEFAULT_MAX_BYTES,
+    private val retryPolicy: HttpRetryPolicy = HttpRetryPolicy.SINGLE_RETRY,
 ) {
+    private val safeHttpClient: OkHttpClient = ValidatedHttp.noRedirectClient(httpClient)
     constructor(
         context: Context,
         httpClient: OkHttpClient = SkysplitHttp.client,
@@ -309,6 +308,7 @@ class TileCache internal constructor(
     private val consecutiveNetworkFailures = AtomicInteger(0)
     private val offlineBackoffUntilMillis = AtomicLong(0L)
     private val rainViewerBackoffUntilMillis = AtomicLong(0L)
+    private val osmBackoffUntilMillis = AtomicLong(0L)
 
     // Sliding-window rate limiter for RainViewer (90 req / 60s keeps safely under their 100/min limit).
     private val rateLimitMutex = Mutex()
@@ -325,6 +325,7 @@ class TileCache internal constructor(
         consecutiveNetworkFailures.set(0)
         offlineBackoffUntilMillis.set(0L)
         rainViewerBackoffUntilMillis.set(0L)
+        osmBackoffUntilMillis.set(0L)
         failures.clear()
     }
 
@@ -508,21 +509,25 @@ class TileCache internal constructor(
         if (now < offlineBackoffUntilMillis.get()) {
             return null
         }
+        if (isOsm && now < osmBackoffUntilMillis.get()) {
+            return null
+        }
         if (!isOsm && now < rainViewerBackoffUntilMillis.get()) {
             return null
         }
 
-        // 3. Network download (bounded concurrency + RainViewer rate limiting)
+        // 3. Network download (bounded concurrency + RainViewer rate limiting + strict host validation)
         return concurrencyLimit.withPermit {
             memory.get(url)?.let { return@withPermit it }
             val attemptNow = System.currentTimeMillis()
             if (attemptNow < offlineBackoffUntilMillis.get()) return@withPermit null
+            if (isOsm && attemptNow < osmBackoffUntilMillis.get()) return@withPermit null
             if (!isOsm && attemptNow < rainViewerBackoffUntilMillis.get()) return@withPermit null
             if (!isOsm) {
                 awaitRainViewerSlot()
             }
             try {
-                val bytes = downloadBytes(url)
+                val bytes = downloadBytes(url, isOsm = isOsm)
                 consecutiveNetworkFailures.set(0)
                 offlineBackoffUntilMillis.set(0L)
                 val decoded = decodeTileBitmap(bytes, isOsm)
@@ -538,13 +543,24 @@ class TileCache internal constructor(
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (_: RedirectSecurityException) {
+                recordUrlFailure(url)
+                null
             } catch (e: HttpStatusException) {
                 val failNow = System.currentTimeMillis()
-                if (!isOsm && (e.code == 429 || e.code == 503)) {
-                    val retryMs = (AemetParsers.parseRetryAfterMillis(e.retryAfterHeader, failNow)
-                        ?: RAINVIEWER_RATE_LIMIT_BACKOFF_MILLIS)
-                        .coerceIn(10_000L, 5L * 60_000L)
-                    bumpAtomicMax(rainViewerBackoffUntilMillis, failNow + retryMs)
+                if (e.code == 429 || e.code == 503) {
+                    val retryMs = RetryAfterParser.resolveCooldownMillis(
+                        header = e.retryAfterHeader,
+                        nowMillis = failNow,
+                        defaultMillis = RAINVIEWER_RATE_LIMIT_BACKOFF_MILLIS,
+                        minMillis = MIN_TILE_RATE_LIMIT_BACKOFF_MILLIS,
+                        maxMillis = MAX_TILE_RATE_LIMIT_BACKOFF_MILLIS,
+                    )
+                    if (isOsm) {
+                        bumpAtomicMax(osmBackoffUntilMillis, failNow + retryMs)
+                    } else {
+                        bumpAtomicMax(rainViewerBackoffUntilMillis, failNow + retryMs)
+                    }
                 }
                 recordUrlFailure(url, failNow)
                 null
@@ -619,41 +635,18 @@ class TileCache internal constructor(
         }
     }
 
-    private suspend fun downloadBytes(url: String): ByteArray = suspendCancellableCoroutine { cont ->
-        val request = Request.Builder()
-            .url(url)
-            .get()
-            .build()
-        val call = httpClient.newCall(request)
-        cont.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (cont.isActive) cont.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                response.use { res ->
-                    if (!res.isSuccessful) {
-                        if (cont.isActive) {
-                            cont.resumeWithException(
-                                HttpStatusException(
-                                    code = res.code,
-                                    message = "Tile HTTP ${res.code}",
-                                    retryAfterHeader = res.header("Retry-After"),
-                                ),
-                            )
-                        }
-                        return
-                    }
-                    try {
-                        val bytes = res.body.readBoundedBytes(TileDiskStore.MAX_SINGLE_TILE_BYTES)
-                        if (cont.isActive) cont.resume(bytes)
-                    } catch (e: IOException) {
-                        if (cont.isActive) cont.resumeWithException(e)
-                    }
-                }
-            }
-        })
+    private suspend fun downloadBytes(url: String, isOsm: Boolean): ByteArray {
+        val allowlist = if (isOsm) HostAllowlist.OSM_TILES else HostAllowlist.RAINVIEWER
+        val (bytes, _) = retryPolicy.execute {
+            ValidatedHttp.getBytesAndCharset(
+                client = safeHttpClient,
+                url = url,
+                allowlist = allowlist,
+                redirectAllowlist = allowlist,
+                maxBytes = TileDiskStore.MAX_SINGLE_TILE_BYTES,
+            )
+        }
+        return bytes
     }
 
     private fun decodeTileBitmap(bytes: ByteArray, isOsm: Boolean): Bitmap? {
@@ -714,6 +707,8 @@ class TileCache internal constructor(
         private const val OFFLINE_FAILURE_THRESHOLD: Int = 2
         private const val OFFLINE_BACKOFF_MILLIS: Long = 10_000L
         private const val RAINVIEWER_RATE_LIMIT_BACKOFF_MILLIS: Long = 30_000L
+        private const val MIN_TILE_RATE_LIMIT_BACKOFF_MILLIS: Long = 10_000L
+        private const val MAX_TILE_RATE_LIMIT_BACKOFF_MILLIS: Long = 5L * 60_000L
         private const val MAX_FAILURE_ENTRIES: Int = 256
         private const val RAINVIEWER_MAX_PER_MIN: Int = 90
         private const val RATE_WINDOW_MILLIS: Long = 60_000L

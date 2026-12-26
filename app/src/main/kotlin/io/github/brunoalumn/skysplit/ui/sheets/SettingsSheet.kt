@@ -77,6 +77,42 @@ import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import kotlin.math.roundToInt
 
+private val THEME_MODE_OPTIONS = listOf(
+    ThemeMode.SYSTEM to "System",
+    ThemeMode.LIGHT to "Light",
+    ThemeMode.DARK to "True Black",
+)
+private val TEMP_UNIT_OPTIONS = listOf(
+    TempUnit.CELSIUS to "°C",
+    TempUnit.FAHRENHEIT to "°F",
+)
+private val WIND_UNIT_OPTIONS = listOf(
+    WindUnit.KMH to "km/h",
+    WindUnit.MPH to "mph",
+    WindUnit.KNOTS to "kt",
+    WindUnit.MS to "m/s",
+)
+private val PRECIP_UNIT_OPTIONS = listOf(
+    PrecipUnit.MM to "mm",
+    PrecipUnit.INCHES to "in",
+)
+private val PRESSURE_UNIT_OPTIONS = listOf(
+    PressureUnit.HPA to "hPa",
+    PressureUnit.INHG to "inHg",
+    PressureUnit.MMHG to "mmHg",
+)
+private val CLOCK_FORMAT_OPTIONS = listOf(
+    ClockFormat.SYSTEM to "System",
+    ClockFormat.H12 to "12 h",
+    ClockFormat.H24 to "24 h",
+)
+private val AQI_SCALE_OPTIONS = listOf(
+    AqiScale.EUROPEAN to "EAQI",
+    AqiScale.US to "US AQI",
+)
+private val RAIN_THRESHOLD_VALUES = listOf(2.0, 3.0, 6.0, 10.0)
+private val TEMP_SPREAD_VALUES = listOf(3.0, 5.0, 7.0, 10.0)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(
@@ -149,28 +185,52 @@ fun SettingsSheet(
         }
     }
 
-    fun handleDivergenceToggle(enable: Boolean) {
-        if (!enable) {
-            notificationPermissionDenied = false
-            actions.setDivergenceAlerts(false)
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (granted) {
+    val onDivergenceToggle: (Boolean) -> Unit = remember(context, actions, notificationPermissionLauncher) {
+        { enable ->
+            if (!enable) {
+                notificationPermissionDenied = false
+                actions.setDivergenceAlerts(false)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    notificationPermissionDenied = false
+                    actions.setDivergenceAlerts(true)
+                } else {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            } else {
                 notificationPermissionDenied = false
                 actions.setDivergenceAlerts(true)
-            } else {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-        } else {
-            notificationPermissionDenied = false
-            actions.setDivergenceAlerts(true)
         }
     }
+
+    val onSetThemeMode = remember(actions) { actions::setThemeMode }
+    val onSetTempUnit = remember(actions) { actions::setTempUnit }
+    val onSetWindUnit = remember(actions) { actions::setWindUnit }
+    val onSetPrecipUnit = remember(actions) { actions::setPrecipUnit }
+    val onSetPressureUnit = remember(actions) { actions::setPressureUnit }
+    val onSetClockFormat = remember(actions) { actions::setClockFormat }
+    val onSetWeightByAccuracy = remember(actions) { actions::setWeightConsensusByAccuracy }
+    val onSetShowAirQuality = remember(actions) { actions::setShowAirQuality }
+    val onSetAqiScale = remember(actions) { actions::setAqiScale }
+    val onSetSevereAlerts = remember(actions) { actions::setSevereWeatherAlerts }
+    val onSetRainStartingAlerts = remember(actions) { actions::setRainStartingAlerts }
+    val onSetAlertRainThreshold = remember(actions) { actions::setAlertRainThresholdMm }
+    val onSetAlertTempSpread = remember(actions) { actions::setAlertTempSpreadC }
+    val onSetQuietHoursEnabled = remember(actions) { actions::setQuietHoursEnabled }
+    val onSetSyncEnabled = remember(actions) { actions::setSyncEnabled }
+    val onSyncNow = remember(actions) { actions::syncNow }
+    val onSetSyncApiKeys = remember(actions) { actions::setSyncApiKeys }
+    val onSetAutoCheckUpdates = remember(actions) { actions::setAutoCheckUpdates }
+    val onCheckForUpdates = remember(actions) { actions::checkForUpdates }
+    val onDownloadUpdate = remember(actions) { actions::downloadUpdate }
+    val onInstallReadyUpdate = remember(actions) { actions::installReadyUpdate }
+    val onRefreshDiagnostics = remember(actions) { actions::refreshCacheDiagnostics }
+    val onClearTileCache = remember(actions) { actions::clearRadarTileCache }
 
     fun submitPeerHost() {
         val trimmed = peerHostDraft.trim()
@@ -212,13 +272,9 @@ fun SettingsSheet(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SheetSectionLabel(text = "Appearance")
                 MinimalSegmentedStrip(
-                    options = listOf(
-                        ThemeMode.SYSTEM to "System",
-                        ThemeMode.LIGHT to "Light",
-                        ThemeMode.DARK to "True Black",
-                    ),
+                    options = THEME_MODE_OPTIONS,
                     selected = settings.themeMode,
-                    onSelect = actions::setThemeMode,
+                    onSelect = onSetThemeMode,
                 )
             }
 
@@ -230,60 +286,41 @@ fun SettingsSheet(
 
                 UnitRowLabel(title = "Temperature") {
                     MinimalSegmentedStrip(
-                        options = listOf(
-                            TempUnit.CELSIUS to "°C",
-                            TempUnit.FAHRENHEIT to "°F",
-                        ),
+                        options = TEMP_UNIT_OPTIONS,
                         selected = settings.tempUnit,
-                        onSelect = actions::setTempUnit,
+                        onSelect = onSetTempUnit,
                     )
                 }
 
                 UnitRowLabel(title = "Wind") {
                     MinimalSegmentedStrip(
-                        options = listOf(
-                            WindUnit.KMH to "km/h",
-                            WindUnit.MPH to "mph",
-                            WindUnit.KNOTS to "kt",
-                            WindUnit.MS to "m/s",
-                        ),
+                        options = WIND_UNIT_OPTIONS,
                         selected = settings.windUnit,
-                        onSelect = actions::setWindUnit,
+                        onSelect = onSetWindUnit,
                     )
                 }
 
                 UnitRowLabel(title = "Precipitation") {
                     MinimalSegmentedStrip(
-                        options = listOf(
-                            PrecipUnit.MM to "mm",
-                            PrecipUnit.INCHES to "in",
-                        ),
+                        options = PRECIP_UNIT_OPTIONS,
                         selected = settings.precipUnit,
-                        onSelect = actions::setPrecipUnit,
+                        onSelect = onSetPrecipUnit,
                     )
                 }
 
                 UnitRowLabel(title = "Pressure") {
                     MinimalSegmentedStrip(
-                        options = listOf(
-                            PressureUnit.HPA to "hPa",
-                            PressureUnit.INHG to "inHg",
-                            PressureUnit.MMHG to "mmHg",
-                        ),
+                        options = PRESSURE_UNIT_OPTIONS,
                         selected = settings.pressureUnit,
-                        onSelect = actions::setPressureUnit,
+                        onSelect = onSetPressureUnit,
                     )
                 }
 
                 UnitRowLabel(title = "Clock") {
                     MinimalSegmentedStrip(
-                        options = listOf(
-                            ClockFormat.SYSTEM to "System",
-                            ClockFormat.H12 to "12 h",
-                            ClockFormat.H24 to "24 h",
-                        ),
+                        options = CLOCK_FORMAT_OPTIONS,
                         selected = settings.clockFormat,
-                        onSelect = actions::setClockFormat,
+                        onSelect = onSetClockFormat,
                     )
                 }
             }
@@ -298,25 +335,22 @@ fun SettingsSheet(
                     title = "Weight consensus by accuracy",
                     subtitle = "Weights models by 30-day local verification once 2+ models are ranked",
                     checked = settings.weightConsensusByAccuracy,
-                    onCheckedChange = actions::setWeightConsensusByAccuracy,
+                    onCheckedChange = onSetWeightByAccuracy,
                 )
 
                 SettingsToggleRow(
                     title = "Air quality & pollen",
                     subtitle = "On-demand Open-Meteo AQI, PM2.5, ozone & pollen in Atmosphere",
                     checked = settings.showAirQuality,
-                    onCheckedChange = actions::setShowAirQuality,
+                    onCheckedChange = onSetShowAirQuality,
                 )
 
                 if (settings.showAirQuality) {
                     UnitRowLabel(title = "Air quality index") {
                         MinimalSegmentedStrip(
-                            options = listOf(
-                                AqiScale.EUROPEAN to "EAQI",
-                                AqiScale.US to "US AQI",
-                            ),
+                            options = AQI_SCALE_OPTIONS,
                             selected = settings.aqiScale,
-                            onSelect = actions::setAqiScale,
+                            onSelect = onSetAqiScale,
                         )
                     }
                 }
@@ -332,7 +366,7 @@ fun SettingsSheet(
                     title = "Alert when models disagree",
                     subtitle = "Notifies when rain, gusts, or temperature spread cross your thresholds",
                     checked = settings.divergenceAlertsEnabled,
-                    onCheckedChange = ::handleDivergenceToggle,
+                    onCheckedChange = onDivergenceToggle,
                 )
 
                 if (notificationPermissionDenied) {
@@ -348,19 +382,18 @@ fun SettingsSheet(
                         title = "Severe weather advisories",
                         subtitle = "Official warnings & extreme consensus gusts, rain, or heat",
                         checked = settings.severeWeatherAlertsEnabled,
-                        onCheckedChange = actions::setSevereWeatherAlerts,
+                        onCheckedChange = onSetSevereAlerts,
                     )
 
                     SettingsToggleRow(
                         title = "Rain starting within 2 h",
                         subtitle = "Heads-up when models see rain beginning soon",
                         checked = settings.rainStartingAlertsEnabled,
-                        onCheckedChange = actions::setRainStartingAlerts,
+                        onCheckedChange = onSetRainStartingAlerts,
                     )
 
                     val rainPresets = remember(settings.precipUnit) {
-                        val values = listOf(2.0, 3.0, 6.0, 10.0)
-                        values.map { mm ->
+                        RAIN_THRESHOLD_VALUES.map { mm ->
                             val label = if (settings.precipUnit == PrecipUnit.INCHES) {
                                 String.format(java.util.Locale.getDefault(), "%.2f in", mm / 25.4)
                             } else {
@@ -370,19 +403,18 @@ fun SettingsSheet(
                         }
                     }
                     val nearestRainPreset = remember(settings.alertRainThresholdMm) {
-                        listOf(2.0, 3.0, 6.0, 10.0).minByOrNull { kotlin.math.abs(it - settings.alertRainThresholdMm) } ?: 3.0
+                        RAIN_THRESHOLD_VALUES.minByOrNull { kotlin.math.abs(it - settings.alertRainThresholdMm) } ?: 3.0
                     }
                     UnitRowLabel(title = "Rain split threshold (3 h)") {
                         MinimalSegmentedStrip(
                             options = rainPresets,
                             selected = nearestRainPreset,
-                            onSelect = actions::setAlertRainThresholdMm,
+                            onSelect = onSetAlertRainThreshold,
                         )
                     }
 
                     val tempPresets = remember(settings.tempUnit) {
-                        val values = listOf(3.0, 5.0, 7.0, 10.0)
-                        values.map { deltaC ->
+                        TEMP_SPREAD_VALUES.map { deltaC ->
                             val display = if (settings.tempUnit == TempUnit.FAHRENHEIT) {
                                 (deltaC * 1.8).roundToInt()
                             } else {
@@ -392,13 +424,13 @@ fun SettingsSheet(
                         }
                     }
                     val nearestTempPreset = remember(settings.alertTempSpreadC) {
-                        listOf(3.0, 5.0, 7.0, 10.0).minByOrNull { kotlin.math.abs(it - settings.alertTempSpreadC) } ?: 5.0
+                        TEMP_SPREAD_VALUES.minByOrNull { kotlin.math.abs(it - settings.alertTempSpreadC) } ?: 5.0
                     }
                     UnitRowLabel(title = "Temperature spread threshold") {
                         MinimalSegmentedStrip(
                             options = tempPresets,
                             selected = nearestTempPreset,
-                            onSelect = actions::setAlertTempSpreadC,
+                            onSelect = onSetAlertTempSpread,
                         )
                     }
 
@@ -409,7 +441,9 @@ fun SettingsSheet(
                             ClockFormat.SYSTEM -> DateFormat.is24HourFormat(context)
                         }
                     }
-                    val quietRangeLabel = "${formatHourLabel(settings.quietHoursStartHour, use24HourClock)} – ${formatHourLabel(settings.quietHoursEndHour, use24HourClock)}"
+                    val quietRangeLabel = remember(settings.quietHoursStartHour, settings.quietHoursEndHour, use24HourClock) {
+                        "${formatHourLabel(settings.quietHoursStartHour, use24HourClock)} – ${formatHourLabel(settings.quietHoursEndHour, use24HourClock)}"
+                    }
                     SettingsToggleRow(
                         title = "Quiet hours",
                         subtitle = if (settings.quietHoursEnabled) {
@@ -418,10 +452,26 @@ fun SettingsSheet(
                             "Notifications allowed at any hour"
                         },
                         checked = settings.quietHoursEnabled,
-                        onCheckedChange = actions::setQuietHoursEnabled,
+                        onCheckedChange = onSetQuietHoursEnabled,
                     )
 
                     if (settings.quietHoursEnabled) {
+                        val onStepQuietStart: (Int) -> Unit = remember(actions, settings.quietHoursStartHour, settings.quietHoursEndHour) {
+                            { delta ->
+                                actions.setQuietHoursWindow(
+                                    startHour = settings.quietHoursStartHour + delta,
+                                    endHour = settings.quietHoursEndHour,
+                                )
+                            }
+                        }
+                        val onStepQuietEnd: (Int) -> Unit = remember(actions, settings.quietHoursStartHour, settings.quietHoursEndHour) {
+                            { delta ->
+                                actions.setQuietHoursWindow(
+                                    startHour = settings.quietHoursStartHour,
+                                    endHour = settings.quietHoursEndHour + delta,
+                                )
+                            }
+                        }
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -431,23 +481,13 @@ fun SettingsSheet(
                                 label = "From",
                                 hour = settings.quietHoursStartHour,
                                 use24Hour = use24HourClock,
-                                onStep = { delta ->
-                                    actions.setQuietHoursWindow(
-                                        startHour = settings.quietHoursStartHour + delta,
-                                        endHour = settings.quietHoursEndHour,
-                                    )
-                                },
+                                onStep = onStepQuietStart,
                             )
                             HourStepperPill(
                                 label = "Until",
                                 hour = settings.quietHoursEndHour,
                                 use24Hour = use24HourClock,
-                                onStep = { delta ->
-                                    actions.setQuietHoursWindow(
-                                        startHour = settings.quietHoursStartHour,
-                                        endHour = settings.quietHoursEndHour + delta,
-                                    )
-                                },
+                                onStep = onStepQuietEnd,
                             )
                         }
                     }
@@ -467,7 +507,7 @@ fun SettingsSheet(
                     title = "Tailscale sync",
                     subtitle = "Sync cities, models, units, and AEMET key across your tailnet",
                     checked = syncState.isEnabled,
-                    onCheckedChange = actions::setSyncEnabled,
+                    onCheckedChange = onSetSyncEnabled,
                 )
 
                 if (syncState.isEnabled) {
@@ -576,7 +616,7 @@ fun SettingsSheet(
                         MinimalPrimaryButton(
                             label = if (syncState.isSyncing) "Syncing tailnet…" else "Sync Tailnet Now",
                             enabled = !syncState.isSyncing,
-                            onClick = actions::syncNow,
+                            onClick = onSyncNow,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         val syncErr = syncState.lastError?.takeIf { it.isNotBlank() }
@@ -618,7 +658,7 @@ fun SettingsSheet(
                         title = "Share API keys on Tailnet",
                         subtitle = "Freely share AEMET key with devices on your Tailscale network",
                         checked = syncState.syncApiKeys,
-                        onCheckedChange = actions::setSyncApiKeys,
+                        onCheckedChange = onSetSyncApiKeys,
                     )
 
                     // Discovered nearby peers not yet saved
@@ -684,11 +724,13 @@ fun SettingsSheet(
                             )
                             syncState.peers.forEach { peer ->
                                 key(peer.host) {
+                                    val onPingPeer = remember(actions, peer.host) { { actions.pingSyncPeer(peer.host) } }
+                                    val onRemovePeer = remember(actions, peer.host) { { actions.removeSyncPeer(peer.host) } }
                                     SyncPeerRow(
                                         peer = peer,
                                         nowMillis = syncNowMillis,
-                                        onPing = { actions.pingSyncPeer(peer.host) },
-                                        onRemove = { actions.removeSyncPeer(peer.host) },
+                                        onPing = onPingPeer,
+                                        onRemove = onRemovePeer,
                                     )
                                 }
                             }
@@ -978,7 +1020,7 @@ fun SettingsSheet(
                     title = "Auto-check GitHub Releases",
                     subtitle = "Installed version v${BuildConfig.VERSION_NAME}",
                     checked = settings.autoCheckUpdates,
-                    onCheckedChange = actions::setAutoCheckUpdates,
+                    onCheckedChange = onSetAutoCheckUpdates,
                 )
 
                 val updateStatusText = when {
@@ -1031,7 +1073,7 @@ fun SettingsSheet(
                     updateState.readyApkPath != null -> Triple(
                         "Install v${updateState.availableVersion ?: "update"}",
                         true,
-                        actions::installReadyUpdate,
+                        onInstallReadyUpdate,
                     )
 
                     updateState.isDownloading -> Triple(
@@ -1043,13 +1085,13 @@ fun SettingsSheet(
                     updateState.availableVersion != null && !updateState.downloadUrl.isNullOrBlank() -> Triple(
                         "Download v${updateState.availableVersion}",
                         true,
-                        actions::downloadUpdate,
+                        onDownloadUpdate,
                     )
 
                     else -> Triple(
                         if (updateState.isChecking) "Checking…" else "Check for updates",
                         !updateState.isChecking,
-                        actions::checkForUpdates,
+                        onCheckForUpdates,
                     )
                 }
 
@@ -1068,8 +1110,8 @@ fun SettingsSheet(
                 diagnostics = state.cacheDiagnostics,
                 expanded = showDiagnostics,
                 onToggleExpanded = { showDiagnostics = !showDiagnostics },
-                onRefresh = actions::refreshCacheDiagnostics,
-                onClearTiles = actions::clearRadarTileCache,
+                onRefresh = onRefreshDiagnostics,
+                onClearTiles = onClearTileCache,
             )
 
             HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -1172,10 +1214,12 @@ private fun CacheDiagnosticsSection(
                 }
 
                 diagnostics.modelEntries.forEach { entry ->
-                    ModelFreshnessRow(
-                        entry = entry,
-                        nowMillis = diagnostics.capturedAtMillis,
-                    )
+                    key(entry.model) {
+                        ModelFreshnessRow(
+                            entry = entry,
+                            nowMillis = diagnostics.capturedAtMillis,
+                        )
+                    }
                 }
 
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -1236,26 +1280,27 @@ private fun ModelFreshnessRow(
     nowMillis: Long,
 ) {
     val colors = LocalSkysplitColors.current
-    val modelColor = androidx.compose.ui.graphics.Color(
-        if (colors.isDark) entry.model.darkColorArgb else entry.model.lightColorArgb,
-    )
+    val modelColor = colors.modelColor(entry.model)
     val statusColor = when (entry.status) {
         ModelFreshnessStatus.FRESH -> colors.positive
         ModelFreshnessStatus.STALE -> colors.caution
         ModelFreshnessStatus.FAILED -> colors.danger
         ModelFreshnessStatus.MISSING -> colors.softInk
     }
-    val statusText = when (entry.status) {
-        ModelFreshnessStatus.FRESH -> {
-            val age = entry.fetchedAtMillis?.let { formatAgeCompact(nowMillis - it) } ?: "Fresh"
-            "$age · ${entry.pointCount} h"
+    val statusText = remember(entry, nowMillis) {
+        val cleanReason = entry.error?.trim()?.takeIf { it.isNotEmpty() }
+        when (entry.status) {
+            ModelFreshnessStatus.FRESH -> {
+                val age = entry.fetchedAtMillis?.let { formatAgeCompact(nowMillis - it) } ?: "Fresh"
+                "$age · ${entry.pointCount} h"
+            }
+            ModelFreshnessStatus.STALE -> {
+                val age = entry.fetchedAtMillis?.let { formatAgeCompact(nowMillis - it) } ?: "Stale"
+                if (cleanReason != null) "Cached ($age) · $cleanReason" else "Stale ($age) · ${entry.pointCount} h"
+            }
+            ModelFreshnessStatus.FAILED -> if (cleanReason != null) "Failed · $cleanReason" else "Failed"
+            ModelFreshnessStatus.MISSING -> "Not cached"
         }
-        ModelFreshnessStatus.STALE -> {
-            val age = entry.fetchedAtMillis?.let { formatAgeCompact(nowMillis - it) } ?: "Stale"
-            "Stale ($age) · ${entry.pointCount} h"
-        }
-        ModelFreshnessStatus.FAILED -> "Failed"
-        ModelFreshnessStatus.MISSING -> "Not cached"
     }
 
     FlowRow(

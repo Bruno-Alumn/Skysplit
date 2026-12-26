@@ -27,6 +27,7 @@ import io.github.brunoalumn.skysplit.core.sync.SyncBundle
 import io.github.brunoalumn.skysplit.core.sync.SyncCity
 import io.github.brunoalumn.skysplit.core.sync.SyncReplayGuard
 import io.github.brunoalumn.skysplit.core.sync.SyncSectionState
+import io.github.brunoalumn.skysplit.data.network.SecretRedactor
 import io.github.brunoalumn.skysplit.data.sync.SyncBundleBridge
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -229,8 +230,17 @@ class AppStore(
             deleteQuietly(file)
             return@withContext null
         }
-        if (age < 0L || age > maxAgeMillis) return@withContext null
-        cached
+        if (age > maxAgeMillis) return@withContext null
+        val sanitizedForecasts = cached.forecasts.map { forecast ->
+            val err = forecast.error
+            if (err == null) {
+                forecast
+            } else {
+                val safeErr = SecretRedactor.sanitizeErrorMessage(err, fallback = "Forecast unavailable")
+                if (safeErr == err) forecast else forecast.copy(error = safeErr)
+            }
+        }
+        if (sanitizedForecasts == cached.forecasts) cached else cached.copy(forecasts = sanitizedForecasts)
     }
 
     suspend fun writeForecastCache(
@@ -238,10 +248,18 @@ class AppStore(
         forecasts: Collection<ModelForecast>,
         fetchedAtMillis: Long = System.currentTimeMillis(),
     ) = withContext(ioDispatcher) {
+        val sanitized = forecasts.map { forecast ->
+            val err = forecast.error
+            if (err == null) {
+                forecast
+            } else {
+                forecast.copy(error = SecretRedactor.sanitizeErrorMessage(err, fallback = "Forecast unavailable"))
+            }
+        }
         val payload = CachedCityForecast(
             cityId = cityId,
             fetchedAtMillis = fetchedAtMillis,
-            forecasts = forecasts.toList(),
+            forecasts = sanitized,
         )
         val encoded = JSON.encodeToString(CachedCityForecast.serializer(), payload)
         atomicWriteText(forecastCacheFile(cityId), encoded, ownerOnly = false)
@@ -271,7 +289,7 @@ class AppStore(
             deleteQuietly(file)
             return@withContext null
         }
-        if (age < 0L || age > maxAgeMillis) return@withContext null
+        if (age > maxAgeMillis) return@withContext null
         cached
     }
 
@@ -304,7 +322,7 @@ class AppStore(
             deleteQuietly(file)
             return@withContext null
         }
-        if (age < 0L || age > maxAgeMillis) return@withContext null
+        if (age > maxAgeMillis) return@withContext null
         cached
     }
 
@@ -1024,6 +1042,7 @@ class AppStore(
 
     companion object {
         const val MAX_OFFLINE_CACHE_AGE_MILLIS: Long = 6L * 3_600_000L
+        const val EXTENDED_OFFLINE_CACHE_AGE_MILLIS: Long = 24L * 3_600_000L
         const val FRESH_CACHE_AGE_MILLIS: Long = 15L * 60_000L
         const val AIR_QUALITY_FRESH_AGE_MILLIS: Long = 60L * 60_000L
         const val OFFICIAL_WARNINGS_FRESH_AGE_MILLIS: Long = 30L * 60_000L

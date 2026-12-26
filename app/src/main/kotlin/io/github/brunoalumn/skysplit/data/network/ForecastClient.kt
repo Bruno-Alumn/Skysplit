@@ -21,17 +21,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
 import okhttp3.ResponseBody
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -42,14 +37,13 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.round
 
 /**
  * Shared HTTP/2-pooled OkHttpClient with 15s connect/read timeouts, transparent gzip,
- * and the identification User-Agent required by MET Norway and OpenStreetMap.
+ * blind redirects disabled (enforced per-hop via [ValidatedHttp]), and the identification
+ * User-Agent required by MET Norway and OpenStreetMap.
  */
 object SkysplitHttp {
     val USER_AGENT: String = "Skysplit/${BuildConfig.VERSION_NAME} (https://github.com/Bruno-Alumn/Skysplit)"
@@ -60,6 +54,8 @@ object SkysplitHttp {
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .callTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .retryOnConnectionFailure(true)
             .addInterceptor { chain ->
                 val original = chain.request()
@@ -90,8 +86,10 @@ data class RadarManifest(
 class ForecastClient(
     private val httpClient: OkHttpClient = SkysplitHttp.client,
     private val aemetClient: AemetClient = AemetClient(httpClient = httpClient),
+    private val retryPolicy: HttpRetryPolicy = HttpRetryPolicy.DEFAULT,
 ) {
-    private val rateLimitedUntilByBucket = ConcurrentHashMap<String, Long>()
+    private val safeHttpClient: OkHttpClient = ValidatedHttp.noRedirectClient(httpClient)
+    private val rateLimitedUntilByHost = ConcurrentHashMap<String, Long>()
 
     /**
      * Fetches all [models] for [city] in parallel with isolated error handling so one
@@ -156,8 +154,10 @@ class ForecastClient(
             }
             return aemetClient.fetchHourlyForecast(city, apiKey = aemetApiKey, nowMillis = nowMillis)
         }
-        val bucket = rateLimitBucket(model)
-        val cooldownUntil = rateLimitedUntilByBucket[bucket]
+        val url = ForecastEndpoints.forecastUrl(model, city.latitude, city.longitude)
+        val allowlist = allowlistForModel(model)
+        val host = hostKey(url)
+        val cooldownUntil = rateLimitedUntilByHost[host]
         if (cooldownUntil != null && nowMillis < cooldownUntil) {
             return ModelForecast(
                 model = model,
@@ -166,19 +166,29 @@ class ForecastClient(
                 error = "Rate limited",
             )
         }
-        val url = ForecastEndpoints.forecastUrl(model, city.latitude, city.longitude)
         return try {
-            val body = executeGet(url, acceptHeader = "application/json")
-            rateLimitedUntilByBucket.remove(bucket)
+            val body = executeGet(
+                url = url,
+                allowlist = allowlist,
+                acceptHeader = "application/json",
+            )
+            rateLimitedUntilByHost.remove(host)
             when (model) {
                 WeatherModel.MET_NORWAY -> ForecastParsers.parseMetNorwayForecast(body, nowMillis)
                 else -> ForecastParsers.parseOpenMeteoForecast(body, model, nowMillis)
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (_: RedirectSecurityException) {
+            ModelForecast(
+                model = model,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = "Unexpected provider redirect",
+            )
         } catch (e: HttpStatusException) {
-            if (e.code == 429) {
-                recordRateLimit(bucket, e.retryAfterHeader, nowMillis)
+            if (e.code == 429 || (e.code == 503 && !e.retryAfterHeader.isNullOrBlank())) {
+                recordRateLimit(host, e.retryAfterHeader, nowMillis)
             }
             val message = when (e.code) {
                 429 -> "Rate limited"
@@ -205,7 +215,7 @@ class ForecastClient(
                 model = model,
                 fetchedAtMillis = nowMillis,
                 points = emptyList(),
-                error = e.message?.takeIf { it.isNotBlank() } ?: "Forecast unavailable",
+                error = SecretRedactor.sanitizeErrorMessage(e.message, fallback = "Forecast unavailable"),
             )
         }
     }
@@ -258,7 +268,25 @@ class ForecastClient(
 
     private suspend fun fetchGeocodingResults(query: String, language: String): List<City> {
         val url = ForecastEndpoints.geocodingUrl(query, language)
-        val body = executeGet(url, acceptHeader = "application/json")
+        val host = hostKey(url)
+        val nowMillis = System.currentTimeMillis()
+        val cooldownUntil = rateLimitedUntilByHost[host]
+        if (cooldownUntil != null && nowMillis < cooldownUntil) {
+            throw HttpStatusException(429, "HTTP 429")
+        }
+        val body = try {
+            executeGet(
+                url = url,
+                allowlist = HostAllowlist.OPEN_METEO_GEOCODING,
+                acceptHeader = "application/json",
+            )
+        } catch (e: HttpStatusException) {
+            if (e.code == 429 || (e.code == 503 && !e.retryAfterHeader.isNullOrBlank())) {
+                recordRateLimit(host, e.retryAfterHeader, nowMillis)
+            }
+            throw e
+        }
+        rateLimitedUntilByHost.remove(host)
         return ForecastParsers.parseOpenMeteoGeocoding(body)
     }
 
@@ -271,7 +299,25 @@ class ForecastClient(
     ): List<HourlyObservation> = withContext(Dispatchers.IO) {
         if (!isValidCoordinate(latitude, longitude)) return@withContext emptyList()
         val url = ForecastEndpoints.observationsUrl(latitude, longitude)
-        val body = executeGet(url, acceptHeader = "application/json")
+        val host = hostKey(url)
+        val nowMillis = System.currentTimeMillis()
+        val cooldownUntil = rateLimitedUntilByHost[host]
+        if (cooldownUntil != null && nowMillis < cooldownUntil) {
+            return@withContext emptyList()
+        }
+        val body = try {
+            executeGet(
+                url = url,
+                allowlist = HostAllowlist.OPEN_METEO_FORECAST,
+                acceptHeader = "application/json",
+            )
+        } catch (e: HttpStatusException) {
+            if (e.code == 429 || (e.code == 503 && !e.retryAfterHeader.isNullOrBlank())) {
+                recordRateLimit(host, e.retryAfterHeader, nowMillis)
+            }
+            throw e
+        }
+        rateLimitedUntilByHost.remove(host)
         ForecastParsers.parseOpenMeteoObservations(body)
     }
 
@@ -279,11 +325,27 @@ class ForecastClient(
      * Fetches the RainViewer live radar manifest (`weather-maps.json`).
      */
     suspend fun fetchRadarManifest(): RadarManifest = withContext(Dispatchers.IO) {
-        val body = executeGet(
-            ForecastEndpoints.RAINVIEWER_MANIFEST_URL,
-            acceptHeader = "application/json",
-            maxBytes = MAX_MANIFEST_RESPONSE_BYTES,
-        )
+        val url = ForecastEndpoints.RAINVIEWER_MANIFEST_URL
+        val host = hostKey(url)
+        val nowMillis = System.currentTimeMillis()
+        val cooldownUntil = rateLimitedUntilByHost[host]
+        if (cooldownUntil != null && nowMillis < cooldownUntil) {
+            throw HttpStatusException(429, "HTTP 429")
+        }
+        val body = try {
+            executeGet(
+                url = url,
+                allowlist = HostAllowlist.RAINVIEWER,
+                acceptHeader = "application/json",
+                maxBytes = MAX_MANIFEST_RESPONSE_BYTES,
+            )
+        } catch (e: HttpStatusException) {
+            if (e.code == 429 || (e.code == 503 && !e.retryAfterHeader.isNullOrBlank())) {
+                recordRateLimit(host, e.retryAfterHeader, nowMillis)
+            }
+            throw e
+        }
+        rateLimitedUntilByHost.remove(host)
         ForecastParsers.parseRainViewerManifest(body)
     }
 
@@ -296,19 +358,23 @@ class ForecastClient(
         nowMillis: Long = System.currentTimeMillis(),
     ): AirQualityForecast? = withContext(Dispatchers.IO) {
         if (!isValidCoordinate(city.latitude, city.longitude)) return@withContext null
-        val bucket = "air-quality"
-        val cooldownUntil = rateLimitedUntilByBucket[bucket]
-        if (cooldownUntil != null && nowMillis < cooldownUntil) return@withContext null
         val url = ForecastEndpoints.airQualityUrl(city.latitude, city.longitude)
+        val host = hostKey(url)
+        val cooldownUntil = rateLimitedUntilByHost[host]
+        if (cooldownUntil != null && nowMillis < cooldownUntil) return@withContext null
         try {
-            val body = executeGet(url, acceptHeader = "application/json")
-            rateLimitedUntilByBucket.remove(bucket)
+            val body = executeGet(
+                url = url,
+                allowlist = HostAllowlist.OPEN_METEO_AIR_QUALITY,
+                acceptHeader = "application/json",
+            )
+            rateLimitedUntilByHost.remove(host)
             ForecastParsers.parseOpenMeteoAirQuality(body, cityId = city.id, fetchedAtMillis = nowMillis)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: HttpStatusException) {
-            if (e.code == 429) {
-                recordRateLimit(bucket, e.retryAfterHeader, nowMillis)
+            if (e.code == 429 || (e.code == 503 && !e.retryAfterHeader.isNullOrBlank())) {
+                recordRateLimit(host, e.retryAfterHeader, nowMillis)
             }
             null
         } catch (_: Exception) {
@@ -327,16 +393,25 @@ class ForecastClient(
     ): OfficialWarningsCache? = withContext(Dispatchers.IO) {
         if (!isValidCoordinate(city.latitude, city.longitude)) return@withContext null
         val endpoint = ForecastEndpoints.officialWarningsEndpoint(city) ?: return@withContext null
-        val bucket = "warnings:${endpoint.provider.name}"
-        val cooldownUntil = rateLimitedUntilByBucket[bucket]
+        val host = hostKey(endpoint.url)
+        val cooldownUntil = rateLimitedUntilByHost[host]
         if (cooldownUntil != null && nowMillis < cooldownUntil) return@withContext null
         val accept = when (endpoint.provider) {
             OfficialWarningProvider.NWS -> "application/geo+json, application/json;q=0.9"
             else -> "application/json"
         }
+        val allowlist = when (endpoint.provider) {
+            OfficialWarningProvider.NWS -> HostAllowlist.NWS_ALERTS
+            OfficialWarningProvider.MET_NORWAY -> HostAllowlist.MET_NORWAY
+            OfficialWarningProvider.BRIGHT_SKY_DWD -> HostAllowlist.BRIGHT_SKY_ALERTS
+        }
         try {
-            val body = executeGet(endpoint.url, acceptHeader = accept)
-            rateLimitedUntilByBucket.remove(bucket)
+            val body = executeGet(
+                url = endpoint.url,
+                allowlist = allowlist,
+                acceptHeader = accept,
+            )
+            rateLimitedUntilByHost.remove(host)
             val warnings = when (endpoint.provider) {
                 OfficialWarningProvider.NWS -> ForecastParsers.parseNwsWarnings(body, nowMillis)
                 OfficialWarningProvider.MET_NORWAY -> ForecastParsers.parseMetNorwayAlerts(body, nowMillis)
@@ -350,8 +425,8 @@ class ForecastClient(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: HttpStatusException) {
-            if (e.code == 429) {
-                recordRateLimit(bucket, e.retryAfterHeader, nowMillis)
+            if (e.code == 429 || (e.code == 503 && !e.retryAfterHeader.isNullOrBlank())) {
+                recordRateLimit(host, e.retryAfterHeader, nowMillis)
             }
             null
         } catch (_: Exception) {
@@ -361,29 +436,46 @@ class ForecastClient(
 
     private suspend fun executeGet(
         url: String,
+        allowlist: HostAllowlist,
         acceptHeader: String? = null,
         maxBytes: Long = DEFAULT_MAX_RESPONSE_BYTES,
     ): String {
-        val builder = Request.Builder()
-            .url(url)
-            .get()
-        if (!acceptHeader.isNullOrBlank()) {
-            builder.header("Accept", acceptHeader)
+        val headers = if (!acceptHeader.isNullOrBlank()) {
+            mapOf("Accept" to acceptHeader)
+        } else {
+            emptyMap()
         }
-        return httpClient.newCall(builder.build()).awaitString(maxBytes = maxBytes)
+        return retryPolicy.execute {
+            ValidatedHttp.getString(
+                client = safeHttpClient,
+                url = url,
+                allowlist = allowlist,
+                redirectAllowlist = allowlist,
+                headers = headers,
+                maxBytes = maxBytes,
+            )
+        }
     }
 
-    private fun rateLimitBucket(model: WeatherModel): String = when (model) {
-        WeatherModel.MET_NORWAY -> "met-norway"
-        else -> "open-meteo:${model.wireId}"
+    private fun allowlistForModel(model: WeatherModel): HostAllowlist = when (model) {
+        WeatherModel.MET_NORWAY -> HostAllowlist.MET_NORWAY
+        WeatherModel.AEMET -> HostAllowlist.AEMET_OPENDATA
+        else -> HostAllowlist.OPEN_METEO_FORECAST
     }
 
-    private fun recordRateLimit(bucket: String, retryAfterHeader: String?, nowMillis: Long) {
-        val delayMillis = AemetParsers.parseRetryAfterMillis(retryAfterHeader, nowMillis)
-            ?: DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS
-        val clamped = delayMillis.coerceIn(MIN_RATE_LIMIT_COOLDOWN_MILLIS, MAX_RATE_LIMIT_COOLDOWN_MILLIS)
+    private fun hostKey(url: String): String =
+        runCatching { url.toHttpUrl().host.lowercase(Locale.ROOT) }.getOrDefault(url)
+
+    private fun recordRateLimit(host: String, retryAfterHeader: String?, nowMillis: Long) {
+        val clamped = RetryAfterParser.resolveCooldownMillis(
+            header = retryAfterHeader,
+            nowMillis = nowMillis,
+            defaultMillis = DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS,
+            minMillis = MIN_RATE_LIMIT_COOLDOWN_MILLIS,
+            maxMillis = MAX_RATE_LIMIT_COOLDOWN_MILLIS,
+        )
         val until = nowMillis + clamped
-        rateLimitedUntilByBucket.compute(bucket) { _, prev ->
+        rateLimitedUntilByHost.compute(host) { _, prev ->
             if (prev != null && prev > until) prev else until
         }
     }
@@ -428,41 +520,6 @@ internal fun ResponseBody.readBoundedBytes(maxBytes: Long): ByteArray {
         }
     }
     return out.toByteArray()
-}
-
-internal suspend fun Call.awaitString(
-    maxBytes: Long = ForecastClient.DEFAULT_MAX_RESPONSE_BYTES,
-): String = suspendCancellableCoroutine { cont ->
-    cont.invokeOnCancellation { cancel() }
-    enqueue(object : Callback {
-        override fun onFailure(call: Call, e: IOException) {
-            if (cont.isActive) cont.resumeWithException(e)
-        }
-
-        override fun onResponse(call: Call, response: Response) {
-            response.use { res ->
-                if (!res.isSuccessful) {
-                    if (cont.isActive) {
-                        cont.resumeWithException(
-                            HttpStatusException(res.code, "HTTP ${res.code}", res.header("Retry-After")),
-                        )
-                    }
-                    return
-                }
-                val text = try {
-                    val bytes = res.body.readBoundedBytes(maxBytes)
-                    val charset = res.body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
-                    String(bytes, charset)
-                } catch (e: IOException) {
-                    if (cont.isActive) cont.resumeWithException(e)
-                    return
-                }
-                if (cont.isActive) {
-                    cont.resume(text)
-                }
-            }
-        }
-    })
 }
 
 enum class OfficialWarningProvider {
@@ -709,7 +766,7 @@ object ForecastParsers {
                 model = model,
                 fetchedAtMillis = fetchedAtMillis,
                 points = emptyList(),
-                error = dto.reason?.takeIf { it.isNotBlank() } ?: "Forecast unavailable",
+                error = SecretRedactor.sanitizeErrorMessage(dto.reason, fallback = "Forecast unavailable"),
             )
         }
         val hourly = dto.hourly
@@ -1465,7 +1522,12 @@ object ForecastParsers {
             throw IOException("Invalid RainViewer manifest", e)
         }
         val host = dto.host?.trim().orEmpty()
-        if (!host.startsWith("https://", ignoreCase = true)) {
+        val parsedHost = try {
+            ValidatedHttp.validateUrl(host, HostAllowlist.RAINVIEWER)
+        } catch (e: RedirectSecurityException) {
+            throw IOException("Invalid RainViewer host", e)
+        }
+        if (parsedHost.encodedQuery != null || parsedHost.fragment != null) {
             throw IOException("Invalid RainViewer host")
         }
         val past = dto.radar?.past.orEmpty()

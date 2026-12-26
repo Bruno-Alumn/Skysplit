@@ -10,7 +10,6 @@ import io.github.brunoalumn.skysplit.data.store.AemetMaestroMunicipality
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -19,26 +18,19 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
-import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.sin
@@ -59,7 +51,9 @@ import kotlin.math.sqrt
 class AemetClient(
     private val httpClient: OkHttpClient = SkysplitHttp.client,
     private val appStore: AppStore? = null,
+    private val retryPolicy: HttpRetryPolicy = HttpRetryPolicy.DEFAULT,
 ) {
+    private val safeHttpClient: OkHttpClient = ValidatedHttp.noRedirectClient(httpClient)
     private val maestroMutex = Mutex()
     private val rateLimitedUntilMillis = AtomicLong(0L)
     private val maestroFailureUntilMillis = AtomicLong(0L)
@@ -106,7 +100,11 @@ class AemetClient(
                 )
 
             val metaUrl = AemetEndpoints.hourlyMetadataUrl(municipioId)
-            val metaText = executeGetText(metaUrl, apiKey = cleanKey)
+            val metaText = executeGetText(
+                url = metaUrl,
+                apiKey = cleanKey,
+                allowlist = HostAllowlist.AEMET_OPENDATA,
+            )
             val envelope = AemetParsers.parseEnvelope(metaText)
             if (envelope == null) {
                 return@withContext ModelForecast(
@@ -124,7 +122,7 @@ class AemetClient(
                     model = WeatherModel.AEMET,
                     fetchedAtMillis = nowMillis,
                     points = emptyList(),
-                    error = mapEnvelopeError(envelope.estado, envelope.descripcion),
+                    error = mapEnvelopeError(envelope.estado, envelope.descripcion, cleanKey),
                 )
             }
             val datosUrl = envelope.datos.trim()
@@ -137,7 +135,12 @@ class AemetClient(
                 )
             }
 
-            val hourlyText = executeGetText(datosUrl, apiKey = cleanKey)
+            // Never send api_key header to AEMET's temporary signed datos URL or any redirected host.
+            val hourlyText = executeGetText(
+                url = datosUrl,
+                apiKey = null,
+                allowlist = HostAllowlist.AEMET_OPENDATA,
+            )
             val timeZone = TimeZone.getTimeZone(AemetCoverage.timeZoneIdFor(city.latitude, city.longitude))
             AemetParsers.parseHourlyForecast(hourlyText, timeZone = timeZone, fetchedAtMillis = nowMillis)
         } catch (ce: CancellationException) {
@@ -150,10 +153,17 @@ class AemetClient(
                 model = WeatherModel.AEMET,
                 fetchedAtMillis = nowMillis,
                 points = emptyList(),
-                error = mapEnvelopeError(e.estado, e.description),
+                error = mapEnvelopeError(e.estado, e.description, cleanKey),
+            )
+        } catch (_: RedirectSecurityException) {
+            ModelForecast(
+                model = WeatherModel.AEMET,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = "Unexpected AEMET data host",
             )
         } catch (e: HttpStatusException) {
-            if (e.code == 429) {
+            if (e.code == 429 || (e.code == 503 && !e.retryAfterHeader.isNullOrBlank())) {
                 recordRateLimit(retryAfterHeader = e.retryAfterHeader, nowMillis = nowMillis)
             }
             val message = when (e.code) {
@@ -207,10 +217,14 @@ class AemetClient(
             return null
         }
 
-        // 1. Primary: lightweight AEMET geolocation HTML lookup
+        // 1. Primary: lightweight AEMET geolocation HTML lookup (never sends api_key)
         val geoId = try {
             val geoUrl = AemetEndpoints.geolocationUrl(city.latitude, city.longitude)
-            val html = executeGetText(geoUrl, apiKey = null)
+            val html = executeGetText(
+                url = geoUrl,
+                apiKey = null,
+                allowlist = HostAllowlist.AEMET_GEOLOCATION,
+            )
             AemetParsers.parseGeolocationMunicipalityId(html)
         } catch (ce: CancellationException) {
             throw ce
@@ -257,7 +271,11 @@ class AemetClient(
                 throw HttpStatusException(429, "HTTP 429")
             }
             try {
-                val maestroText = executeGetText(AemetEndpoints.MAESTRO_MUNICIPIOS_URL, apiKey = apiKey)
+                val maestroText = executeGetText(
+                    url = AemetEndpoints.MAESTRO_MUNICIPIOS_URL,
+                    apiKey = apiKey,
+                    allowlist = HostAllowlist.AEMET_OPENDATA,
+                )
                 val trimmed = maestroText.trimStart()
                 val listText = if (trimmed.startsWith("{")) {
                     val envelope = AemetParsers.parseEnvelope(maestroText)
@@ -267,9 +285,14 @@ class AemetClient(
                     }
                     val datosUrl = envelope.datos?.trim()
                     if (datosUrl != null && AemetEndpoints.isAllowedDatosUrl(datosUrl)) {
-                        executeGetText(datosUrl, apiKey = apiKey)
+                        // Never send api_key header to temporary signed datos URL.
+                        executeGetText(
+                            url = datosUrl,
+                            apiKey = null,
+                            allowlist = HostAllowlist.AEMET_OPENDATA,
+                        )
                     } else {
-                        throw IOException("Invalid maestro datos URL")
+                        throw RedirectSecurityException("Invalid maestro datos URL")
                     }
                 } else {
                     maestroText
@@ -302,9 +325,13 @@ class AemetClient(
     }
 
     private fun recordRateLimit(retryAfterHeader: String?, nowMillis: Long) {
-        val delayMillis = AemetParsers.parseRetryAfterMillis(retryAfterHeader, nowMillis)
-            ?: DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS
-        val clamped = delayMillis.coerceIn(MIN_RATE_LIMIT_COOLDOWN_MILLIS, MAX_RATE_LIMIT_COOLDOWN_MILLIS)
+        val clamped = RetryAfterParser.resolveCooldownMillis(
+            header = retryAfterHeader,
+            nowMillis = nowMillis,
+            defaultMillis = DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS,
+            minMillis = MIN_RATE_LIMIT_COOLDOWN_MILLIS,
+            maxMillis = MAX_RATE_LIMIT_COOLDOWN_MILLIS,
+        )
         val until = nowMillis + clamped
         while (true) {
             val prev = rateLimitedUntilMillis.get()
@@ -326,22 +353,38 @@ class AemetClient(
         negativeLookupCache[cacheKey] = nowMillis + NEGATIVE_LOOKUP_COOLDOWN_MILLIS
     }
 
-    private fun mapEnvelopeError(estado: Int, descripcion: String?): String = when (estado) {
+    private fun mapEnvelopeError(estado: Int, descripcion: String?, apiKey: String): String = when (estado) {
         401, 403 -> "Invalid AEMET API key"
         429 -> "AEMET rate limited"
         404 -> "AEMET forecast unavailable"
-        else -> descripcion?.takeIf { it.isNotBlank() } ?: "AEMET error ($estado)"
+        else -> SecretRedactor.sanitizeErrorMessage(
+            raw = descripcion,
+            fallback = "AEMET error ($estado)",
+            knownSecrets = if (apiKey.isNotBlank()) listOf(apiKey) else emptyList(),
+        )
     }
 
-    private suspend fun executeGetText(url: String, apiKey: String?): String {
-        val builder = Request.Builder()
-            .url(url)
-            .header("Accept", "application/json, text/html;q=0.9, */*;q=0.8")
-            .get()
-        if (!apiKey.isNullOrBlank()) {
-            builder.header("api_key", apiKey)
+    private suspend fun executeGetText(
+        url: String,
+        apiKey: String?,
+        allowlist: HostAllowlist,
+    ): String {
+        val headers = LinkedHashMap<String, String>(2).apply {
+            put("Accept", "application/json, text/html;q=0.9, */*;q=0.8")
+            if (!apiKey.isNullOrBlank()) {
+                put("api_key", apiKey)
+            }
         }
-        val (bytes, charset) = httpClient.newCall(builder.build()).awaitBytesAndCharset()
+        val (bytes, charset) = retryPolicy.execute {
+            ValidatedHttp.getBytesAndCharset(
+                client = safeHttpClient,
+                url = url,
+                allowlist = allowlist,
+                redirectAllowlist = allowlist,
+                headers = headers,
+                maxBytes = MAX_AEMET_RESPONSE_BYTES,
+            )
+        }
         return AemetParsers.decodeResponseBytes(bytes, charset)
     }
 
@@ -359,44 +402,6 @@ private class AemetEnvelopeException(
     val estado: Int,
     val description: String?,
 ) : IOException("AEMET envelope error $estado")
-
-internal suspend fun Call.awaitBytesAndCharset(
-    maxBytes: Long = MAX_AEMET_RESPONSE_BYTES,
-): Pair<ByteArray, Charset?> = suspendCancellableCoroutine { cont ->
-    cont.invokeOnCancellation { cancel() }
-    enqueue(object : Callback {
-        override fun onFailure(call: Call, e: IOException) {
-            if (cont.isActive) cont.resumeWithException(e)
-        }
-
-        override fun onResponse(call: Call, response: Response) {
-            response.use { res ->
-                if (!res.isSuccessful) {
-                    if (cont.isActive) {
-                        cont.resumeWithException(
-                            HttpStatusException(
-                                code = res.code,
-                                message = "HTTP ${res.code}",
-                                retryAfterHeader = res.header("Retry-After"),
-                            ),
-                        )
-                    }
-                    return
-                }
-                val raw = try {
-                    res.body.readBoundedBytes(maxBytes)
-                } catch (e: IOException) {
-                    if (cont.isActive) cont.resumeWithException(e)
-                    return
-                }
-                if (cont.isActive) {
-                    val declaredCharset = res.body.contentType()?.charset()
-                    cont.resume(raw to declaredCharset)
-                }
-            }
-        }
-    })
-}
 
 private const val MAX_AEMET_RESPONSE_BYTES: Long = 8L * 1024L * 1024L
 
@@ -422,10 +427,8 @@ object AemetEndpoints {
     fun hourlyMetadataUrl(municipioId: String): String =
         "${OPENDATA_BASE_URL}api/prediccion/especifica/municipio/horaria/$municipioId"
 
-    fun isAllowedDatosUrl(url: String): Boolean {
-        val parsed = runCatching { url.toHttpUrl() }.getOrNull() ?: return false
-        return parsed.isHttps && parsed.host.equals("opendata.aemet.es", ignoreCase = true)
-    }
+    fun isAllowedDatosUrl(url: String): Boolean =
+        runCatching { ValidatedHttp.validateUrl(url, HostAllowlist.AEMET_OPENDATA) }.isSuccess
 }
 
 @Serializable
@@ -461,25 +464,12 @@ object AemetParsers {
     }
 
     /**
-     * Parses HTTP `Retry-After` header values (either integer delta-seconds or RFC-1123 HTTP-date)
-     * into a positive delay in milliseconds relative to [nowMillis], or `null` if absent/invalid.
+     * Parses HTTP `Retry-After` header values (delta-seconds or RFC 7231 HTTP-date: RFC 1123,
+     * RFC 850, or ANSI C asctime) into a positive delay in milliseconds relative to [nowMillis],
+     * or `null` if absent, invalid, zero, or in the past.
      */
-    fun parseRetryAfterMillis(header: String?, nowMillis: Long): Long? {
-        val text = header?.trim().orEmpty()
-        if (text.isEmpty()) return null
-        text.toLongOrNull()?.let { seconds ->
-            return if (seconds > 0L) seconds * 1_000L else null
-        }
-        val dateMillis = runCatching {
-            val fmt = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("GMT")
-                isLenient = false
-            }
-            fmt.parse(text)?.time
-        }.getOrNull() ?: return null
-        val delta = dateMillis - nowMillis
-        return if (delta > 0L) delta else null
-    }
+    fun parseRetryAfterMillis(header: String?, nowMillis: Long): Long? =
+        RetryAfterParser.parsePositiveDelayMillis(header, nowMillis)
 
     /**
      * Safely decodes AEMET payloads that may arrive as ISO-8859-1 / ISO-8859-15 or UTF-8

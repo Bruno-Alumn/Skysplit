@@ -87,26 +87,31 @@ fun CitySheet(
         }
     }
 
-    fun requestOrUseCurrentLocation() {
-        val hasFine = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
-        val hasCoarse = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_COARSE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
+    val onUpdateQuery = remember(actions) { actions::updateCitySearchQuery }
+    val onRetrySearch = remember(actions) { actions::retryCitySearch }
+    val onClearSearch = remember(actions) { { actions.updateCitySearchQuery("") } }
+    val onRequestOrUseCurrentLocation: () -> Unit = remember(context, actions, locationPermissionLauncher) {
+        {
+            val hasFine = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasCoarse = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
 
-        if (hasFine || hasCoarse) {
-            actions.onLocationPermissionResult(true)
-            actions.useCurrentLocation()
-        } else {
-            locationPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                ),
-            )
+            if (hasFine || hasCoarse) {
+                actions.onLocationPermissionResult(true)
+                actions.useCurrentLocation()
+            } else {
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                    ),
+                )
+            }
         }
     }
 
@@ -141,7 +146,7 @@ fun CitySheet(
             // Instant search input with clear button & progress indicator
             MinimalTextField(
                 value = state.citySearchQuery,
-                onValueChange = actions::updateCitySearchQuery,
+                onValueChange = onUpdateQuery,
                 placeholder = "Search city or region…",
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 leading = {
@@ -166,7 +171,7 @@ fun CitySheet(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .clickable(role = Role.Button) { actions.updateCitySearchQuery("") }
+                                    .clickable(role = Role.Button, onClick = onClearSearch)
                                     .semantics { contentDescription = "Clear search" },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -193,7 +198,7 @@ fun CitySheet(
                             color = if (state.isUsingCurrentLocation) colors.ink else colors.hairline,
                             shape = RoundedCornerShape(16.dp),
                         )
-                        .clickable(role = Role.Button, onClick = ::requestOrUseCurrentLocation)
+                        .clickable(role = Role.Button, onClick = onRequestOrUseCurrentLocation)
                         .semantics(mergeDescendants = true) {
                             selected = state.isUsingCurrentLocation
                         }
@@ -289,7 +294,7 @@ fun CitySheet(
                             )
                             MinimalOutlineButton(
                                 label = "Retry search",
-                                onClick = actions::retryCitySearch,
+                                onClick = onRetrySearch,
                             )
                         }
                     }
@@ -530,17 +535,22 @@ private fun CityGlancePreview(
     use24Hour: Boolean,
 ) {
     val colors = LocalSkysplitColors.current
-    val tempText = glance.temperatureC?.let { formatTemperature(it, settings.tempUnit) } ?: return
-    val rainLabel = when {
-        glance.isRainExpected && glance.isRainNow -> "Rain now"
-        glance.isRainExpected && glance.rainStartMillis != null ->
-            "Rain ${formatClockTime(glance.rainStartMillis, timeZoneId, use24Hour)}"
-        glance.isRainExpected && glance.rainReportingModelCount >= 2 ->
-            "${glance.rainyModelCount}/${glance.rainReportingModelCount} rain"
-        glance.isRainExpected -> "Rain · 12 h"
-        else -> null
-    }
-    val spreadLabel = glance.spreadC?.let { Formatters.formatHalfSpread(it, settings.tempUnit) }
+    val formatted = remember(glance, timeZoneId, settings.tempUnit, use24Hour) {
+        val tempText = glance.temperatureC?.let { formatTemperature(it, settings.tempUnit) }
+            ?: return@remember null
+        val rainLabel = when {
+            glance.isRainExpected && glance.isRainNow -> "Rain now"
+            glance.isRainExpected && glance.rainStartMillis != null ->
+                "Rain ${formatClockTime(glance.rainStartMillis, timeZoneId, use24Hour)}"
+            glance.isRainExpected && glance.rainReportingModelCount >= 2 ->
+                "${glance.rainyModelCount}/${glance.rainReportingModelCount} rain"
+            glance.isRainExpected -> "Rain · 12 h"
+            else -> null
+        }
+        val spreadLabel = glance.spreadC?.let { Formatters.formatHalfSpread(it, settings.tempUnit) }
+        Triple(tempText, rainLabel, spreadLabel)
+    } ?: return
+    val (tempText, rainLabel, spreadLabel) = formatted
 
     Column(
         modifier = Modifier.alpha(if (glance.isStale) 0.72f else 1f),

@@ -94,6 +94,9 @@ class SyncUiFormattersTest {
             "Timed out — check that Tailscale is connected on both devices",
             humanizeSyncError("Socket timed out after 5s"),
         )
+        val sanitizedUnknown = humanizeSyncError("Unexpected error token=super-secret-99 https://host/sync?api_key=abc")
+        assertFalse(sanitizedUnknown.contains("super-secret-99"))
+        assertFalse(sanitizedUnknown.contains("api_key=abc"))
     }
 
     @Test

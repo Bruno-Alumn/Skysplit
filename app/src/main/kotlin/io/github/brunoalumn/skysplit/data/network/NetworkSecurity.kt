@@ -1,0 +1,632 @@
+package io.github.brunoalumn.skysplit.data.network
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.EOFException
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.nio.charset.Charset
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.ThreadLocalRandom
+import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.math.roundToLong
+
+/**
+ * Thrown when an initial URL or HTTP redirect violates HTTPS, host allowlist, credential-free URL,
+ * or hop-count security policy. Never retried.
+ */
+class RedirectSecurityException(message: String) : IOException(message)
+
+/**
+ * Scrubs API keys, tokens, passphrases, JWTs, and URL query strings from any error message,
+ * diagnostic entry, or log line before persistence or UI display.
+ */
+object SecretRedactor {
+    private const val REDACTED = "[REDACTED]"
+
+    private val URL_WITH_QUERY_REGEX = Regex(
+        """(https?://[^\s?#"']+)\?([^\s#"']+)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SENSITIVE_KV_REGEX = Regex(
+        """\b(api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|passphrase|password|passwd|secret|sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|authorization|key)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,&;}\])"']+)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BEARER_REGEX = Regex(
+        """\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val JWT_REGEX = Regex(
+        """\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{4,}\b""",
+    )
+    private val URL_USERINFO_REGEX = Regex(
+        """(https?://)([^/\s@]+)@""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val WHITESPACE_RUN_REGEX = Regex("""\s+""")
+
+    fun redact(
+        text: String,
+        knownSecrets: Collection<String> = emptyList(),
+    ): String {
+        if (text.isEmpty()) return ""
+        var out = text
+
+        // 1. Scrub exact caller-known secrets first (longest first to avoid partial match remnants).
+        val cleanSecrets = knownSecrets
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.length >= 4 }
+            .distinct()
+            .sortedByDescending { it.length }
+            .toList()
+        for (secret in cleanSecrets) {
+            if (secret in out) {
+                out = out.replace(secret, REDACTED)
+            }
+        }
+
+        // 2. Scrub userinfo in URLs (https://user:pass@host -> https://[REDACTED]@host).
+        out = URL_USERINFO_REGEX.replace(out) { match ->
+            "${match.groupValues[1]}$REDACTED@"
+        }
+
+        // 3. Scrub URL query strings (which may hold api_key, S3/Azure sig, SAS tokens, etc.).
+        out = URL_WITH_QUERY_REGEX.replace(out) { match ->
+            "${match.groupValues[1]}?$REDACTED"
+        }
+
+        // 4. Scrub Bearer/Basic auth headers and JWTs.
+        out = BEARER_REGEX.replace(out) { match ->
+            "${match.groupValues[1]} $REDACTED"
+        }
+        out = JWT_REGEX.replace(out, REDACTED)
+
+        // 5. Scrub sensitive key=value / key: value pairs.
+        out = SENSITIVE_KV_REGEX.replace(out) { match ->
+            "${match.groupValues[1]}${match.groupValues[2]}$REDACTED"
+        }
+
+        // 6. Strip ISO control characters (CR/LF/NUL/etc.) to prevent log/UI injection.
+        val cleaned = buildString(out.length) {
+            for (ch in out) {
+                if (Character.isISOControl(ch)) {
+                    append(' ')
+                } else {
+                    append(ch)
+                }
+            }
+        }
+        return WHITESPACE_RUN_REGEX.replace(cleaned, " ").trim()
+    }
+
+    fun sanitizeErrorMessage(
+        raw: String?,
+        fallback: String,
+        knownSecrets: Collection<String> = emptyList(),
+        maxLength: Int = 180,
+    ): String {
+        val candidate = raw?.trim().orEmpty()
+        if (candidate.isEmpty()) return fallback
+        val scrubbed = redact(candidate, knownSecrets)
+        if (scrubbed.isEmpty()) return fallback
+        return if (scrubbed.length <= maxLength) {
+            scrubbed
+        } else {
+            scrubbed.take((maxLength - 1).coerceAtLeast(1)).trimEnd() + "…"
+        }
+    }
+}
+
+/**
+ * Strict hostname allowlist for HTTPS endpoints and redirect hops.
+ */
+data class HostAllowlist(
+    private val exactHosts: Set<String> = emptySet(),
+    private val subdomainSuffixes: Set<String> = emptySet(),
+) {
+    fun isAllowed(host: String): Boolean {
+        val normalized = host.trim().lowercase(Locale.ROOT).trimEnd('.')
+        if (normalized.isEmpty()) return false
+        if (normalized in exactHosts) return true
+        for (suffix in subdomainSuffixes) {
+            if (normalized == suffix) return true
+            if (normalized.length > suffix.length + 1 &&
+                normalized.endsWith(".$suffix")
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    companion object {
+        fun exact(vararg hosts: String): HostAllowlist = HostAllowlist(
+            exactHosts = hosts.mapTo(LinkedHashSet()) { it.trim().lowercase(Locale.ROOT) },
+        )
+
+        fun exactOrSubdomain(vararg suffixes: String): HostAllowlist = HostAllowlist(
+            subdomainSuffixes = suffixes.mapTo(LinkedHashSet()) { it.trim().lowercase(Locale.ROOT).trimStart('.') },
+        )
+
+        val AEMET_OPENDATA: HostAllowlist = exact("opendata.aemet.es")
+        val AEMET_GEOLOCATION: HostAllowlist = exact("www.aemet.es", "aemet.es")
+        val OPEN_METEO_FORECAST: HostAllowlist = exact("api.open-meteo.com")
+        val OPEN_METEO_AIR_QUALITY: HostAllowlist = exact("air-quality-api.open-meteo.com")
+        val OPEN_METEO_GEOCODING: HostAllowlist = exact("geocoding-api.open-meteo.com")
+        val MET_NORWAY: HostAllowlist = exact("api.met.no")
+        val NWS_ALERTS: HostAllowlist = exact("api.weather.gov")
+        val BRIGHT_SKY_ALERTS: HostAllowlist = exact("api.brightsky.dev")
+        val RAINVIEWER: HostAllowlist = exactOrSubdomain("rainviewer.com")
+        val OSM_TILES: HostAllowlist = exact(
+            "tile.openstreetmap.org",
+            "a.tile.openstreetmap.org",
+            "b.tile.openstreetmap.org",
+            "c.tile.openstreetmap.org",
+        )
+        val GITHUB_API: HostAllowlist = exact("api.github.com")
+        val GITHUB_RELEASE_DOWNLOAD: HostAllowlist = exact(
+            "github.com",
+            "api.github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com",
+            "uploads.github.com",
+            "codeload.github.com",
+        )
+    }
+}
+
+/**
+ * RFC 7231 §7.1.1.1 `Retry-After` parser supporting delta-seconds (integer or decimal, overflow-safe)
+ * and all three HTTP-date formats (IMF-fixdate / RFC 1123, RFC 850, ANSI C `asctime()`).
+ */
+object RetryAfterParser {
+    private const val MAX_PARSEABLE_SECONDS: Double = 86_400.0 * 7.0
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+    private val GMT_TIME_ZONE: TimeZone = TimeZone.getTimeZone("GMT")
+
+    private val HTTP_DATE_PATTERNS = arrayOf(
+        "EEE, dd MMM yyyy HH:mm:ss zzz", // RFC 1123 / IMF-fixdate
+        "EEE, d MMM yyyy HH:mm:ss zzz",  // Single-digit day variant
+        "EEEE, dd-MMM-yy HH:mm:ss zzz",  // RFC 850
+        "EEE MMM d HH:mm:ss yyyy",       // ANSI C asctime()
+    )
+
+    sealed class ParsedRetryAfter {
+        data class Delay(val millis: Long) : ParsedRetryAfter()
+        data object Immediate : ParsedRetryAfter()
+        data object AbsentOrInvalid : ParsedRetryAfter()
+    }
+
+    /**
+     * Parses [header] distinguishing positive delays, explicit immediate values (`0` or past HTTP-date),
+     * and absent/unparseable headers.
+     */
+    fun parse(header: String?, nowMillis: Long): ParsedRetryAfter {
+        val text = header?.trim().orEmpty()
+        if (text.isEmpty()) return ParsedRetryAfter.AbsentOrInvalid
+
+        // 1. Delta-seconds (integer or decimal, guarded against NaN/Inf/Long overflow).
+        text.toDoubleOrNull()?.let { seconds ->
+            if (!seconds.isFinite()) return ParsedRetryAfter.AbsentOrInvalid
+            if (seconds <= 0.0) return ParsedRetryAfter.Immediate
+            val cappedSeconds = seconds.coerceAtMost(MAX_PARSEABLE_SECONDS)
+            return ParsedRetryAfter.Delay((cappedSeconds * 1_000.0).roundToLong().coerceAtLeast(1L))
+        }
+
+        // 2. RFC 7231 HTTP-date formats.
+        val normalized = MULTI_SPACE_REGEX.replace(text, " ")
+        for (pattern in HTTP_DATE_PATTERNS) {
+            val parsedMillis = runCatching {
+                val fmt = SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = GMT_TIME_ZONE
+                    isLenient = false
+                }
+                fmt.parse(normalized)?.time
+            }.getOrNull()
+            if (parsedMillis != null) {
+                val delta = parsedMillis - nowMillis
+                return if (delta > 0L) {
+                    ParsedRetryAfter.Delay(delta)
+                } else {
+                    ParsedRetryAfter.Immediate
+                }
+            }
+        }
+        return ParsedRetryAfter.AbsentOrInvalid
+    }
+
+    /**
+     * Returns strictly positive delay in milliseconds, or `null` if absent, invalid, zero, or past.
+     */
+    fun parsePositiveDelayMillis(header: String?, nowMillis: Long): Long? =
+        when (val parsed = parse(header, nowMillis)) {
+            is ParsedRetryAfter.Delay -> parsed.millis
+            ParsedRetryAfter.Immediate, ParsedRetryAfter.AbsentOrInvalid -> null
+        }
+
+    /**
+     * Resolves a clamped cooldown duration for HTTP 429 / 503 responses:
+     * - Positive `Retry-After` -> clamped to `[minMillis, maxMillis]`
+     * - Explicit `0` or past HTTP-date -> [minMillis] (avoids thundering herd while respecting short reset)
+     * - Missing or malformed header -> [defaultMillis] clamped to `[minMillis, maxMillis]`
+     */
+    fun resolveCooldownMillis(
+        header: String?,
+        nowMillis: Long,
+        defaultMillis: Long,
+        minMillis: Long,
+        maxMillis: Long,
+    ): Long = when (val parsed = parse(header, nowMillis)) {
+        is ParsedRetryAfter.Delay -> parsed.millis.coerceIn(minMillis, maxMillis)
+        ParsedRetryAfter.Immediate -> minMillis
+        ParsedRetryAfter.AbsentOrInvalid -> defaultMillis.coerceIn(minMillis, maxMillis)
+    }
+}
+
+/**
+ * Bounded jittered retry/backoff policy for idempotent HTTP GET requests.
+ *
+ * Retries ONLY transient 5xx (`500`, `502`, `503`, `504`) and transient I/O errors
+ * (`SocketTimeoutException`, `InterruptedIOException`, `EOFException`, `ProtocolException`,
+ * `SocketException`), NEVER retrying `CancellationException`, HTTP 4xx/429, offline DNS/route
+ * errors (`UnknownHostException`, `NoRouteToHostException`, `ConnectException`), TLS errors,
+ * or [RedirectSecurityException].
+ */
+class HttpRetryPolicy(
+    val maxRetries: Int = 2,
+    val baseDelayMillis: Long = 200L,
+    val maxDelayMillis: Long = 2_000L,
+    val maxRetryAfterWaitMillis: Long = 5_000L,
+    private val nowMillisProvider: () -> Long = { System.currentTimeMillis() },
+    private val jitterProvider: () -> Double = {
+        ThreadLocalRandom.current().nextDouble(0.75, 1.25)
+    },
+    private val delayFn: suspend (Long) -> Unit = { delay(it) },
+) {
+    suspend fun <T> execute(block: suspend () -> T): T {
+        var attempt = 0
+        while (true) {
+            try {
+                return block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: HttpStatusException) {
+                if (attempt >= maxRetries || !isRetryableStatus(e.code)) {
+                    throw e
+                }
+                val waitMillis = computeHttpRetryDelayMillis(e, attempt) ?: throw e
+                delayFn(waitMillis)
+                attempt++
+            } catch (e: IOException) {
+                if (attempt >= maxRetries || !isRetryableIoException(e)) {
+                    throw e
+                }
+                delayFn(computeBackoffMillis(attempt))
+                attempt++
+            }
+        }
+    }
+
+    internal fun computeHttpRetryDelayMillis(e: HttpStatusException, attempt: Int): Long? {
+        if (e.code == 503 && !e.retryAfterHeader.isNullOrBlank()) {
+            when (val parsed = RetryAfterParser.parse(e.retryAfterHeader, nowMillisProvider())) {
+                is RetryAfterParser.ParsedRetryAfter.Delay -> {
+                    // Long Retry-After on 503 should trigger host cooldown instead of blocking the coroutine.
+                    if (parsed.millis > maxRetryAfterWaitMillis) return null
+                    return parsed.millis.coerceAtLeast(50L)
+                }
+                RetryAfterParser.ParsedRetryAfter.Immediate -> return computeBackoffMillis(attempt)
+                RetryAfterParser.ParsedRetryAfter.AbsentOrInvalid -> Unit
+            }
+        }
+        return computeBackoffMillis(attempt)
+    }
+
+    internal fun computeBackoffMillis(attempt: Int): Long {
+        val shift = attempt.coerceIn(0, 10)
+        val raw = (baseDelayMillis * (1L shl shift)).coerceAtMost(maxDelayMillis)
+        val jitter = jitterProvider().takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+        return (raw.toDouble() * jitter).roundToLong().coerceIn(25L, maxDelayMillis)
+    }
+
+    companion object {
+        val DEFAULT: HttpRetryPolicy = HttpRetryPolicy()
+        val SINGLE_RETRY: HttpRetryPolicy = HttpRetryPolicy(maxRetries = 1, baseDelayMillis = 200L, maxDelayMillis = 1_000L)
+
+        internal fun isRetryableStatus(code: Int): Boolean =
+            code == 500 || code == 502 || code == 503 || code == 504
+
+        internal fun isRetryableIoException(e: IOException): Boolean {
+            if (e is RedirectSecurityException) return false
+            if (e is SSLException) return false
+            if (e is UnknownHostException || e is NoRouteToHostException || e is ConnectException) return false
+            return e is SocketTimeoutException ||
+                e is InterruptedIOException ||
+                e is EOFException ||
+                e is ProtocolException ||
+                e is SocketException
+        }
+    }
+}
+
+/**
+ * Validated HTTPS GET executor with blind redirects disabled (`followRedirects = false`,
+ * `followSslRedirects = false`), strict per-hop host allowlist enforcement, bounded hop count,
+ * and automatic scrubbing of sensitive headers/query params across redirect hops.
+ */
+object ValidatedHttp {
+    const val MAX_REDIRECT_HOPS: Int = 5
+
+    private val REDIRECT_CODES = intArrayOf(301, 302, 303, 307, 308)
+    private val SENSITIVE_HEADERS = arrayOf("api_key", "Authorization", "Cookie")
+    private val SENSITIVE_QUERY_NAMES = setOf("api_key", "apikey")
+
+    fun noRedirectClient(base: OkHttpClient): OkHttpClient {
+        if (!base.followRedirects && !base.followSslRedirects) return base
+        return base.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    /**
+     * Validates that [rawUrl] is a well-formed HTTPS URL without userinfo, whose host matches
+     * [allowlist], and (unless [allowCredentialsInQuery] is true) contains no `api_key` query param.
+     */
+    fun validateUrl(
+        rawUrl: String,
+        allowlist: HostAllowlist,
+        allowCredentialsInQuery: Boolean = false,
+    ): HttpUrl {
+        val parsed = rawUrl.trim().toHttpUrlOrNull()
+            ?: throw RedirectSecurityException("Malformed URL")
+        if (!parsed.isHttps) {
+            throw RedirectSecurityException("Insecure non-HTTPS URL blocked")
+        }
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) {
+            throw RedirectSecurityException("URL userinfo blocked")
+        }
+        if (!allowlist.isAllowed(parsed.host)) {
+            throw RedirectSecurityException("Untrusted host blocked")
+        }
+        if (!allowCredentialsInQuery && hasSensitiveQueryParam(parsed)) {
+            throw RedirectSecurityException("Credential query parameter blocked")
+        }
+        return parsed
+    }
+
+    internal fun stripSensitiveQueryParams(url: HttpUrl): HttpUrl {
+        if (!hasSensitiveQueryParam(url)) return url
+        val builder = url.newBuilder()
+        for (name in url.queryParameterNames) {
+            if (name.lowercase(Locale.ROOT) in SENSITIVE_QUERY_NAMES) {
+                builder.removeAllQueryParameters(name)
+            }
+        }
+        return builder.build()
+    }
+
+    private fun hasSensitiveQueryParam(url: HttpUrl): Boolean =
+        url.queryParameterNames.any { it.lowercase(Locale.ROOT) in SENSITIVE_QUERY_NAMES }
+
+    /**
+     * Executes a validated HTTPS GET with bounded, host-allowlisted redirects and returns
+     * bounded response bytes alongside any declared charset.
+     *
+     * Sensitive headers (`api_key`, `Authorization`, `Cookie`) are NEVER forwarded across redirects.
+     */
+    suspend fun getBytesAndCharset(
+        client: OkHttpClient,
+        url: String,
+        allowlist: HostAllowlist,
+        redirectAllowlist: HostAllowlist = allowlist,
+        headers: Map<String, String> = emptyMap(),
+        maxBytes: Long,
+        maxHops: Int = MAX_REDIRECT_HOPS,
+    ): Pair<ByteArray, Charset?> {
+        val safeClient = noRedirectClient(client)
+        var currentUrl = validateUrl(url, allowlist)
+        var currentHeaders = headers
+        var hops = 0
+
+        while (true) {
+            val reqBuilder = Request.Builder().url(currentUrl).get()
+            for ((k, v) in currentHeaders) {
+                if (v.isNotBlank()) {
+                    reqBuilder.header(k, v)
+                }
+            }
+            val result = safeClient.newCall(reqBuilder.build()).awaitOutcome(maxBytes)
+            when (result) {
+                is HopOutcome.Success -> return result.bytes to result.charset
+                is HopOutcome.Redirect -> {
+                    hops++
+                    if (hops > maxHops) {
+                        throw RedirectSecurityException("Too many redirects")
+                    }
+                    val resolved = currentUrl.resolve(result.location)
+                        ?: throw RedirectSecurityException("Invalid redirect target")
+                    val sanitizedTarget = stripSensitiveQueryParams(resolved)
+                    currentUrl = validateUrl(sanitizedTarget.toString(), redirectAllowlist)
+                    // Never forward sensitive credentials onto any redirect hop.
+                    currentHeaders = stripSensitiveHeaders(currentHeaders)
+                }
+            }
+        }
+    }
+
+    suspend fun getString(
+        client: OkHttpClient,
+        url: String,
+        allowlist: HostAllowlist,
+        redirectAllowlist: HostAllowlist = allowlist,
+        headers: Map<String, String> = emptyMap(),
+        maxBytes: Long = ForecastClient.DEFAULT_MAX_RESPONSE_BYTES,
+        maxHops: Int = MAX_REDIRECT_HOPS,
+    ): String {
+        val (bytes, charset) = getBytesAndCharset(
+            client = client,
+            url = url,
+            allowlist = allowlist,
+            redirectAllowlist = redirectAllowlist,
+            headers = headers,
+            maxBytes = maxBytes,
+            maxHops = maxHops,
+        )
+        return String(bytes, charset ?: Charsets.UTF_8)
+    }
+
+    /**
+     * Executes a validated HTTPS GET with bounded redirects and streams the final 2xx [Response]
+     * to [consumer], guaranteeing response closure and immediate OkHttp cancellation on coroutine cancel.
+     */
+    suspend fun <T> executeValidatedStream(
+        client: OkHttpClient,
+        url: String,
+        allowlist: HostAllowlist,
+        redirectAllowlist: HostAllowlist = allowlist,
+        headers: Map<String, String> = emptyMap(),
+        maxHops: Int = MAX_REDIRECT_HOPS,
+        consumer: suspend (Response) -> T,
+    ): T {
+        val safeClient = noRedirectClient(client)
+        var currentUrl = validateUrl(url, allowlist)
+        var currentHeaders = headers
+        var hops = 0
+
+        while (true) {
+            val reqBuilder = Request.Builder().url(currentUrl).get()
+            for ((k, v) in currentHeaders) {
+                if (v.isNotBlank()) {
+                    reqBuilder.header(k, v)
+                }
+            }
+            val response = safeClient.newCall(reqBuilder.build()).awaitResponse()
+            val code = response.code
+            if (isRedirectCode(code)) {
+                val location = response.header("Location")
+                response.close()
+                if (location.isNullOrBlank()) {
+                    throw RedirectSecurityException("Redirect missing Location header")
+                }
+                hops++
+                if (hops > maxHops) {
+                    throw RedirectSecurityException("Too many redirects")
+                }
+                val resolved = currentUrl.resolve(location)
+                    ?: throw RedirectSecurityException("Invalid redirect target")
+                val sanitizedTarget = stripSensitiveQueryParams(resolved)
+                currentUrl = validateUrl(sanitizedTarget.toString(), redirectAllowlist)
+                currentHeaders = stripSensitiveHeaders(currentHeaders)
+                continue
+            }
+            return response.use { res ->
+                if (!res.isSuccessful) {
+                    throw HttpStatusException(
+                        code = res.code,
+                        message = "HTTP ${res.code}",
+                        retryAfterHeader = res.header("Retry-After"),
+                    )
+                }
+                consumer(res)
+            }
+        }
+    }
+
+    private fun stripSensitiveHeaders(headers: Map<String, String>): Map<String, String> {
+        if (headers.isEmpty()) return headers
+        return headers.filterKeys { key ->
+            SENSITIVE_HEADERS.none { sensitive -> key.equals(sensitive, ignoreCase = true) }
+        }
+    }
+
+    private fun isRedirectCode(code: Int): Boolean = code in REDIRECT_CODES
+
+    private sealed class HopOutcome {
+        data class Success(val bytes: ByteArray, val charset: Charset?) : HopOutcome()
+        data class Redirect(val location: String) : HopOutcome()
+    }
+
+    private suspend fun Call.awaitOutcome(maxBytes: Long): HopOutcome = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { res ->
+                    if (isRedirectCode(res.code)) {
+                        val location = res.header("Location")
+                        if (cont.isActive) {
+                            if (location.isNullOrBlank()) {
+                                cont.resumeWithException(RedirectSecurityException("Redirect missing Location header"))
+                            } else {
+                                cont.resume(HopOutcome.Redirect(location))
+                            }
+                        }
+                        return
+                    }
+                    if (!res.isSuccessful) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(
+                                HttpStatusException(
+                                    code = res.code,
+                                    message = "HTTP ${res.code}",
+                                    retryAfterHeader = res.header("Retry-After"),
+                                ),
+                            )
+                        }
+                        return
+                    }
+                    val raw = try {
+                        res.body.readBoundedBytes(maxBytes)
+                    } catch (e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                        return
+                    }
+                    if (cont.isActive) {
+                        cont.resume(HopOutcome.Success(raw, res.body.contentType()?.charset()))
+                    }
+                }
+            }
+        })
+    }
+
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) {
+                    cont.resume(response)
+                } else {
+                    response.close()
+                }
+            }
+        })
+    }
+}
