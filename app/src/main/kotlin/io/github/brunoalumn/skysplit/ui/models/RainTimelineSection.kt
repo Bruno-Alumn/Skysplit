@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.Formatters
@@ -53,10 +55,83 @@ import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.PrecipitationTotals24h
 import io.github.brunoalumn.skysplit.core.model.RainTimeline
+import io.github.brunoalumn.skysplit.core.model.RainTimelineRow
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import kotlin.math.floor
 import kotlin.math.sqrt
+
+internal fun rainStripCellLeftPx(
+    hourIndex: Int,
+    hourCount: Int,
+    widthPx: Float,
+    isRtl: Boolean = false,
+): Float {
+    val safeCount = hourCount.coerceAtLeast(1)
+    val safeW = if (widthPx.isFinite()) widthPx.coerceAtLeast(0f) else 0f
+    val colW = safeW / safeCount
+    val clamped = hourIndex.coerceIn(0, safeCount - 1)
+    return if (isRtl) safeW - (clamped + 1) * colW else clamped * colW
+}
+
+internal fun rainStripHourForX(
+    xPx: Float,
+    widthPx: Float,
+    hourCount: Int,
+    isRtl: Boolean = false,
+): Int? {
+    if (hourCount <= 0 || !xPx.isFinite() || !widthPx.isFinite() || widthPx <= 0f) return null
+    val normalized = if (isRtl) (widthPx - xPx) / widthPx else xPx / widthPx
+    return floor(normalized.coerceIn(0f, 1f) * hourCount).toInt().coerceIn(0, hourCount - 1)
+}
+
+internal fun buildRainTimelineRowA11ySummary(
+    row: RainTimelineRow,
+    startMillis: Long,
+    hourCount: Int,
+    timeZoneId: String,
+    use24Hour: Boolean,
+    precipUnit: PrecipUnit,
+): String {
+    val wetHours = ArrayList<Int>(hourCount)
+    var peakMm = 0.0
+    var missingCount = 0
+    for (i in 0 until hourCount) {
+        val v = row.hourlyAmountsMm.getOrNull(i)
+        when {
+            v == null || !v.isFinite() -> missingCount++
+            v >= 0.095 -> {
+                wetHours.add(i)
+                if (v > peakMm) peakMm = v
+            }
+        }
+    }
+    return buildString {
+        append(row.model.displayName)
+        append(": ")
+        if (wetHours.isEmpty()) {
+            append("dry for ${Formatters.formatCount(hourCount, "hour", "hours")}")
+        } else {
+            val firstStr = formatClockTime(startMillis + wetHours.first() * 3_600_000L, timeZoneId, use24Hour)
+            val lastStr = formatClockTime(startMillis + (wetHours.last() + 1) * 3_600_000L, timeZoneId, use24Hour)
+            val peakRate = "${formatAccumulationBare(peakMm, precipUnit)} ${precipUnit.symbol}/h"
+            append("rain from $firstStr to $lastStr (${Formatters.formatCount(wetHours.size, "hour", "hours")}, peak $peakRate)")
+        }
+        if (missingCount > 0) {
+            append(", no data for ${Formatters.formatCount(missingCount, "hour", "hours")}")
+        }
+    }
+}
+
+internal fun buildRainDryRowA11ySummary(modelCount: Int, headline: String): String {
+    val fallback = if (modelCount == 1) {
+        "1 model dry for 24 hours"
+    } else {
+        "All ${Formatters.formatCount(modelCount, "model", "models")} dry for 24 hours"
+    }
+    val text = headline.ifBlank { fallback }
+    return "Rain timeline: $text"
+}
 
 /**
  * 24-hour per-model raindrop timeline.
@@ -76,7 +151,7 @@ fun RainTimelineSection(
     if (timeline.rows.isEmpty()) return
 
     val colors = LocalSkysplitColors.current
-    val resolvedHeadline = remember(comparison, use24Hour) {
+    val resolvedHeadline = remember(comparison.hourly, comparison.models, comparison.city.timeZoneId, use24Hour) {
         formatRainTimelineHeadline(comparison, use24Hour)
     }
 
@@ -115,18 +190,27 @@ fun RainTimelineSection(
 
         if (timeline.isDry) {
             // Collapse cleanly to one quiet editorial line when all models are dry
+            val fallbackDry = if (timeline.rows.size == 1) {
+                "1 model dry for 24 h"
+            } else {
+                "All ${Formatters.formatCount(timeline.rows.size, "model", "models")} dry for 24 h"
+            }
+            val dryText = resolvedHeadline.ifBlank { fallbackDry }
+            val dryA11y = remember(timeline.rows.size, resolvedHeadline) {
+                buildRainDryRowA11ySummary(timeline.rows.size, resolvedHeadline)
+            }
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = dryA11y
+                    },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 RainDropGlyph(color = colors.softInk, filled = false, size = 13.dp)
-                val fallbackDry = if (timeline.rows.size == 1) {
-                    "1 model dry for 24 h"
-                } else {
-                    "All ${Formatters.formatCount(timeline.rows.size, "model", "models")} dry for 24 h"
-                }
                 Text(
-                    text = resolvedHeadline.ifBlank { fallbackDry },
+                    text = dryText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.softInk,
                     maxLines = 2,
@@ -148,6 +232,7 @@ fun RainTimelineSection(
                 timeline = timeline,
                 timeZoneId = comparison.city.timeZoneId,
                 use24Hour = use24Hour,
+                precipUnit = precipUnit,
                 selectedHour = activeGlobalHourIndex?.takeIf { it in 0 until timeline.hourCount },
                 onSelectHour = onSelectHour,
             )
@@ -354,15 +439,17 @@ private fun RainStripsBlock(
     timeline: RainTimeline,
     timeZoneId: String,
     use24Hour: Boolean,
+    precipUnit: PrecipUnit,
     selectedHour: Int?,
     onSelectHour: (Int) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val textMeasurer = rememberTextMeasurer()
 
     val hourCount = timeline.hourCount.coerceAtLeast(1)
-    val labelColWidth = (74.dp * density.fontScale.coerceIn(1f, 1.35f))
+    val labelColWidth = (74.dp * density.fontScale.coerceIn(1f, 1.35f)).coerceAtMost(96.dp)
     val rowHeight = (22.dp * density.fontScale.coerceIn(1f, 1.55f))
     val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(4f, 3f), 0f) }
     val missingStroke = remember(density, dashEffect) {
@@ -373,6 +460,7 @@ private fun RainStripsBlock(
     }
 
     val currentHourCount by rememberUpdatedState(hourCount)
+    val currentIsRtl by rememberUpdatedState(isRtl)
     val currentOnSelect by rememberUpdatedState(onSelectHour)
 
     val axisStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk)
@@ -406,26 +494,15 @@ private fun RainStripsBlock(
                         val firstRainHour = remember(row.hourlyAmountsMm) {
                             row.hourlyAmountsMm.indexOfFirst { it != null && it.isFinite() && it >= 0.095 }.takeIf { it >= 0 }
                         }
-                        val spokenRowSummary = remember(row, timeline.startMillis, timeZoneId, use24Hour) {
-                            val wetHours = row.hourlyAmountsMm.indices.filter {
-                                val v = row.hourlyAmountsMm[it]
-                                v != null && v.isFinite() && v >= 0.095
-                            }
-                            val missingCount = row.hourlyAmountsMm.count { it == null || !it.isFinite() }
-                            buildString {
-                                append(row.model.displayName)
-                                append(": ")
-                                if (wetHours.isEmpty()) {
-                                    append("dry for ${Formatters.formatCount(hourCount, "hour", "hours")}")
-                                } else {
-                                    val firstStr = formatClockTime(timeline.startMillis + wetHours.first() * 3_600_000L, timeZoneId, use24Hour)
-                                    val lastStr = formatClockTime(timeline.startMillis + (wetHours.last() + 1) * 3_600_000L, timeZoneId, use24Hour)
-                                    append("rain from $firstStr to $lastStr (${Formatters.formatCount(wetHours.size, "hour", "hours")})")
-                                }
-                                if (missingCount > 0) {
-                                    append(", no data for ${Formatters.formatCount(missingCount, "hour", "hours")}")
-                                }
-                            }
+                        val spokenRowSummary = remember(row, timeline.startMillis, hourCount, timeZoneId, use24Hour, precipUnit) {
+                            buildRainTimelineRowA11ySummary(
+                                row = row,
+                                startMillis = timeline.startMillis,
+                                hourCount = hourCount,
+                                timeZoneId = timeZoneId,
+                                use24Hour = use24Hour,
+                                precipUnit = precipUnit,
+                            )
                         }
                         Row(
                             modifier = Modifier
@@ -470,12 +547,13 @@ private fun RainStripsBlock(
                                     .height(rowHeight)
                                     .pointerInput(Unit) {
                                         detectTapGestures { offset ->
-                                            if (size.width > 0) {
-                                                val idx = floor((offset.x / size.width) * currentHourCount)
-                                                    .toInt()
-                                                    .coerceIn(0, currentHourCount - 1)
-                                                currentOnSelect(idx)
-                                            }
+                                            val idx = rainStripHourForX(
+                                                xPx = offset.x,
+                                                widthPx = size.width.toFloat(),
+                                                hourCount = currentHourCount,
+                                                isRtl = currentIsRtl,
+                                            )
+                                            if (idx != null) currentOnSelect(idx)
                                         }
                                     },
                             ) {
@@ -488,7 +566,7 @@ private fun RainStripsBlock(
 
                                 for (i in 0 until hourCount) {
                                     val mm = row.hourlyAmountsMm.getOrNull(i)
-                                    val cellLeft = i * colW + gapX
+                                    val cellLeft = rainStripCellLeftPx(i, hourCount, size.width, isRtl) + gapX
                                     val cx = cellLeft + cellInnerW / 2f
 
                                     if (mm == null || !mm.isFinite()) {
@@ -524,7 +602,7 @@ private fun RainStripsBlock(
                                 }
 
                                 if (selectedHour != null && selectedHour in 0 until hourCount) {
-                                    val sx = selectedHour * colW
+                                    val sx = rainStripCellLeftPx(selectedHour, hourCount, size.width, isRtl)
                                     drawRoundRect(
                                         color = colors.ink.copy(alpha = 0.75f),
                                         topLeft = Offset(sx, 0.5.dp.toPx()),
@@ -549,18 +627,32 @@ private fun RainStripsBlock(
                     .height(axisHeightDp),
             ) {
                 val colW = size.width / hourCount
-                var lastRight = -1000f
+                val gapPx = 4.dp.toPx()
+                var lastDrawnEdge = if (isRtl) Float.POSITIVE_INFINITY else Float.NEGATIVE_INFINITY
                 for (i in 0 until hourCount) {
                     val measured = measuredAxisLabels[i] ?: continue
-                    val desiredX = if (i == 0) {
-                        0f
-                    } else {
-                        ((i + 0.5f) * colW - measured.size.width / 2f)
-                            .coerceIn(0f, (size.width - measured.size.width).coerceAtLeast(0f))
+                    val labelW = measured.size.width.toFloat()
+                    val cellLeft = rainStripCellLeftPx(i, hourCount, size.width, isRtl)
+                    val desiredRaw = when {
+                        i == 0 && !isRtl -> 0f
+                        i == 0 && isRtl -> size.width - labelW
+                        else -> cellLeft + colW * 0.5f - labelW * 0.5f
                     }
-                    if (desiredX >= lastRight + 4.dp.toPx()) {
+                    val desiredX = clampCanvasLabelLeftPx(
+                        desiredLeftPx = desiredRaw,
+                        labelWidthPx = labelW,
+                        preferredMinX = 0f,
+                        preferredMaxX = size.width,
+                        canvasWidthPx = size.width,
+                    )
+                    val fits = if (isRtl) {
+                        desiredX + labelW <= lastDrawnEdge - gapPx
+                    } else {
+                        desiredX >= lastDrawnEdge + gapPx
+                    }
+                    if (fits) {
                         drawText(measured, topLeft = Offset(desiredX, 2.dp.toPx()))
-                        lastRight = desiredX + measured.size.width
+                        lastDrawnEdge = if (isRtl) desiredX else desiredX + labelW
                     }
                 }
             }

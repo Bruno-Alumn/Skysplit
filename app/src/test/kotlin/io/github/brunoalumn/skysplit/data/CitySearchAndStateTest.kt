@@ -26,6 +26,8 @@ import io.github.brunoalumn.skysplit.data.network.ForecastParsers
 import io.github.brunoalumn.skysplit.data.network.HttpStatusException
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
 import io.github.brunoalumn.skysplit.ui.sheets.deduplicateSearchResults
+import io.github.brunoalumn.skysplit.ui.sheets.precomputeSavedCityDetails
+import io.github.brunoalumn.skysplit.ui.sheets.prepareSearchResultRows
 import io.github.brunoalumn.skysplit.ui.sheets.savedCityDetailLabel
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
@@ -569,5 +571,62 @@ class CitySearchAndStateTest {
         assertTrue(savedCityDetailLabel(sp1, savedList).contains("39.78°N"))
         assertTrue(savedCityDetailLabel(sp2, savedList).contains("37.21°N"))
         assertEquals("Spain", savedCityDetailLabel(unique, savedList))
+    }
+
+    @Test
+    fun `DeletedCityTombstones enforces TTL age compaction and maxEntries bound while preserving race protection`() {
+        val t0 = 1_700_000_000_000L
+        val tombstones = DeletedCityTombstones(maxEntries = 3, ttlMillis = 10_000L)
+
+        // Race protection holds immediately after delete
+        tombstones.markDeleted("city-1", nowMillis = t0)
+        assertTrue(tombstones.contains("city-1", nowMillis = t0 + 1_000L))
+        assertEquals(setOf("city-1"), tombstones.activeIds(nowMillis = t0 + 1_000L))
+
+        // Re-adding/re-selecting clears tombstone immediately
+        tombstones.clear("city-1")
+        assertFalse(tombstones.contains("city-1", nowMillis = t0 + 1_000L))
+
+        // Bounded capacity evicts eldest tombstones so long-lived sessions never leak memory
+        for (i in 1..10) {
+            tombstones.markDeleted("city-$i", nowMillis = t0 + i * 100L)
+        }
+        assertEquals(3, tombstones.size(nowMillis = t0 + 1_500L))
+        assertEquals(setOf("city-8", "city-9", "city-10"), tombstones.activeIds(nowMillis = t0 + 1_500L))
+        assertFalse(tombstones.contains("city-1", nowMillis = t0 + 1_500L))
+
+        // Age-based TTL compaction expires all stale tombstones automatically
+        assertFalse(tombstones.contains("city-10", nowMillis = t0 + 12_000L))
+        assertTrue(tombstones.activeIds(nowMillis = t0 + 12_000L).isEmpty())
+        assertEquals(0, tombstones.size(nowMillis = t0 + 12_000L))
+    }
+
+    @Test
+    fun `CitySheet precomputed row helpers disambiguate duplicates and classify active vs saved rows accurately`() {
+        val sp1 = City("1", "Springfield", "Central", "US", "US", 39.78, -89.65)
+        val sp2 = City("2", "Springfield", "Central", "US", "US", 37.21, -93.29)
+        val paris = City("3", "Paris", "Île-de-France", "France", "FR", 48.8566, 2.3522)
+
+        val details = precomputeSavedCityDetails(listOf(sp1, sp2, paris))
+        assertTrue(details["1"]!!.contains("39.78°N"))
+        assertTrue(details["2"]!!.contains("37.21°N"))
+        assertEquals("Île-de-France, France", details["3"])
+
+        val rows = prepareSearchResultRows(
+            results = listOf(sp1, sp2, paris),
+            savedCities = listOf(sp1, sp2),
+            activeCityId = "1",
+            isUsingCurrentLocation = false,
+        )
+        assertEquals(3, rows.size)
+        assertEquals("Active", rows[0].actionLabel)
+        assertTrue(rows[0].isAlreadyActive && rows[0].isAlreadySaved)
+        assertEquals("Saved", rows[1].actionLabel)
+        assertFalse(rows[1].isAlreadyActive)
+        assertTrue(rows[1].isAlreadySaved)
+        assertEquals("Add", rows[2].actionLabel)
+        assertFalse(rows[2].isAlreadySaved)
+        assertTrue(rows[0].contentDescription.contains("Already active"))
+        assertTrue(rows[2].contentDescription.contains("Tap to add city"))
     }
 }

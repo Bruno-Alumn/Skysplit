@@ -415,4 +415,113 @@ class RadarMathTest {
         assertTrue(utc12.clockText.contains("10:13"))
         assertEquals("07:13", tokyo24.clockText)
     }
+
+    @Test
+    fun `normalizeFrames sorts deduplicates drops invalid paths and enforces monotonic past to forecast`() {
+        val t = 1_700_000_000L
+        val raw = listOf(
+            // Unsorted, duplicate epoch colliding between past and forecast, invalid paths, forecast before past
+            RadarFrame(epochSeconds = t + 600L, path = "/v2/radar/f1", isForecast = true),
+            RadarFrame(epochSeconds = t, path = "/v2/radar/dup_forecast", isForecast = true),
+            RadarFrame(epochSeconds = t - 600L, path = "/v2/radar/p1", isForecast = false),
+            RadarFrame(epochSeconds = t, path = "/v2/radar/p2", isForecast = false),
+            RadarFrame(epochSeconds = t - 1200L, path = "/v2/radar/stale_fc", isForecast = true),
+            RadarFrame(epochSeconds = 0L, path = "/v2/radar/zero", isForecast = false),
+            RadarFrame(epochSeconds = -50L, path = "/v2/radar/neg", isForecast = false),
+            RadarFrame(epochSeconds = t + 1200L, path = "", isForecast = true),
+            RadarFrame(epochSeconds = t + 1800L, path = "/v2/radar/../escape", isForecast = true),
+            RadarFrame(epochSeconds = t + 2400L, path = "/v2/radar/has space", isForecast = true),
+            RadarFrame(epochSeconds = t + 3000L, path = "no-leading-slash", isForecast = true),
+            RadarFrame(epochSeconds = t + 600L, path = "/v2/radar/f1_dup", isForecast = true),
+        )
+        val normalized = RadarMath.normalizeFrames(raw)
+        assertEquals(3, normalized.size)
+        assertEquals(t - 600L, normalized[0].epochSeconds)
+        assertFalse(normalized[0].isForecast)
+        assertEquals(t, normalized[1].epochSeconds)
+        assertFalse(normalized[1].isForecast)
+        assertEquals("/v2/radar/p2", normalized[1].path, "Observed frame must win over colliding forecast frame")
+        assertEquals(t + 600L, normalized[2].epochSeconds)
+        assertTrue(normalized[2].isForecast)
+
+        // Empty and 1-frame manifests normalize cleanly
+        assertTrue(RadarMath.normalizeFrames(emptyList()).isEmpty())
+        val single = RadarMath.normalizeFrames(listOf(RadarFrame(t, "/v2/radar/only", isForecast = false)))
+        assertEquals(1, single.size)
+    }
+
+    @Test
+    fun `resolveFrameIndexAfterRefresh preserves scrubbed timestamp snaps Now and clamps 0 or 1 frame manifests`() {
+        val t = 1_700_000_000L
+        val oldFrames = listOf(
+            RadarFrame(t - 1200L, "/p0", isForecast = false),
+            RadarFrame(t - 600L, "/p1", isForecast = false),
+            RadarFrame(t, "/p2", isForecast = false), // prev latestPastIndex = 2
+            RadarFrame(t + 600L, "/f1", isForecast = true),
+        )
+        val newFrames = listOf(
+            RadarFrame(t - 600L, "/p1", isForecast = false),
+            RadarFrame(t, "/p2", isForecast = false),
+            RadarFrame(t + 600L, "/p3", isForecast = false), // new latestPastIndex = 2
+            RadarFrame(t + 1200L, "/f2", isForecast = true),
+        )
+
+        // 1. Paused on previous Now -> snaps to new Now (index 2)
+        assertEquals(
+            2,
+            RadarMath.resolveFrameIndexAfterRefresh(oldFrames, previousIndex = 2, newFrames = newFrames, wasPlaying = false),
+        )
+
+        // 2. Paused on manually scrubbed past frame (t - 600s) -> stays on t - 600s (now index 0)
+        assertEquals(
+            0,
+            RadarMath.resolveFrameIndexAfterRefresh(oldFrames, previousIndex = 1, newFrames = newFrames, wasPlaying = false),
+        )
+
+        // 3. Paused on frame that rolled off the window (t - 1200s) -> clamps cleanly to nearest (index 0)
+        assertEquals(
+            0,
+            RadarMath.resolveFrameIndexAfterRefresh(oldFrames, previousIndex = 0, newFrames = newFrames, wasPlaying = false),
+        )
+
+        // 4. Actively playing on t -> keeps t (index 1) for smooth continuity
+        assertEquals(
+            1,
+            RadarMath.resolveFrameIndexAfterRefresh(oldFrames, previousIndex = 2, newFrames = newFrames, wasPlaying = true),
+        )
+
+        // 5. Empty or 1-frame new manifest -> always safe index 0
+        assertEquals(
+            0,
+            RadarMath.resolveFrameIndexAfterRefresh(oldFrames, previousIndex = 3, newFrames = emptyList(), wasPlaying = true),
+        )
+        assertEquals(
+            0,
+            RadarMath.resolveFrameIndexAfterRefresh(oldFrames, previousIndex = 3, newFrames = listOf(newFrames[0]), wasPlaying = false),
+        )
+    }
+
+    @Test
+    fun `formatRadarTimestamp handles forecast-only manifests and scrubberXForFraction mirrors in RTL`() {
+        val t = 1_700_000_000L
+        val forecastOnly = listOf(
+            RadarFrame(epochSeconds = t + 600L, path = "/f1", isForecast = true),
+        )
+        val label = RadarMath.formatRadarTimestamp(forecastOnly, 0, nowMillis = t * 1000L, timeZoneId = "UTC", use24Hour = true)
+        assertNotNull(label)
+        assertTrue(label!!.isForecast)
+        assertFalse(label.isNow)
+        assertEquals("+10 min", label.relativeText)
+
+        assertNull(RadarMath.formatRadarTimestamp(emptyList(), 0, t * 1000L, "UTC", use24Hour = true))
+        assertNull(RadarMath.formatRadarTimestamp(forecastOnly, 5, t * 1000L, "UTC", use24Hour = true))
+
+        // LTR vs RTL scrubber coordinate mapping
+        assertEquals(0f, RadarMath.scrubberXForFraction(0f, 200f, isRtl = false), 1e-4f)
+        assertEquals(200f, RadarMath.scrubberXForFraction(1f, 200f, isRtl = false), 1e-4f)
+        assertEquals(200f, RadarMath.scrubberXForFraction(0f, 200f, isRtl = true), 1e-4f)
+        assertEquals(0f, RadarMath.scrubberXForFraction(1f, 200f, isRtl = true), 1e-4f)
+        assertEquals(50f, RadarMath.scrubberXForFraction(0.75f, 200f, isRtl = true), 1e-4f)
+        assertEquals(0f, RadarMath.scrubberXForFraction(Float.NaN, 200f, isRtl = true), 1e-4f)
+    }
 }

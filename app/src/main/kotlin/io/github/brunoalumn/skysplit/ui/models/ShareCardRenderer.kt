@@ -405,13 +405,24 @@ object ShareCardRenderer {
 
         // Gridlines & unit-aware non-overlapping Y labels
         var lastLabelBottom = Float.NEGATIVE_INFINITY
+        val minBottomLabelTop = if (formattedTicks.size >= 2) {
+            val bottomTick = formattedTicks[0].first
+            val by = plot.bottom - (plot.height() * ((bottomTick - minV) / span)).toFloat()
+            by - 12f
+        } else {
+            Float.POSITIVE_INFINITY
+        }
         for (idx in formattedTicks.lastIndex downTo 0) {
             val (tick, label) = formattedTicks[idx]
             val rawY = plot.bottom - (plot.height() * ((tick - minV) / span)).toFloat()
             if (rawY < plot.top - 4f || rawY > plot.bottom + 4f) continue
             canvas.drawLine(plot.left, rawY, plot.right, rawY, gridPaint)
             val labelTop = rawY - 12f
-            if (idx == formattedTicks.lastIndex || idx == 0 || labelTop >= lastLabelBottom + 6f) {
+            val fitsBelowPrev = labelTop >= lastLabelBottom + 6f
+            val fitsAboveBottom = idx == 0 || (rawY + 12f + 6f <= minBottomLabelTop)
+            val isEndpoint = idx == formattedTicks.lastIndex || idx == 0
+            if (isEndpoint || (fitsBelowPrev && fitsAboveBottom)) {
+                if (idx == 0 && !fitsBelowPrev && formattedTicks.size > 1) continue
                 canvas.drawText(label, plot.left - 16f, rawY + 8f, labelPaint)
                 lastLabelBottom = rawY + 12f
             }

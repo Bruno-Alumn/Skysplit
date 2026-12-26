@@ -45,6 +45,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.Formatters
@@ -82,21 +84,230 @@ internal const val CHART_TIME_GAP_MILLIS = 90L * 60L * 1000L
 internal fun isChartTimeGap(prevEpochMillis: Long, currEpochMillis: Long): Boolean =
     currEpochMillis <= prevEpochMillis || (currEpochMillis - prevEpochMillis) > CHART_TIME_GAP_MILLIS
 
-internal fun chartPlotLeftPx(yAxisWidthPx: Float, canvasWidthPx: Float): Float =
-    yAxisWidthPx.coerceAtMost(canvasWidthPx * 0.45f)
+internal data class ChartPlotBounds(
+    val plotLeft: Float,
+    val plotRight: Float,
+    val plotWidth: Float,
+    val yAxisLeft: Float,
+    val yAxisRight: Float,
+)
 
-internal fun chartXForIndex(index: Int, count: Int, plotLeft: Float, plotWidth: Float): Float {
-    if (count <= 1) return plotLeft + plotWidth * 0.5f
-    val clamped = index.coerceIn(0, count - 1)
-    return plotLeft + plotWidth * (clamped / (count - 1).toFloat())
+internal fun chartPlotLeftPx(yAxisWidthPx: Float, canvasWidthPx: Float): Float =
+    yAxisWidthPx.coerceAtMost((canvasWidthPx * 0.45f).coerceAtLeast(0f)).coerceAtLeast(0f)
+
+internal fun chartPlotBounds(
+    canvasWidthPx: Float,
+    yAxisWidthPx: Float,
+    trailingPadPx: Float,
+    isRtl: Boolean = false,
+): ChartPlotBounds {
+    val safeW = if (canvasWidthPx.isFinite()) canvasWidthPx.coerceAtLeast(0f) else 0f
+    val clampedAxis = chartPlotLeftPx(yAxisWidthPx, safeW)
+    val safeTrailing = if (trailingPadPx.isFinite()) trailingPadPx.coerceIn(0f, safeW * 0.25f) else 0f
+    return if (isRtl) {
+        val plotLeft = safeTrailing
+        val plotRight = (safeW - clampedAxis).coerceAtLeast(plotLeft + 1f)
+        ChartPlotBounds(
+            plotLeft = plotLeft,
+            plotRight = plotRight,
+            plotWidth = (plotRight - plotLeft).coerceAtLeast(1f),
+            yAxisLeft = plotRight,
+            yAxisRight = safeW,
+        )
+    } else {
+        val plotLeft = clampedAxis
+        val plotRight = (safeW - safeTrailing).coerceAtLeast(plotLeft + 1f)
+        ChartPlotBounds(
+            plotLeft = plotLeft,
+            plotRight = plotRight,
+            plotWidth = (plotRight - plotLeft).coerceAtLeast(1f),
+            yAxisLeft = 0f,
+            yAxisRight = plotLeft,
+        )
+    }
 }
 
-internal fun chartScrubIndexForX(xPx: Float, plotLeft: Float, plotRight: Float, count: Int): Int? {
+internal fun chartXForIndex(
+    index: Int,
+    count: Int,
+    plotLeft: Float,
+    plotWidth: Float,
+    isRtl: Boolean = false,
+): Float {
+    if (count <= 1) return plotLeft + plotWidth * 0.5f
+    val clamped = index.coerceIn(0, count - 1)
+    val frac = clamped / (count - 1).toFloat()
+    return if (isRtl) {
+        plotLeft + plotWidth * (1f - frac)
+    } else {
+        plotLeft + plotWidth * frac
+    }
+}
+
+internal fun chartScrubIndexForX(
+    xPx: Float,
+    plotLeft: Float,
+    plotRight: Float,
+    count: Int,
+    isRtl: Boolean = false,
+): Int? {
     if (count <= 0 || !xPx.isFinite()) return null
     if (count == 1) return 0
     val plotWidth = (plotRight - plotLeft).coerceAtLeast(1f)
-    val fraction = ((xPx - plotLeft) / plotWidth).coerceIn(0f, 1f)
+    val rawFraction = if (isRtl) {
+        (plotRight - xPx) / plotWidth
+    } else {
+        (xPx - plotLeft) / plotWidth
+    }
+    val fraction = rawFraction.coerceIn(0f, 1f)
     return (fraction * (count - 1)).roundToInt().coerceIn(0, count - 1)
+}
+
+/**
+ * Clamps a Canvas text label's left X strictly inside `[0, canvasWidth - labelWidth]` while
+ * preferring `[preferredMinX, preferredMaxX - labelWidth]`, preventing right-edge clipping on
+ * narrow (`<= 320dp`) screens even when a label is wider than the plot area.
+ */
+internal fun clampCanvasLabelLeftPx(
+    desiredLeftPx: Float,
+    labelWidthPx: Float,
+    preferredMinX: Float,
+    preferredMaxX: Float,
+    canvasWidthPx: Float,
+): Float {
+    val safeCanvas = canvasWidthPx.coerceAtLeast(0f)
+    val safeLabel = labelWidthPx.coerceAtLeast(0f)
+    val hardMax = (safeCanvas - safeLabel).coerceAtLeast(0f)
+    val minBound = preferredMinX.coerceIn(0f, hardMax)
+    val maxBound = (preferredMaxX - safeLabel).coerceIn(minBound, hardMax)
+    return desiredLeftPx.coerceIn(minBound, maxBound)
+}
+
+internal fun buildMultiModelChartA11ySummary(
+    window: HourlyWindow,
+    modelCount: Int,
+    metric: MetricKind,
+    settings: AppSettings,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    val pts = window.points
+    val horizon = if (window.isSingleDay) "selected day" else Formatters.formatCount(pts.size, "hour", "hours")
+    val modelCountText = Formatters.formatCount(modelCount, "model", "models")
+
+    var minVal = Double.POSITIVE_INFINITY
+    var maxVal = Double.NEGATIVE_INFINITY
+    var firstVal = Double.NaN
+    var lastVal = Double.NaN
+    var maxIdx = -1
+    var validCount = 0
+    var maxSpread = 0.0
+    var maxGust = Double.NEGATIVE_INFINITY
+
+    for (i in pts.indices) {
+        val h = pts[i]
+        val env = h.envelopeFor(metric)
+        val med = env?.median?.takeIf { it.isFinite() }
+        if (med != null) {
+            if (validCount == 0) firstVal = med
+            lastVal = med
+            validCount++
+            if (med < minVal) minVal = med
+            if (med > maxVal) {
+                maxVal = med
+                maxIdx = i
+            }
+            if (env.count >= 2 && env.spread.isFinite() && env.spread > maxSpread) {
+                maxSpread = env.spread
+            }
+        }
+        if (metric == MetricKind.WIND) {
+            val g = h.windGustsMs?.median?.takeIf { it.isFinite() }
+            if (g != null && g > maxGust) maxGust = g
+        }
+    }
+
+    if (validCount == 0) {
+        return "${metric.label} forecast chart, no data available"
+    }
+
+    if (metric == MetricKind.RAIN && maxVal < 0.05) {
+        return "Rain forecast for $horizon, dry across $modelCountText"
+    }
+
+    if (validCount == 1) {
+        val onlyIdx = maxIdx.coerceAtLeast(0)
+        val timeText = formatDayAndTime(pts[onlyIdx].epochMillis, timeZoneId, use24Hour)
+        val valText = formatMetricValue(maxVal, metric, settings)
+        return "${metric.label} forecast for $timeText: $valText across $modelCountText"
+    }
+
+    val loText = formatMetricValue(minVal, metric, settings)
+    val hiText = formatMetricValue(maxVal, metric, settings)
+    val peakTime = if (maxIdx in pts.indices) formatDayAndTime(pts[maxIdx].epochMillis, timeZoneId, use24Hour) else null
+
+    val trendPhrase = if (metric == MetricKind.RAIN) {
+        if (peakTime != null) "peaking at $hiText around $peakTime" else "up to $hiText"
+    } else {
+        val delta = lastVal - firstVal
+        val trendThreshold = when (metric) {
+            MetricKind.TEMP -> 1.5
+            MetricKind.WIND -> 2.0
+            MetricKind.CLOUDS, MetricKind.HUMIDITY -> 15.0
+            MetricKind.RAIN -> 0.5
+        }
+        val firstText = formatMetricValue(firstVal, metric, settings)
+        val lastText = formatMetricValue(lastVal, metric, settings)
+        when {
+            delta >= trendThreshold -> "rising from $firstText to $lastText, range $loText to $hiText"
+            delta <= -trendThreshold -> "falling from $firstText to $lastText, range $loText to $hiText"
+            else -> "steady between $loText and $hiText"
+        } + if (peakTime != null && maxVal - minVal >= trendThreshold) ", peak $hiText at $peakTime" else ""
+    }
+
+    val gustPart = if (metric == MetricKind.WIND && maxGust.isFinite() && maxGust > maxVal + 0.5) {
+        ", gusts up to ${formatMetricValue(maxGust, MetricKind.WIND, settings)}"
+    } else {
+        ""
+    }
+    val spreadPart = if (modelCount >= 2 && maxSpread.isFinite()) {
+        val significantSpread = when (metric) {
+            MetricKind.TEMP -> maxSpread >= 1.0
+            MetricKind.WIND -> maxSpread >= 2.0
+            MetricKind.RAIN -> maxSpread >= 0.5
+            MetricKind.CLOUDS, MetricKind.HUMIDITY -> maxSpread >= 15.0
+        }
+        if (significantSpread) {
+            ", spread up to ${formatSpread(maxSpread, metric, settings)}"
+        } else {
+            ", tight agreement"
+        }
+    } else {
+        ""
+    }
+    return "${metric.label} forecast for $horizon, $trendPhrase$gustPart$spreadPart across $modelCountText"
+}
+
+internal fun buildMultiModelChartScrubState(
+    window: HourlyWindow,
+    activeLocalIndex: Int?,
+    metric: MetricKind,
+    settings: AppSettings,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    val idx = activeLocalIndex ?: return ""
+    val pt = window.points.getOrNull(idx) ?: return ""
+    val env = pt.envelopeFor(metric)
+    val timeStr = formatDayAndTime(pt.epochMillis, timeZoneId, use24Hour)
+    val valStr = env?.median?.let { formatMetricValue(it, metric, settings) } ?: "no data"
+    val spreadStr = env?.takeIf { it.count >= 2 }?.let { ", spread ${formatSpread(it.spread, metric, settings)}" }.orEmpty()
+    val gustStr = if (metric == MetricKind.WIND) {
+        pt.windGustsMs?.median?.takeIf { it.isFinite() }?.let { ", gusts ${formatMetricValue(it, MetricKind.WIND, settings)}" }.orEmpty()
+    } else {
+        ""
+    }
+    return "$timeStr: $valStr$gustStr$spreadStr"
 }
 
 internal fun formatChartTick(value: Double, decimals: Int, locale: Locale = Locale.getDefault()): String {
@@ -432,9 +643,17 @@ fun MultiModelChart(
     val colors = LocalSkysplitColors.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val textMeasurer = rememberTextMeasurer()
 
-    val chartData = remember(window, comparison.models, metric, settings) {
+    val chartData = remember(
+        window,
+        comparison.models,
+        metric,
+        settings.tempUnit,
+        settings.windUnit,
+        settings.precipUnit,
+    ) {
         buildPrecomputedChart(window, comparison.models, metric, settings)
     }
 
@@ -509,6 +728,7 @@ fun MultiModelChart(
     val currentCount by rememberUpdatedState(chartData.count)
     val currentYAxisWidth by rememberUpdatedState(yAxisWidthPx)
     val currentRightPad by rememberUpdatedState(rightPadPx)
+    val currentIsRtl by rememberUpdatedState(isRtl)
     val currentActiveIndex by rememberUpdatedState(activeLocalIndex)
     val currentOnIndexChange by rememberUpdatedState(onScrubIndexChange)
     val currentOnActiveChange by rememberUpdatedState(onScrubActiveChange)
@@ -534,38 +754,43 @@ fun MultiModelChart(
         }
     }
 
-    val chartA11ySummary = remember(window, metric, settings, tzId, use24Hour) {
-        val pts = window.points
-        val values = pts.mapNotNull { it.envelopeFor(metric)?.median?.takeIf { v -> v.isFinite() } }
-        if (values.isEmpty()) {
-            "${metric.label} multi-model forecast chart"
-        } else {
-            val lo = formatMetricValue(values.min(), metric, settings)
-            val hi = formatMetricValue(values.max(), metric, settings)
-            val horizon = if (window.isSingleDay) "selected day" else Formatters.formatCount(pts.size, "hour", "hours")
-            val gustPeak = if (metric == MetricKind.WIND) {
-                pts.mapNotNull { it.windGustsMs?.median?.takeIf { g -> g.isFinite() } }.maxOrNull()?.let { peak ->
-                    ", gusts peaking at ${formatMetricValue(peak, MetricKind.WIND, settings)}"
-                }.orEmpty()
-            } else {
-                ""
-            }
-            "${metric.label} forecast chart for $horizon, consensus ranging from $lo to $hi$gustPeak across ${Formatters.formatCount(comparison.models.size, "model", "models")}"
-        }
+    val chartA11ySummary = remember(
+        window,
+        comparison.models.size,
+        metric,
+        settings.tempUnit,
+        settings.windUnit,
+        settings.precipUnit,
+        tzId,
+        use24Hour,
+    ) {
+        buildMultiModelChartA11ySummary(
+            window = window,
+            modelCount = comparison.models.size,
+            metric = metric,
+            settings = settings,
+            timeZoneId = tzId,
+            use24Hour = use24Hour,
+        )
     }
-    val chartA11yState = remember(window, activeLocalIndex, metric, settings, tzId, use24Hour) {
-        val idx = activeLocalIndex ?: return@remember ""
-        val pt = window.points.getOrNull(idx) ?: return@remember ""
-        val env = pt.envelopeFor(metric)
-        val timeStr = formatDayAndTime(pt.epochMillis, tzId, use24Hour)
-        val valStr = env?.median?.let { formatMetricValue(it, metric, settings) } ?: "no data"
-        val spreadStr = env?.takeIf { it.count >= 2 }?.let { ", spread ${formatSpread(it.spread, metric, settings)}" }.orEmpty()
-        val gustStr = if (metric == MetricKind.WIND) {
-            pt.windGustsMs?.median?.let { ", gusts ${formatMetricValue(it, MetricKind.WIND, settings)}" }.orEmpty()
-        } else {
-            ""
-        }
-        "$timeStr: $valStr$gustStr$spreadStr"
+    val chartA11yState = remember(
+        window,
+        activeLocalIndex,
+        metric,
+        settings.tempUnit,
+        settings.windUnit,
+        settings.precipUnit,
+        tzId,
+        use24Hour,
+    ) {
+        buildMultiModelChartScrubState(
+            window = window,
+            activeLocalIndex = activeLocalIndex,
+            metric = metric,
+            settings = settings,
+            timeZoneId = tzId,
+            use24Hour = use24Hour,
+        )
     }
 
     val scaledHeight = chartHeight * density.fontScale.coerceIn(1f, 1.25f)
@@ -613,9 +838,8 @@ fun MultiModelChart(
             }
             .pointerInput(Unit) {
                 fun hourAt(xPx: Float): Int? {
-                    val plotLeft = chartPlotLeftPx(currentYAxisWidth, size.width.toFloat())
-                    val plotRight = (size.width - currentRightPad).coerceAtLeast(plotLeft + 1f)
-                    return chartScrubIndexForX(xPx, plotLeft, plotRight, currentCount)
+                    val bounds = chartPlotBounds(size.width.toFloat(), currentYAxisWidth, currentRightPad, currentIsRtl)
+                    return chartScrubIndexForX(xPx, bounds.plotLeft, bounds.plotRight, currentCount, currentIsRtl)
                 }
 
                 detectTapGestures { offset ->
@@ -627,9 +851,8 @@ fun MultiModelChart(
             }
             .pointerInput(Unit) {
                 fun hourAt(xPx: Float): Int? {
-                    val plotLeft = chartPlotLeftPx(currentYAxisWidth, size.width.toFloat())
-                    val plotRight = (size.width - currentRightPad).coerceAtLeast(plotLeft + 1f)
-                    return chartScrubIndexForX(xPx, plotLeft, plotRight, currentCount)
+                    val bounds = chartPlotBounds(size.width.toFloat(), currentYAxisWidth, currentRightPad, currentIsRtl)
+                    return chartScrubIndexForX(xPx, bounds.plotLeft, bounds.plotRight, currentCount, currentIsRtl)
                 }
 
                 detectHorizontalDragGestures(
@@ -656,17 +879,18 @@ fun MultiModelChart(
             val n = chartData.count
             if (n == 0 || size.width <= 1f || size.height <= 1f) return@Canvas
 
-            val plotLeft = chartPlotLeftPx(yAxisWidthPx, size.width)
+            val bounds = chartPlotBounds(size.width, yAxisWidthPx, rightPadPx, isRtl)
+            val plotLeft = bounds.plotLeft
             val plotTop = topPadPx
-            val plotRight = (size.width - rightPadPx).coerceAtLeast(plotLeft + 1f)
+            val plotRight = bounds.plotRight
             val plotBottom = (size.height - bottomPadPx).coerceAtLeast(plotTop + 1f)
-            val plotWidth = plotRight - plotLeft
+            val plotWidth = bounds.plotWidth
             val plotHeight = plotBottom - plotTop
 
             val scale = chartData.scale
             val span = (scale.upper - scale.lower).coerceAtLeast(0.001)
 
-            fun xFor(index: Int): Float = chartXForIndex(index, n, plotLeft, plotWidth)
+            fun xFor(index: Int): Float = chartXForIndex(index, n, plotLeft, plotWidth, isRtl)
             fun yFor(value: Double): Float {
                 val frac = ((value - scale.lower) / span).toFloat()
                 return (plotBottom - plotHeight * frac).coerceIn(plotTop, plotBottom)
@@ -684,26 +908,32 @@ fun MultiModelChart(
                 } else if (!isNight && nightStart >= 0) {
                     val x0 = xFor(nightStart)
                     val x1 = xFor(i)
+                    val bandLeft = minOf(x0, x1)
+                    val bandW = abs(x1 - x0).coerceAtLeast(1f)
                     drawRect(
                         color = nightColor,
-                        topLeft = Offset(x0, plotTop),
-                        size = Size((x1 - x0).coerceAtLeast(1f), plotHeight),
+                        topLeft = Offset(bandLeft, plotTop),
+                        size = Size(bandW, plotHeight),
                     )
                     nightStart = -1
                 }
             }
             if (nightStart >= 0 && nightStart < n - 1) {
                 val x0 = xFor(nightStart)
+                val xEnd = if (isRtl) plotLeft else plotRight
+                val bandLeft = minOf(x0, xEnd)
+                val bandW = abs(xEnd - x0).coerceAtLeast(1f)
                 drawRect(
                     color = nightColor,
-                    topLeft = Offset(x0, plotTop),
-                    size = Size((plotRight - x0).coerceAtLeast(1f), plotHeight),
+                    topLeft = Offset(bandLeft, plotTop),
+                    size = Size(bandW, plotHeight),
                 )
             }
 
-            // 2. Horizontal hairline grid + pre-measured Y-axis labels (collision-free at 2x font / compact height)
+            // 2. Horizontal hairline grid + pre-measured Y-axis labels (collision-free at 2x font / narrow / RTL)
             val hairlinePx = 1.dp.toPx()
             val yLabelGapPx = 2.dp.toPx()
+            val yAxisPadPx = 8.dp.toPx()
             val topTickIdx = measuredYTicks.lastIndex
             var lastDrawnBottom = Float.NEGATIVE_INFINITY
             val minBottomTickTop = if (measuredYTicks.size >= 2) {
@@ -723,21 +953,28 @@ fun MultiModelChart(
                     end = Offset(plotRight, rawY),
                     strokeWidth = hairlinePx,
                 )
-                val tx = (plotLeft - measured.size.width - 8.dp.toPx()).coerceAtLeast(0f)
+                val yAxisAvailW = (bounds.yAxisRight - bounds.yAxisLeft - yAxisPadPx).coerceAtLeast(0f)
+                val tx = if (isRtl) {
+                    (bounds.yAxisLeft + yAxisPadPx).coerceIn(0f, (size.width - measured.size.width).coerceAtLeast(0f))
+                } else {
+                    (bounds.yAxisRight - measured.size.width - yAxisPadPx).coerceIn(0f, (size.width - measured.size.width).coerceAtLeast(0f))
+                }
                 val ty = (rawY - measured.size.height / 2f).coerceIn(0f, (size.height - measured.size.height).coerceAtLeast(0f))
                 val isEndpoint = tIdx == 0 || tIdx == topTickIdx
                 val fitsBelowPrev = ty >= lastDrawnBottom + yLabelGapPx
                 val fitsAboveBottom = tIdx == 0 || (ty + measured.size.height + yLabelGapPx <= minBottomTickTop)
-                if (isEndpoint || (fitsBelowPrev && fitsAboveBottom)) {
+                val fitsHorizontally = measured.size.width <= yAxisAvailW + 2f || isEndpoint
+                if (fitsHorizontally && (isEndpoint || (fitsBelowPrev && fitsAboveBottom))) {
                     if (tIdx == 0 && !fitsBelowPrev && measuredYTicks.size > 1) continue
                     drawText(measured, topLeft = Offset(tx, ty))
                     lastDrawnBottom = ty + measured.size.height
                 }
             }
 
-            // 3. Midnight vertical dividers + pre-measured non-overlapping X-axis labels
-            var lastRightEdge = -1000f
+            // 3. Midnight vertical dividers + pre-measured non-overlapping X-axis labels (narrow & RTL clamped)
+            var lastDrawnEdge = if (isRtl) Float.POSITIVE_INFINITY else Float.NEGATIVE_INFINITY
             val labelTopY = plotBottom + 5.dp.toPx()
+            val xLabelGapPx = 6.dp.toPx()
             for (i in 0 until n) {
                 val (measured, isMidnight) = measuredXLabels[i]
                 val x = xFor(i)
@@ -750,11 +987,22 @@ fun MultiModelChart(
                     )
                 }
                 if (measured != null) {
-                    val desiredLeft = (x - measured.size.width / 2f)
-                        .coerceIn(plotLeft, (size.width - measured.size.width).coerceAtLeast(plotLeft))
-                    if (desiredLeft >= lastRightEdge + 6.dp.toPx()) {
+                    val labelW = measured.size.width.toFloat()
+                    val desiredLeft = clampCanvasLabelLeftPx(
+                        desiredLeftPx = x - labelW / 2f,
+                        labelWidthPx = labelW,
+                        preferredMinX = plotLeft,
+                        preferredMaxX = plotRight,
+                        canvasWidthPx = size.width,
+                    )
+                    val fits = if (isRtl) {
+                        desiredLeft + labelW <= lastDrawnEdge - xLabelGapPx
+                    } else {
+                        desiredLeft >= lastDrawnEdge + xLabelGapPx
+                    }
+                    if (fits) {
                         drawText(measured, topLeft = Offset(desiredLeft, labelTopY))
-                        lastRightEdge = desiredLeft + measured.size.width
+                        lastDrawnEdge = if (isRtl) desiredLeft else desiredLeft + labelW
                     }
                 }
             }
@@ -798,6 +1046,17 @@ fun MultiModelChart(
             var runStart = -1
             fun flushBand(endExclusive: Int) {
                 if (runStart < 0 || endExclusive - runStart < 2) {
+                    runStart = -1
+                    return
+                }
+                var hasSpread = false
+                for (k in runStart until endExclusive) {
+                    if (abs(chartData.envMax[k] - chartData.envMin[k]) > 1e-6) {
+                        hasSpread = true
+                        break
+                    }
+                }
+                if (!hasSpread) {
                     runStart = -1
                     return
                 }
@@ -991,12 +1250,16 @@ fun MultiModelChart(
             val scrubIdx = activeLocalIndex?.takeIf { it in 0 until n }
             if (scrubIdx != null) {
                 val sx = xFor(scrubIdx)
-                if (sx < plotRight) {
-                    drawRect(
-                        color = colors.paper.copy(alpha = 0.56f),
-                        topLeft = Offset(sx, plotTop),
-                        size = Size((plotRight - sx).coerceAtLeast(0f), plotHeight),
-                    )
+                if (n > 1 && scrubIdx < n - 1) {
+                    val scrimLeft = if (isRtl) plotLeft else sx
+                    val scrimWidth = if (isRtl) (sx - plotLeft).coerceAtLeast(0f) else (plotRight - sx).coerceAtLeast(0f)
+                    if (scrimWidth > 0.5f) {
+                        drawRect(
+                            color = colors.paper.copy(alpha = 0.56f),
+                            topLeft = Offset(scrimLeft, plotTop),
+                            size = Size(scrimWidth, plotHeight),
+                        )
+                    }
                 }
 
                 // Vertical scrub hairline
@@ -1083,13 +1346,16 @@ fun MultiModelChart(
             }
         }
 
-        // Minimal inline gust legend badge (top-right inside plot when viewing Wind with gusts)
+        // Minimal inline gust legend badge (trailing top corner inside plot — never collides with Y-axis in LTR or RTL)
         if (metric == MetricKind.WIND && chartData.hasGusts) {
             val legendDiamond = remember { Path() }
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 10.dp, top = 2.dp),
+                    .padding(end = 10.dp, top = 2.dp)
+                    .clip(CircleShape)
+                    .background(colors.paper.copy(alpha = 0.85f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {

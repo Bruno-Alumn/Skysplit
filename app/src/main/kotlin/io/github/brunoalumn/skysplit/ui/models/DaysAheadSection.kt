@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -65,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.Formatters
@@ -519,6 +521,7 @@ private fun DailyEnvelopeSparkline(
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val textMeasurer = rememberTextMeasurer()
 
     val validTemps = remember(sparkline) {
@@ -601,8 +604,10 @@ private fun DailyEnvelopeSparkline(
 
                     val axisLabelW = maxOf(topLabel.size.width, bottomLabel.size.width) + 8.dp.toPx()
                     val padRight = 6.dp.toPx()
-                    val plotLeft = axisLabelW
-                    val plotW = (w - plotLeft - padRight).coerceAtLeast(10f)
+                    val bounds = chartPlotBounds(w, axisLabelW, padRight, isRtl)
+                    val plotLeft = bounds.plotLeft
+                    val plotRight = bounds.plotRight
+                    val plotW = bounds.plotWidth.coerceAtLeast(10f)
                     val plotH = (plotBottom - padTop).coerceAtLeast(10f)
 
                     val minT = validTemps.first
@@ -611,7 +616,7 @@ private fun DailyEnvelopeSparkline(
                     val n = sparkline.size
                     val stepX = if (n > 1) plotW / (n - 1).toFloat() else plotW
 
-                    fun xFor(i: Int): Float = plotLeft + i * stepX
+                    fun xFor(i: Int): Float = chartXForIndex(i, n, plotLeft, plotW, isRtl)
                     fun yFor(tempC: Double): Float {
                         val frac = ((tempC - minT) / spanT).toFloat().coerceIn(0f, 1f)
                         return plotBottom - frac * plotH
@@ -620,7 +625,7 @@ private fun DailyEnvelopeSparkline(
                     // Top per-hour agreement hairline ribbon
                     val segW = (plotW / n.toFloat()).coerceAtLeast(2f)
                     for (i in 0 until n) {
-                        val sx = plotLeft + i * segW
+                        val sx = if (isRtl) plotRight - (i + 1) * segW else plotLeft + i * segW
                         drawRoundRect(
                             color = colors.agreementColor(sparkline[i].agreement).copy(alpha = if (colors.isDark) 0.72f else 0.62f),
                             topLeft = Offset(sx + 0.5f, 1.dp.toPx()),
@@ -630,8 +635,8 @@ private fun DailyEnvelopeSparkline(
                     }
 
                     // Subtle horizontal baseline & top hairlines
-                    drawLine(colors.hairline, Offset(plotLeft, padTop), Offset(w - padRight, padTop), 0.75.dp.toPx())
-                    drawLine(colors.hairline, Offset(plotLeft, plotBottom), Offset(w - padRight, plotBottom), 0.75.dp.toPx())
+                    drawLine(colors.hairline, Offset(plotLeft, padTop), Offset(plotRight, padTop), 0.75.dp.toPx())
+                    drawLine(colors.hairline, Offset(plotLeft, plotBottom), Offset(plotRight, plotBottom), 0.75.dp.toPx())
 
                     // 0°C freezing reference line if inside the day's temperature range
                     if (0.0 in (minT + 0.2)..(maxT - 0.2)) {
@@ -639,7 +644,7 @@ private fun DailyEnvelopeSparkline(
                         drawLine(
                             color = snowColor.copy(alpha = 0.55f),
                             start = Offset(plotLeft, zy),
-                            end = Offset(w - padRight, zy),
+                            end = Offset(plotRight, zy),
                             strokeWidth = 1.dp.toPx(),
                             pathEffect = zeroDash,
                         )
@@ -659,7 +664,7 @@ private fun DailyEnvelopeSparkline(
                             val barColor = if (pt.snowFraction.isFinite() && pt.snowFraction >= 0.5) snowColor else colors.rainColor
                             drawRoundRect(
                                 color = barColor.copy(alpha = if (colors.isDark) 0.58f else 0.48f),
-                                topLeft = Offset((cx - barW / 2f).coerceIn(plotLeft, (w - padRight - barW).coerceAtLeast(plotLeft)), plotBottom - bh),
+                                topLeft = Offset((cx - barW / 2f).coerceIn(plotLeft, (plotRight - barW).coerceAtLeast(plotLeft)), plotBottom - bh),
                                 size = Size(barW, bh),
                                 cornerRadius = CornerRadius(barW / 2f, barW / 2f),
                             )
@@ -765,22 +770,56 @@ private fun DailyEnvelopeSparkline(
                         style = medianStroke,
                     )
 
-                    // Y-axis max / min temperature labels
-                    drawText(topLabel, topLeft = Offset(0f, padTop - topLabel.size.height * 0.25f))
-                    drawText(bottomLabel, topLeft = Offset(0f, plotBottom - bottomLabel.size.height * 0.75f))
-
-                    // X-axis hour ticks
-                    val tickY = plotBottom + 3.dp.toPx()
-                    var lastTickRight = -100f
-                    for ((idx, measured) in measuredTicks) {
-                        val rawX = when (idx) {
-                            0 -> plotLeft
-                            n - 1 -> (w - padRight - measured.size.width).coerceAtLeast(plotLeft)
-                            else -> (xFor(idx) - measured.size.width / 2f).coerceIn(plotLeft, (w - padRight - measured.size.width).coerceAtLeast(plotLeft))
+                    // Y-axis max / min temperature labels (clamped inside leading Y-axis gutter)
+                    val yAxisPad = 6.dp.toPx()
+                    val yAxisAvail = (bounds.yAxisRight - bounds.yAxisLeft - yAxisPad).coerceAtLeast(0f)
+                    val topYPos = (padTop - topLabel.size.height * 0.25f).coerceAtLeast(0f)
+                    val bottomYPos = (plotBottom - bottomLabel.size.height * 0.75f).coerceAtMost((h - bottomLabel.size.height).coerceAtLeast(0f))
+                    if (topLabel.size.width <= yAxisAvail + 2f) {
+                        val topX = if (isRtl) {
+                            (bounds.yAxisLeft + yAxisPad).coerceIn(0f, (w - topLabel.size.width).coerceAtLeast(0f))
+                        } else {
+                            (bounds.yAxisRight - topLabel.size.width - yAxisPad).coerceIn(0f, (w - topLabel.size.width).coerceAtLeast(0f))
                         }
-                        if (rawX >= lastTickRight + 4.dp.toPx()) {
-                            drawText(measured, topLeft = Offset(rawX, tickY))
-                            lastTickRight = rawX + measured.size.width
+                        drawText(topLabel, topLeft = Offset(topX, topYPos))
+                    }
+                    if (bottomLabel.size.width <= yAxisAvail + 2f && bottomYPos >= topYPos + topLabel.size.height + 2.dp.toPx()) {
+                        val bottomX = if (isRtl) {
+                            (bounds.yAxisLeft + yAxisPad).coerceIn(0f, (w - bottomLabel.size.width).coerceAtLeast(0f))
+                        } else {
+                            (bounds.yAxisRight - bottomLabel.size.width - yAxisPad).coerceIn(0f, (w - bottomLabel.size.width).coerceAtLeast(0f))
+                        }
+                        drawText(bottomLabel, topLeft = Offset(bottomX, bottomYPos))
+                    }
+
+                    // X-axis hour ticks (clamped & collision-checked in visual order)
+                    val tickY = plotBottom + 3.dp.toPx()
+                    val tickGapPx = 4.dp.toPx()
+                    var lastTickEdge = if (isRtl) Float.POSITIVE_INFINITY else Float.NEGATIVE_INFINITY
+                    for ((idx, measured) in measuredTicks) {
+                        val labelW = measured.size.width.toFloat()
+                        val rawX = when {
+                            idx == 0 && !isRtl -> plotLeft
+                            idx == 0 && isRtl -> plotRight - labelW
+                            idx == n - 1 && !isRtl -> plotRight - labelW
+                            idx == n - 1 && isRtl -> plotLeft
+                            else -> xFor(idx) - labelW / 2f
+                        }
+                        val clampedX = clampCanvasLabelLeftPx(
+                            desiredLeftPx = rawX,
+                            labelWidthPx = labelW,
+                            preferredMinX = plotLeft,
+                            preferredMaxX = plotRight,
+                            canvasWidthPx = w,
+                        )
+                        val fits = if (isRtl) {
+                            clampedX + labelW <= lastTickEdge - tickGapPx
+                        } else {
+                            clampedX >= lastTickEdge + tickGapPx
+                        }
+                        if (fits) {
+                            drawText(measured, topLeft = Offset(clampedX, tickY))
+                            lastTickEdge = if (isRtl) clampedX else clampedX + labelW
                         }
                     }
                 }
@@ -1015,6 +1054,7 @@ private fun ThermalRangeBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val lowEnv = day.lowTempC
     val highEnv = day.highTempC
     val finiteRange = lowEnv != null &&
@@ -1023,9 +1063,10 @@ private fun ThermalRangeBar(
         lowEnv.median.isFinite() &&
         highEnv.median.isFinite() &&
         highEnv.max.isFinite()
-    val gradientColors = remember(lowEnv?.median, highEnv?.median, finiteRange, colors) {
+    val gradientColors = remember(lowEnv?.median, highEnv?.median, finiteRange, colors, isRtl) {
         if (finiteRange) {
-            listOf(colors.thermalColor(lowEnv.median), colors.thermalColor(highEnv.median))
+            val base = listOf(colors.thermalColor(lowEnv.median), colors.thermalColor(highEnv.median))
+            if (isRtl) base.asReversed() else base
         } else {
             null
         }
@@ -1044,14 +1085,15 @@ private fun ThermalRangeBar(
                 val span = (globalRange.second - minT).coerceAtLeast(0.5)
                 fun frac(c: Double): Float = ((c - minT) / span).toFloat().coerceIn(0f, 1f)
 
-                val spreadStartX = w * frac(lowEnv.min)
-                val spreadEndX = (w * frac(highEnv.max)).coerceAtLeast(spreadStartX + 4.dp.toPx())
-                val spreadW = (spreadEndX - spreadStartX).coerceAtMost(w - spreadStartX)
+                val spreadStartLtr = w * frac(lowEnv.min)
+                val spreadEndLtr = (w * frac(highEnv.max)).coerceAtLeast(spreadStartLtr + 4.dp.toPx())
+                val spreadW = (spreadEndLtr - spreadStartLtr).coerceAtMost((w - spreadStartLtr).coerceAtLeast(0f))
+                val spreadStartX = if (isRtl) (w - spreadStartLtr - spreadW).coerceAtLeast(0f) else spreadStartLtr
 
-                val barStartX = w * frac(lowEnv.median)
-                val barEndX = (w * frac(highEnv.median)).coerceAtLeast(barStartX + minBarW)
-                val clampedStart = barStartX.coerceAtMost((w - minBarW).coerceAtLeast(0f))
-                val barW = (barEndX - clampedStart).coerceIn(minBarW, (w - clampedStart).coerceAtLeast(minBarW))
+                val barStartLtr = (w * frac(lowEnv.median)).coerceAtMost((w - minBarW).coerceAtLeast(0f))
+                val barEndLtr = (w * frac(highEnv.median)).coerceAtLeast(barStartLtr + minBarW)
+                val barW = (barEndLtr - barStartLtr).coerceIn(minBarW, (w - barStartLtr).coerceAtLeast(minBarW))
+                val clampedStart = if (isRtl) (w - barStartLtr - barW).coerceAtLeast(0f) else barStartLtr
                 val brush = Brush.horizontalGradient(
                     colors = gradientColors,
                     startX = clampedStart,

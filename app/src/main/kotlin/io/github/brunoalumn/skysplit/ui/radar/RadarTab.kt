@@ -20,8 +20,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -74,6 +74,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -168,28 +169,52 @@ fun RadarTab(
         }
     }
 
-    // Auto-pause playback if frames drop below 2, when lifecycle stops (hidden/backgrounded), or when RadarTab disposes.
+    // Auto-pause playback if frames drop below 2, on ON_PAUSE/ON_STOP (background/screen-off), or when RadarTab disposes.
+    // Restores playback safely on ON_RESUME only if it was paused by a lifecycle transition while staying on RadarTab.
     val latestActions by rememberUpdatedState(actions)
+    val latestRadarState by rememberUpdatedState(state.radarState)
+    var resumePlayingOnForeground by rememberSaveable { mutableStateOf(false) }
+
     LaunchedEffect(state.radarState.isPlaying, state.radarState.frames.size) {
         if (state.radarState.isPlaying && state.radarState.frames.size < 2) {
+            resumePlayingOnForeground = false
             latestActions.setRadarPlaying(false)
         }
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                latestActions.setRadarPlaying(false)
+            when (event) {
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> {
+                    zoomAnimJob?.cancel()
+                    if (latestRadarState.isPlaying) {
+                        resumePlayingOnForeground = true
+                        latestActions.setRadarPlaying(false)
+                    }
+                    latestActions.requestRadarTiles(emptyList(), emptyList())
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (resumePlayingOnForeground) {
+                        resumePlayingOnForeground = false
+                        if (latestRadarState.frames.size >= 2) {
+                            latestActions.setRadarPlaying(true)
+                        }
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            zoomAnimJob?.cancel()
+            resumePlayingOnForeground = false
             latestActions.setRadarPlaying(false)
+            latestActions.requestRadarTiles(emptyList(), emptyList())
         }
     }
 
     // Battery-efficient playback loop: runs strictly in RESUMED and stops cleanly on single frame.
-    val latestRadarState by rememberUpdatedState(state.radarState)
     LaunchedEffect(
         lifecycleOwner,
         state.radarState.isPlaying,
@@ -504,7 +529,10 @@ fun RadarTab(
                 ) {
                     RadarScrubberControls(
                         radarState = state.radarState,
-                        onTogglePlay = { actions.setRadarPlaying(!state.radarState.isPlaying) },
+                        onTogglePlay = {
+                            resumePlayingOnForeground = false
+                            actions.setRadarPlaying(!state.radarState.isPlaying)
+                        },
                         onSeekFrame = actions::seekRadarFrame,
                         onCycleSpeed = actions::cycleRadarSpeed,
                     )
@@ -638,7 +666,10 @@ fun RadarTab(
                     ) {
                         RadarScrubberControls(
                             radarState = state.radarState,
-                            onTogglePlay = { actions.setRadarPlaying(!state.radarState.isPlaying) },
+                            onTogglePlay = {
+                                resumePlayingOnForeground = false
+                                actions.setRadarPlaying(!state.radarState.isPlaying)
+                            },
                             onSeekFrame = actions::seekRadarFrame,
                             onCycleSpeed = actions::cycleRadarSpeed,
                         )
@@ -960,7 +991,7 @@ private fun RadarCityPinsOverlay(
 
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset(offsetX, offsetY) }
+                        .absoluteOffset { IntOffset(offsetX, offsetY) }
                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .clickable(role = Role.Button, onClick = { onSelectCity(payload.city) })
                         .semantics(mergeDescendants = true) { contentDescription = cd },
@@ -1119,10 +1150,13 @@ private fun RadarScrubberControls(
                     trackRange = 0f..maxSliderValue,
                 )
             }
-            LaunchedEffect(safeIndex, frameCount) {
-                val target = safeIndex.toFloat()
-                if (abs(sliderState.value - target) >= 0.5f) {
-                    sliderState.value = target
+            var isDraggingSlider by remember { mutableStateOf(false) }
+            LaunchedEffect(safeIndex, frameCount, isDraggingSlider) {
+                if (!isDraggingSlider) {
+                    val target = safeIndex.toFloat()
+                    if (sliderState.value != target) {
+                        sliderState.value = target
+                    }
                 }
             }
             val thumbFill = when {
@@ -1133,12 +1167,25 @@ private fun RadarScrubberControls(
             Slider(
                 state = sliderState,
                 onValueChange = { value ->
+                    isDraggingSlider = true
                     sliderState.value = value
                     if (canScrub) {
                         val idx = value.roundToInt().coerceIn(0, frameCount - 1)
                         if (idx != radarState.activeFrameIndex) {
                             onSeekFrame(idx)
                         }
+                    }
+                },
+                onValueChangeFinished = {
+                    isDraggingSlider = false
+                    if (canScrub) {
+                        val snapped = sliderState.value.roundToInt().coerceIn(0, frameCount - 1)
+                        sliderState.value = snapped.toFloat()
+                        if (snapped != radarState.activeFrameIndex) {
+                            onSeekFrame(snapped)
+                        }
+                    } else {
+                        sliderState.value = 0f
                     }
                 },
                 enabled = canScrub,
@@ -1168,44 +1215,59 @@ private fun RadarScrubberControls(
                             .fillMaxWidth()
                             .height(14.dp),
                     ) {
+                        val isRtl = layoutDirection == LayoutDirection.Rtl
                         val trackH = 4.dp.toPx()
                         val cy = size.height / 2f
                         val radius = CornerRadius(trackH / 2f, trackH / 2f)
-                        val pastEndX = size.width * pastEndFraction
-                        val activeX = size.width * activeFraction
+                        val startX = RadarMath.scrubberXForFraction(0f, size.width, isRtl)
+                        val endX = RadarMath.scrubberXForFraction(1f, size.width, isRtl)
+                        val pastEndX = RadarMath.scrubberXForFraction(pastEndFraction, size.width, isRtl)
+                        val activeX = RadarMath.scrubberXForFraction(activeFraction, size.width, isRtl)
+
+                        fun drawTrackSegment(fromX: Float, toX: Float, color: Color) {
+                            val left = minOf(fromX, toX)
+                            val width = abs(toX - fromX)
+                            if (width > 0.25f) {
+                                drawRoundRect(
+                                    color = color,
+                                    topLeft = Offset(left, cy - trackH / 2f),
+                                    size = Size(width, trackH),
+                                    cornerRadius = radius,
+                                )
+                            }
+                        }
 
                         // Past segment background
+                        val pastBgWidth = abs(pastEndX - startX).coerceAtLeast(trackH)
+                        val pastBgLeft = if (isRtl) (size.width - pastBgWidth).coerceAtLeast(0f) else 0f
                         drawRoundRect(
                             color = pastInactiveColor,
-                            topLeft = Offset(0f, cy - trackH / 2f),
-                            size = Size(pastEndX.coerceAtLeast(trackH), trackH),
+                            topLeft = Offset(pastBgLeft, cy - trackH / 2f),
+                            size = Size(pastBgWidth.coerceAtMost(size.width), trackH),
                             cornerRadius = radius,
                         )
                         // Past segment filled progress
-                        val pastFillW = activeX.coerceAtMost(pastEndX)
-                        if (pastFillW > 0f) {
-                            drawRoundRect(
-                                color = pastActiveColor,
-                                topLeft = Offset(0f, cy - trackH / 2f),
-                                size = Size(pastFillW, trackH),
-                                cornerRadius = radius,
-                            )
-                        }
+                        val pastFillEndX = if (isRtl) maxOf(activeX, pastEndX) else minOf(activeX, pastEndX)
+                        drawTrackSegment(startX, pastFillEndX, pastActiveColor)
 
                         // Forecast segment (visually distinguished with warm caution dashed track)
-                        if (hasForecast && pastEndX < size.width - 1f) {
+                        val forecastGap = 2.dp.toPx()
+                        val hasForecastSpan = hasForecast && abs(endX - pastEndX) > forecastGap + 1f
+                        if (hasForecastSpan) {
+                            val forecastStartX = if (isRtl) pastEndX - forecastGap else pastEndX + forecastGap
                             drawLine(
                                 color = forecastInactiveColor,
-                                start = Offset(pastEndX + 2.dp.toPx(), cy),
-                                end = Offset(size.width, cy),
+                                start = Offset(forecastStartX, cy),
+                                end = Offset(endX, cy),
                                 strokeWidth = trackH,
                                 cap = StrokeCap.Round,
                                 pathEffect = forecastDashEffect,
                             )
-                            if (activeX > pastEndX) {
+                            val isActiveInForecast = if (isRtl) activeX < pastEndX else activeX > pastEndX
+                            if (isActiveInForecast) {
                                 drawLine(
                                     color = forecastActiveColor,
-                                    start = Offset(pastEndX + 2.dp.toPx(), cy),
+                                    start = Offset(forecastStartX, cy),
                                     end = Offset(activeX, cy),
                                     strokeWidth = trackH,
                                     cap = StrokeCap.Round,
@@ -1226,7 +1288,7 @@ private fun RadarScrubberControls(
                             val dotR = 1.5.dp.toPx()
                             for (i in 0 until frameCount) {
                                 if (hasForecast && i == latestPastIndex) continue
-                                val fx = size.width * (i.toFloat() / (frameCount - 1).toFloat())
+                                val fx = RadarMath.scrubberXForFraction(i.toFloat() / (frameCount - 1).toFloat(), size.width, isRtl)
                                 val isForecastFrame = radarState.frames.getOrNull(i)?.isForecast == true
                                 if (isForecastFrame) {
                                     drawCircle(

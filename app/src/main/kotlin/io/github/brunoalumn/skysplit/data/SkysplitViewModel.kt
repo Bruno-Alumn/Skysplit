@@ -90,7 +90,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
-import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -217,6 +216,94 @@ internal class CitySwitchGuard {
 
     fun isCurrent(token: Long, cityId: String): Boolean =
         generation.get() == token && activeCityId == cityId
+}
+
+/**
+ * Bounded, age-compacting tombstone tracker for recently deleted cities.
+ * Prevents concurrent in-flight disk/network/glance refreshes from resurrecting a deleted city
+ * while guaranteeing bounded memory across long-lived sessions.
+ */
+internal class DeletedCityTombstones(
+    private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+    private val ttlMillis: Long = DEFAULT_TTL_MILLIS,
+) {
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, Long>(16, 0.75f, false)
+
+    fun markDeleted(cityId: String, nowMillis: Long = System.currentTimeMillis()) {
+        if (cityId.isBlank()) return
+        synchronized(lock) {
+            pruneLocked(nowMillis)
+            entries.remove(cityId)
+            entries[cityId] = nowMillis
+            enforceCapLocked()
+        }
+    }
+
+    fun clear(cityId: String) {
+        if (cityId.isBlank()) return
+        synchronized(lock) {
+            entries.remove(cityId)
+        }
+    }
+
+    fun contains(cityId: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (cityId.isBlank()) return false
+        synchronized(lock) {
+            val recordedAt = entries[cityId] ?: return false
+            if (isExpired(recordedAt, nowMillis)) {
+                entries.remove(cityId)
+                return false
+            }
+            return true
+        }
+    }
+
+    fun activeIds(nowMillis: Long = System.currentTimeMillis()): Set<String> = synchronized(lock) {
+        pruneLocked(nowMillis)
+        if (entries.isEmpty()) emptySet() else LinkedHashSet(entries.keys)
+    }
+
+    fun compact(nowMillis: Long = System.currentTimeMillis()) {
+        synchronized(lock) {
+            pruneLocked(nowMillis)
+            enforceCapLocked()
+        }
+    }
+
+    fun size(nowMillis: Long = System.currentTimeMillis()): Int = synchronized(lock) {
+        pruneLocked(nowMillis)
+        entries.size
+    }
+
+    private fun isExpired(recordedAt: Long, nowMillis: Long): Boolean {
+        if (ttlMillis <= 0L) return true
+        return nowMillis - recordedAt >= ttlMillis
+    }
+
+    private fun pruneLocked(nowMillis: Long) {
+        if (entries.isEmpty()) return
+        val iter = entries.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (isExpired(entry.value, nowMillis)) {
+                iter.remove()
+            }
+        }
+    }
+
+    private fun enforceCapLocked() {
+        val cap = maxEntries.coerceAtLeast(1)
+        while (entries.size > cap) {
+            val eldestKey = entries.entries.firstOrNull()?.key ?: break
+            entries.remove(eldestKey)
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_ENTRIES: Int = 64
+        const val DEFAULT_TTL_MILLIS: Long = 15L * 60_000L
+    }
 }
 
 /**
@@ -503,7 +590,7 @@ class SkysplitViewModel(
     private val citySwitchGuard = CitySwitchGuard()
     private val searchGenerationGuard = SearchGenerationGuard()
     private val locationRequestGuard = SearchGenerationGuard()
-    private val deletedCityIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
+    private val deletedCityTombstones = DeletedCityTombstones()
     private var citySwitchJob: Job? = null
     private var forecastRefreshJob: Job? = null
     private var missingModelsJob: Job? = null
@@ -977,7 +1064,7 @@ class SkysplitViewModel(
 
     override fun selectCity(city: City) {
         if (!ForecastClient.isValidCoordinate(city.latitude, city.longitude)) return
-        deletedCityIds.remove(city.id)
+        deletedCityTombstones.clear(city.id)
         val current = _uiState.value
         if (current.activeCity?.id == city.id &&
             current.isUsingCurrentLocation == city.isCurrentLocation &&
@@ -1039,7 +1126,7 @@ class SkysplitViewModel(
         val current = _uiState.value
         val cachedLocation = current.currentLocationCity
         if (cachedLocation != null && current.activeCity?.id != cachedLocation.id) {
-            deletedCityIds.remove(cachedLocation.id)
+            deletedCityTombstones.clear(cachedLocation.id)
             val gen = beginCitySwitch(cityId = cachedLocation.id, cancelLocation = false)
             searchGenerationGuard.invalidate()
             citySearchJob?.cancel()
@@ -1086,8 +1173,8 @@ class SkysplitViewModel(
         if (!ForecastClient.isValidCoordinate(city.latitude, city.longitude)) return
         val cleanCity = city.copy(isCurrentLocation = false)
         val (mergedSaved, resolvedCity) = mergeCityIntoSavedList(_uiState.value.savedCities, cleanCity)
-        deletedCityIds.remove(city.id)
-        deletedCityIds.remove(resolvedCity.id)
+        deletedCityTombstones.clear(city.id)
+        deletedCityTombstones.clear(resolvedCity.id)
         val gen = beginCitySwitch(cityId = resolvedCity.id, cancelLocation = true)
         searchGenerationGuard.invalidate()
         citySearchJob?.cancel()
@@ -1131,7 +1218,7 @@ class SkysplitViewModel(
 
     override fun removeCity(city: City) {
         val before = _uiState.value
-        deletedCityIds.add(city.id)
+        deletedCityTombstones.markDeleted(city.id)
         cityGlancesJob?.cancel()
 
         val removal = CityStateReducer.resolveAfterCityRemoval(
@@ -1176,7 +1263,7 @@ class SkysplitViewModel(
 
         viewModelScope.launch {
             val persisted = appStore.updateSettings { state ->
-                if (city.id !in deletedCityIds) {
+                if (!deletedCityTombstones.contains(city.id)) {
                     return@updateSettings state
                 }
                 val remaining = state.savedCities.filterNot { it.id == city.id }
@@ -1192,7 +1279,7 @@ class SkysplitViewModel(
                     state.copy(savedCities = remaining)
                 }
             }
-            if (city.id in deletedCityIds) {
+            if (deletedCityTombstones.contains(city.id)) {
                 appStore.deleteForecastCache(city.id)
                 appStore.deleteAirQualityCache(city.id)
                 appStore.deleteOfficialWarningsCache(city.id)
@@ -1359,27 +1446,49 @@ class SkysplitViewModel(
             }
             try {
                 val manifest = forecastClient.fetchRadarManifest()
+                val normalizedFrames = RadarMath.normalizeFrames(manifest.frames)
                 radarManifestFetchedAtMillis = System.currentTimeMillis()
                 lastStormTrackKey = null
-                val latestPastIndex = manifest.frames.indexOfLast { !it.isForecast }.coerceAtLeast(0)
-                val keepPlaying = manifest.frames.size >= 2 && _uiState.value.radarState.isPlaying
                 _uiState.update { state ->
-                    state.copy(
-                        radarState = state.radarState.copy(
-                            host = manifest.host,
-                            frames = manifest.frames,
-                            activeFrameIndex = latestPastIndex,
-                            isPlaying = keepPlaying,
-                            isLoading = false,
-                            errorMessage = null,
-                            windSpeedMs = state.comparisonData?.current?.windSpeedMs?.median,
-                            windDirectionDeg = state.comparisonData?.current?.windDirectionDeg,
-                            isWifiPreloadEnabled = RadarPreloadPolicy.isUnmeteredWifi(appContext),
-                            stormTrack = null,
-                            radarNowcastStartMillis = null,
-                            radarNowcastPeakMmH = null,
-                        ),
-                    )
+                    val prevRadar = state.radarState
+                    if (normalizedFrames.isEmpty()) {
+                        state.copy(
+                            radarState = prevRadar.copy(
+                                isPlaying = if (prevRadar.frames.size < 2) false else prevRadar.isPlaying,
+                                isLoading = false,
+                                errorMessage = if (prevRadar.frames.isEmpty()) {
+                                    "No radar frames available right now"
+                                } else {
+                                    "Offline · showing last loaded radar"
+                                },
+                                isWifiPreloadEnabled = RadarPreloadPolicy.isUnmeteredWifi(appContext),
+                            ),
+                        )
+                    } else {
+                        val nextActiveIndex = RadarMath.resolveFrameIndexAfterRefresh(
+                            previousFrames = prevRadar.frames,
+                            previousIndex = prevRadar.activeFrameIndex,
+                            newFrames = normalizedFrames,
+                            wasPlaying = prevRadar.isPlaying,
+                        )
+                        val keepPlaying = normalizedFrames.size >= 2 && prevRadar.isPlaying
+                        state.copy(
+                            radarState = prevRadar.copy(
+                                host = manifest.host,
+                                frames = normalizedFrames,
+                                activeFrameIndex = nextActiveIndex,
+                                isPlaying = keepPlaying,
+                                isLoading = false,
+                                errorMessage = null,
+                                windSpeedMs = state.comparisonData?.current?.windSpeedMs?.median,
+                                windDirectionDeg = state.comparisonData?.current?.windDirectionDeg,
+                                isWifiPreloadEnabled = RadarPreloadPolicy.isUnmeteredWifi(appContext),
+                                stormTrack = null,
+                                radarNowcastStartMillis = null,
+                                radarNowcastPeakMmH = null,
+                            ),
+                        )
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -1459,6 +1568,11 @@ class SkysplitViewModel(
     override fun getCachedRadarTile(url: String): Bitmap? = tileCache.getCached(url)
 
     override fun requestRadarTiles(urls: List<String>, optionalUrls: List<String>) {
+        if (urls.isEmpty() && optionalUrls.isEmpty()) {
+            tileVersionBumpJob?.cancel()
+            tileCache.cancelPendingLoads()
+            return
+        }
         val allowWifiPreload = RadarPreloadPolicy.isUnmeteredWifi(appContext)
         if (_uiState.value.radarState.isWifiPreloadEnabled != allowWifiPreload) {
             _uiState.update { state ->
@@ -1961,7 +2075,7 @@ class SkysplitViewModel(
     private fun isCurrentCityGeneration(generation: Long, cityId: String): Boolean =
         citySwitchGuard.isCurrent(generation, cityId) &&
             _uiState.value.activeCity?.id == cityId &&
-            cityId !in deletedCityIds
+            !deletedCityTombstones.contains(cityId)
 
     private suspend fun switchCityAndLoad(city: City, expectedGeneration: Long) {
         if (!isCurrentCityGeneration(expectedGeneration, city.id)) return
@@ -2361,7 +2475,7 @@ class SkysplitViewModel(
                 }
                 return@launch
             }
-            deletedCityIds.remove(resolved.id)
+            deletedCityTombstones.clear(resolved.id)
 
             val previous = _uiState.value.activeCity
             val movedSignificantly = previous == null ||
@@ -2435,7 +2549,7 @@ class SkysplitViewModel(
             } else if (clean.isEmpty() && previous.isNotEmpty()) {
                 if (WeatherModel.AEMET in rawForecastsByModel) {
                     rawForecastsByModel = rawForecastsByModel - WeatherModel.AEMET
-                    if (activeCity != null && activeCity.id !in deletedCityIds) {
+                    if (activeCity != null && !deletedCityTombstones.contains(activeCity.id)) {
                         appStore.writeForecastCache(
                             activeCity.id,
                             rawForecastsByModel.values,
@@ -2458,8 +2572,8 @@ class SkysplitViewModel(
                 fallbackCityProvider = { LocationProvider.defaultCityForTimeZone() },
             )
             val nextActive = resolution.activeCity
-            deletedCityIds.remove(nextActive.id)
-            persisted.savedCities.forEach { deletedCityIds.remove(it.id) }
+            deletedCityTombstones.clear(nextActive.id)
+            persisted.savedCities.forEach { deletedCityTombstones.clear(it.id) }
 
             val switchGen = if (resolution.didSwitchActive) {
                 val gen = beginCitySwitch(cityId = nextActive.id, cancelLocation = !nextActive.isCurrentLocation)
@@ -2483,7 +2597,7 @@ class SkysplitViewModel(
                         savedCities = persisted.savedCities,
                         currentLocationCity = resolvedCurrentLoc,
                         activeCity = nextActive,
-                        deletedCityIds = deletedCityIds,
+                        deletedCityIds = deletedCityTombstones.activeIds(),
                     ),
                     settings = persisted.settings,
                     airQuality = if (persisted.settings.showAirQuality && !resolution.didSwitchActive) state.airQuality else null,
@@ -2636,7 +2750,7 @@ class SkysplitViewModel(
                         savedCities = current.savedCities,
                         currentLocationCity = current.currentLocationCity,
                         activeCity = current.activeCity,
-                        deletedCityIds = deletedCityIds,
+                        deletedCityIds = deletedCityTombstones.activeIds(),
                     ),
                 )
             }

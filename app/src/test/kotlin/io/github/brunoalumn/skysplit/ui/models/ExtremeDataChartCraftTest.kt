@@ -10,8 +10,19 @@ import io.github.brunoalumn.skysplit.core.model.ForecastPoint
 import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
 import io.github.brunoalumn.skysplit.core.model.MetricEnvelope
 import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.MoonPhaseInfo
+import io.github.brunoalumn.skysplit.core.model.MoonPhaseKind
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
+import io.github.brunoalumn.skysplit.core.model.PressureFrontMarker
+import io.github.brunoalumn.skysplit.core.model.PressureHistory48h
+import io.github.brunoalumn.skysplit.core.model.PressureHistoryPoint
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
+import io.github.brunoalumn.skysplit.core.model.RainTimelineRow
+import io.github.brunoalumn.skysplit.core.model.SolarDay
 import io.github.brunoalumn.skysplit.core.model.TempUnit
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisoryKind
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.ui.theme.DarkSkysplitColors
@@ -295,6 +306,212 @@ class ExtremeDataChartCraftTest {
             assertEquals(palette.danger.red, hurricane.red, 1e-4f)
             assertEquals(palette.danger.green, hurricane.green, 1e-4f)
             assertTrue(hurricane.alpha in 0.75f..1f)
+        }
+    }
+
+    @Test
+    fun `chartPlotBounds scrub hit-test and label clamping stay consistent across LTR RTL and narrow 320px screens`() {
+        for (isRtl in listOf(false, true)) {
+            // Narrow screen (280px) with wide Y-axis (160px) stays positive & non-overlapping
+            val bounds = chartPlotBounds(canvasWidthPx = 280f, yAxisWidthPx = 160f, trailingPadPx = 8f, isRtl = isRtl)
+            assertTrue(bounds.plotWidth > 0f)
+            assertTrue(bounds.plotLeft >= 0f && bounds.plotRight <= 280f)
+            if (isRtl) {
+                assertTrue(bounds.yAxisLeft >= bounds.plotRight)
+                assertEquals(280f, bounds.yAxisRight, 1e-4f)
+            } else {
+                assertEquals(0f, bounds.yAxisLeft, 1e-4f)
+                assertTrue(bounds.yAxisRight <= bounds.plotLeft)
+            }
+
+            // Every plotted index round-trips cleanly through chartScrubIndexForX without inverting direction
+            val count = 24
+            for (idx in 0 until count) {
+                val x = chartXForIndex(idx, count, bounds.plotLeft, bounds.plotWidth, isRtl = isRtl)
+                assertEquals(
+                    idx,
+                    chartScrubIndexForX(x, bounds.plotLeft, bounds.plotRight, count, isRtl = isRtl),
+                    "Round-trip failed for idx=$idx isRtl=$isRtl",
+                )
+            }
+
+            // Out-of-bounds drags clamp cleanly to endpoints without inverting
+            val startX = if (isRtl) 9999f else -999f
+            val endX = if (isRtl) -999f else 9999f
+            assertEquals(0, chartScrubIndexForX(startX, bounds.plotLeft, bounds.plotRight, count, isRtl = isRtl))
+            assertEquals(count - 1, chartScrubIndexForX(endX, bounds.plotLeft, bounds.plotRight, count, isRtl = isRtl))
+
+            // 1-point chart always resolves to index 0 centered in plot
+            val soloX = chartXForIndex(0, count = 1, plotLeft = bounds.plotLeft, plotWidth = bounds.plotWidth, isRtl = isRtl)
+            assertEquals(bounds.plotLeft + bounds.plotWidth * 0.5f, soloX, 1e-4f)
+            assertEquals(0, chartScrubIndexForX(soloX, bounds.plotLeft, bounds.plotRight, count = 1, isRtl = isRtl))
+        }
+
+        // Wide label on narrow screen never clips right edge even when wider than plot area
+        val clampedWide = clampCanvasLabelLeftPx(
+            desiredLeftPx = 250f,
+            labelWidthPx = 90f,
+            preferredMinX = 120f,
+            preferredMaxX = 272f,
+            canvasWidthPx = 280f,
+        )
+        assertTrue(clampedWide >= 0f)
+        assertTrue(clampedWide + 90f <= 280f, "Label overflowed right edge: left=$clampedWide")
+
+        // Rain strip & hourly matrix RTL/LTR tap round-trips
+        for (isRtl in listOf(false, true)) {
+            for (h in 0 until 24) {
+                val cellLeft = rainStripCellLeftPx(h, 24, 240f, isRtl)
+                val centerX = cellLeft + 5f
+                assertEquals(h, rainStripHourForX(centerX, 240f, 24, isRtl))
+            }
+            assertNull(rainStripHourForX(Float.NaN, 240f, 24, isRtl))
+            assertNull(rainStripHourForX(10f, 0f, 24, isRtl))
+
+            for (c in 0 until 16) {
+                val colLeft = matrixColumnLeftPx(c, 16, 48f, isRtl)
+                assertEquals(c, matrixColumnIndexForX(colLeft + 24f, 16, 48f, isRtl))
+            }
+            assertNull(matrixColumnIndexForX(Float.NaN, 16, 48f, isRtl))
+            assertNull(matrixColumnIndexForX(10f, 0, 48f, isRtl))
+        }
+    }
+
+    @Test
+    fun `TalkBack summaries describe chart trends peaks dry or wet rain advisories and pressure fronts concisely`() {
+        val original = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.US)
+            val settings = AppSettings(tempUnit = TempUnit.CELSIUS, windUnit = WindUnit.KMH, precipUnit = PrecipUnit.MM)
+
+            // 1. MultiModelChart: empty, rising temp with spread, dry rain, deluge rain
+            val emptyWindow = HourlyWindow(emptyList(), 0, isSingleDay = false)
+            assertTrue(
+                buildMultiModelChartA11ySummary(emptyWindow, 4, MetricKind.TEMP, settings, "UTC", true)
+                    .contains("no data", ignoreCase = true),
+            )
+
+            val risingHours = (0 until 6).map { i ->
+                val temp = 10.0 + i * 2.0
+                HourlyConsensus(
+                    epochMillis = baseEpoch + i * hourMs,
+                    temperatureC = MetricEnvelope(temp, temp - 1.5, temp + 1.5, 3.0, count = 3),
+                    precipitationMm = MetricEnvelope(0.0, 0.0, 0.0, 0.0, count = 3),
+                    agreement = AgreementLevel.MEDIUM,
+                    modelValues = emptyMap(),
+                )
+            }
+            val risingWindow = HourlyWindow(risingHours, 0, isSingleDay = false)
+            val tempSummary = buildMultiModelChartA11ySummary(risingWindow, 3, MetricKind.TEMP, settings, "UTC", true)
+            assertTrue(tempSummary.contains("rising", ignoreCase = true), "Expected rising trend: $tempSummary")
+            assertTrue(tempSummary.contains("peak", ignoreCase = true), "Expected peak timing: $tempSummary")
+            assertTrue(tempSummary.contains("spread", ignoreCase = true), "Expected spread note: $tempSummary")
+
+            val dryRainSummary = buildMultiModelChartA11ySummary(risingWindow, 3, MetricKind.RAIN, settings, "UTC", true)
+            assertTrue(dryRainSummary.contains("dry", ignoreCase = true), "Expected dry summary: $dryRainSummary")
+
+            val delugeHours = listOf(
+                HourlyConsensus(
+                    epochMillis = baseEpoch,
+                    precipitationMm = MetricEnvelope(0.0, 0.0, 0.0, 0.0, count = 2),
+                    agreement = AgreementLevel.HIGH,
+                    modelValues = emptyMap(),
+                ),
+                HourlyConsensus(
+                    epochMillis = baseEpoch + hourMs,
+                    precipitationMm = MetricEnvelope(200.0, 180.0, 220.0, 40.0, count = 2),
+                    agreement = AgreementLevel.LOW,
+                    modelValues = emptyMap(),
+                ),
+            )
+            val delugeSummary = buildMultiModelChartA11ySummary(HourlyWindow(delugeHours, 0, false), 2, MetricKind.RAIN, settings, "UTC", true)
+            assertTrue(delugeSummary.contains("200 mm"), "Expected deluge peak: $delugeSummary")
+
+            // 2. RainTimelineSection summaries
+            val wetRow = RainTimelineRow(
+                model = WeatherModel.ECMWF,
+                hourlyAmountsMm = listOf(0.0, 1.5, 4.2, 0.0),
+                isRainy = true,
+            )
+            val wetSummary = buildRainTimelineRowA11ySummary(wetRow, baseEpoch, 4, "UTC", true, PrecipUnit.MM)
+            assertTrue(wetSummary.contains("ECMWF") && wetSummary.contains("peak 4.2 mm/h"), "Got: $wetSummary")
+            val dryRowSummary = buildRainDryRowA11ySummary(4, "")
+            assertTrue(dryRowSummary.contains("Rain timeline") && dryRowSummary.contains("4 models dry"), "Got: $dryRowSummary")
+
+            // 3. SevereAdvisoryStrip summary includes severity + source + expiry + extra count
+            val advisories = listOf(
+                WeatherAdvisory(
+                    id = "nws-1",
+                    kind = WeatherAdvisoryKind.OFFICIAL,
+                    severity = WeatherAdvisorySeverity.EXTREME,
+                    title = "High Wind Warning",
+                    summary = "Gusts up to 120 km/h",
+                    source = "NWS",
+                    isOfficial = true,
+                    expiresMillis = baseEpoch + 6 * hourMs,
+                ),
+                WeatherAdvisory(
+                    id = "c-2",
+                    kind = WeatherAdvisoryKind.HEAVY_RAIN,
+                    severity = WeatherAdvisorySeverity.MODERATE,
+                    title = "Heavy Rain",
+                    summary = "Up to 45 mm",
+                    source = "Consensus",
+                    isOfficial = false,
+                ),
+            )
+            val advSummary = buildSevereAdvisoryA11ySummary(advisories, "UTC", true)
+            assertTrue(advSummary.contains("Extreme official warning from NWS"), "Got: $advSummary")
+            assertTrue(advSummary.contains("High Wind Warning"), "Got: $advSummary")
+            assertTrue(advSummary.contains("Until"), "Expected expiry timing: $advSummary")
+            assertTrue(advSummary.contains("1 more advisory"), "Expected extra count: $advSummary")
+
+            // 4. AtmosphereSolarSection solar & pressure summaries
+            val solar = SolarDay(
+                referenceMillis = baseEpoch + 6 * hourMs,
+                dayStartMillis = baseEpoch,
+                dayEndMillis = baseEpoch + 24 * hourMs,
+                sunriseMillis = baseEpoch + 7 * hourMs,
+                sunsetMillis = baseEpoch + 17 * hourMs,
+                solarNoonMillis = baseEpoch + 12 * hourMs,
+                daylightDurationMinutes = 600,
+                remainingDaylightMinutes = 300,
+                minutesUntilSunrise = null,
+                currentElevationDeg = 20.0,
+                maxElevationDeg = 35.0,
+                isPolarDay = false,
+                isPolarNight = false,
+            )
+            val moon = MoonPhaseInfo(phaseFraction = 0.5, illumination = 1.0, illuminationPct = 100, ageDays = 14.8, kind = MoonPhaseKind.FULL_MOON)
+            val solarSummary = buildSolarArcA11ySummary(solar, moon, "UTC", true)
+            assertTrue(solarSummary.contains("Sunrise") && solarSummary.contains("Full moon") && solarSummary.contains("100%"), "Got: $solarSummary")
+
+            val pressureHistory = PressureHistory48h(
+                points = listOf(
+                    PressureHistoryPoint(0, baseEpoch, 1020.0, 1019.0, 1021.0, modelCount = 3),
+                    PressureHistoryPoint(6, baseEpoch + 6 * hourMs, 1008.0, 1006.0, 1010.0, modelCount = 3),
+                ),
+                minHpa = 1008.0,
+                maxHpa = 1020.0,
+                netChangeHpa = -12.0,
+                frontMarkers = listOf(
+                    PressureFrontMarker(
+                        hourIndex = 6,
+                        epochMillis = baseEpoch + 6 * hourMs,
+                        pressureHpa = 1008.0,
+                        dropHpa = -12.0,
+                        windowHours = 6,
+                        isSevere = true,
+                        label = "Storm front",
+                    ),
+                ),
+            )
+            val pressureSummary = buildPressureChartA11ySummary(pressureHistory, PressureUnit.HPA, "UTC", true)
+            assertTrue(pressureSummary.contains("falling"), "Expected falling trend: $pressureSummary")
+            assertTrue(pressureSummary.contains("Storm front"), "Expected storm front detail: $pressureSummary")
+            assertFalse(pressureSummary.endsWith(" "), "No trailing whitespace expected")
+        } finally {
+            Locale.setDefault(original)
         }
     }
 }

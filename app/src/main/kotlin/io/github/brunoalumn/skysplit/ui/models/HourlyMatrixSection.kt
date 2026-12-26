@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.Formatters
@@ -63,6 +65,29 @@ import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.metricAccentColor
 import kotlin.math.floor
+
+internal fun matrixColumnLeftPx(
+    colIndex: Int,
+    columnCount: Int,
+    colWidthPx: Float,
+    isRtl: Boolean = false,
+): Float {
+    if (columnCount <= 0 || !colWidthPx.isFinite() || colWidthPx <= 0f) return 0f
+    val clamped = colIndex.coerceIn(0, columnCount - 1)
+    return if (isRtl) (columnCount - 1 - clamped) * colWidthPx else clamped * colWidthPx
+}
+
+internal fun matrixColumnIndexForX(
+    xPx: Float,
+    columnCount: Int,
+    colWidthPx: Float,
+    isRtl: Boolean = false,
+): Int? {
+    if (columnCount <= 0 || !xPx.isFinite() || !colWidthPx.isFinite() || colWidthPx <= 0f) return null
+    val totalWidth = columnCount * colWidthPx
+    val distFromLeading = if (isRtl) totalWidth - xPx else xPx
+    return floor(distFromLeading / colWidthPx).toInt().coerceIn(0, columnCount - 1)
+}
 
 internal data class MatrixColumn(
     val localStartIndex: Int,
@@ -162,6 +187,7 @@ fun HourlyMatrixSection(
 
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val textMeasurer = rememberTextMeasurer()
     val scrollState = rememberScrollState()
     val arrowPath = remember { Path() }
@@ -176,7 +202,7 @@ fun HourlyMatrixSection(
 
     val fontScaleClamped = density.fontScale.coerceIn(1f, 1.45f)
     val verticalFontScale = density.fontScale.coerceIn(1f, 1.65f)
-    val labelWidth = 82.dp * fontScaleClamped
+    val labelWidth = (82.dp * fontScaleClamped).coerceAtMost(108.dp)
     val baseColWidth = 48.dp * fontScaleClamped
     val headerHeight = 36.dp * verticalFontScale
     val baseRowHeight = (if (metric == MetricKind.WIND) 42.dp else 34.dp) * verticalFontScale
@@ -203,7 +229,9 @@ fun HourlyMatrixSection(
         columns,
         models,
         metric,
-        settings,
+        settings.tempUnit,
+        settings.windUnit,
+        settings.precipUnit,
         tzId,
         use24Hour,
         colors,
@@ -313,6 +341,7 @@ fun HourlyMatrixSection(
 
     val currentColumns by rememberUpdatedState(columns)
     val currentColWidthPx by rememberUpdatedState(colWidthPx)
+    val currentIsRtl by rememberUpdatedState(isRtl)
     val currentActiveLocal by rememberUpdatedState(activeLocalIndex)
     val currentOnSelect by rememberUpdatedState(onSelectLocalIndex)
 
@@ -518,14 +547,16 @@ fun HourlyMatrixSection(
                         }
                         .pointerInput(Unit) {
                             detectTapGestures { offset ->
-                                val cw = currentColWidthPx
                                 val cols = currentColumns
-                                if (cw > 0f && cols.isNotEmpty()) {
-                                    val idx = floor(offset.x / cw).toInt().coerceIn(0, cols.lastIndex)
-                                    val targetLocal = cols[idx].localStartIndex
-                                    val next = if (currentActiveLocal == targetLocal) null else targetLocal
-                                    currentOnSelect(next)
-                                }
+                                val idx = matrixColumnIndexForX(
+                                    xPx = offset.x,
+                                    columnCount = cols.size,
+                                    colWidthPx = currentColWidthPx,
+                                    isRtl = currentIsRtl,
+                                ) ?: return@detectTapGestures
+                                val targetLocal = cols[idx].localStartIndex
+                                val next = if (currentActiveLocal == targetLocal) null else targetLocal
+                                currentOnSelect(next)
                             }
                         },
                 ) {
@@ -551,9 +582,10 @@ fun HourlyMatrixSection(
                         strokeWidth = hairlinePx,
                     )
 
+                    val colCount = precomputedColumns.size
                     for (colIdx in precomputedColumns.indices) {
                         val col = precomputedColumns[colIdx]
-                        val colLeft = colIdx * colWidthPx
+                        val colLeft = matrixColumnLeftPx(colIdx, colCount, colWidthPx, isRtl)
                         val colCenterX = colLeft + colWidthPx / 2f
 
                         // Selected column subtle highlight + outline
@@ -573,13 +605,14 @@ fun HourlyMatrixSection(
                             )
                         }
 
-                        // Day boundary divider cleanly between previous day's last slot and new day's first slot
+                        // Day boundary divider cleanly between previous day's last slot and new day's first slot (mirrored in RTL)
                         if (col.startsNewDay) {
                             if (colIdx > 0) {
+                                val dividerX = if (isRtl) colLeft + colWidthPx else colLeft
                                 drawLine(
                                     color = colors.strongLine.copy(alpha = 0.7f),
-                                    start = Offset(colLeft, 2.dp.toPx()),
-                                    end = Offset(colLeft, size.height),
+                                    start = Offset(dividerX, 2.dp.toPx()),
+                                    end = Offset(dividerX, size.height),
                                     strokeWidth = hairlinePx,
                                 )
                             }

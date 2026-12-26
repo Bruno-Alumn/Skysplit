@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -153,15 +154,33 @@ internal fun RadarMapCanvas(
         }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    var resumeGeneration by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                imageBitmapCache.clear()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isLifecycleResumed = true
+                    resumeGeneration++
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isLifecycleResumed = false
+                    latestOnRequestTiles(emptyList(), emptyList())
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isLifecycleResumed = false
+                    latestOnRequestTiles(emptyList(), emptyList())
+                    imageBitmapCache.clear()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            latestOnRequestTiles(emptyList(), emptyList())
             imageBitmapCache.clear()
         }
     }
@@ -200,8 +219,14 @@ internal fun RadarMapCanvas(
     var lastFramePath by remember { mutableStateOf<String?>(null) }
     val crossfadeAnim = remember { Animatable(1f) }
 
-    LaunchedEffect(activeFrame?.path, radarState.playbackSpeed) {
+    LaunchedEffect(activeFrame?.path, radarState.playbackSpeed, isLifecycleResumed) {
         val nextPath = activeFrame?.path
+        if (!isLifecycleResumed) {
+            lastFramePath = nextPath
+            previousFrame = null
+            crossfadeAnim.snapTo(1f)
+            return@LaunchedEffect
+        }
         if (nextPath != null && lastFramePath != null && nextPath != lastFramePath) {
             previousFrame = radarState.frames.firstOrNull { it.path == lastFramePath }
             lastFramePath = nextPath
@@ -310,8 +335,10 @@ internal fun RadarMapCanvas(
         }
     }
 
-    LaunchedEffect(visibleUrls, prefetchUrls) {
-        if (visibleUrls.isNotEmpty() || prefetchUrls.isNotEmpty()) {
+    LaunchedEffect(isLifecycleResumed, resumeGeneration, visibleUrls, prefetchUrls) {
+        if (!isLifecycleResumed) {
+            latestOnRequestTiles(emptyList(), emptyList())
+        } else if (visibleUrls.isNotEmpty() || prefetchUrls.isNotEmpty()) {
             latestOnRequestTiles(visibleUrls, prefetchUrls)
         }
     }

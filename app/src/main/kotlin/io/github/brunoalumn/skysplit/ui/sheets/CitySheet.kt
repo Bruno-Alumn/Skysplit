@@ -49,9 +49,9 @@ import androidx.core.content.ContextCompat
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.Formatters
-import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.CityGlance
+import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.data.network.ForecastEndpoints
 import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.models.RainDropGlyph
@@ -93,6 +93,9 @@ fun CitySheet(
     val onUpdateQuery = remember(actions) { actions::updateCitySearchQuery }
     val onRetrySearch = remember(actions) { actions::retryCitySearch }
     val onClearSearch = remember(actions) { { actions.updateCitySearchQuery("") } }
+    val onAddCity = remember(actions) { actions::addCity }
+    val onSelectCity = remember(actions) { actions::selectCity }
+    val onRemoveCity = remember(actions) { actions::removeCity }
     val onRequestOrUseCurrentLocation: () -> Unit = remember(context, actions, locationPermissionLauncher) {
         {
             val hasFine = ContextCompat.checkSelfPermission(
@@ -121,20 +124,23 @@ fun CitySheet(
     val deduplicatedResults = remember(state.citySearchResults) {
         deduplicateSearchResults(state.citySearchResults)
     }
-    val duplicateLabelKeys = remember(deduplicatedResults) {
-        deduplicatedResults
-            .groupingBy { "${Formatters.foldForComparison(it.name)}|${Formatters.foldForComparison(it.subtitle)}" }
-            .eachCount()
-            .filterValues { it > 1 }
-            .keys
+    val preparedSearchRows = remember(
+        deduplicatedResults,
+        state.savedCities,
+        state.activeCity?.id,
+        state.isUsingCurrentLocation,
+    ) {
+        prepareSearchResultRows(
+            results = deduplicatedResults,
+            savedCities = state.savedCities,
+            activeCityId = state.activeCity?.id,
+            isUsingCurrentLocation = state.isUsingCurrentLocation,
+        )
     }
-    val duplicateSavedLabelKeys = remember(state.savedCities) {
-        state.savedCities
-            .groupingBy { "${Formatters.foldForComparison(it.name)}|${Formatters.foldForComparison(it.subtitle)}" }
-            .eachCount()
-            .filterValues { it > 1 }
-            .keys
+    val preparedSavedDetails = remember(state.savedCities) {
+        precomputeSavedCityDetails(state.savedCities)
     }
+    val tempUnit = state.settings.tempUnit
     val useStackedGlance = LocalDensity.current.fontScale >= 1.5f
     val sanitizedQuery = remember(state.citySearchQuery) {
         ForecastEndpoints.sanitizeGeocodingQuery(state.citySearchQuery)
@@ -262,7 +268,7 @@ fun CitySheet(
                             CityGlancePreview(
                                 glance = currentLocationGlance,
                                 timeZoneId = currentLocationCity.timeZoneId,
-                                settings = state.settings,
+                                tempUnit = tempUnit,
                                 use24Hour = use24Hour,
                                 alignEnd = false,
                             )
@@ -272,7 +278,7 @@ fun CitySheet(
                         CityGlancePreview(
                             glance = currentLocationGlance,
                             timeZoneId = currentLocationCity.timeZoneId,
-                            settings = state.settings,
+                            tempUnit = tempUnit,
                             use24Hour = use24Hour,
                         )
                     }
@@ -343,80 +349,15 @@ fun CitySheet(
 
                     else -> {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            deduplicatedResults.forEachIndexed { index, city ->
-                                key(city.id) {
+                            preparedSearchRows.forEachIndexed { index, row ->
+                                key(row.city.id) {
                                     if (index > 0) {
                                         HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                                     }
-                                    val labelKey = "${Formatters.foldForComparison(city.name)}|${Formatters.foldForComparison(city.subtitle)}"
-                                    val showCoords = labelKey in duplicateLabelKeys || city.subtitle.isBlank()
-                                    val detail = buildList {
-                                        if (city.subtitle.isNotBlank()) add(city.subtitle)
-                                        if (showCoords) {
-                                            val coords = formatRoundedCoords(city)
-                                            if (coords.isNotEmpty()) add(coords)
-                                        }
-                                    }.joinToString(" · ")
-                                    val existingSaved = state.savedCities.firstOrNull { Formatters.isSameCity(it, city) }
-                                    val isAlreadyActive = existingSaved != null &&
-                                        !state.isUsingCurrentLocation &&
-                                        state.activeCity?.id == existingSaved.id
-                                    val actionLabel = when {
-                                        isAlreadyActive -> "Active"
-                                        existingSaved != null -> "Saved"
-                                        else -> "Add"
-                                    }
-                                    val rowCd = buildString {
-                                        append(city.name)
-                                        if (detail.isNotBlank()) append(", $detail")
-                                        when {
-                                            isAlreadyActive -> append(". Already active.")
-                                            existingSaved != null -> append(". Already saved. Tap to select.")
-                                            else -> append(". Tap to add city.")
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .sizeIn(minHeight = 56.dp)
-                                            .clickable(role = Role.Button) { actions.addCity(city) }
-                                            .semantics(mergeDescendants = true) {
-                                                contentDescription = rowCd
-                                                selected = isAlreadyActive
-                                            }
-                                            .padding(vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                                        ) {
-                                            Text(
-                                                text = city.name,
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                                                color = colors.ink,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (detail.isNotBlank()) {
-                                                Text(
-                                                    text = detail,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = colors.softInk,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = actionLabel,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                            color = if (existingSaved != null) colors.softInk else colors.ink,
-                                            modifier = Modifier.padding(start = 12.dp),
-                                        )
-                                    }
+                                    SearchResultRow(
+                                        row = row,
+                                        onAddCity = onAddCity,
+                                    )
                                 }
                             }
                         }
@@ -460,121 +401,203 @@ fun CitySheet(
                             if (index > 0) {
                                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                             }
-                            val isActive = !state.isUsingCurrentLocation && state.activeCity?.id == city.id
-                            val glance = state.cityGlances[city.id]
-                            val savedLabelKey = "${Formatters.foldForComparison(city.name)}|${Formatters.foldForComparison(city.subtitle)}"
-                            val savedDetail = buildList {
-                                if (city.subtitle.isNotBlank()) add(city.subtitle)
-                                if (savedLabelKey in duplicateSavedLabelKeys) {
-                                    val coords = formatRoundedCoords(city)
-                                    if (coords.isNotEmpty()) add(coords)
-                                }
-                            }.joinToString(" · ")
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .sizeIn(minHeight = 56.dp)
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .sizeIn(minHeight = 48.dp)
-                                        .clickable(role = Role.Button) { actions.selectCity(city) }
-                                        .semantics(mergeDescendants = true) {
-                                            selected = isActive
-                                            stateDescription = if (isActive) "Active" else "Not active"
-                                            contentDescription = buildString {
-                                                append(city.name)
-                                                if (savedDetail.isNotBlank()) append(", $savedDetail")
-                                                glance?.temperatureC?.let {
-                                                    append(", ${formatTemperature(it, state.settings.tempUnit)}")
-                                                }
-                                                glance?.agreement?.let {
-                                                    append(", ${agreementLabel(it)} agreement")
-                                                }
-                                            }
-                                        },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier.size(10.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        if (isActive) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(colors.ink),
-                                            )
-                                        }
-                                    }
-
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = city.name,
-                                            style = MaterialTheme.typography.titleSmall.copy(
-                                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                                            ),
-                                            color = colors.ink,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (savedDetail.isNotBlank()) {
-                                            Text(
-                                                text = savedDetail,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = colors.softInk,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        if (useStackedGlance && glance != null) {
-                                            CityGlancePreview(
-                                                glance = glance,
-                                                timeZoneId = city.timeZoneId,
-                                                settings = state.settings,
-                                                use24Hour = use24Hour,
-                                                alignEnd = false,
-                                            )
-                                        }
-                                    }
-
-                                    if (!useStackedGlance && glance != null) {
-                                        CityGlancePreview(
-                                            glance = glance,
-                                            timeZoneId = city.timeZoneId,
-                                            settings = state.settings,
-                                            use24Hour = use24Hour,
-                                        )
-                                    }
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .clickable(role = Role.Button) { actions.removeCity(city) }
-                                        .semantics { contentDescription = "Remove ${city.name}" },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CloseGlyph(
-                                        color = colors.softInk,
-                                        size = 16.dp,
-                                    )
-                                }
-                            }
+                            SavedCityRow(
+                                city = city,
+                                detail = preparedSavedDetails[city.id].orEmpty(),
+                                isActive = !state.isUsingCurrentLocation && state.activeCity?.id == city.id,
+                                glance = state.cityGlances[city.id],
+                                tempUnit = tempUnit,
+                                use24Hour = use24Hour,
+                                useStackedGlance = useStackedGlance,
+                                onSelectCity = onSelectCity,
+                                onRemoveCity = onRemoveCity,
+                            )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@androidx.compose.runtime.Immutable
+internal data class SearchResultRowModel(
+    val city: City,
+    val detail: String,
+    val isAlreadySaved: Boolean,
+    val isAlreadyActive: Boolean,
+    val actionLabel: String,
+    val contentDescription: String,
+)
+
+@Composable
+private fun SearchResultRow(
+    row: SearchResultRowModel,
+    onAddCity: (City) -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    val onClick = remember(row.city, onAddCity) { { onAddCity(row.city) } }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .sizeIn(minHeight = 56.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = row.contentDescription
+                selected = row.isAlreadyActive
+            }
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = row.city.name,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (row.detail.isNotBlank()) {
+                Text(
+                    text = row.detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.softInk,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Text(
+            text = row.actionLabel,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = if (row.isAlreadySaved) colors.softInk else colors.ink,
+            modifier = Modifier.padding(start = 12.dp),
+        )
+    }
+}
+
+@Composable
+private fun SavedCityRow(
+    city: City,
+    detail: String,
+    isActive: Boolean,
+    glance: CityGlance?,
+    tempUnit: TempUnit,
+    use24Hour: Boolean,
+    useStackedGlance: Boolean,
+    onSelectCity: (City) -> Unit,
+    onRemoveCity: (City) -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    val onSelect = remember(city, onSelectCity) { { onSelectCity(city) } }
+    val onRemove = remember(city, onRemoveCity) { { onRemoveCity(city) } }
+    val rowContentDescription = remember(city.name, detail, glance?.temperatureC, glance?.agreement, tempUnit) {
+        buildString {
+            append(city.name)
+            if (detail.isNotBlank()) append(", $detail")
+            glance?.temperatureC?.let {
+                append(", ${formatTemperature(it, tempUnit)}")
+            }
+            glance?.agreement?.let {
+                append(", ${agreementLabel(it)} agreement")
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .sizeIn(minHeight = 56.dp)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .sizeIn(minHeight = 48.dp)
+                .clickable(role = Role.Button, onClick = onSelect)
+                .semantics(mergeDescendants = true) {
+                    selected = isActive
+                    stateDescription = if (isActive) "Active" else "Not active"
+                    contentDescription = rowContentDescription
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier.size(10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isActive) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(colors.ink),
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = city.name,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = colors.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (detail.isNotBlank()) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.softInk,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (useStackedGlance && glance != null) {
+                    CityGlancePreview(
+                        glance = glance,
+                        timeZoneId = city.timeZoneId,
+                        tempUnit = tempUnit,
+                        use24Hour = use24Hour,
+                        alignEnd = false,
+                    )
+                }
+            }
+
+            if (!useStackedGlance && glance != null) {
+                CityGlancePreview(
+                    glance = glance,
+                    timeZoneId = city.timeZoneId,
+                    tempUnit = tempUnit,
+                    use24Hour = use24Hour,
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onRemove)
+                .semantics { contentDescription = "Remove ${city.name}" },
+            contentAlignment = Alignment.Center,
+        ) {
+            CloseGlyph(
+                color = colors.softInk,
+                size = 16.dp,
+            )
         }
     }
 }
@@ -587,13 +610,13 @@ fun CitySheet(
 private fun CityGlancePreview(
     glance: CityGlance,
     timeZoneId: String,
-    settings: AppSettings,
+    tempUnit: TempUnit,
     use24Hour: Boolean,
     alignEnd: Boolean = true,
 ) {
     val colors = LocalSkysplitColors.current
-    val formatted = remember(glance, timeZoneId, settings.tempUnit, use24Hour) {
-        val tempText = glance.temperatureC?.let { formatTemperature(it, settings.tempUnit) }
+    val formatted = remember(glance, timeZoneId, tempUnit, use24Hour) {
+        val tempText = glance.temperatureC?.let { formatTemperature(it, tempUnit) }
             ?: return@remember null
         val rainLabel = when {
             glance.isRainExpected && glance.isRainNow -> "Rain now"
@@ -604,7 +627,7 @@ private fun CityGlancePreview(
             glance.isRainExpected -> "Rain · 12 h"
             else -> null
         }
-        val spreadLabel = glance.spreadC?.let { Formatters.formatHalfSpread(it, settings.tempUnit) }
+        val spreadLabel = glance.spreadC?.let { Formatters.formatHalfSpread(it, tempUnit) }
         Triple(tempText, rainLabel, spreadLabel)
     } ?: return
     val (tempText, rainLabel, spreadLabel) = formatted
@@ -681,19 +704,84 @@ internal fun deduplicateSearchResults(results: List<City>): List<City> {
     }
 }
 
-internal fun savedCityDetailLabel(city: City, savedCities: List<City>): String {
-    val labelKey = "${Formatters.foldForComparison(city.name)}|${Formatters.foldForComparison(city.subtitle)}"
-    val hasDuplicateLabel = savedCities.count {
-        "${Formatters.foldForComparison(it.name)}|${Formatters.foldForComparison(it.subtitle)}" == labelKey
-    } > 1
-    return buildList {
-        if (city.subtitle.isNotBlank()) add(city.subtitle)
-        if (hasDuplicateLabel) {
-            val coords = formatRoundedCoords(city)
-            if (coords.isNotEmpty()) add(coords)
-        }
-    }.joinToString(" · ")
+internal fun precomputeSavedCityDetails(savedCities: List<City>): Map<String, String> {
+    if (savedCities.isEmpty()) return emptyMap()
+    val keys = ArrayList<String>(savedCities.size)
+    val counts = HashMap<String, Int>(savedCities.size)
+    for (city in savedCities) {
+        val k = "${Formatters.foldForComparison(city.name)}|${Formatters.foldForComparison(city.subtitle)}"
+        keys.add(k)
+        counts[k] = (counts[k] ?: 0) + 1
+    }
+    val result = HashMap<String, String>(savedCities.size)
+    for (i in savedCities.indices) {
+        val city = savedCities[i]
+        val isDup = (counts[keys[i]] ?: 0) > 1
+        result[city.id] = buildList(2) {
+            if (city.subtitle.isNotBlank()) add(city.subtitle)
+            if (isDup) {
+                val coords = formatRoundedCoords(city)
+                if (coords.isNotEmpty()) add(coords)
+            }
+        }.joinToString(" · ")
+    }
+    return result
 }
+
+internal fun prepareSearchResultRows(
+    results: List<City>,
+    savedCities: List<City>,
+    activeCityId: String?,
+    isUsingCurrentLocation: Boolean,
+): List<SearchResultRowModel> {
+    if (results.isEmpty()) return emptyList()
+    val keys = ArrayList<String>(results.size)
+    val counts = HashMap<String, Int>(results.size)
+    for (city in results) {
+        val k = "${Formatters.foldForComparison(city.name)}|${Formatters.foldForComparison(city.subtitle)}"
+        keys.add(k)
+        counts[k] = (counts[k] ?: 0) + 1
+    }
+    return results.mapIndexed { idx, city ->
+        val showCoords = (counts[keys[idx]] ?: 0) > 1 || city.subtitle.isBlank()
+        val detail = buildList(2) {
+            if (city.subtitle.isNotBlank()) add(city.subtitle)
+            if (showCoords) {
+                val coords = formatRoundedCoords(city)
+                if (coords.isNotEmpty()) add(coords)
+            }
+        }.joinToString(" · ")
+        val existingSaved = savedCities.firstOrNull { Formatters.isSameCity(it, city) }
+        val isAlreadyActive = existingSaved != null &&
+            !isUsingCurrentLocation &&
+            activeCityId == existingSaved.id
+        val actionLabel = when {
+            isAlreadyActive -> "Active"
+            existingSaved != null -> "Saved"
+            else -> "Add"
+        }
+        val rowCd = buildString {
+            append(city.name)
+            if (detail.isNotBlank()) append(", $detail")
+            when {
+                isAlreadyActive -> append(". Already active.")
+                existingSaved != null -> append(". Already saved. Tap to select.")
+                else -> append(". Tap to add city.")
+            }
+        }
+        SearchResultRowModel(
+            city = city,
+            detail = detail,
+            isAlreadySaved = existingSaved != null,
+            isAlreadyActive = isAlreadyActive,
+            actionLabel = actionLabel,
+            contentDescription = rowCd,
+        )
+    }
+}
+
+internal fun savedCityDetailLabel(city: City, savedCities: List<City>): String =
+    precomputeSavedCityDetails(savedCities)[city.id].orEmpty()
 
 private fun formatRoundedCoords(city: City): String {
     if (!Formatters.isValidCoordinates(city.latitude, city.longitude)) return ""

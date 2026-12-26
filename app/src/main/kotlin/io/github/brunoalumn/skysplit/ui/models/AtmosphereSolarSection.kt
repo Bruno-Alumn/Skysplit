@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -70,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
@@ -426,6 +428,84 @@ private fun VerticalHairline(color: Color) {
     }
 }
 
+internal fun buildSolarArcA11ySummary(
+    solarDay: SolarDay,
+    moonPhase: MoonPhaseInfo,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    val sunriseText = solarDay.sunriseMillis?.let { formatClockTime(it, timeZoneId, use24Hour) }
+        ?: if (solarDay.isPolarDay) "All day" else "unavailable"
+    val sunsetText = solarDay.sunsetMillis?.let { formatClockTime(it, timeZoneId, use24Hour) }
+        ?: if (solarDay.isPolarDay) "All day" else "unavailable"
+    val daylightHeadline = formatDurationMinutes(solarDay.daylightDurationMinutes)
+    val daylightSubtitle = when {
+        solarDay.isPolarDay -> "24 hours of daylight"
+        solarDay.isPolarNight -> "sun below horizon"
+        solarDay.activeLightPhase == SolarLightPhase.GOLDEN_HOUR -> "golden hour now"
+        solarDay.activeLightPhase == SolarLightPhase.BLUE_HOUR -> "blue hour now"
+        solarDay.remainingDaylightMinutes > 0 -> "${formatDurationMinutes(solarDay.remainingDaylightMinutes)} left"
+        solarDay.minutesUntilSunrise != null -> "sunrise in ${formatDurationMinutes(solarDay.minutesUntilSunrise)}"
+        else -> "after sunset"
+    }
+    val beforeNoon = solarDay.solarNoonMillis?.let { solarDay.referenceMillis < it } ?: false
+    val activeGoldenRange = if (beforeNoon) {
+        solarDay.morningGoldenRange ?: solarDay.eveningGoldenRange
+    } else {
+        solarDay.eveningGoldenRange ?: solarDay.morningGoldenRange
+    }
+    val activeBlueRange = if (beforeNoon) {
+        solarDay.morningBlueRange ?: solarDay.eveningBlueRange
+    } else {
+        solarDay.eveningBlueRange ?: solarDay.morningBlueRange
+    }
+    val goldenText = activeGoldenRange?.let { (start, end) ->
+        "${formatClockTime(start, timeZoneId, use24Hour)} to ${formatClockTime(end, timeZoneId, use24Hour)}"
+    }
+    val blueText = activeBlueRange?.let { (start, end) ->
+        "${formatClockTime(start, timeZoneId, use24Hour)} to ${formatClockTime(end, timeZoneId, use24Hour)}"
+    }
+    return buildString {
+        append("Solar daylight. ")
+        if (solarDay.isPolarDay) {
+            append("Midnight sun, 24 hours of daylight.")
+        } else if (solarDay.isPolarNight) {
+            append("Polar night, sun stays below the horizon.")
+        } else {
+            append("Sunrise $sunriseText, sunset $sunsetText, $daylightHeadline of daylight, $daylightSubtitle.")
+            if (goldenText != null) append(" Golden hour $goldenText.")
+            if (blueText != null) append(" Blue hour $blueText.")
+        }
+        append(" Moon ${moonPhase.kind.label}, ${moonPhase.illuminationPct}% illuminated.")
+    }
+}
+
+internal fun buildPressureChartA11ySummary(
+    history: PressureHistory48h,
+    pressureUnit: PressureUnit,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    val trendWord = when {
+        !history.netChangeHpa.isFinite() || abs(history.netChangeHpa) < 1.5 -> "steady"
+        history.netChangeHpa > 0.0 -> "rising"
+        else -> "falling"
+    }
+    val minStr = formatPressure(history.minHpa, pressureUnit, includeUnit = false)
+    val maxStr = formatPressure(history.maxHpa, pressureUnit)
+    val netStr = formatPressureDelta(history.netChangeHpa, pressureUnit, includeUnit = true)
+    return buildString {
+        append("48-hour barometric pressure $trendWord, ranging from $minStr to $maxStr, net change $netStr.")
+        if (history.frontMarkers.isNotEmpty()) {
+            history.frontMarkers.forEach { m ->
+                val prefix = if (m.isSevere) "Storm front" else "Rapid drop"
+                val dropStr = formatPressureDelta(m.dropHpa, pressureUnit, includeUnit = true)
+                append(" $prefix $dropStr in ${Formatters.formatCount(m.windowHours, "hour", "hours")} around ${formatDayAndTime(m.epochMillis, timeZoneId, use24Hour)}.")
+            }
+        }
+    }
+}
+
 @Composable
 private fun SolarDaylightArcBlock(
     solarDay: SolarDay,
@@ -435,6 +515,7 @@ private fun SolarDaylightArcBlock(
     use24Hour: Boolean,
 ) {
     val colors = LocalSkysplitColors.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val sunColor = if (colors.isDark) Color(0xFFF5BE41) else Color(0xFFD98B00)
     val goldenColor = if (colors.isDark) Color(0xFFFFB240) else Color(0xFFD47B00)
     val blueHourColor = if (colors.isDark) Color(0xFF7B9BFF) else Color(0xFF3E63D6)
@@ -479,18 +560,8 @@ private fun SolarDaylightArcBlock(
         "${formatClockTime(start, timeZoneId, use24Hour)}–${formatClockTime(end, timeZoneId, use24Hour)}"
     }
 
-    val arcDescription = buildString {
-        append("Solar daylight arc. ")
-        if (solarDay.isPolarDay) {
-            append("Midnight sun, 24 hours of daylight.")
-        } else if (solarDay.isPolarNight) {
-            append("Polar night, sun stays below the horizon.")
-        } else {
-            append("Sunrise $sunriseText, sunset $sunsetText, daylight $daylightHeadline, $daylightSubtitle.")
-            if (goldenText != null) append(" Golden hour $goldenText.")
-            if (blueText != null) append(" Blue hour $blueText.")
-        }
-        append(" Moon phase ${moonPhase.kind.label}, ${moonPhase.illuminationPct}% illuminated.")
+    val arcDescription = remember(solarDay, moonPhase, timeZoneId, use24Hour) {
+        buildSolarArcA11ySummary(solarDay, moonPhase, timeZoneId, use24Hour)
     }
 
     val density = LocalDensity.current
@@ -568,7 +639,10 @@ private fun SolarDaylightArcBlock(
                         val aboveSpan = (maxElev - SolarCalculator.DAYLIGHT_HORIZON_DEG).coerceAtLeast(8.0)
                         val belowSpan = (SolarCalculator.DAYLIGHT_HORIZON_DEG - minElev).coerceAtLeast(8.0)
 
-                        fun xForFrac(frac: Double): Float = padX + plotW * frac.coerceIn(0.0, 1.0).toFloat()
+                        fun xForFrac(frac: Double): Float {
+                            val clamped = frac.coerceIn(0.0, 1.0).toFloat()
+                            return if (isRtl) w - padX - plotW * clamped else padX + plotW * clamped
+                        }
                         fun yForElev(elev: Double): Float {
                             if (!elev.isFinite()) return horizonY
                             return if (elev >= SolarCalculator.DAYLIGHT_HORIZON_DEG) {
@@ -666,7 +740,7 @@ private fun SolarDaylightArcBlock(
                             if (range == null) return
                             val x1 = xForFrac((range.first - solarDay.dayStartMillis) / daySpan)
                             val x2 = xForFrac((range.second - solarDay.dayStartMillis) / daySpan)
-                            if (x2 - x1 < 1.5f) return
+                            if (abs(x2 - x1) < 1.5f) return
                             drawLine(
                                 color = color,
                                 start = Offset(x1, horizonY + yOffset),
@@ -985,9 +1059,18 @@ private fun DewPointCell(
         if (isEmpty()) append("Moisture threshold")
     }
 
+    val spokenSubtitle = buildString {
+        if (comfort != null) append(comfort)
+        if (safeHumidity != null) {
+            if (isNotEmpty()) append(", ")
+            append("${safeHumidity.roundToInt()} percent relative humidity")
+        }
+        if (isEmpty()) append("Moisture threshold")
+    }
+
     Column(
         modifier = modifier.semantics(mergeDescendants = true) {
-            contentDescription = "Dew point $valueText. $subtitle"
+            contentDescription = "Dew point $valueText. $spokenSubtitle"
         },
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -1071,6 +1154,11 @@ private fun PressureCell(
     } else {
         "Sea-level pressure"
     }
+    val spokenSubtitle = if (trend != null) {
+        "${trend.direction.label}, ${formatPressureDelta(trend.deltaHpa, pressureUnit, includeUnit = true)} over 3 hours"
+    } else {
+        "Sea-level pressure"
+    }
     val arrowColor = when (trend?.direction) {
         PressureTrendDirection.RISING -> colors.positive
         PressureTrendDirection.FALLING -> colors.caution
@@ -1089,14 +1177,13 @@ private fun PressureCell(
             .semantics(mergeDescendants = true) {
                 stateDescription = if (isChartExpanded) "48 hour chart expanded" else "48 hour chart collapsed"
                 contentDescription = buildString {
-                    append("Pressure $valueText. $subtitle.")
+                    append("Pressure $valueText. $spokenSubtitle.")
                     if (hasRapidDrop) append(" Rapid pressure drop storm front detected.")
-                    append(" Double-tap to toggle 48 hour barometric pressure chart.")
                 }
             }
     } else {
         modifier.semantics(mergeDescendants = true) {
-            contentDescription = "Pressure $valueText. $subtitle"
+            contentDescription = "Pressure $valueText. $spokenSubtitle"
         }
     }
 
@@ -1194,6 +1281,7 @@ private fun BarometricPressureChartBlock(
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val textMeasurer = rememberTextMeasurer()
     val currentOnSelectHour by rememberUpdatedState(onSelectHour)
 
@@ -1239,6 +1327,7 @@ private fun BarometricPressureChartBlock(
     val currentPoints by rememberUpdatedState(points)
     val currentAxisWidthPx by rememberUpdatedState(axisLabelWidthPx)
     val currentPadRightPx by rememberUpdatedState(padRightPx)
+    val currentIsRtl by rememberUpdatedState(isRtl)
 
     val tickIndices = remember(points.size) {
         val last = points.lastIndex
@@ -1284,21 +1373,7 @@ private fun BarometricPressureChartBlock(
     val rangeText = "${formatPressure(history.minHpa, pressureUnit, includeUnit = false)}–${formatPressure(history.maxHpa, pressureUnit)}"
     val netText = "${formatPressureDelta(history.netChangeHpa, pressureUnit, includeUnit = true)} / 48 h"
     val spoken = remember(history, pressureUnit, timeZoneId, use24Hour) {
-        buildString {
-            append(
-                "48-hour sea-level barometric pressure curve ranging from " +
-                    "${formatPressure(history.minHpa, pressureUnit, includeUnit = false)} to " +
-                    "${formatPressure(history.maxHpa, pressureUnit)}, net change $netText.",
-            )
-            if (history.frontMarkers.isNotEmpty()) {
-                append(" ")
-                history.frontMarkers.forEach { m ->
-                    val prefix = if (m.isSevere) "Storm front" else "Rapid drop"
-                    val dropStr = formatPressureDelta(m.dropHpa, pressureUnit, includeUnit = true)
-                    append("$prefix $dropStr in ${Formatters.formatCount(m.windowHours, "hour", "hours")} around ${formatDayAndTime(m.epochMillis, timeZoneId, use24Hour)}. ")
-                }
-            }
-        }
+        buildPressureChartA11ySummary(history, pressureUnit, timeZoneId, use24Hour)
     }
 
     Column(
@@ -1359,9 +1434,8 @@ private fun BarometricPressureChartBlock(
                         val cb = currentOnSelectHour ?: return
                         val pts = currentPoints
                         if (pts.isEmpty()) return
-                        val plotLeft = chartPlotLeftPx(currentAxisWidthPx, size.width.toFloat())
-                        val plotRight = (size.width - currentPadRightPx).coerceAtLeast(plotLeft + 1f)
-                        val idx = chartScrubIndexForX(xPx, plotLeft, plotRight, pts.size) ?: return
+                        val bounds = chartPlotBounds(size.width.toFloat(), currentAxisWidthPx, currentPadRightPx, currentIsRtl)
+                        val idx = chartScrubIndexForX(xPx, bounds.plotLeft, bounds.plotRight, pts.size, currentIsRtl) ?: return
                         cb(pts[idx].hourIndex)
                     }
 
@@ -1372,9 +1446,8 @@ private fun BarometricPressureChartBlock(
                         val cb = currentOnSelectHour ?: return
                         val pts = currentPoints
                         if (pts.isEmpty()) return
-                        val plotLeft = chartPlotLeftPx(currentAxisWidthPx, size.width.toFloat())
-                        val plotRight = (size.width - currentPadRightPx).coerceAtLeast(plotLeft + 1f)
-                        val idx = chartScrubIndexForX(xPx, plotLeft, plotRight, pts.size) ?: return
+                        val bounds = chartPlotBounds(size.width.toFloat(), currentAxisWidthPx, currentPadRightPx, currentIsRtl)
+                        val idx = chartScrubIndexForX(xPx, bounds.plotLeft, bounds.plotRight, pts.size, currentIsRtl) ?: return
                         cb(pts[idx].hourIndex)
                     }
 
@@ -1426,15 +1499,16 @@ private fun BarometricPressureChartBlock(
                     onDrawBehind {
                         if (w <= 20f || h <= 20f) return@onDrawBehind
 
-                        val plotLeft = chartPlotLeftPx(axisLabelWidthPx, w)
-                        val plotRight = (w - padRightPx).coerceAtLeast(plotLeft + 10f)
-                        val plotW = (plotRight - plotLeft).coerceAtLeast(10f)
+                        val bounds = chartPlotBounds(w, axisLabelWidthPx, padRightPx, isRtl)
+                        val plotLeft = bounds.plotLeft
+                        val plotRight = bounds.plotRight
+                        val plotW = bounds.plotWidth.coerceAtLeast(10f)
                         val plotH = (plotBottom - padTop).coerceAtLeast(12f)
 
                         val span = (paddedMax - paddedMin).coerceAtLeast(2.0)
                         val n = points.size
 
-                        fun xForIdx(i: Int): Float = chartXForIndex(i, n, plotLeft, plotW)
+                        fun xForIdx(i: Int): Float = chartXForIndex(i, n, plotLeft, plotW, isRtl)
                         fun yForHpa(hpa: Double): Float {
                             val frac = ((hpa - paddedMin) / span).toFloat().coerceIn(0f, 1f)
                             return plotBottom - frac * plotH
@@ -1460,10 +1534,18 @@ private fun BarometricPressureChartBlock(
                                 strokeWidth = 0.9.dp.toPx(),
                                 pathEffect = dashEffect,
                             )
-                            drawText(
-                                stdRefLabel,
-                                topLeft = Offset(plotRight - stdRefLabel.size.width, (refY - stdRefLabel.size.height - 1.dp.toPx()).coerceAtLeast(padTop)),
-                            )
+                            val refW = stdRefLabel.size.width.toFloat()
+                            val refH = stdRefLabel.size.height.toFloat()
+                            val refX = if (isRtl) {
+                                clampCanvasLabelLeftPx(plotLeft + 2.dp.toPx(), refW, plotLeft, plotRight, w)
+                            } else {
+                                clampCanvasLabelLeftPx(plotRight - refW, refW, plotLeft, plotRight, w)
+                            }
+                            val refLabelY = (refY - refH - 1.dp.toPx()).coerceAtLeast(padTop)
+                            val fitsInsidePlot = refW + 4.dp.toPx() <= plotW
+                            if (fitsInsidePlot) {
+                                drawText(stdRefLabel, topLeft = Offset(refX, refLabelY))
+                            }
                         }
 
                         // Multi-model pressure spread band (segmented cleanly across missing hours)
@@ -1583,26 +1665,56 @@ private fun BarometricPressureChartBlock(
                         drawCircle(color = colors.paper, radius = 4.8.dp.toPx(), center = Offset(ax, ay))
                         drawCircle(color = colors.ink, radius = 3.dp.toPx(), center = Offset(ax, ay))
 
-                        // Y-axis labels (guarded against vertical collision at large font scales)
+                        // Y-axis labels (guarded against horizontal plot overlap & vertical collision on narrow/2x screens)
+                        val yAxisPad = 6.dp.toPx()
+                        val yAxisAvail = (bounds.yAxisRight - bounds.yAxisLeft - yAxisPad).coerceAtLeast(0f)
                         val topY = (padTop - topYLabel.size.height * 0.25f).coerceAtLeast(0f)
                         val bottomY = (plotBottom - bottomYLabel.size.height * 0.75f).coerceAtMost((h - bottomYLabel.size.height).coerceAtLeast(0f))
-                        drawText(topYLabel, topLeft = Offset(0f, topY))
-                        if (bottomY >= topY + topYLabel.size.height + 2.dp.toPx()) {
-                            drawText(bottomYLabel, topLeft = Offset(0f, bottomY))
+                        if (topYLabel.size.width <= yAxisAvail + 2f) {
+                            val topX = if (isRtl) {
+                                (bounds.yAxisLeft + yAxisPad).coerceIn(0f, (w - topYLabel.size.width).coerceAtLeast(0f))
+                            } else {
+                                (bounds.yAxisRight - topYLabel.size.width - yAxisPad).coerceIn(0f, (w - topYLabel.size.width).coerceAtLeast(0f))
+                            }
+                            drawText(topYLabel, topLeft = Offset(topX, topY))
+                        }
+                        if (bottomYLabel.size.width <= yAxisAvail + 2f && bottomY >= topY + topYLabel.size.height + 2.dp.toPx()) {
+                            val bottomX = if (isRtl) {
+                                (bounds.yAxisLeft + yAxisPad).coerceIn(0f, (w - bottomYLabel.size.width).coerceAtLeast(0f))
+                            } else {
+                                (bounds.yAxisRight - bottomYLabel.size.width - yAxisPad).coerceIn(0f, (w - bottomYLabel.size.width).coerceAtLeast(0f))
+                            }
+                            drawText(bottomYLabel, topLeft = Offset(bottomX, bottomY))
                         }
 
-                        // X-axis labels
+                        // X-axis labels (strictly clamped within canvas & collision-checked in visual order)
                         val tickY = plotBottom + 3.dp.toPx()
-                        var lastRight = -100f
+                        val xGapPx = 6.dp.toPx()
+                        var lastEdge = if (isRtl) Float.POSITIVE_INFINITY else Float.NEGATIVE_INFINITY
                         for ((idx, measured) in measuredTicks) {
-                            val rawX = when (idx) {
-                                0 -> plotLeft
-                                n - 1 -> (plotRight - measured.size.width).coerceAtLeast(plotLeft)
-                                else -> (xForIdx(idx) - measured.size.width / 2f).coerceIn(plotLeft, (plotRight - measured.size.width).coerceAtLeast(plotLeft))
+                            val labelW = measured.size.width.toFloat()
+                            val desiredRaw = when {
+                                idx == 0 && !isRtl -> plotLeft
+                                idx == 0 && isRtl -> plotRight - labelW
+                                idx == n - 1 && !isRtl -> plotRight - labelW
+                                idx == n - 1 && isRtl -> plotLeft
+                                else -> xForIdx(idx) - labelW / 2f
                             }
-                            if (rawX >= lastRight + 6.dp.toPx()) {
-                                drawText(measured, topLeft = Offset(rawX, tickY))
-                                lastRight = rawX + measured.size.width
+                            val clampedX = clampCanvasLabelLeftPx(
+                                desiredLeftPx = desiredRaw,
+                                labelWidthPx = labelW,
+                                preferredMinX = plotLeft,
+                                preferredMaxX = plotRight,
+                                canvasWidthPx = w,
+                            )
+                            val fits = if (isRtl) {
+                                clampedX + labelW <= lastEdge - xGapPx
+                            } else {
+                                clampedX >= lastEdge + xGapPx
+                            }
+                            if (fits) {
+                                drawText(measured, topLeft = Offset(clampedX, tickY))
+                                lastEdge = if (isRtl) clampedX else clampedX + labelW
                             }
                         }
                     }
@@ -1726,9 +1838,22 @@ private fun UvIndexCell(
         }
     }
 
+    val spokenSubtitle = buildString {
+        append(category)
+        if (peakUvToday != null && peakUvToday >= 0.5) {
+            append(", peak ${formatUvValue(peakUvToday)}")
+            if (!peakUvTimeLabel.isNullOrBlank()) {
+                append(" at $peakUvTimeLabel")
+            }
+        }
+        if (isEstimated) {
+            append(", estimated")
+        }
+    }
+
     Column(
         modifier = modifier.semantics(mergeDescendants = true) {
-            contentDescription = "UV index $valueText, $subtitle"
+            contentDescription = "UV index $valueText, $spokenSubtitle"
         },
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -1780,9 +1905,11 @@ private fun UvScaleBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    val gradientColors = remember(colors) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val gradientColors = remember(colors, isRtl) {
         val highColor = if (colors.isDark) Color(0xFFFF8148) else Color(0xFFEC6A2C)
-        listOf(colors.positive, colors.caution, highColor, colors.danger)
+        val base = listOf(colors.positive, colors.caution, highColor, colors.danger)
+        if (isRtl) base.asReversed() else base
     }
 
     Box(
@@ -1808,7 +1935,8 @@ private fun UvScaleBar(
 
                 val safeUv = if (uvIndex.isFinite()) uvIndex.coerceAtLeast(0.0) else 0.0
                 val frac = (safeUv / 11.0).coerceIn(0.0, 1.0).toFloat()
-                val dotX = (w * frac).coerceIn(4.dp.toPx(), (w - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+                val rawDotX = if (isRtl) w * (1f - frac) else w * frac
+                val dotX = rawDotX.coerceIn(4.dp.toPx(), (w - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
                 val cy = h / 2f
                 drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = Offset(dotX, cy))
                 drawCircle(
@@ -2034,10 +2162,12 @@ private fun AqiScaleBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    val gradientColors = remember(colors) {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val gradientColors = remember(colors, isRtl) {
         val moderate = if (colors.isDark) Color(0xFFFF8148) else Color(0xFFEC6A2C)
         val extreme = if (colors.isDark) Color(0xFFB36BFF) else Color(0xFF7B2CBF)
-        listOf(colors.positive, colors.caution, moderate, colors.danger, extreme)
+        val base = listOf(colors.positive, colors.caution, moderate, colors.danger, extreme)
+        if (isRtl) base.asReversed() else base
     }
 
     Box(
@@ -2061,7 +2191,9 @@ private fun AqiScaleBar(
                     alpha = barAlpha,
                 )
 
-                val dotX = (w * fraction.coerceIn(0f, 1f)).coerceIn(4.dp.toPx(), (w - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+                val clampedFrac = fraction.coerceIn(0f, 1f)
+                val rawDotX = if (isRtl) w * (1f - clampedFrac) else w * clampedFrac
+                val dotX = rawDotX.coerceIn(4.dp.toPx(), (w - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
                 val cy = h / 2f
                 drawCircle(color = haloColor, radius = 4.2.dp.toPx(), center = Offset(dotX, cy))
                 drawCircle(color = accentColor, radius = 2.8.dp.toPx(), center = Offset(dotX, cy))

@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,6 +44,42 @@ import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
 import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+
+internal fun advisorySeverityLabel(severity: WeatherAdvisorySeverity): String = when (severity) {
+    WeatherAdvisorySeverity.EXTREME -> "Extreme"
+    WeatherAdvisorySeverity.SEVERE -> "Severe"
+    WeatherAdvisorySeverity.MODERATE -> "Moderate"
+}
+
+internal fun buildSevereAdvisoryA11ySummary(
+    advisories: List<WeatherAdvisory>,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    val primary = advisories.firstOrNull() ?: return ""
+    val severityLabel = advisorySeverityLabel(primary.severity)
+    val extraCount = (advisories.size - 1).coerceAtLeast(0)
+    val expiryText = primary.expiresMillis?.takeIf { it > 0L }?.let {
+        "Until ${formatDayAndTime(it, timeZoneId, use24Hour)}"
+    }
+    return buildString {
+        if (primary.isOfficial) {
+            append("$severityLabel official warning from ${primary.source}: ")
+        } else {
+            append("$severityLabel weather advisory: ")
+        }
+        append(primary.title)
+        if (primary.summary.isNotBlank()) {
+            append(". ${primary.summary}")
+        }
+        if (expiryText != null) {
+            append(". $expiryText")
+        }
+        if (extraCount > 0) {
+            append(". Plus ${Formatters.formatCount(extraCount, "more advisory", "more advisories")}")
+        }
+    }
+}
 
 /**
  * Calm minimalist severe-weather advisory strip rendered with 1.dp hairlines and subtle semantic
@@ -69,13 +106,8 @@ fun SevereAdvisoryStrip(
     val borderAlpha = if (colors.isDark) 0.40f else 0.28f
     val extraCount = (advisories.size - 1).coerceAtLeast(0)
 
-    val a11yLabel = buildString {
-        append(if (primary.isOfficial) "Official warning from ${primary.source}. " else "Severe weather advisory. ")
-        append("${primary.title}. ${primary.summary}")
-        if (extraCount > 0) {
-            append(". Plus ${Formatters.formatCount(extraCount, "more advisory", "more advisories")}.")
-        }
-        append(if (expanded) " Double-tap to collapse." else " Double-tap for details.")
+    val a11yLabel = remember(advisories, timeZoneId, use24Hour) {
+        buildSevereAdvisoryA11ySummary(advisories, timeZoneId, use24Hour)
     }
 
     Column(
@@ -272,16 +304,20 @@ private fun AdvisoryDetailRow(
 
             val peakIdx = advisory.peakHourIndex?.takeIf { it >= 0 }
             if (peakIdx != null) {
+                val inspectLabel = stringResource(R.string.advisory_inspect_hour)
                 Box(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button) { onJumpToHour(peakIdx) }
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "$inspectLabel for ${advisory.title}"
+                        }
                         .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = stringResource(R.string.advisory_inspect_hour),
+                        text = inspectLabel,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = accent,
                     )

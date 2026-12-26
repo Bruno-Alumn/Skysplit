@@ -38,9 +38,12 @@ import java.net.NoRouteToHostException
 import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * Wi-Fi-only preload policy for adjacent radar animation frames.
@@ -315,7 +318,14 @@ class TileCache internal constructor(
     private val rainViewerTimestamps = ArrayDeque<Long>()
 
     /** Instant O(1) main-thread memory lookup. */
-    fun getCached(url: String): Bitmap? = memory.get(url)
+    fun getCached(url: String): Bitmap? {
+        val bmp = memory.get(url) ?: return null
+        if (bmp.isRecycled) {
+            memory.remove(url)
+            return null
+        }
+        return bmp
+    }
 
     /** Number of currently tracked in-flight downloads (visible in tests for cancellation-leak verification). */
     internal fun inFlightCount(): Int = inFlight.size
@@ -360,6 +370,7 @@ class TileCache internal constructor(
         val pendingOptional = optionalUrls
             .distinct()
             .filterNot { it in visibleSet || shouldSkip(it, now) }
+            .take(MAX_PREFETCH_BATCH_SIZE)
 
         val previousVisibleJob = visibleJob.get()
         if (pendingVisible.isNotEmpty()) {
@@ -373,9 +384,10 @@ class TileCache internal constructor(
             }
             activeVisibleLoads.update { it + entries.size }
             for ((url, entry) in entries) {
+                val released = AtomicBoolean(false)
                 val childJob = batchScope.launch(Dispatchers.IO) {
                     try {
-                        val loaded = awaitAcquiredEntry(url, entry)
+                        val loaded = awaitAcquiredEntry(url, entry, released)
                         if (loaded != null) onTileLoaded()
                     } catch (ce: CancellationException) {
                         throw ce
@@ -384,6 +396,8 @@ class TileCache internal constructor(
                     }
                 }
                 childJob.invokeOnCompletion {
+                    // Guarantee waiter release even if cancelled before Dispatchers.IO starts executing.
+                    releaseInFlightOnce(url, entry, released)
                     activeVisibleLoads.update { (it - 1).coerceAtLeast(0) }
                 }
             }
@@ -467,19 +481,28 @@ class TileCache internal constructor(
         }
     }
 
-    private suspend fun awaitAcquiredEntry(url: String, entry: InFlightEntry): Bitmap? {
+    private fun releaseInFlightOnce(url: String, entry: InFlightEntry, released: AtomicBoolean) {
+        if (!released.compareAndSet(false, true)) return
+        val remaining = entry.waiters.decrementAndGet()
+        if (remaining <= 0 && !entry.deferred.isCompleted) {
+            synchronized(inFlightLock) {
+                if (entry.waiters.get() <= 0 && !entry.deferred.isCompleted) {
+                    inFlight.remove(url, entry)
+                    entry.deferred.cancel()
+                }
+            }
+        }
+    }
+
+    private suspend fun awaitAcquiredEntry(
+        url: String,
+        entry: InFlightEntry,
+        released: AtomicBoolean = AtomicBoolean(false),
+    ): Bitmap? {
         try {
             return entry.deferred.await()
         } finally {
-            val remaining = entry.waiters.decrementAndGet()
-            if (remaining <= 0 && !entry.deferred.isCompleted) {
-                synchronized(inFlightLock) {
-                    if (entry.waiters.get() <= 0 && !entry.deferred.isCompleted) {
-                        inFlight.remove(url, entry)
-                        entry.deferred.cancel()
-                    }
-                }
-            }
+            releaseInFlightOnce(url, entry, released)
         }
     }
 
@@ -616,6 +639,7 @@ class TileCache internal constructor(
     }
 
     private suspend fun awaitRainViewerSlot() {
+        var reservedSlot: Long? = null
         val waitMs = rateLimitMutex.withLock {
             val now = System.currentTimeMillis()
             while (rainViewerTimestamps.isNotEmpty() && now - rainViewerTimestamps.first() >= RATE_WINDOW_MILLIS) {
@@ -627,11 +651,24 @@ class TileCache internal constructor(
             } else {
                 val slotTime = rainViewerTimestamps.first() + RATE_WINDOW_MILLIS
                 rainViewerTimestamps.addLast(slotTime)
+                reservedSlot = slotTime
                 (slotTime - now).coerceAtLeast(0L)
             }
         }
         if (waitMs > 0L) {
-            delay(waitMs)
+            try {
+                delay(waitMs)
+            } catch (ce: CancellationException) {
+                val slotToRelease = reservedSlot
+                if (slotToRelease != null) {
+                    withContext(NonCancellable) {
+                        rateLimitMutex.withLock {
+                            rainViewerTimestamps.remove(slotToRelease)
+                        }
+                    }
+                }
+                throw ce
+            }
         }
     }
 
@@ -654,7 +691,11 @@ class TileCache internal constructor(
         val boundsOptions = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOptions)
+        try {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOptions)
+        } catch (_: Exception) {
+            return null
+        }
         if (!isAllowedDecodedDimensions(boundsOptions.outWidth, boundsOptions.outHeight, isOsm)) {
             return null
         }
@@ -666,6 +707,8 @@ class TileCache internal constructor(
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         } catch (_: OutOfMemoryError) {
             memory.trimToSize(memory.maxSize() / 2)
+            null
+        } catch (_: Exception) {
             null
         } ?: return null
         if (!isOsm && isFullyTransparent(bitmap)) {
@@ -703,6 +746,7 @@ class TileCache internal constructor(
         internal const val MAX_DECODED_TILE_BYTES: Long = 4L * 1024L * 1024L
         private const val MAX_CONCURRENT_REQUESTS: Int = 6
         private const val MAX_CONCURRENT_PREFETCH: Int = 2
+        private const val MAX_PREFETCH_BATCH_SIZE: Int = 32
         private const val FAILURE_BACKOFF_MILLIS: Long = 30_000L
         private const val OFFLINE_FAILURE_THRESHOLD: Int = 2
         private const val OFFLINE_BACKOFF_MILLIS: Long = 10_000L

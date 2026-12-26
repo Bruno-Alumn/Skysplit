@@ -484,6 +484,79 @@ object RadarMath {
         return "$cleanHost$cleanPath/$RAINVIEWER_TILE_SIZE/${coord.z}/${coord.x}/${coord.y}/$RAINVIEWER_COLOR_SCHEME/$RAINVIEWER_OPTIONS.png"
     }
 
+    /**
+     * Sorts & deduplicates RainViewer manifest frames chronologically by `epochSeconds`:
+     * - Drops invalid timestamps (`<= 0`) or unsafe/blank tile paths.
+     * - Deduplicates colliding timestamps, preferring observed (`!isForecast`) over forecast.
+     * - Strips any forecast frame whose timestamp is `<=` the latest observed past frame.
+     */
+    fun normalizeFrames(frames: List<RadarFrame>): List<RadarFrame> {
+        if (frames.isEmpty()) return emptyList()
+        val byEpoch = LinkedHashMap<Long, RadarFrame>(frames.size)
+        for (frame in frames) {
+            if (frame.epochSeconds <= 0L || !isSafeFramePath(frame.path)) continue
+            val existing = byEpoch[frame.epochSeconds]
+            if (existing == null || (existing.isForecast && !frame.isForecast)) {
+                byEpoch[frame.epochSeconds] = frame
+            }
+        }
+        if (byEpoch.isEmpty()) return emptyList()
+        val sorted = byEpoch.values.sortedWith(
+            compareBy<RadarFrame> { it.epochSeconds }.thenBy { if (it.isForecast) 1 else 0 },
+        )
+        val latestPastEpoch = sorted.lastOrNull { !it.isForecast }?.epochSeconds
+        return if (latestPastEpoch == null) {
+            sorted
+        } else {
+            sorted.filter { !it.isForecast || it.epochSeconds > latestPastEpoch }
+        }
+    }
+
+    /**
+     * Resolves a safe active frame index after a manifest refresh:
+     * - Returns `0` for empty manifests.
+     * - If the user was on the previous "Now" (`latestPastIndex`) frame while paused (or had no
+     *   prior frames), snaps cleanly to the new `latestPastIndex`.
+     * - If the user was scrubbing a specific timestamp or actively playing, preserves the same
+     *   `epochSeconds` (or clamps to the nearest timestamp if it rolled off the window).
+     */
+    fun resolveFrameIndexAfterRefresh(
+        previousFrames: List<RadarFrame>,
+        previousIndex: Int,
+        newFrames: List<RadarFrame>,
+        wasPlaying: Boolean,
+    ): Int {
+        if (newFrames.isEmpty()) return 0
+        val newLatestPast = newFrames.indexOfLast { !it.isForecast }.coerceAtLeast(0)
+        val prevFrame = previousFrames.getOrNull(previousIndex) ?: return newLatestPast
+        val prevLatestPast = previousFrames.indexOfLast { !it.isForecast }.coerceAtLeast(0)
+        if (!wasPlaying && previousIndex == prevLatestPast) {
+            return newLatestPast
+        }
+        val exactIdx = newFrames.indexOfFirst { it.epochSeconds == prevFrame.epochSeconds }
+        if (exactIdx >= 0) return exactIdx
+        var nearestIdx = 0
+        var bestDist = Long.MAX_VALUE
+        for (i in newFrames.indices) {
+            val dist = abs(newFrames[i].epochSeconds - prevFrame.epochSeconds)
+            if (dist < bestDist) {
+                bestDist = dist
+                nearestIdx = i
+            }
+        }
+        return nearestIdx.coerceIn(0, newFrames.lastIndex)
+    }
+
+    /** Maps a normalized `[0, 1]` scrubber fraction to physical X coordinate in LTR or RTL. */
+    fun scrubberXForFraction(fraction: Float, widthPx: Float, isRtl: Boolean = false): Float {
+        if (!fraction.isFinite() || !widthPx.isFinite() || widthPx <= 0f) return 0f
+        val clamped = fraction.coerceIn(0f, 1f)
+        return if (isRtl) widthPx * (1f - clamped) else widthPx * clamped
+    }
+
+    private fun isSafeFramePath(path: String): Boolean =
+        path.startsWith("/") && path.length > 1 && !path.contains("..") && !path.any { it.isWhitespace() }
+
     fun formatRadarTimestamp(
         frames: List<RadarFrame>,
         activeIndex: Int,
@@ -492,13 +565,18 @@ object RadarMath {
         use24Hour: Boolean,
     ): RadarTimestampLabel? {
         val frame = frames.getOrNull(activeIndex) ?: return null
-        val latestPastIndex = frames.indexOfLast { !it.isForecast }.coerceAtLeast(0)
-        val latestPast = frames[latestPastIndex]
+        val rawLatestPastIndex = frames.indexOfLast { !it.isForecast }
+        val hasPastFrame = rawLatestPastIndex >= 0
         val frameMillis = frame.epochSeconds * 1000L
-        val latestPastMillis = latestPast.epochSeconds * 1000L
-        val offsetMinutes = ((frameMillis - latestPastMillis) / 60_000L).toInt()
-        val isLiveNow = !frame.isForecast &&
-            activeIndex == latestPastIndex &&
+        val referenceMillis = if (hasPastFrame) {
+            frames[rawLatestPastIndex].epochSeconds * 1000L
+        } else {
+            nowMillis
+        }
+        val offsetMinutes = ((frameMillis - referenceMillis) / 60_000L).toInt()
+        val isLiveNow = hasPastFrame &&
+            !frame.isForecast &&
+            activeIndex == rawLatestPastIndex &&
             abs(nowMillis - frameMillis) < MAX_LIVE_AGE_MILLIS
 
         val pattern = if (use24Hour) "HH:mm" else "h:mm a"
@@ -506,6 +584,7 @@ object RadarMath {
 
         val relativeText = when {
             isLiveNow -> "Now"
+            frame.isForecast && offsetMinutes <= 0 -> "Forecast"
             offsetMinutes == 0 -> "Latest"
             offsetMinutes < 0 -> formatMinutesAgo(abs(offsetMinutes))
             else -> formatMinutesAhead(offsetMinutes)
