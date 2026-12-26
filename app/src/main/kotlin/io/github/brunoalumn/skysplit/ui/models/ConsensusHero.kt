@@ -32,14 +32,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
@@ -141,6 +144,7 @@ private fun IdleConsensusHero(
                 ),
                 color = colors.softInk,
                 maxLines = 1,
+                modifier = Modifier.semantics { heading() },
             )
             val weightedMedianTemp = current?.temperatureC?.takeIf { comparison.isAccuracyWeighted }
             val unweightedTemp = weightedMedianTemp?.unweightedMedian
@@ -251,7 +255,7 @@ private fun IdleConsensusHero(
             if (tempEnv != null && tempEnv.count >= 2) {
                 if (isNotEmpty()) append("  ·  ")
                 append(
-                    "${tempEnv.count} models: " +
+                    "${Formatters.formatCount(tempEnv.count, "model", "models")}: " +
                         "${formatTemperature(tempEnv.min, settings.tempUnit, 1)}–" +
                         formatTemperature(tempEnv.max, settings.tempUnit, 1),
                 )
@@ -338,6 +342,7 @@ private fun PinnedScrubReadout(
                     color = colors.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
                 )
                 AgreementBadge(level = hour.agreement, prefix = null)
             }
@@ -413,7 +418,7 @@ private fun PinnedScrubReadout(
                         listOfNotNull(dirPart, gustPart).joinToString(" · ").ifEmpty { null }
                     }
                     metric == MetricKind.RAIN -> if (hour.rainReportingModelCount > 0) {
-                        "${hour.rainyModelCount}/${hour.rainReportingModelCount} models see rain"
+                        Formatters.formatModelRainRatio(hour.rainyModelCount, hour.rainReportingModelCount, "rain")
                     } else {
                         null
                     }
@@ -568,6 +573,7 @@ private fun ModelValuesStrip(
                         .clickable(role = Role.Button, onClick = { onToggleFocusedModel(model) })
                         .semantics {
                             selected = isFocused
+                            stateDescription = if (isFocused) "Comparing against consensus" else "Not focused"
                             contentDescription = buildString {
                                 append("${model.displayName} $valueStr")
                                 if (deltaStr != null) append(", $deltaStr versus consensus")

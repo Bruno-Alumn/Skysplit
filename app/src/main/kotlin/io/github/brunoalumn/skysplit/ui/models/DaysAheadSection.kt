@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.DailyModelSummary
@@ -76,7 +77,6 @@ import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import io.github.brunoalumn.skysplit.ui.theme.thermalColor
-import java.util.Locale
 import kotlin.math.sqrt
 
 /**
@@ -205,7 +205,7 @@ private fun DayOutlookRow(
     val rowA11yDescription = buildString {
         append("$dayFullName: high $highStr, low $lowStr, ${agreementLabel(day.agreement)} agreement")
         if (day.totalModelCount > 0) {
-            append(", ${day.rainyModelCount} of ${day.totalModelCount} models see rain")
+            append(", ${day.rainyModelCount} of ${day.totalModelCount} ${Formatters.pluralize(day.totalModelCount, "model", "models")} ${if (day.totalModelCount == 1) "sees" else "see"} rain")
         }
         if (isChartFocused) append(", focused in main chart")
     }
@@ -407,7 +407,7 @@ private fun DayExpandedEnvelopePanel(
     val maxSpreadC = maxOf(day.highTempC?.spread ?: 0.0, day.lowTempC?.spread ?: 0.0)
     val spreadText = if (maxSpreadC >= 0.05) {
         val delta = convertTemperatureDelta(maxSpreadC, settings.tempUnit)
-        String.format(locale, "%.1f° spread", delta)
+        "${Formatters.formatNumber(delta, 1, locale)}° spread"
     } else {
         null
     }
@@ -804,8 +804,13 @@ private fun DayPrecipitationSplitBlock(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             RainDropGlyph(color = colors.softInk, filled = false, size = 11.dp)
+            val dryText = when {
+                day.totalModelCount <= 0 -> "Dry"
+                day.totalModelCount == 1 -> "1 model dry"
+                else -> "All ${Formatters.formatCount(day.totalModelCount, "model", "models")} dry"
+            }
             Text(
-                text = if (day.totalModelCount > 0) "All ${day.totalModelCount} models dry" else "Dry",
+                text = dryText,
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.softInk,
             )
@@ -848,7 +853,7 @@ private fun DayPrecipitationSplitBlock(
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Precipitation (${day.rainyModelCount}/${day.totalModelCount} models)",
+                text = "Precipitation (${day.rainyModelCount}/${day.totalModelCount} ${Formatters.pluralize(day.totalModelCount, "model", "models")})",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.softInk,
                 maxLines = 1,
@@ -982,10 +987,9 @@ private fun DayModelPill(
 private fun formatDayAccumBare(mm: Double, unit: PrecipUnit): String {
     if (!mm.isFinite()) return "--"
     val safe = mm.coerceAtLeast(0.0)
-    val locale = Locale.getDefault()
     return when (unit) {
-        PrecipUnit.MM -> if (safe >= 10.0) String.format(locale, "%.0f", safe) else String.format(locale, "%.1f", safe)
-        PrecipUnit.INCHES -> String.format(locale, "%.2f", safe / 25.4)
+        PrecipUnit.MM -> Formatters.formatNumber(safe, if (safe >= 10.0) 0 else 1)
+        PrecipUnit.INCHES -> Formatters.formatNumber(safe / 25.4, 2)
     }
 }
 
@@ -995,12 +999,11 @@ private fun formatDayAccum(mm: Double, unit: PrecipUnit): String =
 private fun formatDaySnowDepth(cm: Double, unit: PrecipUnit): String {
     if (!cm.isFinite()) return "--"
     val safe = cm.coerceAtLeast(0.0)
-    val locale = Locale.getDefault()
     return when (unit) {
-        PrecipUnit.MM -> if (safe >= 10.0) String.format(locale, "%.0f cm", safe) else String.format(locale, "%.1f cm", safe)
+        PrecipUnit.MM -> "${Formatters.formatNumber(safe, if (safe >= 10.0) 0 else 1)} cm"
         PrecipUnit.INCHES -> {
             val inches = safe / 2.54
-            if (inches >= 10.0) String.format(locale, "%.0f in", inches) else String.format(locale, "%.1f in", inches)
+            "${Formatters.formatNumber(inches, if (inches >= 10.0) 0 else 1)} in"
         }
     }
 }

@@ -114,17 +114,13 @@ internal fun unitLabel(metric: MetricKind, settings: AppSettings): String = when
     MetricKind.HUMIDITY -> "%"
 }
 
-internal fun formatTemperature(celsius: Double, unit: TempUnit, decimals: Int = 0): String {
-    if (!celsius.isFinite()) return "--°"
-    val converted = convertTemperature(celsius, unit)
-    if (!converted.isFinite()) return "--°"
-    val safe = if (abs(converted) < 0.05) 0.0 else converted
-    return if (decimals <= 0) {
-        "${safe.roundToInt()}°"
-    } else {
-        String.format(Locale.getDefault(), "%.${decimals}f°", safe)
-    }
-}
+internal fun formatTemperature(celsius: Double, unit: TempUnit, decimals: Int = 0): String =
+    Formatters.formatTemperature(
+        celsius = celsius,
+        unit = unit,
+        decimals = decimals.coerceAtLeast(0),
+        includeUnitSymbol = false,
+    )
 
 internal fun formatMetricValue(
     siValue: Double,
@@ -142,39 +138,46 @@ internal fun formatMetricValue(
     }
     val v = convertMetric(siValue, metric, settings)
     if (!v.isFinite()) return "--"
-    val locale = Locale.getDefault()
     return when (metric) {
-        MetricKind.TEMP -> {
-            val safe = if (abs(v) < 0.05) 0.0 else v
-            if (compact) "${safe.roundToInt()}°" else String.format(locale, "%.1f°", safe)
-        }
-        MetricKind.WIND -> {
-            val rounded = v.coerceAtLeast(0.0).roundToInt()
-            if (compact) "$rounded" else "$rounded ${settings.windUnit.symbol}"
-        }
+        MetricKind.TEMP -> Formatters.formatTemperature(
+            celsius = siValue,
+            unit = settings.tempUnit,
+            decimals = if (compact) 0 else 1,
+            includeUnitSymbol = false,
+        )
+        MetricKind.WIND -> Formatters.formatWindSpeed(
+            speedMs = siValue.coerceAtLeast(0.0),
+            unit = settings.windUnit,
+            decimals = 0,
+            includeUnit = !compact,
+        )
         MetricKind.RAIN -> {
             val safeSi = siValue.coerceAtLeast(0.0)
             val safeV = v.coerceAtLeast(0.0)
             if (settings.precipUnit == PrecipUnit.INCHES) {
                 if (safeV < 0.005) {
-                    if (compact) "0" else "0 in"
+                    val zero = Formatters.formatNumber(0.0, 0)
+                    if (compact) zero else "$zero in"
                 } else {
-                    val pattern = if (safeV < 0.1) "%.2f" else "%.1f"
-                    val num = String.format(locale, pattern, safeV)
+                    val decimals = if (safeV < 0.1) 2 else 1
+                    val num = Formatters.formatNumber(safeV, decimals)
                     if (compact) num else "$num in"
                 }
             } else {
                 if (safeSi < 0.05) {
-                    if (compact) "0" else "0 mm"
+                    val zero = Formatters.formatNumber(0.0, 0)
+                    if (compact) zero else "$zero mm"
                 } else {
-                    val num = if (safeV >= 10.0) "${safeV.roundToInt()}" else String.format(locale, "%.1f", safeV)
+                    val decimals = if (safeV >= 10.0) 0 else 1
+                    val num = Formatters.formatNumber(safeV, decimals)
                     if (compact) num else "$num mm"
                 }
             }
         }
         MetricKind.CLOUDS, MetricKind.HUMIDITY -> {
-            val pct = v.roundToInt().coerceIn(0, 100)
-            if (compact) "$pct" else "$pct%"
+            val pct = v.coerceIn(0.0, 100.0)
+            val num = Formatters.formatNumber(pct, 0)
+            if (compact) num else "$num%"
         }
     }
 }
@@ -187,16 +190,15 @@ internal fun formatSpread(
     if (!siSpread.isFinite()) return "--"
     val d = abs(convertMetricDelta(siSpread, metric, settings))
     if (!d.isFinite()) return "--"
-    val locale = Locale.getDefault()
     return when (metric) {
-        MetricKind.TEMP -> String.format(locale, "%.1f°", d)
-        MetricKind.WIND -> "${d.roundToInt()} ${settings.windUnit.symbol}"
+        MetricKind.TEMP -> "${Formatters.formatNumber(d, 1)}°"
+        MetricKind.WIND -> "${Formatters.formatNumber(d, 0)} ${settings.windUnit.symbol}"
         MetricKind.RAIN -> if (settings.precipUnit == PrecipUnit.INCHES) {
-            String.format(locale, "%.2f in", d)
+            "${Formatters.formatNumber(d, 2)} in"
         } else {
-            String.format(locale, "%.1f mm", d)
+            "${Formatters.formatNumber(d, 1)} mm"
         }
-        MetricKind.CLOUDS, MetricKind.HUMIDITY -> "${d.roundToInt()}%"
+        MetricKind.CLOUDS, MetricKind.HUMIDITY -> "${Formatters.formatNumber(d, 0)}%"
     }
 }
 
@@ -206,18 +208,20 @@ internal fun formatHalfSpread(
     settings: AppSettings,
 ): String {
     if (!envelope.spread.isFinite()) return "±--"
+    if (metric == MetricKind.TEMP) {
+        return Formatters.formatHalfSpread(envelope.spread, settings.tempUnit)
+    }
     val half = abs(convertMetricDelta(envelope.spread / 2.0, metric, settings))
     if (!half.isFinite()) return "±--"
-    val locale = Locale.getDefault()
     return when (metric) {
-        MetricKind.TEMP -> String.format(locale, "±%.1f°", half)
-        MetricKind.WIND -> "±${half.roundToInt()} ${settings.windUnit.symbol}"
+        MetricKind.TEMP -> Formatters.formatHalfSpread(envelope.spread, settings.tempUnit)
+        MetricKind.WIND -> "±${Formatters.formatNumber(half, 0)} ${settings.windUnit.symbol}"
         MetricKind.RAIN -> if (settings.precipUnit == PrecipUnit.INCHES) {
-            String.format(locale, "±%.2f in", half)
+            "±${Formatters.formatNumber(half, 2)} in"
         } else {
-            String.format(locale, "±%.1f mm", half)
+            "±${Formatters.formatNumber(half, 1)} mm"
         }
-        MetricKind.CLOUDS, MetricKind.HUMIDITY -> "±${half.roundToInt()}%"
+        MetricKind.CLOUDS, MetricKind.HUMIDITY -> "±${Formatters.formatNumber(half, 0)}%"
     }
 }
 
@@ -342,10 +346,11 @@ internal fun formatHourShort(
     epochMillis: Long,
     timeZoneId: String,
     use24Hour: Boolean,
-): String {
-    val pattern = if (use24Hour) "HH" else "ha"
-    return formatWithCache(pattern, timeZoneId, epochMillis).lowercase(Locale.getDefault())
-}
+): String = Formatters.formatClockHour(
+    epochMillis = epochMillis,
+    timeZone = cityTimeZone(timeZoneId),
+    clockFormat = if (use24Hour) ClockFormat.H24 else ClockFormat.H12,
+)
 
 internal fun formatClockTime(
     epochMillis: Long,
@@ -434,10 +439,10 @@ internal fun formatComparisonHeadline(
         firstRainHours.sort()
         val medianStartHour = firstRainHours[(firstRainHours.size - 1) / 2]
         return if (medianStartHour == 0) {
-            "$rainModels/$totalRainReporting models see rain now"
+            Formatters.formatModelRainRatio(rainModels, totalRainReporting, "rain now")
         } else {
             val timeText = formatClockTime(hourly[medianStartHour].epochMillis, comparison.city.timeZoneId, use24Hour)
-            "$rainModels/$totalRainReporting models see rain from $timeText"
+            Formatters.formatModelRainRatio(rainModels, totalRainReporting, "rain from $timeText")
         }
     }
     return comparison.summaryHeadline
@@ -479,7 +484,6 @@ internal fun formatSignedDelta(
     if (!siDelta.isFinite()) return "--"
     val d = convertMetricDelta(siDelta, metric, settings)
     if (!d.isFinite()) return "--"
-    val locale = Locale.getDefault()
     val signThreshold = when (metric) {
         MetricKind.TEMP -> 0.05
         MetricKind.RAIN -> if (settings.precipUnit == PrecipUnit.INCHES) 0.005 else 0.05
@@ -492,14 +496,14 @@ internal fun formatSignedDelta(
     }
     val mag = abs(d)
     return when (metric) {
-        MetricKind.TEMP -> "$prefix${String.format(locale, "%.1f°", if (mag < 0.05) 0.0 else mag)}"
-        MetricKind.WIND -> "$prefix${mag.roundToInt()} ${settings.windUnit.symbol}"
+        MetricKind.TEMP -> "$prefix${Formatters.formatNumber(if (mag < 0.05) 0.0 else mag, 1)}°"
+        MetricKind.WIND -> "$prefix${Formatters.formatNumber(mag, 0)} ${settings.windUnit.symbol}"
         MetricKind.RAIN -> if (settings.precipUnit == PrecipUnit.INCHES) {
-            "$prefix${String.format(locale, "%.2f in", if (mag < 0.005) 0.0 else mag)}"
+            "$prefix${Formatters.formatNumber(if (mag < 0.005) 0.0 else mag, 2)} in"
         } else {
-            "$prefix${String.format(locale, "%.1f mm", if (mag < 0.05) 0.0 else mag)}"
+            "$prefix${Formatters.formatNumber(if (mag < 0.05) 0.0 else mag, 1)} mm"
         }
-        MetricKind.CLOUDS, MetricKind.HUMIDITY -> "$prefix${mag.roundToInt()}%"
+        MetricKind.CLOUDS, MetricKind.HUMIDITY -> "$prefix${Formatters.formatNumber(mag, 0)}%"
     }
 }
 
@@ -556,10 +560,10 @@ internal fun formatUvValue(uv: Double): String {
     if (!uv.isFinite()) return "--"
     val safe = uv.coerceAtLeast(0.0)
     return if (safe < 0.05) {
-        "0"
+        Formatters.formatNumber(0.0, 0)
     } else if (safe < 10.0) {
-        String.format(Locale.getDefault(), "%.1f", safe)
+        Formatters.formatNumber(safe, 1)
     } else {
-        "${safe.roundToInt()}"
+        Formatters.formatNumber(safe, 0)
     }
 }

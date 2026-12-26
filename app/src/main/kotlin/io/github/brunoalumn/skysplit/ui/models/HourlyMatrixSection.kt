@@ -54,6 +54,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
@@ -316,7 +317,7 @@ fun HourlyMatrixSection(
     val currentOnSelect by rememberUpdatedState(onSelectLocalIndex)
 
     val matrixA11yDescription = remember(columns, metric, unitStr, models.size) {
-        "Hourly ${metric.label.lowercase()} table in $unitStr across ${models.size} models and ${columns.size} time slots"
+        "Hourly ${metric.label.lowercase()} table in $unitStr across ${Formatters.formatCount(models.size, "model", "models")} and ${Formatters.formatCount(columns.size, "time slot", "time slots")}"
     }
     val matrixA11yState = remember(columns, selectedColIndex, metric, settings, tzId, use24Hour) {
         val colIdx = selectedColIndex ?: return@remember ""

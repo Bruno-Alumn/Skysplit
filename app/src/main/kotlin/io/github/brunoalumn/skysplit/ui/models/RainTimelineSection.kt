@@ -48,13 +48,13 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.PrecipitationTotals24h
 import io.github.brunoalumn.skysplit.core.model.RainTimeline
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
-import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.sqrt
 
@@ -120,8 +120,13 @@ fun RainTimelineSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 RainDropGlyph(color = colors.softInk, filled = false, size = 13.dp)
+                val fallbackDry = if (timeline.rows.size == 1) {
+                    "1 model dry for 24 h"
+                } else {
+                    "All ${Formatters.formatCount(timeline.rows.size, "model", "models")} dry for 24 h"
+                }
                 Text(
-                    text = resolvedHeadline.ifBlank { "All ${timeline.rows.size} models dry for 24 h" },
+                    text = resolvedHeadline.ifBlank { fallbackDry },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.softInk,
                     maxLines = 2,
@@ -311,7 +316,7 @@ private fun PrecipitationTotalsSplitBar(
             }
             if (totals.medianTotalMm < 0.05 && rangeText != null) {
                 Text(
-                    text = "Minority precipitation signal across ${totals.modelCount} models",
+                    text = "Minority precipitation signal across ${Formatters.formatCount(totals.modelCount, "model", "models")}",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.softInk,
                 )
@@ -323,10 +328,9 @@ private fun PrecipitationTotalsSplitBar(
 private fun formatAccumulationBare(mm: Double, unit: PrecipUnit): String {
     if (!mm.isFinite()) return "--"
     val safe = mm.coerceAtLeast(0.0)
-    val locale = Locale.getDefault()
     return when (unit) {
-        PrecipUnit.MM -> if (safe >= 10.0) String.format(locale, "%.0f", safe) else String.format(locale, "%.1f", safe)
-        PrecipUnit.INCHES -> String.format(locale, "%.2f", safe / 25.4)
+        PrecipUnit.MM -> Formatters.formatNumber(safe, if (safe >= 10.0) 0 else 1)
+        PrecipUnit.INCHES -> Formatters.formatNumber(safe / 25.4, 2)
     }
 }
 
@@ -336,12 +340,11 @@ private fun formatAccumulation(mm: Double, unit: PrecipUnit): String =
 private fun formatSnowDepth(cm: Double, unit: PrecipUnit): String {
     if (!cm.isFinite()) return "--"
     val safe = cm.coerceAtLeast(0.0)
-    val locale = Locale.getDefault()
     return when (unit) {
-        PrecipUnit.MM -> if (safe >= 10.0) String.format(locale, "%.0f cm", safe) else String.format(locale, "%.1f cm", safe)
+        PrecipUnit.MM -> "${Formatters.formatNumber(safe, if (safe >= 10.0) 0 else 1)} cm"
         PrecipUnit.INCHES -> {
             val inches = safe / 2.54
-            if (inches >= 10.0) String.format(locale, "%.0f in", inches) else String.format(locale, "%.1f in", inches)
+            "${Formatters.formatNumber(inches, if (inches >= 10.0) 0 else 1)} in"
         }
     }
 }
@@ -413,14 +416,14 @@ private fun RainStripsBlock(
                                 append(row.model.displayName)
                                 append(": ")
                                 if (wetHours.isEmpty()) {
-                                    append("dry for $hourCount hours")
+                                    append("dry for ${Formatters.formatCount(hourCount, "hour", "hours")}")
                                 } else {
                                     val firstStr = formatClockTime(timeline.startMillis + wetHours.first() * 3_600_000L, timeZoneId, use24Hour)
                                     val lastStr = formatClockTime(timeline.startMillis + (wetHours.last() + 1) * 3_600_000L, timeZoneId, use24Hour)
-                                    append("rain from $firstStr to $lastStr (${wetHours.size} ${if (wetHours.size == 1) "hour" else "hours"})")
+                                    append("rain from $firstStr to $lastStr (${Formatters.formatCount(wetHours.size, "hour", "hours")})")
                                 }
                                 if (missingCount > 0) {
-                                    append(", no data for $missingCount ${if (missingCount == 1) "hour" else "hours"}")
+                                    append(", no data for ${Formatters.formatCount(missingCount, "hour", "hours")}")
                                 }
                             }
                         }

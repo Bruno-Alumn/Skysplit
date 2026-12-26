@@ -235,23 +235,40 @@ class ForecastClient(
         val direct = fetchGeocodingResults(sanitized, language)
         if (direct.isNotEmpty()) return@withContext direct
 
-        // Handle "City, Country/Region" queries (Open-Meteo's name param expects a place name alone).
-        val commaIdx = sanitized.indexOf(',')
-        if (commaIdx > 0) {
-            val primary = sanitized.substring(0, commaIdx).trim()
-            val qualifier = sanitized.substring(commaIdx + 1).trim()
+        // Handle "City, Region/Country" queries including multi-comma ("Portland, Oregon, US")
+        // and Arabic/CJK commas ("القاهرة، مصر", "東京、日本").
+        val parts = sanitized.split(',', '،', '、', '，')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (parts.size >= 2) {
+            val primary = parts[0]
+            val qualifiers = parts.drop(1)
+                .map { Formatters.foldForComparison(it) }
+                .filter { it.isNotEmpty() }
             if (primary.length >= 2) {
-                val primaryResults = fetchGeocodingResults(primary, language)
+                var primaryResults = fetchGeocodingResults(primary, language)
+                if (primaryResults.isEmpty()) {
+                    val foldedPrimary = Formatters.foldForComparison(primary)
+                    if (foldedPrimary.length >= 2 && foldedPrimary != primary.lowercase(Locale.ROOT)) {
+                        primaryResults = fetchGeocodingResults(foldedPrimary, language)
+                    }
+                }
                 if (primaryResults.isNotEmpty()) {
-                    val foldedQual = Formatters.foldForComparison(qualifier)
-                    if (foldedQual.isNotEmpty()) {
-                        val filtered = primaryResults.filter { city ->
+                    if (qualifiers.isNotEmpty()) {
+                        val allMatched = primaryResults.filter { city ->
                             val hay = Formatters.foldForComparison(
                                 "${city.region} ${city.country} ${city.countryCode}",
                             )
-                            foldedQual in hay
+                            qualifiers.all { it in hay }
                         }
-                        if (filtered.isNotEmpty()) return@withContext filtered
+                        if (allMatched.isNotEmpty()) return@withContext allMatched
+                        val anyMatched = primaryResults.filter { city ->
+                            val hay = Formatters.foldForComparison(
+                                "${city.region} ${city.country} ${city.countryCode}",
+                            )
+                            qualifiers.any { it in hay }
+                        }
+                        if (anyMatched.isNotEmpty()) return@withContext anyMatched
                     }
                     return@withContext primaryResults
                 }

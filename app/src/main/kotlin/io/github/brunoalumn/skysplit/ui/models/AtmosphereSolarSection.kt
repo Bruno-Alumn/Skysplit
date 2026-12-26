@@ -76,6 +76,7 @@ import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.AirQualityMetrics
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.engine.SolarCalculator
 import io.github.brunoalumn.skysplit.core.model.AirQualityForecast
 import io.github.brunoalumn.skysplit.core.model.AirQualityPoint
@@ -913,8 +914,8 @@ private fun FeelsLikeCell(
     val subtitle = when {
         diffC == null -> "Apparent temperature"
         abs(convertTemperatureDelta(diffC, settings.tempUnit)) < 0.6 -> "Matches actual"
-        diffC < 0 -> "${abs(convertTemperatureDelta(diffC, settings.tempUnit)).roundToInt()}° colder than actual"
-        else -> "${abs(convertTemperatureDelta(diffC, settings.tempUnit)).roundToInt()}° warmer than actual"
+        diffC < 0 -> "${Formatters.formatNumber(abs(convertTemperatureDelta(diffC, settings.tempUnit)), 0)}° colder than actual"
+        else -> "${Formatters.formatNumber(abs(convertTemperatureDelta(diffC, settings.tempUnit)), 0)}° warmer than actual"
     }
 
     Column(
@@ -1294,7 +1295,7 @@ private fun BarometricPressureChartBlock(
                 history.frontMarkers.forEach { m ->
                     val prefix = if (m.isSevere) "Storm front" else "Rapid drop"
                     val dropStr = formatPressureDelta(m.dropHpa, pressureUnit, includeUnit = true)
-                    append("$prefix $dropStr in ${m.windowHours} hours around ${formatDayAndTime(m.epochMillis, timeZoneId, use24Hour)}. ")
+                    append("$prefix $dropStr in ${Formatters.formatCount(m.windowHours, "hour", "hours")} around ${formatDayAndTime(m.epochMillis, timeZoneId, use24Hour)}. ")
                 }
             }
         }
@@ -1322,6 +1323,7 @@ private fun BarometricPressureChartBlock(
                     ),
                     color = colors.softInk,
                     maxLines = 1,
+                    modifier = Modifier.semantics { heading() },
                 )
                 if (history.hasRapidDrop) {
                     Text(
@@ -1898,6 +1900,7 @@ private fun AirQualityPollenBlock(
                 ),
                 color = colors.softInk,
                 maxLines = 1,
+                modifier = Modifier.semantics { heading() },
             )
 
             if (canSwitchScale) {
@@ -1943,24 +1946,29 @@ private fun AirQualityPollenBlock(
                 .semantics(mergeDescendants = true) { contentDescription = spokenSummary },
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = aqiValue?.toString() ?: "–",
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                    maxLines = 1,
-                )
-                if (category != null) {
+            val useStackedAqiBar = LocalDensity.current.fontScale >= 1.5f
+            if (useStackedAqiBar) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = category,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                        color = accent,
+                        text = aqiValue?.toString() ?: "–",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
                         maxLines = 1,
                     )
+                    if (category != null) {
+                        Text(
+                            text = category,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = accent,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (aqiValue != null) {
                     AqiScaleBar(
@@ -1968,9 +1976,40 @@ private fun AirQualityPollenBlock(
                         accentColor = accent,
                         haloColor = colors.paper,
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .height(10.dp),
                     )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = aqiValue?.toString() ?: "–",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                        maxLines = 1,
+                    )
+                    if (category != null) {
+                        Text(
+                            text = category,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = accent,
+                            maxLines = 1,
+                        )
+                    }
+                    if (aqiValue != null) {
+                        AqiScaleBar(
+                            fraction = AirQualityMetrics.scaleFraction(aqiValue, resolvedScale),
+                            accentColor = accent,
+                            haloColor = colors.paper,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(10.dp),
+                        )
+                    }
                 }
             }
 

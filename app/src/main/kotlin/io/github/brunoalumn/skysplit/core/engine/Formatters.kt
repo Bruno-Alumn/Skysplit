@@ -106,6 +106,29 @@ object Formatters {
         "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
     )
 
+    /** Returns [singular] when `count == 1`, otherwise [plural]. */
+    fun pluralize(count: Int, singular: String, plural: String = "${singular}s"): String =
+        if (count == 1) singular else plural
+
+    /** Formats a localized integer count paired with singular/plural noun, e.g. `"1 model"` vs `"6 models"`. */
+    fun formatCount(
+        count: Int,
+        singular: String,
+        plural: String = "${singular}s",
+        locale: Locale = Locale.getDefault(),
+    ): String = "${formatNumber(count.toDouble(), 0, locale)} ${pluralize(count, singular, plural)}"
+
+    /** Formats a `rainy/total` model rain phrase with grammatical agreement, e.g. `"1/1 model sees rain now"` vs `"3/6 models see rain now"`. */
+    fun formatModelRainRatio(
+        rainyCount: Int,
+        totalCount: Int,
+        suffix: String = "rain",
+    ): String {
+        val noun = pluralize(totalCount, "model", "models")
+        val verb = if (totalCount == 1) "sees" else "see"
+        return "$rainyCount/$totalCount $noun $verb $suffix"
+    }
+
     /**
      * Handles all Unicode decimal digits (Arabic-Indic, Persian, Bengali, etc.), unlike
      * Kotlin's [Char.digitToInt] which only accepts ASCII digits.

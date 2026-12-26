@@ -8,6 +8,7 @@ import io.github.brunoalumn.skysplit.core.model.ActiveSheet
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.CityGlance
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.ForecastPoint
@@ -18,11 +19,14 @@ import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
+import io.github.brunoalumn.skysplit.data.location.LocationProvider
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
 import io.github.brunoalumn.skysplit.data.network.ForecastEndpoints
 import io.github.brunoalumn.skysplit.data.network.ForecastParsers
 import io.github.brunoalumn.skysplit.data.network.HttpStatusException
+import io.github.brunoalumn.skysplit.data.store.PersistedAppState
 import io.github.brunoalumn.skysplit.ui.sheets.deduplicateSearchResults
+import io.github.brunoalumn.skysplit.ui.sheets.savedCityDetailLabel
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -351,8 +355,219 @@ class CitySearchAndStateTest {
             assertTrue(summary.contains("mph"), "Expected mph in share text: $summary")
             assertTrue(summary.contains("3 PM"), "Expected 12h clock in share text: $summary")
             assertFalse(summary.contains("15:00"))
+
+            // Single-model comparison omits ±0.0° spread and uses singular rain phrasing
+            val singleModelHour = hourly[0].copy(
+                temperatureC = MetricEnvelope(20.0, 20.0, 20.0, 0.0, count = 1),
+                precipitationMm = MetricEnvelope(2.0, 2.0, 2.0, 0.0, count = 1),
+                rainyModelCount = 1,
+                rainReportingModelCount = 1,
+                modelValues = mapOf(
+                    WeatherModel.ECMWF to ForecastPoint(start, temperatureC = 20.0, windSpeedMs = 10.0, precipitationMm = 2.0),
+                    WeatherModel.GFS to ForecastPoint(start, temperatureC = 20.0, windSpeedMs = 10.0, precipitationMm = null),
+                ),
+            )
+            val singleTempComp = comparison.copy(
+                models = listOf(WeatherModel.ECMWF),
+                hourly = listOf(singleModelHour),
+                summaryHeadline = "Single model (ECMWF)",
+            )
+            val singleSummary = SkysplitViewModel.buildShareSummaryText(singleTempComp, usSettings)
+            assertFalse(singleSummary.contains("±"), "Single model must not display ± spread: $singleSummary")
+
+            val oneRainReporterComp = comparison.copy(hourly = listOf(singleModelHour))
+            val singularHeadline = SkysplitViewModel.buildClockAwareSummaryHeadline(oneRainReporterComp, ClockFormat.H24, Locale.US)
+            assertEquals("1/1 model sees rain now", singularHeadline)
         } finally {
             Locale.setDefault(originalLocale)
         }
+    }
+
+    @Test
+    fun `CityStateReducer handles active deletion, last-city GPS fallback, glance pruning, and remote sync deletion`() {
+        val madrid = City("es:mad", "Madrid", "Madrid", "Spain", "ES", 40.4168, -3.7038, "Europe/Madrid")
+        val oslo = City("no:osl", "Oslo", "Oslo", "Norway", "NO", 59.9139, 10.7522, "Europe/Oslo")
+        val gps = City(LocationProvider.CURRENT_LOCATION_ID, "Paris", "Île-de-France", "France", "FR", 48.8566, 2.3522, "Europe/Paris", isCurrentLocation = true)
+        val fallback = LocationProvider.defaultCityForTimeZone("Europe/London")
+
+        // 1. Deleting active saved city switches to next saved city with isUsingCurrentLocation = false
+        val delActive = CityStateReducer.resolveAfterCityRemoval(
+            savedCities = listOf(madrid, oslo),
+            removedCityId = madrid.id,
+            currentActiveCity = madrid,
+            currentLocationCity = gps,
+            isUsingCurrentLocation = false,
+            fallbackCityProvider = { fallback },
+        )
+        assertTrue(delActive.didSwitchActive)
+        assertEquals(listOf(oslo), delActive.remainingSavedCities)
+        assertEquals(oslo, delActive.nextActiveCity)
+        assertFalse(delActive.nextIsUsingCurrentLocation)
+        assertEquals(oslo.id, delActive.nextPersistedActiveCityId)
+
+        // 2. Deleting last saved city falls back to currentLocationCity AND sets isUsingCurrentLocation = true
+        val delLastToGps = CityStateReducer.resolveAfterCityRemoval(
+            savedCities = listOf(oslo),
+            removedCityId = oslo.id,
+            currentActiveCity = oslo,
+            currentLocationCity = gps,
+            isUsingCurrentLocation = false,
+            fallbackCityProvider = { fallback },
+        )
+        assertTrue(delLastToGps.didSwitchActive)
+        assertTrue(delLastToGps.remainingSavedCities.isEmpty())
+        assertEquals(gps, delLastToGps.nextActiveCity)
+        assertTrue(delLastToGps.nextIsUsingCurrentLocation)
+        assertEquals(gps.id, delLastToGps.nextPersistedActiveCityId)
+
+        // 3. Deleting last saved city without GPS falls back to timezone default cleanly
+        val delLastNoGps = CityStateReducer.resolveAfterCityRemoval(
+            savedCities = listOf(oslo),
+            removedCityId = oslo.id,
+            currentActiveCity = oslo,
+            currentLocationCity = null,
+            isUsingCurrentLocation = false,
+            fallbackCityProvider = { fallback },
+        )
+        assertTrue(delLastNoGps.didSwitchActive)
+        assertEquals(fallback, delLastNoGps.nextActiveCity)
+        assertFalse(delLastNoGps.nextIsUsingCurrentLocation)
+        assertNull(delLastNoGps.nextPersistedActiveCityId)
+
+        // 4. Deleting a non-active saved city does not switch active city
+        val delInactive = CityStateReducer.resolveAfterCityRemoval(
+            savedCities = listOf(madrid, oslo),
+            removedCityId = oslo.id,
+            currentActiveCity = madrid,
+            currentLocationCity = gps,
+            isUsingCurrentLocation = false,
+            fallbackCityProvider = { fallback },
+        )
+        assertFalse(delInactive.didSwitchActive)
+        assertEquals(madrid, delInactive.nextActiveCity)
+
+        // 5. Glance pruning prevents in-flight disk reads from resurrecting deleted cities
+        val glances = mapOf(
+            madrid.id to CityGlance(madrid.id, temperatureC = 20.0),
+            oslo.id to CityGlance(oslo.id, temperatureC = 5.0),
+            gps.id to CityGlance(gps.id, temperatureC = 14.0),
+        )
+        val filtered = CityStateReducer.filterGlancesForRetainedCities(
+            glances = glances,
+            savedCities = listOf(madrid),
+            currentLocationCity = gps,
+            activeCity = madrid,
+            deletedCityIds = setOf(oslo.id),
+        )
+        assertEquals(setOf(madrid.id, gps.id), filtered.keys)
+        assertFalse(oslo.id in filtered)
+
+        // 6. Remote sync removing the currently active saved city switches cleanly to a remaining city
+        val remoteDeletedActive = CityStateReducer.resolveAfterRemoteSync(
+            persisted = PersistedAppState(savedCities = listOf(oslo), activeCityId = oslo.id),
+            currentActive = madrid,
+            isUsingCurrentLocation = false,
+            fallbackCityProvider = { fallback },
+        )
+        assertTrue(remoteDeletedActive.didSwitchActive)
+        assertEquals(oslo, remoteDeletedActive.activeCity)
+        assertFalse(remoteDeletedActive.isUsingCurrentLocation)
+
+        // Remote sync keeping the active saved city preserves it without switching
+        val remoteKeptActive = CityStateReducer.resolveAfterRemoteSync(
+            persisted = PersistedAppState(savedCities = listOf(madrid, oslo), activeCityId = oslo.id),
+            currentActive = madrid,
+            isUsingCurrentLocation = false,
+            fallbackCityProvider = { fallback },
+        )
+        assertFalse(remoteKeptActive.didSwitchActive)
+        assertEquals(madrid, remoteKeptActive.activeCity)
+    }
+
+    @Test
+    fun `LocationProvider rejects NaN negative accuracy, allows minor forward clock skew, and normalizes fallback coords`() {
+        val now = 1_700_000_000_000L
+        assertFalse(LocationProvider.isValidCoordinateFix(40.4, -3.7, now, Float.NaN))
+        assertFalse(LocationProvider.isValidCoordinateFix(40.4, -3.7, now, Float.POSITIVE_INFINITY))
+        assertFalse(LocationProvider.isValidCoordinateFix(40.4, -3.7, now, -5f))
+        assertTrue(LocationProvider.isValidCoordinateFix(40.4, -3.7, now, 12f))
+        assertTrue(LocationProvider.isValidCoordinateFix(-90.0, 180.0, now, 50f))
+        assertTrue(LocationProvider.isValidCoordinateFix(90.0, -180.0, now, 50f))
+
+        // Minor forward GPS clock skew tolerated up to 5 min; excessive future clock rejected
+        assertTrue(LocationProvider.isFreshFixAge(-120_000L))
+        assertTrue(LocationProvider.isFreshFixAge(-LocationProvider.FORWARD_CLOCK_SKEW_TOLERANCE_MILLIS))
+        assertFalse(LocationProvider.isFreshFixAge(-LocationProvider.FORWARD_CLOCK_SKEW_TOLERANCE_MILLIS - 1L))
+        assertTrue(LocationProvider.isFallbackFixAge(-60_000L))
+        assertFalse(LocationProvider.isFallbackFixAge(LocationProvider.FALLBACK_MAX_AGE_MILLIS + 1L))
+
+        // Near-zero negative coordinates normalize to 0.00°N, 0.00°E (never 0.00°S / 0.00°W)
+        assertEquals("0.00°N, 0.00°E", LocationProvider.formatFallbackCoords(-0.001, -0.001))
+        assertEquals("0.00°N, 0.00°E", LocationProvider.formatFallbackCoords(Double.NaN, Double.POSITIVE_INFINITY))
+        assertEquals("90.00°S, 180.00°W", LocationProvider.formatFallbackCoords(-90.0, -180.0))
+    }
+
+    @Test
+    fun `searchCities handles multi-comma and CJK Arabic comma qualifiers and CitySheet disambiguates saved duplicates`() = runTest {
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val name = chain.request().url.queryParameter("name").orEmpty()
+                val body = when (name) {
+                    "Portland" -> """
+                        {
+                          "results": [
+                            {"id": 1, "name": "Portland", "latitude": 43.66, "longitude": -70.25, "admin1": "Maine", "country": "United States", "country_code": "US", "timezone": "America/New_York"},
+                            {"id": 2, "name": "Portland", "latitude": 45.52, "longitude": -122.67, "admin1": "Oregon", "country": "United States", "country_code": "US", "timezone": "America/Los_Angeles"}
+                          ]
+                        }
+                    """.trimIndent()
+                    "القاهرة" -> """
+                        {
+                          "results": [
+                            {"id": 3, "name": "القاهرة", "latitude": 30.04, "longitude": 31.23, "admin1": "القاهرة", "country": "مصر", "country_code": "EG", "timezone": "Africa/Cairo"}
+                          ]
+                        }
+                    """.trimIndent()
+                    "東京" -> """
+                        {
+                          "results": [
+                            {"id": 4, "name": "東京", "latitude": 35.68, "longitude": 139.69, "admin1": "東京都", "country": "日本", "country_code": "JP", "timezone": "Asia/Tokyo"}
+                          ]
+                        }
+                    """.trimIndent()
+                    else -> """{}"""
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = ForecastClient(httpClient = mockHttp)
+
+        val portlandOr = client.searchCities("Portland, Oregon, US", language = "en")
+        assertEquals(1, portlandOr.size)
+        assertEquals("Oregon", portlandOr[0].region)
+
+        val cairoAr = client.searchCities("القاهرة، مصر", language = "ar")
+        assertEquals(1, cairoAr.size)
+        assertEquals("EG", cairoAr[0].countryCode)
+
+        val tokyoJp = client.searchCities("東京、日本", language = "ja")
+        assertEquals(1, tokyoJp.size)
+        assertEquals("JP", tokyoJp[0].countryCode)
+
+        // Saved cities sharing identical name+subtitle append rounded coordinates
+        val sp1 = City("1", "Springfield", "Central", "US", "US", 39.78, -89.65)
+        val sp2 = City("2", "Springfield", "Central", "US", "US", 37.21, -93.29)
+        val unique = City("3", "Madrid", "Madrid", "Spain", "ES", 40.42, -3.70)
+        val savedList = listOf(sp1, sp2, unique)
+        assertTrue(savedCityDetailLabel(sp1, savedList).contains("39.78°N"))
+        assertTrue(savedCityDetailLabel(sp2, savedList).contains("37.21°N"))
+        assertEquals("Spain", savedCityDetailLabel(unique, savedList))
     }
 }

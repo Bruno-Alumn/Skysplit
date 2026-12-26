@@ -34,10 +34,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -125,6 +128,14 @@ fun CitySheet(
             .filterValues { it > 1 }
             .keys
     }
+    val duplicateSavedLabelKeys = remember(state.savedCities) {
+        state.savedCities
+            .groupingBy { "${Formatters.foldForComparison(it.name)}|${Formatters.foldForComparison(it.subtitle)}" }
+            .eachCount()
+            .filterValues { it > 1 }
+            .keys
+    }
+    val useStackedGlance = LocalDensity.current.fontScale >= 1.5f
     val sanitizedQuery = remember(state.citySearchQuery) {
         ForecastEndpoints.sanitizeGeocodingQuery(state.citySearchQuery)
     }
@@ -149,6 +160,7 @@ fun CitySheet(
                 onValueChange = onUpdateQuery,
                 placeholder = "Search city or region…",
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                onKeyboardAction = { onRetrySearch() },
                 leading = {
                     SearchGlyph(
                         color = colors.softInk,
@@ -187,6 +199,22 @@ fun CitySheet(
 
             // Prominent one-tap Current Location row
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val currentLocationCity = state.currentLocationCity
+                    ?: state.activeCity?.takeIf { state.isUsingCurrentLocation }
+                val currentLocationGlance = currentLocationCity?.let { state.cityGlances[it.id] }
+                val activeLocName = currentLocationCity?.let { city ->
+                    if (city.subtitle.isNotBlank()) "${city.name} · ${city.subtitle}" else city.name
+                }
+                val currentLocCd = buildString {
+                    append("Current location")
+                    if (!activeLocName.isNullOrBlank()) append(", $activeLocName")
+                    currentLocationGlance?.temperatureC?.let {
+                        append(", ${formatTemperature(it, state.settings.tempUnit)}")
+                    }
+                    currentLocationGlance?.agreement?.let {
+                        append(", ${agreementLabel(it)} agreement")
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -201,6 +229,8 @@ fun CitySheet(
                         .clickable(role = Role.Button, onClick = onRequestOrUseCurrentLocation)
                         .semantics(mergeDescendants = true) {
                             selected = state.isUsingCurrentLocation
+                            contentDescription = currentLocCd
+                            stateDescription = if (state.isUsingCurrentLocation) "Active" else "Not active"
                         }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -210,9 +240,6 @@ fun CitySheet(
                         color = colors.ink,
                         size = 18.dp,
                     )
-                    val currentLocationCity = state.currentLocationCity
-                        ?: state.activeCity?.takeIf { state.isUsingCurrentLocation }
-                    val currentLocationGlance = currentLocationCity?.let { state.cityGlances[it.id] }
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -221,21 +248,27 @@ fun CitySheet(
                             text = "Current location",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                             color = colors.ink,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val activeLocName = currentLocationCity?.let { city ->
-                            if (city.subtitle.isNotBlank()) "${city.name} · ${city.subtitle}" else city.name
-                        }
                         Text(
                             text = activeLocName ?: "Use device GPS or network location",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.softInk,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (useStackedGlance && currentLocationGlance != null) {
+                            CityGlancePreview(
+                                glance = currentLocationGlance,
+                                timeZoneId = currentLocationCity.timeZoneId,
+                                settings = state.settings,
+                                use24Hour = use24Hour,
+                                alignEnd = false,
+                            )
+                        }
                     }
-                    if (currentLocationGlance != null) {
+                    if (!useStackedGlance && currentLocationGlance != null) {
                         CityGlancePreview(
                             glance = currentLocationGlance,
                             timeZoneId = currentLocationCity.timeZoneId,
@@ -408,6 +441,7 @@ fun CitySheet(
                         text = "No saved cities yet",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
+                        modifier = Modifier.semantics { heading() },
                     )
                     Text(
                         text = "Search above to add cities and compare models side by side. Swipe the city name in the top bar anytime to switch.",
@@ -428,6 +462,14 @@ fun CitySheet(
                             }
                             val isActive = !state.isUsingCurrentLocation && state.activeCity?.id == city.id
                             val glance = state.cityGlances[city.id]
+                            val savedLabelKey = "${Formatters.foldForComparison(city.name)}|${Formatters.foldForComparison(city.subtitle)}"
+                            val savedDetail = buildList {
+                                if (city.subtitle.isNotBlank()) add(city.subtitle)
+                                if (savedLabelKey in duplicateSavedLabelKeys) {
+                                    val coords = formatRoundedCoords(city)
+                                    if (coords.isNotEmpty()) add(coords)
+                                }
+                            }.joinToString(" · ")
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -443,11 +485,16 @@ fun CitySheet(
                                         .clickable(role = Role.Button) { actions.selectCity(city) }
                                         .semantics(mergeDescendants = true) {
                                             selected = isActive
-                                            val agrNote = glance?.agreement?.let { ", ${agreementLabel(it)} agreement" }.orEmpty()
-                                            if (agrNote.isNotEmpty()) {
-                                                contentDescription = "${city.name}${if (city.subtitle.isNotBlank()) ", ${city.subtitle}" else ""}" +
-                                                    (glance?.temperatureC?.let { ", ${formatTemperature(it, state.settings.tempUnit)}" }.orEmpty()) +
-                                                    agrNote
+                                            stateDescription = if (isActive) "Active" else "Not active"
+                                            contentDescription = buildString {
+                                                append(city.name)
+                                                if (savedDetail.isNotBlank()) append(", $savedDetail")
+                                                glance?.temperatureC?.let {
+                                                    append(", ${formatTemperature(it, state.settings.tempUnit)}")
+                                                }
+                                                glance?.agreement?.let {
+                                                    append(", ${agreementLabel(it)} agreement")
+                                                }
                                             }
                                         },
                                     verticalAlignment = Alignment.CenterVertically,
@@ -480,18 +527,27 @@ fun CitySheet(
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (city.subtitle.isNotBlank()) {
+                                        if (savedDetail.isNotBlank()) {
                                             Text(
-                                                text = city.subtitle,
+                                                text = savedDetail,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = colors.softInk,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
+                                        if (useStackedGlance && glance != null) {
+                                            CityGlancePreview(
+                                                glance = glance,
+                                                timeZoneId = city.timeZoneId,
+                                                settings = state.settings,
+                                                use24Hour = use24Hour,
+                                                alignEnd = false,
+                                            )
+                                        }
                                     }
 
-                                    if (glance != null) {
+                                    if (!useStackedGlance && glance != null) {
                                         CityGlancePreview(
                                             glance = glance,
                                             timeZoneId = city.timeZoneId,
@@ -533,6 +589,7 @@ private fun CityGlancePreview(
     timeZoneId: String,
     settings: AppSettings,
     use24Hour: Boolean,
+    alignEnd: Boolean = true,
 ) {
     val colors = LocalSkysplitColors.current
     val formatted = remember(glance, timeZoneId, settings.tempUnit, use24Hour) {
@@ -554,7 +611,7 @@ private fun CityGlancePreview(
 
     Column(
         modifier = Modifier.alpha(if (glance.isStale) 0.72f else 1f),
-        horizontalAlignment = Alignment.End,
+        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
@@ -622,6 +679,20 @@ internal fun deduplicateSearchResults(results: List<City>): List<City> {
         val key = "${Formatters.foldForComparison(city.name)}|${Formatters.foldForComparison(city.subtitle)}|${city.coordKey}"
         seen.add(key)
     }
+}
+
+internal fun savedCityDetailLabel(city: City, savedCities: List<City>): String {
+    val labelKey = "${Formatters.foldForComparison(city.name)}|${Formatters.foldForComparison(city.subtitle)}"
+    val hasDuplicateLabel = savedCities.count {
+        "${Formatters.foldForComparison(it.name)}|${Formatters.foldForComparison(it.subtitle)}" == labelKey
+    } > 1
+    return buildList {
+        if (city.subtitle.isNotBlank()) add(city.subtitle)
+        if (hasDuplicateLabel) {
+            val coords = formatRoundedCoords(city)
+            if (coords.isNotEmpty()) add(coords)
+        }
+    }.joinToString(" · ")
 }
 
 private fun formatRoundedCoords(city: City): String {

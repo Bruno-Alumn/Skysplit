@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -459,6 +460,7 @@ fun RadarTab(
                             color = colors.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
                         )
                         if (timestampLabel != null) {
                             Text(
@@ -770,7 +772,7 @@ private fun RadarTopOverlayRow(
                         text = "${stringResource(R.string.rain_approaching)} $countdown",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -789,7 +791,7 @@ private fun RadarTopOverlayRow(
                         text = "Cells → $cardinal · $speedText",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1034,7 +1036,10 @@ private fun RadarControlButton(
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics {
                 this.contentDescription = contentDescription
-                if (isToggle) selected = active
+                if (isToggle) {
+                    selected = active
+                    stateDescription = if (active) "On" else "Off"
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -1092,7 +1097,10 @@ private fun RadarScrubberControls(
                 .clip(CircleShape)
                 .background(if (canScrub) colors.ink.copy(alpha = 0.08f) else Color.Transparent)
                 .clickable(enabled = canScrub, role = Role.Button, onClick = onTogglePlay)
-                .semantics { contentDescription = playCd },
+                .semantics {
+                    contentDescription = playCd
+                    stateDescription = if (radarState.isPlaying) "Playing" else "Paused"
+                },
             contentAlignment = Alignment.Center,
         ) {
             if (radarState.isPlaying) {
@@ -1288,7 +1296,10 @@ private fun RadarScrubberControls(
                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .clip(CircleShape)
                 .clickable(enabled = canScrub, role = Role.Button, onClick = onCycleSpeed)
-                .semantics { contentDescription = "Playback speed ${radarState.playbackSpeed}x. Tap to switch." },
+                .semantics {
+                    contentDescription = "Playback speed ${radarState.playbackSpeed}x. Tap to switch."
+                    stateDescription = "${radarState.playbackSpeed}x"
+                },
             contentAlignment = Alignment.Center,
         ) {
             Box(

@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.text.Normalizer
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
@@ -86,7 +87,7 @@ class LocationProvider(
             }
             val ageMillis = nowMillis - loc.time
             val accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else Float.MAX_VALUE
-            if (ageMillis in 0L..FAST_PATH_MAX_AGE_MILLIS && accuracyMeters <= FAST_PATH_MAX_ACCURACY_METERS) {
+            if (isFreshFixAge(ageMillis) && accuracyMeters.isFinite() && accuracyMeters in 0f..FAST_PATH_MAX_ACCURACY_METERS) {
                 candidates.add(loc)
             }
         }
@@ -110,7 +111,7 @@ class LocationProvider(
         }.filter { loc ->
             val age = nowMillis - loc.time
             isValidCoordinateFix(loc.latitude, loc.longitude, loc.time, if (loc.hasAccuracy()) loc.accuracy else null) &&
-                age in 0L..FALLBACK_MAX_AGE_MILLIS
+                isFallbackFixAge(age)
         }.maxByOrNull { it.time }
     }
 
@@ -189,22 +190,24 @@ class LocationProvider(
     }
 
     private suspend fun reverseGeocode(latitude: Double, longitude: Double): City {
+        val safeLat = if (latitude.isFinite()) latitude.coerceIn(-90.0, 90.0).let { if (it == 0.0) 0.0 else it } else 0.0
+        val safeLon = if (longitude.isFinite()) longitude.coerceIn(-180.0, 180.0).let { if (it == 0.0) 0.0 else it } else 0.0
         val timeZoneId = TimeZone.getDefault().id.ifBlank { "UTC" }
         val address = if (Geocoder.isPresent()) {
-            lookupAddress(latitude, longitude)
+            lookupAddress(safeLat, safeLon)
         } else {
             null
         }
 
         val name = address?.let { addr ->
-            addr.locality?.takeIf { it.isNotBlank() }
-                ?: addr.subAdminArea?.takeIf { it.isNotBlank() }
-                ?: addr.adminArea?.takeIf { it.isNotBlank() }
-                ?: addr.featureName?.takeIf { it.isNotBlank() && it.any(Char::isLetter) }
-        } ?: formatFallbackCoords(latitude, longitude)
+            addr.locality?.let(::sanitizePlacePart)?.takeIf { it.isNotEmpty() }
+                ?: addr.subAdminArea?.let(::sanitizePlacePart)?.takeIf { it.isNotEmpty() }
+                ?: addr.adminArea?.let(::sanitizePlacePart)?.takeIf { it.isNotEmpty() }
+                ?: addr.featureName?.let(::sanitizePlacePart)?.takeIf { it.isNotEmpty() && it.any(Char::isLetter) }
+        } ?: formatFallbackCoords(safeLat, safeLon)
 
-        val region = address?.adminArea.orEmpty().trim()
-        val country = address?.countryName.orEmpty().trim()
+        val region = sanitizePlacePart(address?.adminArea.orEmpty())
+        val country = sanitizePlacePart(address?.countryName.orEmpty())
         val countryCode = address?.countryCode.orEmpty().trim().uppercase(Locale.ROOT)
 
         return City(
@@ -213,11 +216,22 @@ class LocationProvider(
             region = region,
             country = country,
             countryCode = countryCode,
-            latitude = latitude,
-            longitude = longitude,
+            latitude = safeLat,
+            longitude = safeLon,
             timeZoneId = timeZoneId,
             isCurrentLocation = true,
         )
+    }
+
+    private fun sanitizePlacePart(raw: String): String {
+        val cleaned = buildString(raw.length) {
+            for (ch in raw) {
+                if (!Character.isISOControl(ch) && ch != '\u200B' && ch != '\uFEFF') {
+                    append(ch)
+                }
+            }
+        }.trim()
+        return if (cleaned.isEmpty()) "" else Normalizer.normalize(cleaned, Normalizer.Form.NFC)
     }
 
     private suspend fun lookupAddress(latitude: Double, longitude: Double): Address? {
@@ -266,13 +280,21 @@ class LocationProvider(
         const val FAST_PATH_MAX_AGE_MILLIS: Long = 15L * 60_000L
         const val FAST_PATH_MAX_ACCURACY_METERS: Float = 5_000f
         const val FALLBACK_MAX_AGE_MILLIS: Long = 24L * 3_600_000L
+        const val FORWARD_CLOCK_SKEW_TOLERANCE_MILLIS: Long = 5L * 60_000L
         private const val ONE_SHOT_TIMEOUT_MILLIS: Long = 8_000L
         private const val PER_PROVIDER_TIMEOUT_MILLIS: Long = 4_000L
         private const val GEOCODER_TIMEOUT_MILLIS: Long = 4_000L
 
+        internal fun isFreshFixAge(ageMillis: Long): Boolean =
+            ageMillis in -FORWARD_CLOCK_SKEW_TOLERANCE_MILLIS..FAST_PATH_MAX_AGE_MILLIS
+
+        internal fun isFallbackFixAge(ageMillis: Long): Boolean =
+            ageMillis in -FORWARD_CLOCK_SKEW_TOLERANCE_MILLIS..FALLBACK_MAX_AGE_MILLIS
+
         /**
          * Validates that a reported location fix has finite geographic coordinates, a real
-         * timestamp, and is not an uninitialized `(0.0, 0.0)` Null-Island default.
+         * timestamp, finite non-negative accuracy (when present), and is not an uninitialized
+         * `(0.0, 0.0)` Null-Island default.
          */
         internal fun isValidCoordinateFix(
             latitude: Double,
@@ -283,6 +305,9 @@ class LocationProvider(
             if (!latitude.isFinite() || !longitude.isFinite()) return false
             if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return false
             if (timeMillis <= 0L) return false
+            if (accuracyMeters != null && (!accuracyMeters.isFinite() || accuracyMeters < 0f)) {
+                return false
+            }
             if (abs(latitude) < 1e-6 && abs(longitude) < 1e-6 && (accuracyMeters == null || accuracyMeters <= 0f)) {
                 return false
             }
@@ -290,9 +315,14 @@ class LocationProvider(
         }
 
         internal fun formatFallbackCoords(latitude: Double, longitude: Double): String {
-            val latDir = if (latitude >= 0.0) "N" else "S"
-            val lonDir = if (longitude >= 0.0) "E" else "W"
-            return String.format(Locale.US, "%.2f°%s, %.2f°%s", abs(latitude), latDir, abs(longitude), lonDir)
+            if (!latitude.isFinite() || !longitude.isFinite()) return "0.00°N, 0.00°E"
+            val clampedLat = latitude.coerceIn(-90.0, 90.0)
+            val clampedLon = longitude.coerceIn(-180.0, 180.0)
+            val safeLat = if (abs(clampedLat) < 0.005) 0.0 else clampedLat
+            val safeLon = if (abs(clampedLon) < 0.005) 0.0 else clampedLon
+            val latDir = if (safeLat >= 0.0) "N" else "S"
+            val lonDir = if (safeLon >= 0.0) "E" else "W"
+            return String.format(Locale.US, "%.2f°%s, %.2f°%s", abs(safeLat), latDir, abs(safeLon), lonDir)
         }
 
         /**

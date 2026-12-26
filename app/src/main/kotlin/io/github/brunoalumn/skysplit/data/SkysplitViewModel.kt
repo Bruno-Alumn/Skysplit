@@ -90,6 +90,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -216,6 +217,136 @@ internal class CitySwitchGuard {
 
     fun isCurrent(token: Long, cityId: String): Boolean =
         generation.get() == token && activeCityId == cityId
+}
+
+/**
+ * Pure state-transition helpers for city deletion, glance pruning, and remote sync reconciliation
+ * so deleted or superseded cities can never resurrect or desynchronize `isUsingCurrentLocation`.
+ */
+internal data class CityRemovalResult(
+    val remainingSavedCities: List<City>,
+    val nextActiveCity: City?,
+    val nextIsUsingCurrentLocation: Boolean,
+    val nextPersistedActiveCityId: String?,
+    val didSwitchActive: Boolean,
+)
+
+internal data class RemoteSyncCityResolution(
+    val activeCity: City,
+    val isUsingCurrentLocation: Boolean,
+    val didSwitchActive: Boolean,
+)
+
+internal object CityStateReducer {
+    fun resolveAfterCityRemoval(
+        savedCities: List<City>,
+        removedCityId: String,
+        currentActiveCity: City?,
+        currentLocationCity: City?,
+        isUsingCurrentLocation: Boolean,
+        fallbackCityProvider: () -> City,
+    ): CityRemovalResult {
+        val remaining = savedCities.filterNot { it.id == removedCityId }
+        val wasActive = currentActiveCity?.id == removedCityId && !isUsingCurrentLocation
+        if (!wasActive) {
+            val persistedActiveId = currentActiveCity?.id
+                ?: remaining.firstOrNull()?.id
+                ?: currentLocationCity?.id
+            return CityRemovalResult(
+                remainingSavedCities = remaining,
+                nextActiveCity = currentActiveCity,
+                nextIsUsingCurrentLocation = isUsingCurrentLocation,
+                nextPersistedActiveCityId = persistedActiveId,
+                didSwitchActive = false,
+            )
+        }
+        val nextCity = remaining.firstOrNull()
+            ?: currentLocationCity
+            ?: fallbackCityProvider()
+        val nextUsingCurrent = nextCity.isCurrentLocation
+        val nextPersistedId = when {
+            remaining.isNotEmpty() -> remaining.first().id
+            currentLocationCity != null -> currentLocationCity.id
+            else -> null
+        }
+        return CityRemovalResult(
+            remainingSavedCities = remaining,
+            nextActiveCity = nextCity,
+            nextIsUsingCurrentLocation = nextUsingCurrent,
+            nextPersistedActiveCityId = nextPersistedId,
+            didSwitchActive = true,
+        )
+    }
+
+    fun filterGlancesForRetainedCities(
+        glances: Map<String, CityGlance>,
+        savedCities: List<City>,
+        currentLocationCity: City?,
+        activeCity: City?,
+        deletedCityIds: Set<String> = emptySet(),
+    ): Map<String, CityGlance> {
+        if (glances.isEmpty()) return emptyMap()
+        val retainedIds = HashSet<String>(savedCities.size + 2)
+        for (c in savedCities) retainedIds.add(c.id)
+        currentLocationCity?.id?.let(retainedIds::add)
+        activeCity?.id?.let(retainedIds::add)
+        val filtered = LinkedHashMap<String, CityGlance>(glances.size)
+        for ((cityId, glance) in glances) {
+            if (cityId in retainedIds && cityId !in deletedCityIds) {
+                filtered[cityId] = glance
+            }
+        }
+        return filtered
+    }
+
+    fun resolveAfterRemoteSync(
+        persisted: PersistedAppState,
+        currentActive: City?,
+        isUsingCurrentLocation: Boolean,
+        fallbackCityProvider: () -> City,
+    ): RemoteSyncCityResolution {
+        if (isUsingCurrentLocation) {
+            val next = persisted.currentLocationCity
+                ?: currentActive?.takeIf { it.isCurrentLocation }
+                ?: persisted.savedCities.firstOrNull()
+                ?: fallbackCityProvider()
+            return RemoteSyncCityResolution(
+                activeCity = next,
+                isUsingCurrentLocation = next.isCurrentLocation,
+                didSwitchActive = currentActive == null || currentActive.id != next.id,
+            )
+        }
+        if (currentActive != null) {
+            val matchingSaved = persisted.savedCities.firstOrNull {
+                it.id == currentActive.id || Formatters.isSameCity(it, currentActive)
+            }
+            if (matchingSaved != null) {
+                return RemoteSyncCityResolution(
+                    activeCity = matchingSaved,
+                    isUsingCurrentLocation = false,
+                    didSwitchActive = matchingSaved.id != currentActive.id,
+                )
+            }
+            // If user was on a saved city that remote sync deleted, switch cleanly to a remaining city.
+            val isFallbackOnly = currentActive.id.startsWith("tz:") && persisted.savedCities.isEmpty()
+            if (isFallbackOnly) {
+                return RemoteSyncCityResolution(
+                    activeCity = currentActive,
+                    isUsingCurrentLocation = false,
+                    didSwitchActive = false,
+                )
+            }
+        }
+        val next = persisted.savedCities.firstOrNull { it.id == persisted.activeCityId }
+            ?: persisted.savedCities.firstOrNull()
+            ?: persisted.currentLocationCity
+            ?: fallbackCityProvider()
+        return RemoteSyncCityResolution(
+            activeCity = next,
+            isUsingCurrentLocation = next.isCurrentLocation,
+            didSwitchActive = currentActive == null || currentActive.id != next.id,
+        )
+    }
 }
 
 /**
@@ -371,6 +502,8 @@ class SkysplitViewModel(
 
     private val citySwitchGuard = CitySwitchGuard()
     private val searchGenerationGuard = SearchGenerationGuard()
+    private val locationRequestGuard = SearchGenerationGuard()
+    private val deletedCityIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private var citySwitchJob: Job? = null
     private var forecastRefreshJob: Job? = null
     private var missingModelsJob: Job? = null
@@ -844,6 +977,17 @@ class SkysplitViewModel(
 
     override fun selectCity(city: City) {
         if (!ForecastClient.isValidCoordinate(city.latitude, city.longitude)) return
+        deletedCityIds.remove(city.id)
+        val current = _uiState.value
+        if (current.activeCity?.id == city.id &&
+            current.isUsingCurrentLocation == city.isCurrentLocation &&
+            current.comparisonData != null
+        ) {
+            if (current.activeSheet != ActiveSheet.NONE) {
+                dismissSheet()
+            }
+            return
+        }
         val gen = beginCitySwitch(cityId = city.id, cancelLocation = !city.isCurrentLocation)
         searchGenerationGuard.invalidate()
         citySearchJob?.cancel()
@@ -865,10 +1009,14 @@ class SkysplitViewModel(
         persistNavState()
         citySwitchJob = viewModelScope.launch {
             appStore.updateSettings { persisted ->
-                persisted.copy(
-                    activeCityId = city.id,
-                    isUsingCurrentLocation = city.isCurrentLocation,
-                )
+                if (!isCurrentCityGeneration(gen, city.id)) {
+                    persisted
+                } else {
+                    persisted.copy(
+                        activeCityId = city.id,
+                        isUsingCurrentLocation = city.isCurrentLocation,
+                    )
+                }
             }
             if (!isCurrentCityGeneration(gen, city.id)) return@launch
             ConsensusWidgetProvider.requestUpdate(appContext)
@@ -888,7 +1036,49 @@ class SkysplitViewModel(
     }
 
     override fun useCurrentLocation() {
-        _uiState.update { it.copy(isUsingCurrentLocation = true, locationPermissionDenied = false) }
+        val current = _uiState.value
+        val cachedLocation = current.currentLocationCity
+        if (cachedLocation != null && current.activeCity?.id != cachedLocation.id) {
+            deletedCityIds.remove(cachedLocation.id)
+            val gen = beginCitySwitch(cityId = cachedLocation.id, cancelLocation = false)
+            searchGenerationGuard.invalidate()
+            citySearchJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    activeCity = cachedLocation,
+                    isUsingCurrentLocation = true,
+                    locationPermissionDenied = false,
+                    activeSheet = ActiveSheet.NONE,
+                    citySearchQuery = "",
+                    citySearchResults = emptyList(),
+                    isSearchingCities = false,
+                    citySearchError = null,
+                    selectedDayIndex = 0,
+                    selectedHourIndex = null,
+                    isRefreshing = false,
+                    errorMessage = null,
+                )
+            }
+            persistNavState()
+            citySwitchJob = viewModelScope.launch {
+                appStore.updateSettings { persisted ->
+                    if (!isCurrentCityGeneration(gen, cachedLocation.id)) {
+                        persisted
+                    } else {
+                        persisted.copy(
+                            activeCityId = cachedLocation.id,
+                            isUsingCurrentLocation = true,
+                        )
+                    }
+                }
+                if (!isCurrentCityGeneration(gen, cachedLocation.id)) return@launch
+                ConsensusWidgetProvider.requestUpdate(appContext)
+                switchCityAndLoad(cachedLocation, gen)
+            }
+            resolveAndApplyCurrentLocation(dismissSheet = false)
+            return
+        }
+        _uiState.update { it.copy(locationPermissionDenied = false) }
         resolveAndApplyCurrentLocation(dismissSheet = true)
     }
 
@@ -896,6 +1086,8 @@ class SkysplitViewModel(
         if (!ForecastClient.isValidCoordinate(city.latitude, city.longitude)) return
         val cleanCity = city.copy(isCurrentLocation = false)
         val (mergedSaved, resolvedCity) = mergeCityIntoSavedList(_uiState.value.savedCities, cleanCity)
+        deletedCityIds.remove(city.id)
+        deletedCityIds.remove(resolvedCity.id)
         val gen = beginCitySwitch(cityId = resolvedCity.id, cancelLocation = true)
         searchGenerationGuard.invalidate()
         citySearchJob?.cancel()
@@ -919,11 +1111,15 @@ class SkysplitViewModel(
         citySwitchJob = viewModelScope.launch {
             val persisted = appStore.updateSettings { state ->
                 val (updatedList, persistedTarget) = mergeCityIntoSavedList(state.savedCities, cleanCity)
-                state.copy(
-                    savedCities = updatedList,
-                    activeCityId = persistedTarget.id,
-                    isUsingCurrentLocation = false,
-                )
+                if (!isCurrentCityGeneration(gen, resolvedCity.id)) {
+                    state.copy(savedCities = updatedList)
+                } else {
+                    state.copy(
+                        savedCities = updatedList,
+                        activeCityId = persistedTarget.id,
+                        isUsingCurrentLocation = false,
+                    )
+                }
             }
             if (!isCurrentCityGeneration(gen, resolvedCity.id)) return@launch
             updateBackgroundSchedule(persisted.savedCities, resolvedCity, persisted.settings)
@@ -934,50 +1130,79 @@ class SkysplitViewModel(
     }
 
     override fun removeCity(city: City) {
-        val currentActive = _uiState.value.activeCity
-        val wasActive = currentActive?.id == city.id && !_uiState.value.isUsingCurrentLocation
+        val before = _uiState.value
+        deletedCityIds.add(city.id)
+        cityGlancesJob?.cancel()
+
+        val removal = CityStateReducer.resolveAfterCityRemoval(
+            savedCities = before.savedCities,
+            removedCityId = city.id,
+            currentActiveCity = before.activeCity,
+            currentLocationCity = before.currentLocationCity,
+            isUsingCurrentLocation = before.isUsingCurrentLocation,
+            fallbackCityProvider = { LocationProvider.defaultCityForTimeZone() },
+        )
+
+        val nextCity = removal.nextActiveCity
+        val switchGen = if (removal.didSwitchActive && nextCity != null) {
+            val gen = beginCitySwitch(cityId = nextCity.id, cancelLocation = !nextCity.isCurrentLocation)
+            rawForecastsByModel = emptyMap()
+            activeAccuracyHistory = AccuracyHistoryFile()
+            officialWarningsFetchedAtMillis = null
+            gen
+        } else {
+            null
+        }
+
+        _uiState.update { state ->
+            val updatedSaved = state.savedCities.filterNot { it.id == city.id }
+            state.copy(
+                savedCities = updatedSaved,
+                activeCity = if (removal.didSwitchActive) nextCity else state.activeCity,
+                isUsingCurrentLocation = if (removal.didSwitchActive) removal.nextIsUsingCurrentLocation else state.isUsingCurrentLocation,
+                cityGlances = state.cityGlances - city.id,
+                selectedDayIndex = if (removal.didSwitchActive) 0 else state.selectedDayIndex,
+                selectedHourIndex = if (removal.didSwitchActive) null else state.selectedHourIndex,
+                isRefreshing = if (removal.didSwitchActive) false else state.isRefreshing,
+                errorMessage = if (removal.didSwitchActive) null else state.errorMessage,
+                comparisonData = if (removal.didSwitchActive) null else state.comparisonData,
+                airQuality = if (removal.didSwitchActive) null else state.airQuality,
+                officialWarnings = if (removal.didSwitchActive) emptyList() else state.officialWarnings,
+            )
+        }
+        if (removal.didSwitchActive) {
+            persistNavState()
+        }
+
         viewModelScope.launch {
             val persisted = appStore.updateSettings { state ->
-                val remaining = state.savedCities.filterNot { it.id == city.id }
-                val nextActiveId = if (state.activeCityId == city.id) {
-                    remaining.firstOrNull()?.id ?: state.currentLocationCity?.id
-                } else {
-                    state.activeCityId
+                if (city.id !in deletedCityIds) {
+                    return@updateSettings state
                 }
-                state.copy(savedCities = remaining, activeCityId = nextActiveId)
+                val remaining = state.savedCities.filterNot { it.id == city.id }
+                val removingPersistedActive = state.activeCityId == city.id && !state.isUsingCurrentLocation
+                if (removingPersistedActive) {
+                    val nextPersistedCity = remaining.firstOrNull() ?: state.currentLocationCity
+                    state.copy(
+                        savedCities = remaining,
+                        activeCityId = nextPersistedCity?.id,
+                        isUsingCurrentLocation = nextPersistedCity?.isCurrentLocation == true,
+                    )
+                } else {
+                    state.copy(savedCities = remaining)
+                }
             }
-            appStore.deleteForecastCache(city.id)
-            appStore.deleteAirQualityCache(city.id)
-            appStore.deleteOfficialWarningsCache(city.id)
-            appStore.deleteAccuracyHistory(city.id)
+            if (city.id in deletedCityIds) {
+                appStore.deleteForecastCache(city.id)
+                appStore.deleteAirQualityCache(city.id)
+                appStore.deleteOfficialWarningsCache(city.id)
+                appStore.deleteAccuracyHistory(city.id)
+            }
 
-            val stillActive = _uiState.value.activeCity?.id == city.id && !_uiState.value.isUsingCurrentLocation
-            val shouldSwitch = wasActive && stillActive
-            val nextCity = if (shouldSwitch) {
-                persisted.savedCities.firstOrNull()
-                    ?: persisted.currentLocationCity
-                    ?: LocationProvider.defaultCityForTimeZone()
-            } else {
-                _uiState.value.activeCity
-            }
-            val switchGen = if (shouldSwitch && nextCity != null) {
-                beginCitySwitch(cityId = nextCity.id, cancelLocation = !nextCity.isCurrentLocation)
-            } else {
-                null
-            }
-            _uiState.update { state ->
-                state.copy(
-                    savedCities = persisted.savedCities,
-                    activeCity = nextCity,
-                    cityGlances = state.cityGlances - city.id,
-                    selectedDayIndex = if (shouldSwitch) 0 else state.selectedDayIndex,
-                    selectedHourIndex = if (shouldSwitch) null else state.selectedHourIndex,
-                    isRefreshing = if (shouldSwitch) false else state.isRefreshing,
-                )
-            }
-            updateBackgroundSchedule(persisted.savedCities, nextCity, persisted.settings)
+            val currentActive = _uiState.value.activeCity
+            updateBackgroundSchedule(persisted.savedCities, currentActive, persisted.settings)
             syncManager.scheduleAutoSync()
-            if (shouldSwitch && nextCity != null && switchGen != null) {
+            if (removal.didSwitchActive && nextCity != null && switchGen != null && isCurrentCityGeneration(switchGen, nextCity.id)) {
                 ConsensusWidgetProvider.requestUpdate(appContext)
                 citySwitchJob = viewModelScope.launch {
                     switchCityAndLoad(nextCity, switchGen)
@@ -1051,7 +1276,20 @@ class SkysplitViewModel(
     }
 
     override fun onLocationPermissionResult(granted: Boolean) {
-        _uiState.update { it.copy(locationPermissionDenied = !granted) }
+        if (!granted) {
+            locationRequestGuard.invalidate()
+            locationJob?.cancel()
+        }
+        _uiState.update { state ->
+            state.copy(
+                locationPermissionDenied = !granted,
+                isUsingCurrentLocation = if (!granted && state.activeCity?.isCurrentLocation != true) {
+                    false
+                } else {
+                    state.isUsingCurrentLocation
+                },
+            )
+        }
         if (!granted && _uiState.value.activeCity == null) {
             val fallback = LocationProvider.defaultCityForTimeZone()
             val gen = beginCitySwitch(cityId = fallback.id, cancelLocation = true)
@@ -1266,6 +1504,7 @@ class SkysplitViewModel(
             try {
                 val nowMillis = System.currentTimeMillis()
                 val observations = forecastClient.fetchObservations(city.latitude, city.longitude)
+                if (!isCurrentCityGeneration(gen, city.id)) return@launch
                 val verified = appStore.updateAccuracyHistory(city.id) { current ->
                     var history = current
                     if (baselineForecasts.isNotEmpty() && isCurrentCityGeneration(gen, city.id)) {
@@ -1710,6 +1949,7 @@ class SkysplitViewModel(
         accuracyVerifyJob?.cancel()
         tileVersionBumpJob?.cancel()
         if (cancelLocation) {
+            locationRequestGuard.invalidate()
             locationJob?.cancel()
         }
         tileCache.cancelPendingLoads()
@@ -1719,7 +1959,9 @@ class SkysplitViewModel(
     }
 
     private fun isCurrentCityGeneration(generation: Long, cityId: String): Boolean =
-        citySwitchGuard.isCurrent(generation, cityId) && _uiState.value.activeCity?.id == cityId
+        citySwitchGuard.isCurrent(generation, cityId) &&
+            _uiState.value.activeCity?.id == cityId &&
+            cityId !in deletedCityIds
 
     private suspend fun switchCityAndLoad(city: City, expectedGeneration: Long) {
         if (!isCurrentCityGeneration(expectedGeneration, city.id)) return
@@ -1844,7 +2086,7 @@ class SkysplitViewModel(
                 return@launch
             }
             val fetched = forecastClient.fetchOfficialWarnings(city, nowMillis)
-            if (fetched != null) {
+            if (fetched != null && isCurrentCityGeneration(expectedGeneration, city.id)) {
                 appStore.writeOfficialWarningsCache(fetched)
                 if (isCurrentCityGeneration(expectedGeneration, city.id)) {
                     officialWarningsFetchedAtMillis = fetched.fetchedAtMillis
@@ -1868,7 +2110,7 @@ class SkysplitViewModel(
                 return@launch
             }
             val fetched: AirQualityForecast? = forecastClient.fetchAirQuality(city, nowMillis)
-            if (fetched != null) {
+            if (fetched != null && isCurrentCityGeneration(expectedGeneration, city.id) && _uiState.value.settings.showAirQuality) {
                 appStore.writeAirQualityCache(fetched)
                 if (isCurrentCityGeneration(expectedGeneration, city.id) && _uiState.value.settings.showAirQuality) {
                     _uiState.update { it.copy(airQuality = fetched) }
@@ -2103,23 +2345,24 @@ class SkysplitViewModel(
     }
 
     private fun resolveAndApplyCurrentLocation(dismissSheet: Boolean) {
+        val locationToken = locationRequestGuard.next()
         locationJob?.cancel()
         locationJob = viewModelScope.launch {
             val resolved = locationProvider.resolveCurrentCity()
+            if (!locationRequestGuard.isCurrent(locationToken)) {
+                return@launch
+            }
             if (resolved == null) {
-                if (dismissSheet) {
-                    _uiState.update { it.copy(activeSheet = ActiveSheet.NONE) }
+                _uiState.update { state ->
+                    state.copy(
+                        isUsingCurrentLocation = state.activeCity?.isCurrentLocation == true,
+                        activeSheet = if (dismissSheet) ActiveSheet.NONE else state.activeSheet,
+                    )
                 }
                 return@launch
             }
-            // Respect user intent if they manually switched to a saved city while GPS fix was in flight.
-            if (!_uiState.value.isUsingCurrentLocation) {
-                appStore.updateSettings { persisted ->
-                    persisted.copy(currentLocationCity = resolved)
-                }
-                _uiState.update { it.copy(currentLocationCity = resolved) }
-                return@launch
-            }
+            deletedCityIds.remove(resolved.id)
+
             val previous = _uiState.value.activeCity
             val movedSignificantly = previous == null ||
                 !previous.isCurrentLocation ||
@@ -2137,14 +2380,24 @@ class SkysplitViewModel(
                 citySwitchGuard.currentGeneration()
             }
 
+            var appliedAsActive = false
             appStore.updateSettings { persisted ->
-                persisted.copy(
-                    currentLocationCity = resolved,
-                    activeCityId = resolved.id,
-                    isUsingCurrentLocation = true,
-                )
+                if (locationRequestGuard.isCurrent(locationToken)) {
+                    appliedAsActive = true
+                    persisted.copy(
+                        currentLocationCity = resolved,
+                        activeCityId = resolved.id,
+                        isUsingCurrentLocation = true,
+                    )
+                } else {
+                    persisted.copy(currentLocationCity = resolved)
+                }
             }
-            if (!_uiState.value.isUsingCurrentLocation) return@launch
+            if (!appliedAsActive || !locationRequestGuard.isCurrent(locationToken)) {
+                _uiState.update { it.copy(currentLocationCity = resolved) }
+                return@launch
+            }
+
             ConsensusWidgetProvider.requestUpdate(appContext)
             _uiState.update { state ->
                 state.copy(
@@ -2153,9 +2406,12 @@ class SkysplitViewModel(
                     isUsingCurrentLocation = true,
                     locationPermissionDenied = false,
                     activeSheet = if (dismissSheet) ActiveSheet.NONE else state.activeSheet,
+                    selectedDayIndex = if (needsSwitch) 0 else state.selectedDayIndex,
+                    selectedHourIndex = if (needsSwitch) null else state.selectedHourIndex,
+                    errorMessage = if (needsSwitch) null else state.errorMessage,
                 )
             }
-            if (needsSwitch) {
+            if (needsSwitch && isCurrentCityGeneration(gen, resolved.id)) {
                 citySwitchJob = viewModelScope.launch {
                     switchCityAndLoad(resolved, gen)
                 }
@@ -2179,7 +2435,7 @@ class SkysplitViewModel(
             } else if (clean.isEmpty() && previous.isNotEmpty()) {
                 if (WeatherModel.AEMET in rawForecastsByModel) {
                     rawForecastsByModel = rawForecastsByModel - WeatherModel.AEMET
-                    if (activeCity != null) {
+                    if (activeCity != null && activeCity.id !in deletedCityIds) {
                         appStore.writeForecastCache(
                             activeCity.id,
                             rawForecastsByModel.values,
@@ -2194,28 +2450,69 @@ class SkysplitViewModel(
 
     private fun onRemoteSyncApplied(persisted: PersistedAppState) {
         viewModelScope.launch {
-            val currentActive = _uiState.value.activeCity
-            val nextActive = currentActive ?: resolveInitialCity(persisted)
+            val current = _uiState.value
+            val resolution = CityStateReducer.resolveAfterRemoteSync(
+                persisted = persisted,
+                currentActive = current.activeCity,
+                isUsingCurrentLocation = current.isUsingCurrentLocation,
+                fallbackCityProvider = { LocationProvider.defaultCityForTimeZone() },
+            )
+            val nextActive = resolution.activeCity
+            deletedCityIds.remove(nextActive.id)
+            persisted.savedCities.forEach { deletedCityIds.remove(it.id) }
+
+            val switchGen = if (resolution.didSwitchActive) {
+                val gen = beginCitySwitch(cityId = nextActive.id, cancelLocation = !nextActive.isCurrentLocation)
+                rawForecastsByModel = emptyMap()
+                activeAccuracyHistory = AccuracyHistoryFile()
+                officialWarningsFetchedAtMillis = null
+                gen
+            } else {
+                citySwitchGuard.currentGeneration()
+            }
+
             _uiState.update { state ->
+                val resolvedCurrentLoc = persisted.currentLocationCity ?: state.currentLocationCity
                 state.copy(
                     savedCities = persisted.savedCities,
-                    currentLocationCity = persisted.currentLocationCity ?: state.currentLocationCity,
+                    currentLocationCity = resolvedCurrentLoc,
                     activeCity = nextActive,
+                    isUsingCurrentLocation = resolution.isUsingCurrentLocation,
+                    cityGlances = CityStateReducer.filterGlancesForRetainedCities(
+                        glances = state.cityGlances,
+                        savedCities = persisted.savedCities,
+                        currentLocationCity = resolvedCurrentLoc,
+                        activeCity = nextActive,
+                        deletedCityIds = deletedCityIds,
+                    ),
                     settings = persisted.settings,
-                    airQuality = if (persisted.settings.showAirQuality) state.airQuality else null,
+                    airQuality = if (persisted.settings.showAirQuality && !resolution.didSwitchActive) state.airQuality else null,
+                    officialWarnings = if (resolution.didSwitchActive) emptyList() else state.officialWarnings,
+                    comparisonData = if (resolution.didSwitchActive) null else state.comparisonData,
+                    selectedDayIndex = if (resolution.didSwitchActive) 0 else state.selectedDayIndex,
+                    selectedHourIndex = if (resolution.didSwitchActive) null else state.selectedHourIndex,
+                    errorMessage = if (resolution.didSwitchActive) null else state.errorMessage,
                     radarState = state.radarState.copy(
                         playbackSpeed = persisted.settings.radarPlaybackSpeed,
                         showWindOverlay = persisted.settings.radarWindOverlay,
+                        showRangeRings = persisted.settings.radarRangeRings,
                         showCityPins = persisted.settings.radarCityPins,
                     ),
                 )
             }
-            if (persisted.settings.showAirQuality && _uiState.value.airQuality == null) {
-                refreshAirQuality(nextActive, force = false, expectedGeneration = citySwitchGuard.currentGeneration())
+            if (resolution.didSwitchActive) {
+                persistNavState()
+                citySwitchJob = viewModelScope.launch {
+                    switchCityAndLoad(nextActive, switchGen)
+                }
+            } else {
+                if (persisted.settings.showAirQuality && _uiState.value.airQuality == null) {
+                    refreshAirQuality(nextActive, force = false, expectedGeneration = switchGen)
+                }
+                recomputeFromMemory()
+                refreshAccuracySummaryFormatting()
             }
-            recomputeFromMemory()
             refreshCityGlancesFromCache()
-            refreshAccuracySummaryFormatting()
             updateBackgroundSchedule(persisted.savedCities, nextActive, persisted.settings)
             ConsensusWidgetProvider.requestUpdate(appContext)
         }
@@ -2322,7 +2619,8 @@ class SkysplitViewModel(
                 map
             }
             _uiState.update { current ->
-                // Preserve any fresher in-memory glance for the active city if a refresh finished concurrently.
+                // Preserve any fresher in-memory glance for the active city if a refresh finished concurrently,
+                // and strip any city that was removed while disk reads were in flight.
                 val merged = LinkedHashMap(computed)
                 val activeId = current.activeCity?.id
                 if (activeId != null) {
@@ -2332,7 +2630,15 @@ class SkysplitViewModel(
                         merged[activeId] = existing
                     }
                 }
-                current.copy(cityGlances = merged)
+                current.copy(
+                    cityGlances = CityStateReducer.filterGlancesForRetainedCities(
+                        glances = merged,
+                        savedCities = current.savedCities,
+                        currentLocationCity = current.currentLocationCity,
+                        activeCity = current.activeCity,
+                        deletedCityIds = deletedCityIds,
+                    ),
+                )
             }
         }
     }
@@ -2668,9 +2974,10 @@ class SkysplitViewModel(
             val padX = 112f
             var y = 160f
 
+            val maxTextWidth = width - padX * 2f
             canvas.drawText("SKYSPLIT", padX, y, labelPaint)
             y += 80f
-            canvas.drawText(comparison.city.name, padX, y, titlePaint)
+            canvas.drawText(ellipsizeCanvasText(comparison.city.name, titlePaint, maxTextWidth), padX, y, titlePaint)
             y += 48f
             val timeZone = ForecastAligner.resolveTimeZone(comparison.city.timeZoneId)
             val use24h = Formatters.uses24HourClock(
@@ -2686,7 +2993,7 @@ class SkysplitViewModel(
             val subtitle = listOf(comparison.city.subtitle, "Updated $updatedClock")
                 .filter { it.isNotBlank() }
                 .joinToString(" · ")
-            canvas.drawText(subtitle, padX, y, subtitlePaint)
+            canvas.drawText(ellipsizeCanvasText(subtitle, subtitlePaint, maxTextWidth), padX, y, subtitlePaint)
 
             // Current consensus temperature + spread
             val current = comparison.current
@@ -2703,14 +3010,15 @@ class SkysplitViewModel(
                 AgreementLevel.LOW -> "Models disagree"
                 null -> "Consensus"
             }
-            val spreadText = current?.temperatureC?.spread?.let {
-                Formatters.formatHalfSpread(it, settings.tempUnit)
-            }.orEmpty()
+            val spreadText = current?.temperatureC
+                ?.takeIf { it.count >= 2 && it.spread.isFinite() }
+                ?.let { Formatters.formatHalfSpread(it.spread, settings.tempUnit) }
+                .orEmpty()
             val agreementLine = listOf(agreementText, spreadText).filter { it.isNotBlank() }.joinToString(" · ")
-            canvas.drawText(agreementLine, padX, y, bodyPaint)
+            canvas.drawText(ellipsizeCanvasText(agreementLine, bodyPaint, maxTextWidth), padX, y, bodyPaint)
 
             y += 54f
-            canvas.drawText(comparison.summaryHeadline, padX, y, subtitlePaint)
+            canvas.drawText(ellipsizeCanvasText(comparison.summaryHeadline, subtitlePaint, maxTextWidth), padX, y, subtitlePaint)
 
             // Hairline divider
             y += 56f
@@ -2742,8 +3050,14 @@ class SkysplitViewModel(
 
             // Footer
             canvas.drawLine(padX, height - 140f, width - padX, height - 140f, borderPaint)
+            val providersNote = if (WeatherModel.AEMET in comparison.models) {
+                "Open-Meteo, MET Norway & AEMET"
+            } else {
+                "Open-Meteo & MET Norway"
+            }
+            val footerText = "${Formatters.formatCount(comparison.models.size, "weather model", "weather models")} · $providersNote"
             canvas.drawText(
-                "${comparison.models.size} weather models · Open-Meteo, MET Norway & AEMET",
+                ellipsizeCanvasText(footerText, labelPaint, maxTextWidth),
                 padX,
                 height - 92f,
                 labelPaint,
@@ -2760,6 +3074,16 @@ class SkysplitViewModel(
             bitmap.recycle()
             outFile
         }.getOrNull()
+    }
+
+    private fun ellipsizeCanvasText(text: String, paint: Paint, maxWidthPx: Float): String {
+        if (text.isEmpty() || paint.measureText(text) <= maxWidthPx) return text
+        val ellipsis = "…"
+        var end = text.length - 1
+        while (end > 1 && paint.measureText(text.substring(0, end) + ellipsis) > maxWidthPx) {
+            end--
+        }
+        return text.substring(0, end.coerceAtLeast(1)).trimEnd() + ellipsis
     }
 
     private fun pruneShareDirectory(shareDir: File, nowMillis: Long) {
@@ -2872,7 +3196,7 @@ class SkysplitViewModel(
                 firstRainHours.sort()
                 val medianStartHour = firstRainHours[(firstRainHours.size - 1) / 2]
                 return if (medianStartHour == 0) {
-                    "$rainModels/$totalRainReporting models see rain now"
+                    Formatters.formatModelRainRatio(rainModels, totalRainReporting, "rain now")
                 } else {
                     val timeZone = ForecastAligner.resolveTimeZone(comparison.city.timeZoneId)
                     val timeText = Formatters.formatClockTime(
@@ -2881,7 +3205,7 @@ class SkysplitViewModel(
                         clockFormat = clockFormat,
                         locale = locale,
                     )
-                    "$rainModels/$totalRainReporting models see rain from $timeText"
+                    Formatters.formatModelRainRatio(rainModels, totalRainReporting, "rain from $timeText")
                 }
             }
 
@@ -2901,9 +3225,10 @@ class SkysplitViewModel(
             val temp = current?.temperatureC?.median?.let {
                 Formatters.formatTemperature(it, settings.tempUnit, includeUnitSymbol = true)
             } ?: "--"
-            val spread = current?.temperatureC?.spread?.let {
-                Formatters.formatHalfSpread(it, settings.tempUnit)
-            }.orEmpty()
+            val spread = current?.temperatureC
+                ?.takeIf { it.count >= 2 && it.spread.isFinite() }
+                ?.let { Formatters.formatHalfSpread(it.spread, settings.tempUnit) }
+                .orEmpty()
             val wind = current?.windSpeedMs?.median?.let {
                 Formatters.formatWind(it, current.windDirectionDeg, settings.windUnit)
             }

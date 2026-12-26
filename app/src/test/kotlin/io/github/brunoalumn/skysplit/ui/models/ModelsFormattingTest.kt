@@ -207,4 +207,60 @@ class ModelsFormattingTest {
             Locale.setDefault(originalLocale)
         }
     }
+
+    @Test
+    fun `ModelsFormatting uses true minus sign, RTL BiDi isolation, compact non-English 12h tokens, and singular rain phrasing`() {
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.US)
+            assertEquals("\u22125°", formatTemperature(-5.0, TempUnit.CELSIUS))
+            assertEquals("0°", formatTemperature(-0.3, TempUnit.CELSIUS))
+            assertEquals("\u22125.0°", formatMetricValue(-5.0, MetricKind.TEMP, AppSettings(), compact = false))
+            assertEquals("\u221240", formatChartTick(-40.0, 0, Locale.US))
+
+            // Spanish locale: formatHourShort stays compact ("3p", not "3 p. m.")
+            Locale.setDefault(Locale.forLanguageTag("es-ES"))
+            val threePmUtc = 1_797_951_600_000L // 15:00 UTC
+            assertEquals("3p", formatHourShort(threePmUtc, "UTC", use24Hour = false))
+            assertEquals("15", formatHourShort(threePmUtc, "UTC", use24Hour = true))
+
+            // Arabic RTL locale: negative temperature is BiDi-isolated with LRI..PDI and has no negative zero
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"))
+            val arNegTemp = formatTemperature(-5.0, TempUnit.CELSIUS)
+            assertTrue(arNegTemp.startsWith("\u2066") && arNegTemp.contains('\u2212'), "Expected BiDi-isolated minus: $arNegTemp")
+            val arNegZero = formatTemperature(-0.2, TempUnit.CELSIUS)
+            assertFalse(arNegZero.contains('-') || arNegZero.contains('\u2212'), "Negative zero leaked: $arNegZero")
+
+            // Singular rain phrasing when only 1 of 2 enabled models reports precipitation
+            Locale.setDefault(Locale.US)
+            val start = 1_797_984_000_000L + 12L * ForecastAligner.HOUR_MILLIS
+            val city = City(id = "lon", name = "London", latitude = 51.5, longitude = -0.12, timeZoneId = "UTC")
+            val ptWet = ForecastPoint(epochMillis = start, temperatureC = 10.0, precipitationMm = 1.5)
+            val ptNoRainField = ForecastPoint(epochMillis = start, temperatureC = 10.0, precipitationMm = null)
+            val hour = HourlyConsensus(
+                epochMillis = start,
+                temperatureC = MetricEnvelope(10.0, 10.0, 10.0, 0.0, 2),
+                precipitationMm = MetricEnvelope(1.5, 1.5, 1.5, 0.0, 1),
+                rainyModelCount = 1,
+                rainReportingModelCount = 1,
+                agreement = AgreementLevel.HIGH,
+                modelValues = mapOf(WeatherModel.ECMWF to ptWet, WeatherModel.GFS to ptNoRainField),
+            )
+            val comp = ComparisonData(
+                city = city,
+                models = listOf(WeatherModel.ECMWF, WeatherModel.GFS),
+                forecasts = emptyMap(),
+                hourly = listOf(hour),
+                days = emptyList(),
+                rainTimeline = null,
+                biggestSplit = null,
+                outdoorWindow = null,
+                summaryHeadline = "",
+                lastUpdatedMillis = start,
+            )
+            assertEquals("1/1 model sees rain now", formatComparisonHeadline(comp, use24Hour = true))
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
+    }
 }

@@ -33,6 +33,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -41,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds
@@ -256,6 +259,7 @@ private fun CustomOutdoorThresholdsCard(
                 .heightIn(min = 48.dp)
                 .clickable(role = Role.Button, onClick = onToggleExpanded)
                 .semantics(mergeDescendants = true) {
+                    contentDescription = "Custom outdoor thresholds: $summary"
                     stateDescription = if (expanded) "Expanded" else "Collapsed"
                 },
             verticalAlignment = Alignment.CenterVertically,
@@ -399,19 +403,12 @@ private fun <T> ThresholdChipGroup(
 }
 
 private fun formatWindLimitLabel(kmh: Double, unit: WindUnit): String {
-    val value = when (unit) {
-        WindUnit.KMH -> kmh
-        WindUnit.MPH -> kmh * 0.621371
-        WindUnit.KNOTS -> kmh * 0.539957
-        WindUnit.MS -> kmh / 3.6
-    }
-    return "${value.roundToInt()} ${unit.symbol}"
+    val speedMs = kmh / 3.6
+    return Formatters.formatWindSpeed(speedMs, unit, decimals = 0, includeUnit = true)
 }
 
-private fun formatTempLimit(celsius: Double, unit: TempUnit): String {
-    val value = if (unit == TempUnit.FAHRENHEIT) celsius * 1.8 + 32.0 else celsius
-    return "${value.roundToInt()}°"
-}
+private fun formatTempLimit(celsius: Double, unit: TempUnit): String =
+    Formatters.formatTemperature(celsius, unit, decimals = 0, includeUnitSymbol = false)
 
 @Composable
 private fun InsightRow(
@@ -453,6 +450,7 @@ private fun InsightRow(
                     ),
                     color = colors.softInk,
                     maxLines = 1,
+                    modifier = Modifier.semantics { heading() },
                 )
                 if (accentDotColor != null) {
                     Box(

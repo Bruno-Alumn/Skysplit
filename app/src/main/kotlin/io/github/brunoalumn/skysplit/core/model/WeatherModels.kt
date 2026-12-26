@@ -289,7 +289,12 @@ data class City(
             longitude in -180.0..180.0
         ) {
             val safeLat = if (kotlin.math.abs(latitude) < 0.005) 0.0 else latitude
-            val safeLon = if (kotlin.math.abs(longitude) < 0.005) 0.0 else longitude
+            val safeLon = when {
+                kotlin.math.abs(safeLat) >= 89.995 -> 0.0
+                kotlin.math.abs(longitude) < 0.005 -> 0.0
+                kotlin.math.abs(longitude) >= 179.995 -> 180.0
+                else -> longitude
+            }
             String.format(Locale.US, "%.2f,%.2f", safeLat, safeLon)
         } else {
             "0.00,0.00"

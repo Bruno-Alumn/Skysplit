@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,6 +52,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +63,7 @@ import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.engine.SevereWeatherEngine
 import io.github.brunoalumn.skysplit.core.model.ActiveSheet
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
@@ -1050,14 +1055,14 @@ private fun RainApproachingChip(
                 RainNowcastSource.RADAR -> append(" · Radar")
                 RainNowcastSource.RADAR_AND_MODELS -> {
                     if (nowcast.totalModelCount > 0) {
-                        append(" · Radar & ${nowcast.rainyModelCount}/${nowcast.totalModelCount} models")
+                        append(" · Radar & ${nowcast.rainyModelCount}/${nowcast.totalModelCount} ${Formatters.pluralize(nowcast.totalModelCount, "model", "models")}")
                     } else {
                         append(" · Radar & models")
                     }
                 }
                 RainNowcastSource.MODELS -> {
                     if (nowcast.totalModelCount > 0) {
-                        append(" · ${nowcast.rainyModelCount}/${nowcast.totalModelCount} models")
+                        append(" · ${nowcast.rainyModelCount}/${nowcast.totalModelCount} ${Formatters.pluralize(nowcast.totalModelCount, "model", "models")}")
                     }
                 }
             }
@@ -1068,6 +1073,7 @@ private fun RainApproachingChip(
         cd to d
     }
 
+    val rainHeadline = "${stringResource(R.string.rain_approaching)} $countdown"
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -1076,6 +1082,9 @@ private fun RainApproachingChip(
             .background(colors.rainColor.copy(alpha = if (colors.isDark) 0.16f else 0.09f))
             .border(1.dp, colors.rainColor.copy(alpha = if (colors.isDark) 0.36f else 0.24f), RoundedCornerShape(14.dp))
             .clickable(role = Role.Button, onClick = onOpenRadar)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$rainHeadline, $detail. Tap to open Radar."
+            }
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1090,17 +1099,17 @@ private fun RainApproachingChip(
             RainDropGlyph(color = colors.rainColor, filled = true, size = 14.dp)
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    text = "${stringResource(R.string.rain_approaching)} $countdown",
+                    text = rainHeadline,
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = detail,
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.softInk,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1285,6 +1294,7 @@ private fun ModelsEmptyState(
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
                 textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { heading() },
             )
             Text(
                 text = stringResource(R.string.choose_city_body),
@@ -1349,6 +1359,7 @@ private fun ModelsErrorState(
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
                 textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { heading() },
             )
             Text(
                 text = message,
@@ -1357,9 +1368,9 @@ private fun ModelsErrorState(
                 textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Box(
                     modifier = Modifier

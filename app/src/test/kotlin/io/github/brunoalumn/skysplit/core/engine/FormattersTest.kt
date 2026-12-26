@@ -252,4 +252,38 @@ class FormattersTest {
             )
         }
     }
+
+    @Test
+    fun `pluralization helpers and pole antimeridian coordKey normalization work cleanly`() {
+        assertEquals("model", Formatters.pluralize(1, "model"))
+        assertEquals("models", Formatters.pluralize(0, "model"))
+        assertEquals("models", Formatters.pluralize(6, "model"))
+        assertEquals("city", Formatters.pluralize(1, "city", "cities"))
+        assertEquals("cities", Formatters.pluralize(3, "city", "cities"))
+
+        assertEquals("1 model", Formatters.formatCount(1, "model", locale = Locale.US))
+        assertEquals("6 models", Formatters.formatCount(6, "model", locale = Locale.US))
+        assertEquals("1 hour", Formatters.formatCount(1, "hour", locale = Locale.US))
+        assertEquals("2 hours", Formatters.formatCount(2, "hour", locale = Locale.US))
+        assertEquals("1 check", Formatters.formatCount(1, "check", locale = Locale.US))
+        assertEquals("6 checks", Formatters.formatCount(6, "check", locale = Locale.US))
+        assertEquals("1 city", Formatters.formatCount(1, "city", "cities", Locale.US))
+        assertEquals("3 cities", Formatters.formatCount(3, "city", "cities", Locale.US))
+
+        assertEquals("1/1 model sees rain now", Formatters.formatModelRainRatio(1, 1, "rain now"))
+        assertEquals("0/1 model sees rain", Formatters.formatModelRainRatio(0, 1, "rain"))
+        assertEquals("3/6 models see rain from 15:00", Formatters.formatModelRainRatio(3, 6, "rain from 15:00"))
+
+        // Antimeridian ±180° and polar ±90° coordKey normalization
+        val eastAntimeridian = City("e", "East", latitude = 0.0, longitude = 179.999)
+        val westAntimeridian = City("w", "West", latitude = 0.0, longitude = -179.999)
+        assertEquals("0.00,180.00", eastAntimeridian.coordKey)
+        assertEquals("0.00,180.00", westAntimeridian.coordKey)
+
+        val northPoleA = City("np1", "North Pole", latitude = 90.0, longitude = 45.0)
+        val northPoleB = City("np2", "North Pole", latitude = 90.0, longitude = -120.0)
+        assertEquals("90.00,0.00", northPoleA.coordKey)
+        assertEquals("90.00,0.00", northPoleB.coordKey)
+        assertEquals(0.0, Formatters.distanceMeters(90.0, 45.0, 90.0, -120.0), 1e-6)
+    }
 }

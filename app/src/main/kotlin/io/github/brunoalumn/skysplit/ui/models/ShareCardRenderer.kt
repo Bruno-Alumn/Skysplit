@@ -15,6 +15,7 @@ import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.createBitmap
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.MetricKind
@@ -176,7 +177,7 @@ object ShareCardRenderer {
             val tempEnv = current.temperatureC
             val spreadStr = when {
                 tempEnv != null && tempEnv.count >= 2 && tempEnv.spread.isFinite() ->
-                    "${formatHalfSpread(tempEnv, MetricKind.TEMP, settings)} across ${tempEnv.count} models"
+                    "${formatHalfSpread(tempEnv, MetricKind.TEMP, settings)} across ${Formatters.formatCount(tempEnv.count, "model", "models")}"
                 comparison.models.size == 1 -> "Single model"
                 else -> null
             }
@@ -252,7 +253,7 @@ object ShareCardRenderer {
             "Open-Meteo & MET Norway"
         }
         val footerRaw = headline.ifBlank {
-            "${comparison.models.size} weather models · $providersNote"
+            "${Formatters.formatCount(comparison.models.size, "weather model", "weather models")} · $providersNote"
         }
         val fittedFooter = ellipsizeToWidth(footerRaw, softPaint, WIDTH - pad * 2f)
         canvas.drawText(fittedFooter, pad, 1274f, softPaint)

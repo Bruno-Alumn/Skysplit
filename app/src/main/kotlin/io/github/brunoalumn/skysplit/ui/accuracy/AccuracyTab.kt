@@ -60,6 +60,7 @@ import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.AccuracyExportFormat
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
 import io.github.brunoalumn.skysplit.core.model.AccuracyTrend
 import io.github.brunoalumn.skysplit.core.model.AppSettings
@@ -175,7 +176,7 @@ fun AccuracyTab(
                         ?: "Select a city"
                     val windowDays = summary?.windowDays ?: 30
                     Text(
-                        text = "$cityLabel · Last $windowDays days",
+                        text = "$cityLabel · Last ${Formatters.formatCount(windowDays, "day", "days")}",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.softInk,
                     )
@@ -184,9 +185,10 @@ fun AccuracyTab(
                 val canExport = summary != null && (summary.scores.isNotEmpty() || summary.pendingCount > 0)
                 if (!isWarming || canExport) {
                     var exportMenuExpanded by remember { mutableStateOf(false) }
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (canExport) {
                             Box {
@@ -365,6 +367,7 @@ fun AccuracyTab(
                         text = "Preliminary readings",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                         color = colors.softInk,
+                        modifier = Modifier.semantics { heading() },
                     )
                 }
 
@@ -425,6 +428,7 @@ private fun AccuracyWarmingCard(
             text = "Learning accuracy · $checksCompleted/$MIN_CHECKS_FOR_RANKING checks",
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
             color = colors.ink,
+            modifier = Modifier.semantics { heading() },
         )
 
         // Minimalist progress bar
@@ -512,6 +516,7 @@ private fun AccuracyLeaderHighlight(
             .clip(RoundedCornerShape(16.dp))
             .background(colors.positive.copy(alpha = if (colors.isDark) 0.12f else 0.07f))
             .border(1.dp, colors.positive.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+            .semantics(mergeDescendants = true) { heading() }
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -533,8 +538,8 @@ private fun AccuracyLeaderHighlight(
         }
         val leadPts = leadMargin.takeIf { it.isFinite() }?.roundToInt() ?: 0
         val subline = buildList {
-            add("+$leadPts pts ahead")
-            add("${leader.sampleCount} checks")
+            add("+${Formatters.formatCount(leadPts, "pt", "pts")} ahead")
+            add(Formatters.formatCount(leader.sampleCount, "check", "checks"))
             if (biasNote != null) add(biasNote)
         }.joinToString(" · ")
         Text(
@@ -638,7 +643,7 @@ private fun AccuracyModelRow(
                     add("Wind ±${formatWindDelta(maeMs, settings.windUnit)}")
                 }
             }
-            add("${score.sampleCount} ${if (score.sampleCount == 1) "check" else "checks"}")
+            add(Formatters.formatCount(score.sampleCount, "check", "checks"))
         }
 
         FlowRow(
@@ -724,20 +729,11 @@ private fun formatTempDelta(deltaC: Double, unit: TempUnit): String {
         TempUnit.FAHRENHEIT -> deltaC * 1.8
     }
     if (!value.isFinite()) return "--°"
-    return String.format(Locale.getDefault(), "%.1f°", value)
+    return "${Formatters.formatNumber(value, 1)}°"
 }
 
-private fun formatWindDelta(deltaMs: Double, unit: WindUnit): String {
-    if (!deltaMs.isFinite()) return "-- ${unit.symbol}"
-    val value = when (unit) {
-        WindUnit.KMH -> deltaMs * 3.6
-        WindUnit.MPH -> deltaMs * 2.23693629
-        WindUnit.KNOTS -> deltaMs * 1.94384449
-        WindUnit.MS -> deltaMs
-    }
-    if (!value.isFinite()) return "-- ${unit.symbol}"
-    return String.format(Locale.getDefault(), "%.1f %s", value, unit.symbol)
-}
+private fun formatWindDelta(deltaMs: Double, unit: WindUnit): String =
+    Formatters.formatWindSpeed(deltaMs, unit, decimals = 1, includeUnit = true)
 
 private val accuracyDateFormatCache = object : ThreadLocal<HashMap<String, SimpleDateFormat>>() {
     override fun initialValue(): HashMap<String, SimpleDateFormat> = HashMap(8)
@@ -872,7 +868,7 @@ private fun AccuracyTrendSparklineCard(
     val summaryDescription = remember(trend, startLabel, endLabel, selectedMetric) {
         val leader = trend.series.firstOrNull()
         buildString {
-            append("${selectedMetric.label} accuracy trend from $startLabel to $endLabel across ${trend.days.size} verified days.")
+            append("${selectedMetric.label} accuracy trend from $startLabel to $endLabel across ${Formatters.formatCount(trend.days.size, "verified day", "verified days")}.")
             if (leader != null && leader.latestScore.isFinite()) {
                 append(" ${leader.model.displayName} is latest at ${leader.latestScore.roundToInt()} points.")
             }
@@ -898,6 +894,7 @@ private fun AccuracyTrendSparklineCard(
                 text = "History trend",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                 color = colors.ink,
+                modifier = Modifier.semantics { heading() },
             )
             Text(
                 text = "$startLabel – $endLabel",
@@ -907,10 +904,11 @@ private fun AccuracyTrendSparklineCard(
         }
 
         // Custom geometric multi-model Canvas sparkline
+        val sparklineHeight = 92.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(92.dp)
+                .height(sparklineHeight)
                 .semantics { contentDescription = summaryDescription },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1067,15 +1065,8 @@ private fun AccuracyTrendSparklineCard(
     }
 }
 
-private fun formatTempValue(tempC: Double, unit: TempUnit): String {
-    if (!tempC.isFinite()) return "--°"
-    val value = when (unit) {
-        TempUnit.CELSIUS -> tempC
-        TempUnit.FAHRENHEIT -> tempC * 1.8 + 32.0
-    }
-    if (!value.isFinite()) return "--°"
-    return String.format(Locale.getDefault(), "%.1f°", value)
-}
+private fun formatTempValue(tempC: Double, unit: TempUnit): String =
+    Formatters.formatTemperature(tempC, unit, decimals = 1, includeUnitSymbol = false)
 
 private fun formatUtcDay(utcDay: Int): String {
     val millis = utcDay.toLong() * ForecastAligner.DAY_MILLIS

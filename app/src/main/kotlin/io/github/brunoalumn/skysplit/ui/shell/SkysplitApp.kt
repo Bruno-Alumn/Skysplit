@@ -202,7 +202,7 @@ fun SkysplitApp(
                         .padding(start = 10.dp),
                 )
             } else {
-                val navHorizontalPad = if (maxWidth < 340.dp) 12.dp else 24.dp
+                val navHorizontalPad = if (maxWidth < 340.dp || LocalDensity.current.fontScale >= 1.5f) 12.dp else 24.dp
                 GlassNavBar(
                     selectedTab = state.activeTab,
                     onSelectTab = onSelectTab,

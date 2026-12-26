@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
 import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
@@ -70,7 +72,9 @@ fun SevereAdvisoryStrip(
     val a11yLabel = buildString {
         append(if (primary.isOfficial) "Official warning from ${primary.source}. " else "Severe weather advisory. ")
         append("${primary.title}. ${primary.summary}")
-        if (extraCount > 0) append(". Plus $extraCount more advisories.")
+        if (extraCount > 0) {
+            append(". Plus ${Formatters.formatCount(extraCount, "more advisory", "more advisories")}.")
+        }
         append(if (expanded) " Double-tap to collapse." else " Double-tap for details.")
     }
 
@@ -90,6 +94,7 @@ fun SevereAdvisoryStrip(
                     onClickLabel = if (expanded) "Collapse advisory" else "Expand advisory",
                 ) { expanded = !expanded }
                 .semantics(mergeDescendants = true) {
+                    heading()
                     contentDescription = a11yLabel
                     stateDescription = if (expanded) "Expanded" else "Collapsed"
                 }

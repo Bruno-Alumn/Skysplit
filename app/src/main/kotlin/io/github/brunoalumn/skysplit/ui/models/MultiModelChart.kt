@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.MetricKind
@@ -101,11 +102,7 @@ internal fun chartScrubIndexForX(xPx: Float, plotLeft: Float, plotRight: Float, 
 internal fun formatChartTick(value: Double, decimals: Int, locale: Locale = Locale.getDefault()): String {
     if (!value.isFinite()) return "--"
     val safe = if (abs(value) < 1e-6) 0.0 else value
-    return when (decimals) {
-        0 -> "${safe.roundToInt()}"
-        1 -> String.format(locale, "%.1f", safe)
-        else -> String.format(locale, "%.2f", safe)
-    }
+    return Formatters.formatNumber(safe, decimals.coerceIn(0, 2), locale)
 }
 
 /**
@@ -545,7 +542,7 @@ fun MultiModelChart(
         } else {
             val lo = formatMetricValue(values.min(), metric, settings)
             val hi = formatMetricValue(values.max(), metric, settings)
-            val horizon = if (window.isSingleDay) "selected day" else "${pts.size} hours"
+            val horizon = if (window.isSingleDay) "selected day" else Formatters.formatCount(pts.size, "hour", "hours")
             val gustPeak = if (metric == MetricKind.WIND) {
                 pts.mapNotNull { it.windGustsMs?.median?.takeIf { g -> g.isFinite() } }.maxOrNull()?.let { peak ->
                     ", gusts peaking at ${formatMetricValue(peak, MetricKind.WIND, settings)}"
@@ -553,7 +550,7 @@ fun MultiModelChart(
             } else {
                 ""
             }
-            "${metric.label} forecast chart for $horizon, consensus ranging from $lo to $hi$gustPeak across ${comparison.models.size} models"
+            "${metric.label} forecast chart for $horizon, consensus ranging from $lo to $hi$gustPeak across ${Formatters.formatCount(comparison.models.size, "model", "models")}"
         }
     }
     val chartA11yState = remember(window, activeLocalIndex, metric, settings, tzId, use24Hour) {

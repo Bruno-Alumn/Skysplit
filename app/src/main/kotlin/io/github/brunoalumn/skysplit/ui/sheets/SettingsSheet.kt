@@ -63,6 +63,7 @@ import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.models.VisibilityGlyph
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.CacheDiagnosticsSnapshot
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
@@ -395,9 +396,9 @@ fun SettingsSheet(
                     val rainPresets = remember(settings.precipUnit) {
                         RAIN_THRESHOLD_VALUES.map { mm ->
                             val label = if (settings.precipUnit == PrecipUnit.INCHES) {
-                                String.format(java.util.Locale.getDefault(), "%.2f in", mm / 25.4)
+                                "${Formatters.formatNumber(mm / 25.4, 2)} in"
                             } else {
-                                "${mm.roundToInt()} mm"
+                                "${Formatters.formatNumber(mm, 0)} mm"
                             }
                             mm to label
                         }
@@ -416,11 +417,11 @@ fun SettingsSheet(
                     val tempPresets = remember(settings.tempUnit) {
                         TEMP_SPREAD_VALUES.map { deltaC ->
                             val display = if (settings.tempUnit == TempUnit.FAHRENHEIT) {
-                                (deltaC * 1.8).roundToInt()
+                                deltaC * 1.8
                             } else {
-                                deltaC.roundToInt()
+                                deltaC
                             }
-                            deltaC to "$display°"
+                            deltaC to "${Formatters.formatNumber(display, 0)}°"
                         }
                     }
                     val nearestTempPreset = remember(settings.alertTempSpreadC) {
@@ -1155,7 +1156,7 @@ private fun CacheDiagnosticsSection(
             val totalModels = diagnostics.modelEntries.size
             val fresh = diagnostics.freshModelCount
             val sizeLabel = formatBytesCompact(diagnostics.totalCacheBytes)
-            "$fresh/$totalModels models fresh · $sizeLabel cached"
+            "$fresh/$totalModels ${Formatters.pluralize(totalModels, "model", "models")} fresh · $sizeLabel cached"
         }
     }
 
@@ -1241,15 +1242,15 @@ private fun CacheDiagnosticsSection(
 
                 DiagnosticStatRow(
                     label = "Forecast cache",
-                    value = "${diagnostics.forecastCacheFiles} cities · ${formatBytesCompact(diagnostics.forecastCacheBytes)}",
+                    value = "${Formatters.formatCount(diagnostics.forecastCacheFiles, "city", "cities")} · ${formatBytesCompact(diagnostics.forecastCacheBytes)}",
                 )
                 DiagnosticStatRow(
                     label = "Radar tile cache",
-                    value = "${diagnostics.radarTileCount} tiles · ${formatBytesCompact(diagnostics.radarTileBytes)}",
+                    value = "${Formatters.formatCount(diagnostics.radarTileCount, "tile", "tiles")} · ${formatBytesCompact(diagnostics.radarTileBytes)}",
                 )
                 DiagnosticStatRow(
                     label = "Accuracy history",
-                    value = "${diagnostics.accuracyCacheFiles} cities · ${formatBytesCompact(diagnostics.accuracyCacheBytes)}",
+                    value = "${Formatters.formatCount(diagnostics.accuracyCacheFiles, "city", "cities")} · ${formatBytesCompact(diagnostics.accuracyCacheBytes)}",
                 )
 
                 FlowRow(
@@ -1329,7 +1330,8 @@ private fun ModelFreshnessRow(
             text = statusText,
             style = MaterialTheme.typography.labelSmall,
             color = statusColor,
-            maxLines = 1,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -1373,11 +1375,12 @@ private fun formatAgeCompact(ageMillis: Long): String {
 }
 
 private fun formatBytesCompact(bytes: Long): String {
-    if (bytes < 1024L) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(java.util.Locale.getDefault(), "%.0f KB", kb)
+    val safe = bytes.coerceAtLeast(0L)
+    if (safe < 1024L) return "${Formatters.formatNumber(safe.toDouble(), 0)} B"
+    val kb = safe / 1024.0
+    if (kb < 1024.0) return "${Formatters.formatNumber(kb, 0)} KB"
     val mb = kb / 1024.0
-    return String.format(java.util.Locale.getDefault(), "%.1f MB", mb)
+    return "${Formatters.formatNumber(mb, 1)} MB"
 }
 
 @Composable
@@ -1455,7 +1458,7 @@ private fun formatHourLabel(hour24: Int, use24Hour: Boolean): String {
         h > 12 -> h - 12
         else -> h
     }
-    return "$h12 $amPm"
+    return "${Formatters.formatNumber(h12.toDouble(), 0)} $amPm"
 }
 
 @Composable
