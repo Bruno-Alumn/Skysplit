@@ -49,19 +49,19 @@ final class IOSWeatherStore: ObservableObject {
     @Published var temperatureUnit: TemperatureUnit {
         didSet {
             preferences.temperatureUnit = temperatureUnit
-            refreshSevereAdvisories()
+            if !isBatchUpdating { refreshSevereAdvisories() }
         }
     }
     @Published var windUnit: WindUnit {
         didSet {
             preferences.windUnit = windUnit
-            refreshSevereAdvisories()
+            if !isBatchUpdating { refreshSevereAdvisories() }
         }
     }
     @Published var precipitationUnit: PrecipitationUnit {
         didSet {
             preferences.precipitationUnit = precipitationUnit
-            refreshSevereAdvisories()
+            if !isBatchUpdating { refreshSevereAdvisories() }
         }
     }
     @Published var pressureUnit: PressureUnit {
@@ -70,11 +70,14 @@ final class IOSWeatherStore: ObservableObject {
     @Published var clockFormat: ClockFormat {
         didSet {
             preferences.clockFormat = clockFormat
-            refreshSevereAdvisories()
+            if !isBatchUpdating { refreshSevereAdvisories() }
         }
     }
     @Published var metric: Metric {
-        didSet { preferences.metric = metric }
+        didSet {
+            preferences.metric = metric
+            biggestSplit = comparison.flatMap { ConsensusEngine.biggestSplit(in: $0, metric: metric) }
+        }
     }
     @Published var stepHours: Int {
         didSet { preferences.stepHours = stepHours }
@@ -95,7 +98,7 @@ final class IOSWeatherStore: ObservableObject {
     @Published var weightConsensusByAccuracy: Bool {
         didSet {
             preferences.weightConsensusByAccuracy = weightConsensusByAccuracy
-            rebuild()
+            if !isBatchUpdating { rebuild() }
         }
     }
     @Published var showAirQuality: Bool {
@@ -115,7 +118,7 @@ final class IOSWeatherStore: ObservableObject {
     @Published var outdoorPreset: OutdoorPreset {
         didSet {
             preferences.outdoorPreset = outdoorPreset
-            rebuild()
+            if !isBatchUpdating { rebuild() }
         }
     }
     @Published var customOutdoorThresholds: CustomOutdoorThresholds {
@@ -126,7 +129,7 @@ final class IOSWeatherStore: ObservableObject {
                 return
             }
             preferences.customOutdoorThresholds = norm
-            if outdoorPreset == .custom {
+            if outdoorPreset == .custom && !isBatchUpdating {
                 rebuild()
             }
         }
@@ -191,13 +194,18 @@ final class IOSWeatherStore: ObservableObject {
     private var aemetAPIKey: String?
     private var currentHistory = AccuracyHistory()
     private var refreshTask: Task<Void, Never>?
+    private var pendingRebuildTask: Task<Void, Never>?
     private var airQualityTask: Task<Void, Never>?
     private var warningsTask: Task<Void, Never>?
     private var accuracyTask: Task<Void, Never>?
     private var cityGlancesTask: Task<Void, Never>?
     private var networkMonitor: NWPathMonitor?
+    private let networkQueue = DispatchQueue(label: "io.github.brunoalumn.skysplit.ios.network", qos: .utility)
+    private var networkRecovery = NetworkRecoveryTracker(debounceDelay: 1.5, cooldown: 15.0)
+    private var networkRecoveryTask: Task<Void, Never>?
     private var hasStarted = false
     private var isInBackground = false
+    private var isBatchUpdating = false
 
     init(
         preferences: Preferences = Preferences(),
@@ -260,12 +268,16 @@ final class IOSWeatherStore: ObservableObject {
     }
 
     deinit {
+        networkMonitor?.pathUpdateHandler = nil
         networkMonitor?.cancel()
+        networkRecoveryTask?.cancel()
+        pendingRebuildTask?.cancel()
         refreshTask?.cancel()
         airQualityTask?.cancel()
         warningsTask?.cancel()
         accuracyTask?.cancel()
         cityGlancesTask?.cancel()
+        forecastService.invalidate()
     }
 
     // MARK: - Derived Helpers
@@ -412,6 +424,10 @@ final class IOSWeatherStore: ObservableObject {
     func handleSceneBackground() {
         isInBackground = true
         radar.deactivate(preservePlaybackIntent: true, purgeMemory: true)
+        networkRecoveryTask?.cancel()
+        networkRecoveryTask = nil
+        pendingRebuildTask?.cancel()
+        pendingRebuildTask = nil
         if refreshTask != nil {
             refreshTask?.cancel()
             refreshTask = nil
@@ -467,8 +483,16 @@ final class IOSWeatherStore: ObservableObject {
         }
     }
 
+    func isCitySaved(_ candidate: City) -> Bool {
+        cities.contains { $0.matchesSavedCity(candidate) }
+    }
+
     func addAndSelectCity(_ newCity: City) {
-        if !newCity.isCurrentLocation, !cities.contains(where: { $0.matchesSavedCity(newCity) }) {
+        if !newCity.isCurrentLocation {
+            if let existing = cities.first(where: { $0.matchesSavedCity(newCity) }) {
+                select(existing)
+                return
+            }
             cities.append(newCity)
             cities = Array(City.deduplicatedSavedCities(cities).prefix(SyncBundle.maxCities))
             preferences.cities = cities
@@ -504,19 +528,26 @@ final class IOSWeatherStore: ObservableObject {
     }
 
     func searchCities(_ query: String) async -> Result<[City], FetchFailure> {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else { return .success([]) }
+        await searchCitiesCancellable(query) ?? .success([])
+    }
+
+    func searchCitiesCancellable(_ query: String) async -> Result<[City], FetchFailure>? {
+        let sanitized = ForecastAPI.sanitizeGeocodingQuery(query)
+        guard sanitized.count >= 2 else { return .success([]) }
         if isDemoMode {
-            let matches = Self.demoCities.filter { $0.matchesSearchQuery(trimmed) }
+            let matches = Self.demoCities.filter { $0.matchesSearchQuery(sanitized) }
             return .success(matches)
         }
         let lang = Locale.preferredLanguages.first?.prefix(2).lowercased() ?? "en"
         do {
-            return .success(try await forecastService.searchCities(trimmed, language: String(lang)))
+            let hits = try await forecastService.searchCities(sanitized, language: String(lang))
+            return Task.isCancelled ? nil : .success(hits)
+        } catch is CancellationError {
+            return nil
         } catch let err as FetchFailure {
-            return .failure(err)
+            return Task.isCancelled ? nil : .failure(err)
         } catch {
-            return .failure(.offline)
+            return Task.isCancelled ? nil : .failure(.offline)
         }
     }
 
@@ -578,6 +609,8 @@ final class IOSWeatherStore: ObservableObject {
             return
         }
         refreshTask?.cancel()
+        pendingRebuildTask?.cancel()
+        pendingRebuildTask = nil
         isRefreshing = true
         failure = nil
 
@@ -593,18 +626,25 @@ final class IOSWeatherStore: ObservableObject {
 
         refreshTask = Task { [weak self] in
             guard let self else { return }
+            var hadLoadedUpdate = false
             await self.forecastService.fetchAll(for: targetCity, aemetAPIKey: cleanAEMET, force: force) { [weak self] model, outcome in
                 guard let self, self.city?.id == targetCity.id else { return }
                 switch outcome {
                 case let .loaded(forecast, isStale):
                     self.forecasts[model.id] = forecast
                     self.statuses[model.id] = .loaded(fetchedAt: forecast.fetchedAt, isStale: isStale)
-                    self.rebuild()
+                    hadLoadedUpdate = true
+                    self.scheduleCoalescedRebuild()
                 case let .failed(err):
                     self.statuses[model.id] = .failed(err)
                 }
             }
             guard !Task.isCancelled, self.city?.id == targetCity.id else { return }
+            self.pendingRebuildTask?.cancel()
+            self.pendingRebuildTask = nil
+            if hadLoadedUpdate {
+                self.rebuild()
+            }
             self.isRefreshing = false
             if self.forecasts.isEmpty {
                 let firstFailure = self.statuses.values.compactMap { status -> FetchFailure? in
@@ -624,6 +664,28 @@ final class IOSWeatherStore: ObservableObject {
             refreshAirQuality(for: targetCity, force: force)
         }
         refreshOfficialWarnings(for: targetCity, force: force)
+    }
+
+    func refreshAsync(force: Bool = true) async {
+        refresh(force: force)
+        await refreshTask?.value
+    }
+
+    /// Immediate first-paint rebuild when empty, otherwise coalesced across a 40ms burst to avoid 7× cold-start rebuilds.
+    private func scheduleCoalescedRebuild() {
+        if comparison == nil {
+            pendingRebuildTask?.cancel()
+            pendingRebuildTask = nil
+            rebuild()
+            return
+        }
+        if pendingRebuildTask != nil { return }
+        pendingRebuildTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 40_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.pendingRebuildTask = nil
+            self.rebuild()
+        }
     }
 
     private func refreshAirQuality(for targetCity: City, force: Bool) {
@@ -694,13 +756,21 @@ final class IOSWeatherStore: ObservableObject {
         }
 
         let now = Date()
-        let grid = TimeGrid.starting(at: now, hours: 168)
+        let grid = TimeGrid.starting(
+            at: now,
+            daysAfterToday: DailyOutlook.daysAfterToday,
+            timeZone: city.timeZone
+        )
         let weights: [String: Double] = weightConsensusByAccuracy
             ? AccuracyEngine.modelWeights(from: accuracy, metric: .overall)
             : [:]
         let isWeighted = weightConsensusByAccuracy && !weights.isEmpty
         let daylightFlags = grid.indices.map { idx in
-            Solar.isDaylight(at: grid.time(at: idx), latitude: city.latitude, longitude: city.longitude)
+            Solar.isDaylight(
+                at: grid.time(at: idx).addingTimeInterval(secondsPerHour / 2),
+                latitude: city.latitude,
+                longitude: city.longitude
+            )
         }
 
         let full = Comparison(
@@ -825,6 +895,11 @@ final class IOSWeatherStore: ObservableObject {
     }
 
     func applySyncedSettings(_ settings: SyncLocalSettings) {
+        isBatchUpdating = true
+        defer {
+            isBatchUpdating = false
+            rebuild()
+        }
         let newCities = Array(City.deduplicatedSavedCities(settings.cities).prefix(SyncBundle.maxCities))
         if newCities != cities {
             cities = newCities
@@ -854,7 +929,6 @@ final class IOSWeatherStore: ObservableObject {
             customOutdoorThresholds = custom
         }
         if let pins = settings.radarCityPins, pins != radarCityPins { radarCityPins = pins }
-        rebuild()
     }
 
     // MARK: - Unified Accuracy Mesh & Home Assistant Snapshot
@@ -1057,21 +1131,57 @@ final class IOSWeatherStore: ObservableObject {
     // MARK: - Network Monitor
 
     private func startNetworkMonitor() {
+        networkMonitor?.pathUpdateHandler = nil
         networkMonitor?.cancel()
+        networkRecovery.reset()
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-            let offline = path.status != .satisfied
+            let isSatisfied = path.status == .satisfied
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                let wasOffline = self.isOffline
-                self.isOffline = offline
-                if wasOffline && !offline && !self.isInBackground {
+                self?.handleNetworkPathUpdate(isSatisfied: isSatisfied)
+            }
+        }
+        monitor.start(queue: networkQueue)
+        networkMonitor = monitor
+    }
+
+    private func handleNetworkPathUpdate(isSatisfied: Bool) {
+        let offline = !isSatisfied
+        if isOffline != offline {
+            isOffline = offline
+        }
+        switch networkRecovery.handlePathChange(isSatisfied: isSatisfied) {
+        case .none:
+            break
+        case .cancelPending:
+            networkRecoveryTask?.cancel()
+            networkRecoveryTask = nil
+        case let .scheduleRecovery(delay):
+            networkRecoveryTask?.cancel()
+            networkRecoveryTask = Task { [weak self] in
+                if delay > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.networkRecoveryTask = nil
+                guard !self.isInBackground, self.city != nil else { return }
+                let hasFailedEnabled = self.enabledModels.contains { model in
+                    if case .failed = self.statuses[model.id] { return true }
+                    return false
+                }
+                let needsRecovery = self.comparison == nil
+                    || self.hasStaleData
+                    || hasFailedEnabled
+                    || self.failure != nil
+                    || (self.showAirQuality && self.airQuality == nil)
+                if self.networkRecovery.consumeScheduledRecovery(
+                    needsRecovery: needsRecovery,
+                    isAlreadyRefreshing: self.isRefreshing
+                ) {
                     self.refresh(force: false)
                 }
             }
         }
-        monitor.start(queue: DispatchQueue(label: "io.github.brunoalumn.skysplit.ios.network"))
-        networkMonitor = monitor
     }
 
     // MARK: - Deterministic Demo Seeder (-demo / SKYSPLIT_DEMO=1)

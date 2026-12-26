@@ -9,7 +9,7 @@ struct DaysAheadAndRainView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .footnote) private var scaledDayLabelWidth: CGFloat = 74
-    @ScaledMetric(relativeTo: .footnote) private var scaledTempWidth: CGFloat = 40
+    @ScaledMetric(relativeTo: .footnote) private var scaledTempWidth: CGFloat = 46
     @ScaledMetric(relativeTo: .caption) private var scaledRainLabelWidth: CGFloat = 68
 
     @State private var containerWidth: CGFloat = 0
@@ -74,26 +74,32 @@ struct DaysAheadAndRainView: View {
             }
 
             if !rain.isDry, let comparison = store.comparison {
+                let trackFill = IOSTheme.subtleFill(scheme)
                 VStack(spacing: 6) {
                     ForEach(rain.rows, id: \.modelID) { row in
                         if let model = WeatherModel.named(row.modelID) {
-                            let bar = GeometryReader { geo in
+                            let modelColor = model.color(scheme)
+                            let bar = Canvas { context, size in
+                                guard size.width > 2, size.height > 2 else { return }
+                                context.fill(
+                                    Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 3),
+                                    with: .color(trackFill)
+                                )
                                 let count = max(row.amounts.count, 1)
-                                let slotW = geo.size.width / CGFloat(count)
-                                ZStack(alignment: .leading) {
-                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                        .fill(IOSTheme.subtleFill(scheme))
-                                    ForEach(0..<count, id: \.self) { idx in
-                                        if let mm = row.amounts[idx], ConsensusEngine.isRain(mm) {
-                                            let intensity = min(max((mm / 4.0).squareRoot(), 0.25), 1.0)
-                                            RoundedRectangle(cornerRadius: 2, style: .continuous)
-                                                .fill(model.color(scheme).opacity(0.35 + 0.65 * intensity))
-                                                .frame(width: max(slotW - 1, 2))
-                                                .offset(x: CGFloat(idx) * slotW)
-                                        }
+                                let slotW = size.width / CGFloat(count)
+                                let barW = max(slotW - 1, 2)
+                                for idx in 0..<row.amounts.count {
+                                    if let mm = row.amounts[idx], mm.isFinite, ConsensusEngine.isRain(mm) {
+                                        let intensity = min(max((mm / 4.0).squareRoot(), 0.25), 1.0)
+                                        let rect = CGRect(x: CGFloat(idx) * slotW, y: 0, width: barW, height: size.height)
+                                        context.fill(
+                                            Path(roundedRect: rect, cornerRadius: 2),
+                                            with: .color(modelColor.opacity(0.35 + 0.65 * intensity))
+                                        )
                                     }
                                 }
                             }
+                            .environment(\.layoutDirection, .leftToRight)
                             .frame(height: 11)
                             .accessibilityHidden(true)
 
@@ -174,8 +180,8 @@ struct DaysAheadAndRainView: View {
     // MARK: - 7-Day Days Ahead
 
     private var daysAheadSection: some View {
-        let weekMin = store.days.compactMap { $0.low?.min ?? $0.low?.median }.min() ?? 0
-        let weekMax = store.days.compactMap { $0.high?.max ?? $0.high?.median }.max() ?? 30
+        let weekMin = store.days.compactMap { $0.low?.min ?? $0.low?.median }.filter(\.isFinite).min() ?? 0
+        let weekMax = store.days.compactMap { $0.high?.max ?? $0.high?.median }.filter(\.isFinite).max() ?? 30
         let span = max(weekMax - weekMin, 1)
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -249,12 +255,16 @@ struct DaysAheadAndRainView: View {
         isExpanded: Bool,
         isChartFocused: Bool
     ) -> some View {
-        let lowText = day.low.map { store.formatter.temperature($0.median) } ?? "—"
-        let highText = day.high.map { store.formatter.temperature($0.median) } ?? "—"
+        let lowMedian = day.low?.median
+        let highMedian = day.high?.median
+        let lowText = lowMedian.flatMap { $0.isFinite ? store.formatter.temperature($0) : nil } ?? "—"
+        let highText = highMedian.flatMap { $0.isFinite ? store.formatter.temperature($0) : nil } ?? "—"
         let rangeBar = GeometryReader { geo in
             let w = max(geo.size.width, 1)
-            let lowFrac = CGFloat(((day.low?.median ?? weekMin) - weekMin) / span)
-            let highFrac = CGFloat(((day.high?.median ?? weekMax) - weekMin) / span)
+            let safeLow = (lowMedian?.isFinite == true ? lowMedian! : weekMin)
+            let safeHigh = (highMedian?.isFinite == true ? highMedian! : weekMax)
+            let lowFrac = CGFloat(min(max((safeLow - weekMin) / span, 0), 1))
+            let highFrac = CGFloat(min(max((safeHigh - weekMin) / span, 0), 1))
             let left = max(0, min(lowFrac, 0.92)) * w
             let desiredW = max(8, max(highFrac - lowFrac, 0.06) * w)
             let clampedW = max(6, min(desiredW, max(w - left, 6)))
@@ -325,7 +335,7 @@ struct DaysAheadAndRainView: View {
                 }
             }
         } else {
-            let tempW = min(scaledTempWidth, 56)
+            let tempW = min(scaledTempWidth, 64)
             let dayW = min(scaledDayLabelWidth, 98)
             HStack(spacing: 8) {
                 Text(dayLabel(index: index, date: day.start))
@@ -485,49 +495,94 @@ struct DaysAheadAndRainView: View {
         let hi = (temps.max() ?? 20) + 1
         let span = max(hi - lo, 1)
         let rainColor = IOSTheme.rain(scheme)
+        let bandColor = (scheme == .dark ? Color.white : Color.black).opacity(contrast == .increased ? 0.16 : 0.10)
+        let lineColor: Color = scheme == .dark ? .white : .black
 
         return Canvas { context, size in
-            guard size.width > 4, size.height > 12, points.count >= 2 else { return }
+            guard size.width > 4, size.height > 12, !points.isEmpty else { return }
             let n = max(points.count - 1, 1)
-            func px(_ i: Int) -> CGFloat { CGFloat(i) / CGFloat(n) * size.width }
+            func px(_ i: Int) -> CGFloat {
+                points.count == 1 ? size.width / 2 : CGFloat(i) / CGFloat(n) * size.width
+            }
             func py(_ temp: Double) -> CGFloat {
                 let norm = min(max((temp - lo) / span, 0), 1)
                 return size.height - 6 - CGFloat(norm) * (size.height - 12)
             }
 
-            var upper: [CGPoint] = []
-            var lower: [CGPoint] = []
-            var median: [CGPoint] = []
-            for (i, pt) in points.enumerated() {
-                if let mx = pt.tempMax, let mn = pt.tempMin, mx.isFinite, mn.isFinite {
-                    upper.append(CGPoint(x: px(i), y: py(mx)))
-                    lower.append(CGPoint(x: px(i), y: py(mn)))
-                }
-                if let med = pt.tempMedian, med.isFinite {
-                    median.append(CGPoint(x: px(i), y: py(med)))
-                }
-                if pt.precipMedianMm.isFinite && pt.precipMedianMm >= 0.1 {
-                    let h = min(max(CGFloat(pt.precipMedianMm / 4.0) * 18, 2), min(18, size.height - 4))
-                    let rect = CGRect(x: px(i) - 2, y: size.height - h, width: 4, height: h)
-                    context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(rainColor.opacity(0.45)))
-                }
+            // Rain bars
+            for (i, pt) in points.enumerated() where pt.precipMedianMm.isFinite && pt.precipMedianMm >= 0.1 {
+                let h = min(max(CGFloat(pt.precipMedianMm / 4.0) * 18, 2), min(18, size.height - 4))
+                let rect = CGRect(x: px(i) - 2, y: size.height - h, width: 4, height: h)
+                context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(rainColor.opacity(0.45)))
             }
 
-            if upper.count >= 2 {
+            // Segmented spread ribbon (breaks across missing interior hours)
+            var upperRun: [CGPoint] = []
+            var lowerRun: [CGPoint] = []
+            func flushBand() {
+                defer {
+                    upperRun.removeAll(keepingCapacity: true)
+                    lowerRun.removeAll(keepingCapacity: true)
+                }
+                guard !upperRun.isEmpty else { return }
+                if upperRun.count == 1 {
+                    let top = upperRun[0]
+                    let bot = lowerRun[0]
+                    let h = abs(bot.y - top.y)
+                    if h >= 1 {
+                        context.fill(
+                            Path(roundedRect: CGRect(x: top.x - 2, y: min(top.y, bot.y), width: 4, height: max(h, 2)), cornerRadius: 2),
+                            with: .color(bandColor)
+                        )
+                    }
+                    return
+                }
                 var band = Path()
-                band.move(to: upper[0])
-                for p in upper.dropFirst() { band.addLine(to: p) }
-                for p in lower.reversed() { band.addLine(to: p) }
+                band.move(to: upperRun[0])
+                for p in upperRun.dropFirst() { band.addLine(to: p) }
+                for p in lowerRun.reversed() { band.addLine(to: p) }
                 band.closeSubpath()
-                context.fill(band, with: .color((scheme == .dark ? Color.white : Color.black).opacity(0.10)))
+                context.fill(band, with: .color(bandColor))
             }
-            if median.count >= 2 {
+
+            for (i, pt) in points.enumerated() {
+                if let mx = pt.tempMax, let mn = pt.tempMin, mx.isFinite, mn.isFinite {
+                    upperRun.append(CGPoint(x: px(i), y: py(mx)))
+                    lowerRun.append(CGPoint(x: px(i), y: py(mn)))
+                } else {
+                    flushBand()
+                }
+            }
+            flushBand()
+
+            // Segmented median line (breaks across missing interior hours, renders dot for 1-point runs)
+            var medianRun: [CGPoint] = []
+            func flushMedian() {
+                defer { medianRun.removeAll(keepingCapacity: true) }
+                guard !medianRun.isEmpty else { return }
+                if medianRun.count == 1, let pt = medianRun.first {
+                    context.fill(
+                        Path(ellipseIn: CGRect(x: pt.x - 2.5, y: pt.y - 2.5, width: 5, height: 5)),
+                        with: .color(lineColor)
+                    )
+                    return
+                }
                 var line = Path()
-                line.move(to: median[0])
-                for p in median.dropFirst() { line.addLine(to: p) }
-                context.stroke(line, with: .color(scheme == .dark ? .white : .black), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                line.move(to: medianRun[0])
+                for p in medianRun.dropFirst() { line.addLine(to: p) }
+                context.stroke(line, with: .color(lineColor), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
             }
+
+            for (i, pt) in points.enumerated() {
+                if let med = pt.tempMedian, med.isFinite {
+                    medianRun.append(CGPoint(x: px(i), y: py(med)))
+                } else {
+                    flushMedian()
+                }
+            }
+            flushMedian()
         }
+        .environment(\.layoutDirection, .leftToRight)
     }
 
     private func dayLabel(index: Int, date: Date) -> String {

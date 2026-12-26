@@ -9,6 +9,7 @@ struct SkysplitIOSApp: App {
 
     private let initialTab: PopoverTab?
     private let initialOpenSettings: Bool
+    private let initialOpenCities: Bool
 
     init() {
         let args = ProcessInfo.processInfo.arguments
@@ -35,6 +36,11 @@ struct SkysplitIOSApp: App {
                 || args.contains("--settings")
                 || env["SKYSPLIT_SHEET"] == "settings"
         )
+        self.initialOpenCities = isDemo && (
+            args.contains("-cities")
+                || args.contains("--cities")
+                || env["SKYSPLIT_SHEET"] == "cities"
+        )
         let demoLocalNetworkDenied = isDemo && (
             args.contains("-demo-ln-denied")
                 || env["SKYSPLIT_DEMO_LN_DENIED"] == "1"
@@ -54,7 +60,12 @@ struct SkysplitIOSApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(store: store, sync: sync, initialShowSettings: initialOpenSettings)
+            RootView(
+                store: store,
+                sync: sync,
+                initialShowSettings: initialOpenSettings,
+                initialShowCities: initialOpenCities
+            )
                 .onAppear {
                     store.start(initialTab: initialTab)
                     sync.start()

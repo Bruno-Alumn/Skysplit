@@ -4,6 +4,7 @@ import Foundation
 /// Why a weather model has no forecast.
 enum FetchFailure: Error, Equatable, Sendable {
     case offline
+    case captivePortal
     case timedOut
     case rateLimited
     case server
@@ -13,6 +14,7 @@ enum FetchFailure: Error, Equatable, Sendable {
     var message: String {
         switch self {
         case .offline: return "Can't reach the server. Check your connection."
+        case .captivePortal: return "Wi-Fi sign-in required. Open a browser to connect."
         case .timedOut: return "The server took too long to answer."
         case .rateLimited: return "Too many requests. Try again later."
         case .server: return "The server had a problem."
@@ -75,6 +77,7 @@ final class IOSForecastService: Sendable {
     private let aemetMunicipalities: AEMETMunicipalityCache
     private let hostRateLimiter = IOSHostRateLimiter()
     private let providerSession: ManagedURLSession
+    private let aemetWebSession: ManagedURLSession
     private let aemetOpenDataSession: ManagedURLSession
 
     init(
@@ -90,6 +93,7 @@ final class IOSForecastService: Sendable {
             return configuration
         }
         self.providerSession = ManagedURLSession(configuration: makeConfig(), policy: .forecastProviders)
+        self.aemetWebSession = ManagedURLSession(configuration: makeConfig(), policy: .aemetWeb)
         self.aemetOpenDataSession = ManagedURLSession(configuration: makeConfig(), policy: .openDataAEMET)
         self.cache = cache
         self.aemetMunicipalities = aemetMunicipalities
@@ -97,6 +101,7 @@ final class IOSForecastService: Sendable {
 
     func invalidate() {
         providerSession.invalidate()
+        aemetWebSession.invalidate()
         aemetOpenDataSession.invalidate()
     }
 
@@ -231,7 +236,7 @@ final class IOSForecastService: Sendable {
             throw AEMETError.noMunicipality
         }
 
-        if let htmlData = try? await data(from: AEMET.geolocationURL(latitude: city.latitude, longitude: city.longitude)),
+        if let htmlData = try? await aemetWebData(from: AEMET.geolocationURL(latitude: city.latitude, longitude: city.longitude)),
            let code = AEMET.parseMunicipalityID(fromGeolocationData: htmlData) {
             await aemetMunicipalities.store(municipalityID: code, forLatitude: city.latitude, longitude: city.longitude)
             return code
@@ -325,13 +330,20 @@ final class IOSForecastService: Sendable {
 
     func observations(latitude: Double, longitude: Double, pastHours: Int) async throws -> [HourlyObservation] {
         let url = ForecastAPI.pastHoursURL(latitude: latitude, longitude: longitude, pastHours: pastHours)
+        if let host = url.host?.lowercased(), await hostRateLimiter.isRateLimited(host: host) {
+            throw FetchFailure.rateLimited
+        }
         return try ForecastParser.observations(try await data(from: url))
     }
 
     func searchCities(_ query: String, language: String) async throws -> [City] {
         guard let plan = ForecastAPI.geocodingSearchPlan(for: query) else { return [] }
         func fetchMatches(_ term: String) async throws -> [City] {
-            let payload = try await data(from: ForecastAPI.geocodingURL(query: term, language: language))
+            let url = ForecastAPI.geocodingURL(query: term, language: language)
+            if let host = url.host?.lowercased(), await hostRateLimiter.isRateLimited(host: host) {
+                throw FetchFailure.rateLimited
+            }
+            let payload = try await data(from: url)
             return try ForecastParser.geocoding(payload)
         }
         do {
@@ -347,6 +359,73 @@ final class IOSForecastService: Sendable {
             if Self.isCancellation(error) { throw CancellationError() }
             throw Self.failure(for: error)
         }
+    }
+
+    /// Detects hotel/airport captive-portal HTTP 200 HTML intercepts by `Content-Type` and payload prefix.
+    static func isCaptivePortalHTML(response: HTTPURLResponse?, data: Data) -> Bool {
+        if let contentType = response?.value(forHTTPHeaderField: "Content-Type")?.lowercased() {
+            let mediaType = contentType.split(separator: ";").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if mediaType == "text/html" || mediaType == "application/xhtml+xml" {
+                return true
+            }
+        }
+        let cleaned = NetworkSecurity.stripUTF8BOM(data)
+        guard !cleaned.isEmpty else { return false }
+        var start = cleaned.startIndex
+        while start < cleaned.endIndex {
+            let byte = cleaned[start]
+            if byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D {
+                start = cleaned.index(after: start)
+            } else {
+                break
+            }
+        }
+        guard start < cleaned.endIndex else { return false }
+        let sampleEnd = cleaned.index(start, offsetBy: min(512, cleaned.distance(from: start, to: cleaned.endIndex)))
+        let prefix = String(decoding: cleaned[start..<sampleEnd], as: UTF8.self).lowercased()
+        if prefix.hasPrefix("<!doctype html")
+            || prefix.hasPrefix("<html")
+            || prefix.hasPrefix("<head")
+            || prefix.hasPrefix("<body")
+            || prefix.hasPrefix("<script") {
+            return true
+        }
+        if prefix.hasPrefix("<!--") && (prefix.contains("<html") || prefix.contains("<!doctype")) {
+            return true
+        }
+        return false
+    }
+
+    /// Verifies the payload begins with a JSON object or array after optional UTF-8 BOM and whitespace.
+    static func looksLikeJSON(_ data: Data) -> Bool {
+        let cleaned = NetworkSecurity.stripUTF8BOM(data)
+        guard let first = cleaned.first(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }) else {
+            return false
+        }
+        return first == UInt8(ascii: "{") || first == UInt8(ascii: "[")
+    }
+
+    /// Redacts URL query strings, tokens, and known runtime secrets from any diagnostic error text.
+    static func redactedDiagnostic(_ error: Error, knownSecrets: [String] = []) -> String {
+        NetworkSecurity.redactSecrets(error.localizedDescription, knownSecrets: knownSecrets)
+    }
+
+    private func aemetWebData(from url: URL, maxBytes: Int = IOSForecastService.maxResponseBytes) async throws -> Data {
+        guard NetworkSecurity.isAllowedURL(url, policy: .aemetWeb) else {
+            throw FetchFailure.server
+        }
+        let (data, response) = try await aemetWebSession.session.data(from: url)
+        if let http = response as? HTTPURLResponse {
+            if http.expectedContentLength > Int64(maxBytes) || data.count > maxBytes {
+                throw FetchFailure.server
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw FetchFailure.server
+            }
+        } else if data.count > maxBytes {
+            throw FetchFailure.server
+        }
+        return data
     }
 
     private func aemetData(
@@ -380,6 +459,10 @@ final class IOSForecastService: Sendable {
             }
             guard let http = response as? HTTPURLResponse else {
                 guard data.count <= maxBytes else { throw FetchFailure.server }
+                if Self.isCaptivePortalHTML(response: nil, data: data) {
+                    throw FetchFailure.captivePortal
+                }
+                guard Self.looksLikeJSON(data) else { throw FetchFailure.server }
                 return data
             }
             if http.expectedContentLength > Int64(maxBytes) || data.count > maxBytes {
@@ -387,25 +470,35 @@ final class IOSForecastService: Sendable {
             }
             switch http.statusCode {
             case 200..<300:
+                if Self.isCaptivePortalHTML(response: http, data: data) {
+                    throw FetchFailure.captivePortal
+                }
+                guard Self.looksLikeJSON(data) else { throw FetchFailure.server }
                 return data
             case 401, 403:
                 throw AEMETError.unauthorized
             case 429:
-                let retryAfter = AEMET.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
+                let retryAfter = HTTPResilience.parseRetryAfter(
+                    http.value(forHTTPHeaderField: "Retry-After"),
+                    minSeconds: 15,
+                    maxSeconds: 600
+                )
                 throw AEMETError.rateLimited(retryAfter: retryAfter)
             case 400..<500:
                 throw FetchFailure.notAvailable
             default:
-                if HTTPResilience.isRetryableHTTPStatus(http.statusCode), attempt < Self.maxTransientRetries {
+                if HTTPResilience.isRetryableHTTPStatus(http.statusCode) {
                     let headerRetry = http.statusCode == 503
                         ? HTTPResilience.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"), minSeconds: 0.1, maxSeconds: 600)
                         : nil
                     if let headerRetry, headerRetry > Self.maxInlineRetryAfterSeconds {
                         throw AEMETError.rateLimited(retryAfter: min(max(headerRetry, 15), 600))
                     }
-                    let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
-                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    continue
+                    if attempt < Self.maxTransientRetries {
+                        let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
+                        try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                        continue
+                    }
                 }
                 throw FetchFailure.server
             }
@@ -413,9 +506,17 @@ final class IOSForecastService: Sendable {
         throw FetchFailure.server
     }
 
-    private func data(from url: URL, maxBytes: Int = IOSForecastService.maxResponseBytes) async throws -> Data {
+    private func data(
+        from url: URL,
+        maxBytes: Int = IOSForecastService.maxResponseBytes,
+        expectJSON: Bool = true
+    ) async throws -> Data {
         guard NetworkSecurity.isAllowedURL(url, policy: .forecastProviders) else {
             throw FetchFailure.server
+        }
+        var request = URLRequest(url: url)
+        if expectJSON {
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
         }
         let host = url.host?.lowercased() ?? ""
         for attempt in 0...Self.maxTransientRetries {
@@ -423,7 +524,7 @@ final class IOSForecastService: Sendable {
             let data: Data
             let response: URLResponse
             do {
-                (data, response) = try await providerSession.session.data(from: url)
+                (data, response) = try await providerSession.session.data(for: request)
             } catch {
                 if Self.isCancellation(error) { throw CancellationError() }
                 if attempt < Self.maxTransientRetries && HTTPResilience.isRetryableTransportError(error) {
@@ -435,6 +536,12 @@ final class IOSForecastService: Sendable {
             }
             guard let http = response as? HTTPURLResponse else {
                 guard data.count <= maxBytes else { throw FetchFailure.server }
+                if expectJSON {
+                    if Self.isCaptivePortalHTML(response: nil, data: data) {
+                        throw FetchFailure.captivePortal
+                    }
+                    guard Self.looksLikeJSON(data) else { throw FetchFailure.server }
+                }
                 return data
             }
             if http.expectedContentLength > Int64(maxBytes) || data.count > maxBytes {
@@ -442,16 +549,28 @@ final class IOSForecastService: Sendable {
             }
             switch http.statusCode {
             case 200..<300:
+                if expectJSON {
+                    if Self.isCaptivePortalHTML(response: http, data: data) {
+                        throw FetchFailure.captivePortal
+                    }
+                    guard Self.looksLikeJSON(data) else {
+                        throw FetchFailure.server
+                    }
+                }
                 if !host.isEmpty { await hostRateLimiter.recordSuccess(host: host) }
                 return data
             case 429:
-                let retryAfter = AEMET.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
+                let retryAfter = HTTPResilience.parseRetryAfter(
+                    http.value(forHTTPHeaderField: "Retry-After"),
+                    minSeconds: 15,
+                    maxSeconds: 600
+                )
                 if !host.isEmpty { await hostRateLimiter.recordRateLimit(host: host, retryAfter: retryAfter) }
                 throw FetchFailure.rateLimited
             case 400..<500:
                 throw FetchFailure.notAvailable
             default:
-                if HTTPResilience.isRetryableHTTPStatus(http.statusCode), attempt < Self.maxTransientRetries {
+                if HTTPResilience.isRetryableHTTPStatus(http.statusCode) {
                     let headerRetry = http.statusCode == 503
                         ? HTTPResilience.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"), minSeconds: 0.1, maxSeconds: 600)
                         : nil
@@ -461,9 +580,11 @@ final class IOSForecastService: Sendable {
                         }
                         throw FetchFailure.rateLimited
                     }
-                    let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
-                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    continue
+                    if attempt < Self.maxTransientRetries {
+                        let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
+                        try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                        continue
+                    }
                 }
                 throw FetchFailure.server
             }

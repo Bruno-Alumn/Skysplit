@@ -13,13 +13,33 @@ struct CitySearchSheet: View {
     @State private var isSearching = false
     @State private var searchError: FetchFailure?
     @State private var searchTask: Task<Void, Never>?
+    @State private var searchTracker = SearchGenerationTracker()
+
+    private var sanitizedQuery: String {
+        ForecastAPI.sanitizeGeocodingQuery(query)
+    }
+
+    private var matchingSavedCities: [City] {
+        guard !sanitizedQuery.isEmpty else { return [] }
+        return store.cities.filter { $0.matchesSearchQuery(sanitizedQuery) }
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                if query.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 {
+                if sanitizedQuery.count >= 2 {
                     searchResultsSection
+                    if searchError != nil {
+                        offlineSavedMatchesSection
+                    }
                 } else {
+                    if sanitizedQuery.count == 1 {
+                        Section {
+                            Text("Type at least 2 characters to search worldwide cities.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     currentLocationSection
                     savedCitiesSection
                 }
@@ -33,6 +53,8 @@ struct CitySearchSheet: View {
             }
             .onDisappear {
                 searchTask?.cancel()
+                searchTask = nil
+                _ = searchTracker.begin()
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -91,33 +113,72 @@ struct CitySearchSheet: View {
 
     private var savedCitiesSection: some View {
         Section("Saved Cities") {
-            let disambiguated = City.disambiguatedSaved(store.cities)
-            ForEach(disambiguated, id: \.city.id) { entry in
-                let saved = entry.city
-                let glance = store.cityGlances[saved.id]
-                let isSelected = store.city?.id == saved.id
-
-                Button {
-                    store.select(saved)
-                    dismiss()
-                } label: {
-                    savedCityRowLabel(city: saved, detail: entry.detail, glance: glance, isSelected: isSelected)
-                        .contentShape(Rectangle())
+            if store.cities.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No saved cities yet")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("Search above or pick Current Location to compare weather models side by side.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(savedCityAccessibilityLabel(city: saved, detail: entry.detail, glance: glance))
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
-            .onDelete { offsets in
-                for index in offsets {
-                    if store.cities.indices.contains(index) {
-                        store.removeCity(store.cities[index])
+                .padding(.vertical, 6)
+                .accessibilityElement(children: .combine)
+            } else {
+                let disambiguated = City.disambiguatedSaved(store.cities)
+                ForEach(disambiguated, id: \.city.id) { entry in
+                    let saved = entry.city
+                    let glance = store.cityGlances[saved.id]
+                    let isSelected = store.city?.id == saved.id && store.city?.isCurrentLocation != true
+
+                    Button {
+                        store.select(saved)
+                        dismiss()
+                    } label: {
+                        savedCityRowLabel(city: saved, detail: entry.detail, glance: glance, isSelected: isSelected)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(savedCityAccessibilityLabel(city: saved, detail: entry.detail, glance: glance))
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+                .onDelete { offsets in
+                    for index in offsets {
+                        if store.cities.indices.contains(index) {
+                            store.removeCity(store.cities[index])
+                        }
                     }
                 }
+                .onMove { source, dest in
+                    store.moveCities(from: source, to: dest)
+                }
             }
-            .onMove { source, dest in
-                store.moveCities(from: source, to: dest)
+        }
+    }
+
+    @ViewBuilder
+    private var offlineSavedMatchesSection: some View {
+        let localMatches = City.disambiguatedSaved(matchingSavedCities)
+        if !localMatches.isEmpty {
+            Section("Saved Matches") {
+                ForEach(localMatches, id: \.city.id) { entry in
+                    let saved = entry.city
+                    let glance = store.cityGlances[saved.id]
+                    let isSelected = store.city?.id == saved.id && store.city?.isCurrentLocation != true
+                    Button {
+                        store.select(saved)
+                        dismiss()
+                    } label: {
+                        savedCityRowLabel(city: saved, detail: entry.detail, glance: glance, isSelected: isSelected)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(savedCityAccessibilityLabel(city: saved, detail: entry.detail, glance: glance))
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
             }
         }
     }
@@ -129,6 +190,8 @@ struct CitySearchSheet: View {
                 Text(city.name)
                     .font(.body.weight(isSelected ? .semibold : .medium))
                     .foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
                 if isSelected {
                     Circle()
                         .fill(IOSTheme.accent(scheme))
@@ -140,6 +203,8 @@ struct CitySearchSheet: View {
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
             }
         }
 
@@ -195,39 +260,113 @@ struct CitySearchSheet: View {
                         .foregroundStyle(.secondary)
                 }
             } else if let searchError {
-                Text(searchError.message)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: failureIcon(for: searchError))
+                            .foregroundStyle(IOSTheme.warning(scheme))
+                            .accessibilityHidden(true)
+                        Text("Couldn't search cities")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    Text(searchError.message)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Try Again") {
+                        scheduleSearch(query, immediate: true)
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityHint("Retry searching for \(sanitizedQuery)")
+                }
+                .padding(.vertical, 4)
             } else if results.isEmpty {
-                Text("No matching cities found.")
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("No city matches \"\(sanitizedQuery)\".")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Text("Check spelling or try a nearby larger city.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Clear Search") {
+                        query = ""
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.vertical, 4)
             } else {
                 let disambiguated = City.disambiguated(results)
                 ForEach(disambiguated, id: \.city.id) { entry in
+                    let isAlreadySaved = store.isCitySaved(entry.city)
                     Button {
                         store.addAndSelectCity(entry.city)
                         dismiss()
                     } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(entry.city.name)
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.primary)
-                            if !entry.detail.isEmpty {
-                                Text(entry.detail)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.city.name)
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .multilineTextAlignment(.leading)
+                                    .lineLimit(2)
+                                if !entry.detail.isEmpty {
+                                    Text(entry.detail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.leading)
+                                        .lineLimit(2)
+                                }
+                            }
+                            Spacer(minLength: 6)
+                            if isAlreadySaved {
+                                Text("Saved")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(IOSTheme.accent(scheme))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule().fill(IOSTheme.accent(scheme).opacity(scheme == .dark ? 0.18 : 0.12))
+                                    )
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .accessibilityElement(children: .combine)
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(searchResultAccessibilityLabel(city: entry.city, detail: entry.detail, isSaved: isAlreadySaved))
                 }
             }
         }
     }
 
-    private func scheduleSearch(_ text: String) {
+    private func searchResultAccessibilityLabel(city: City, detail: String, isSaved: Bool) -> String {
+        var parts = [city.name]
+        if !detail.isEmpty { parts.append(detail) }
+        if isSaved { parts.append("already saved") }
+        return parts.joined(separator: ", ")
+    }
+
+    private func failureIcon(for failure: FetchFailure) -> String {
+        switch failure {
+        case .offline: return "wifi.slash"
+        case .captivePortal: return "wifi.exclamationmark"
+        case .timedOut: return "clock.badge.exclamationmark"
+        case .rateLimited: return "hourglass"
+        default: return "exclamationmark.triangle"
+        }
+    }
+
+    private func scheduleSearch(_ text: String, immediate: Bool = false) {
         searchTask?.cancel()
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else {
+        let generation = searchTracker.begin()
+        let cleaned = ForecastAPI.sanitizeGeocodingQuery(text)
+        guard cleaned.count >= 2 else {
             results = []
             searchError = nil
             isSearching = false
@@ -236,10 +375,12 @@ struct CitySearchSheet: View {
         isSearching = true
         searchError = nil
         searchTask = Task {
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard !Task.isCancelled else { return }
-            let outcome = await store.searchCities(trimmed)
-            guard !Task.isCancelled else { return }
+            if !immediate {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            guard !Task.isCancelled, searchTracker.isCurrent(generation) else { return }
+            guard let outcome = await store.searchCitiesCancellable(cleaned) else { return }
+            guard !Task.isCancelled, searchTracker.isCurrent(generation) else { return }
             isSearching = false
             switch outcome {
             case let .success(matches):

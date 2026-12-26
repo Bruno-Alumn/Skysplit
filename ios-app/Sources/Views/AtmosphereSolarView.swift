@@ -54,33 +54,43 @@ struct AtmosphereSolarView: View {
                 .tracking(0.5)
                 .accessibilityAddTraits(.isHeader)
 
+            let hasPressureHistory = (store.pressureHistory48h?.points.count ?? 0) >= 2
             LazyVGrid(columns: cols, alignment: .leading, spacing: 14) {
                 metricTile(
                     title: "Feels like",
-                    value: c.apparentTemperature.map { store.formatter.temperature($0) } ?? "—",
-                    subtitle: c.envelopes[.temperature].map { "Actual \(store.formatter.temperature($0.median))" }
+                    value: c.apparentTemperature.flatMap { $0.isFinite ? store.formatter.temperature($0) : nil } ?? "—",
+                    subtitle: c.envelopes[.temperature].flatMap { $0.median.isFinite ? "Actual \(store.formatter.temperature($0.median))" : nil }
                 )
                 metricTile(
                     title: "Humidity",
-                    value: c.humidity.map { "\(Int($0.rounded()))%" } ?? "—",
-                    subtitle: c.dewPoint.map { "Dew \(store.formatter.temperature($0)) · \(UnitFormatter.dewPointComfort($0))" }
+                    value: c.humidity.flatMap { $0.isFinite ? "\(Int($0.rounded()))%" : nil } ?? "—",
+                    subtitle: c.dewPoint.flatMap { $0.isFinite ? "Dew \(store.formatter.temperature($0)) · \(UnitFormatter.dewPointComfort($0))" : nil },
+                    accessibilityLabelOverride: AccessibilityFormatting.dewPointLabel(
+                        dewPoint: c.dewPoint,
+                        humidity: c.humidity,
+                        formatter: store.formatter
+                    )
                 )
                 metricTile(
                     title: "UV Index",
-                    value: c.uvIndex.map { UnitFormatter.uvValue($0) } ?? "—",
-                    subtitle: c.uvIndex.map { UnitFormatter.uvCategory($0) }
+                    value: c.uvIndex.flatMap { $0.isFinite ? UnitFormatter.uvValue($0) : nil } ?? "—",
+                    subtitle: c.uvIndex.flatMap { $0.isFinite ? UnitFormatter.uvCategory($0) : nil },
+                    accessibilityLabelOverride: c.uvIndex.flatMap { uv in
+                        uv.isFinite ? AccessibilityFormatting.uvLabel(uv: uv, peakUV: nil, peakUVTime: nil, isEstimated: false) : nil
+                    }
                 )
                 metricTile(
                     title: "Wind",
-                    value: c.envelopes[.wind].map { store.formatter.detailed($0.median, metric: .wind) } ?? "—",
+                    value: c.envelopes[.wind].flatMap { $0.median.isFinite ? store.formatter.detailed($0.median, metric: .wind) : nil } ?? "—",
                     subtitle: windSubtitle(c)
                 )
                 metricTile(
                     title: "Cloud cover",
-                    value: c.envelopes[.clouds].map { "\(Int($0.median.rounded()))%" } ?? "—",
+                    value: c.envelopes[.clouds].flatMap { $0.median.isFinite ? "\(Int($0.median.rounded()))%" : nil } ?? "—",
                     subtitle: nil
                 )
                 Button {
+                    guard hasPressureHistory else { return }
                     withAnimation(.easeOut(duration: 0.18)) {
                         showPressureChart.toggle()
                     }
@@ -90,14 +100,14 @@ struct AtmosphereSolarView: View {
                             Text("Pressure")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
-                            if store.pressureHistory48h != nil {
+                            if hasPressureHistory {
                                 Image(systemName: showPressureChart ? "chevron.up" : "chevron.down")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                     .accessibilityHidden(true)
                             }
                         }
-                        Text(c.surfacePressure.map { store.formatter.pressure($0) } ?? "—")
+                        Text(c.surfacePressure.flatMap { $0.isFinite ? store.formatter.pressure($0) : nil } ?? "—")
                             .font(.headline.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
@@ -113,8 +123,15 @@ struct AtmosphereSolarView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityElement(children: .combine)
-                .accessibilityHint(store.pressureHistory48h != nil ? "Double-tap to \(showPressureChart ? "hide" : "show") 48-hour pressure chart." : "")
+                .disabled(!hasPressureHistory)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(AccessibilityFormatting.pressureLabel(
+                    pressure: c.surfacePressure,
+                    trend: store.pressureTrend,
+                    hasRapidDrop: store.pressureHistory48h?.hasRapidDrop == true,
+                    formatter: store.formatter
+                ))
+                .accessibilityHint(hasPressureHistory ? "Double-tap to \(showPressureChart ? "hide" : "show") 48-hour pressure chart." : "")
             }
 
             if showPressureChart, let history = store.pressureHistory48h, history.points.count >= 2 {
@@ -134,7 +151,12 @@ struct AtmosphereSolarView: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private func metricTile(title: String, value: String, subtitle: String?) -> some View {
+    private func metricTile(
+        title: String,
+        value: String,
+        subtitle: String?,
+        accessibilityLabelOverride: String? = nil
+    ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.caption.weight(.medium))
@@ -153,14 +175,18 @@ struct AtmosphereSolarView: View {
                     .minimumScaleFactor(0.85)
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: accessibilityLabelOverride != nil ? .ignore : .combine)
+        .accessibilityLabel(accessibilityLabelOverride ?? [title, value, subtitle].compactMap { $0 }.joined(separator: ", "))
     }
 
     private func pressureChartView(_ history: PressureHistory48h) -> some View {
-        let minP = history.minHpa - 1
-        let maxP = history.maxHpa + 1
+        let safeMin = history.minHpa.isFinite ? history.minHpa : 1000
+        let safeMax = history.maxHpa.isFinite ? history.maxHpa : 1025
+        let minP = safeMin - 1
+        let maxP = safeMax + 1
         let span = max(maxP - minP, 1)
         let ruleColor = IOSTheme.hairline(scheme, contrast: contrast)
+        let accentColor = IOSTheme.accent(scheme)
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -174,10 +200,16 @@ struct AtmosphereSolarView: View {
                     .foregroundStyle(history.hasRapidDrop ? IOSTheme.warning(scheme) : .secondary)
             }
             Canvas { context, size in
-                guard size.width > 10, size.height > 12 else { return }
                 let pts = history.points
-                let n = max(pts.count - 1, 1)
-                func x(_ i: Int) -> CGFloat { CGFloat(i) / CGFloat(n) * size.width }
+                guard size.width > 10, size.height > 12, !pts.isEmpty else { return }
+                let minHour = pts.map(\.hourIndex).min() ?? 0
+                let maxHour = pts.map(\.hourIndex).max() ?? minHour
+                let hourSpan = max(maxHour - minHour, 1)
+
+                func x(forHour hourIndex: Int) -> CGFloat {
+                    if maxHour == minHour { return size.width / 2 }
+                    return CGFloat(hourIndex - minHour) / CGFloat(hourSpan) * size.width
+                }
                 func y(_ p: Double) -> CGFloat {
                     let norm = min(max((p - minP) / span, 0), 1)
                     return size.height - 6 - CGFloat(norm) * (size.height - 12)
@@ -192,13 +224,40 @@ struct AtmosphereSolarView: View {
                     context.stroke(ref, with: .color(ruleColor), style: StrokeStyle(lineWidth: 0.7, dash: [3, 3]))
                 }
 
-                var curve = Path()
-                for (i, pt) in pts.enumerated() where pt.medianHpa.isFinite {
-                    let p = CGPoint(x: x(i), y: y(pt.medianHpa))
-                    if curve.isEmpty { curve.move(to: p) } else { curve.addLine(to: p) }
+                // Break curve cleanly across missing interior hours or non-finite values.
+                var run: [CGPoint] = []
+                var lastHour: Int?
+                func flushRun() {
+                    defer { run.removeAll(keepingCapacity: true) }
+                    guard !run.isEmpty else { return }
+                    if run.count == 1, let pt = run.first {
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: pt.x - 2.5, y: pt.y - 2.5, width: 5, height: 5)),
+                            with: .color(accentColor)
+                        )
+                        return
+                    }
+                    var curve = Path()
+                    curve.move(to: run[0])
+                    for pt in run.dropFirst() { curve.addLine(to: pt) }
+                    context.stroke(curve, with: .color(accentColor), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 }
-                context.stroke(curve, with: .color(IOSTheme.accent(scheme)), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+
+                for pt in pts {
+                    guard pt.medianHpa.isFinite else {
+                        flushRun()
+                        lastHour = nil
+                        continue
+                    }
+                    if let prev = lastHour, pt.hourIndex - prev > 1 {
+                        flushRun()
+                    }
+                    run.append(CGPoint(x: x(forHour: pt.hourIndex), y: y(pt.medianHpa)))
+                    lastHour = pt.hourIndex
+                }
+                flushRun()
             }
+            .environment(\.layoutDirection, .leftToRight)
             .frame(height: 64)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("48-hour barometric pressure chart, net change \(store.formatter.pressureDelta(history.netChangeHpa, includeUnit: true))")
@@ -352,13 +411,14 @@ struct AtmosphereSolarView: View {
             context.stroke(arc, with: .color(sunColor.opacity(0.65)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
 
             // Current sun position dot
-            let nowFrac = min(max(solar.dayFraction, 0), 1)
+            let nowFrac = solar.dayFraction.isFinite ? min(max(solar.dayFraction, 0), 1) : 0.5
             let sx = CGFloat(nowFrac) * size.width
             let sAngle = (nowFrac - 0.5) * 2.0 * .pi
             let sy = horizonY - CGFloat(cos(sAngle)) * (size.height * 0.48)
             context.fill(Path(ellipseIn: CGRect(x: sx - 5.5, y: sy - 5.5, width: 11, height: 11)), with: .color(IOSTheme.canvasHalo(scheme)))
             context.fill(Path(ellipseIn: CGRect(x: sx - 4, y: sy - 4, width: 8, height: 8)), with: .color(solar.isDaylight ? sunColor : .secondary))
         }
+        .environment(\.layoutDirection, .leftToRight)
     }
 
     private func moonSymbol(_ kind: MoonPhaseKind) -> String {
@@ -437,13 +497,13 @@ struct AtmosphereSolarView: View {
             }
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 130 : 90), spacing: 12)], alignment: .leading, spacing: 8) {
-                if let pm25 = point.pm25 {
+                if let pm25 = point.pm25, pm25.isFinite {
                     aqPill(label: "PM2.5", value: "\(UnitFormatter.fixed(pm25, 1)) µg/m³")
                 }
-                if let pm10 = point.pm10 {
+                if let pm10 = point.pm10, pm10.isFinite {
                     aqPill(label: "PM10", value: "\(UnitFormatter.fixed(pm10, 1)) µg/m³")
                 }
-                if let o3 = point.ozone {
+                if let o3 = point.ozone, o3.isFinite {
                     aqPill(label: "O₃", value: "\(Int(o3.rounded())) µg/m³")
                 }
             }

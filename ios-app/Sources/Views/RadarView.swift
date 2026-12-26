@@ -278,11 +278,10 @@ struct RadarView: View {
         if scheme == .dark {
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color.black.opacity(0.45)))
         }
-        if let timeline = radar.timeline, let frame = radar.currentFrame {
+        if radar.timeline != nil {
             context.opacity = 0.76
             for tile in radar.visibleRadarTiles(in: size) {
-                let url = timeline.tileURL(frame: frame, tile: tile.id)
-                if let cg = radar.cachedImage(for: url) {
+                if let cg = radar.displayedRadarImage(for: tile.id) {
                     let rect = CGRect(x: tile.left, y: tile.top, width: tile.size, height: tile.size)
                     context.draw(Image(decorative: cg, scale: 1), in: rect)
                 }
@@ -333,8 +332,8 @@ struct RadarView: View {
                 // Intensity legend
                 HStack(spacing: 4) {
                     Text("Light")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary.opacity(0.82))
                     HStack(spacing: 1) {
                         Color(hex: 0x38BDF8)
                         Color(hex: 0x1D7AF2)
@@ -344,8 +343,8 @@ struct RadarView: View {
                     .frame(width: 56, height: 6)
                     .clipShape(Capsule())
                     Text("Heavy")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary.opacity(0.82))
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -355,12 +354,12 @@ struct RadarView: View {
 
                 Spacer()
 
-                // Zoom & recenter controls
+                // Zoom & recenter controls (44pt minimum HIG hit targets)
                 VStack(spacing: 8) {
                     Button { radar.recenter() } label: {
                         Image(systemName: "location.fill")
                             .font(.footnote.weight(.semibold))
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .background(.ultraThinMaterial, in: Circle())
                             .contentShape(Circle())
                     }
@@ -371,16 +370,16 @@ struct RadarView: View {
                         Button { radar.zoomStep(1) } label: {
                             Image(systemName: "plus")
                                 .font(.footnote.weight(.semibold))
-                                .frame(width: 40, height: 38)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Zoom in radar")
-                        Divider().frame(width: 24)
+                        Divider().frame(width: 26)
                         Button { radar.zoomStep(-1) } label: {
                             Image(systemName: "minus")
                                 .font(.footnote.weight(.semibold))
-                                .frame(width: 40, height: 38)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -420,6 +419,23 @@ struct RadarView: View {
                 .padding(.vertical, 8)
                 .background(.ultraThinMaterial, in: Capsule())
                 .padding(.bottom, 12)
+            } else if radar.isTimelineStale && !radar.isLoading {
+                HStack(spacing: 10) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.caption)
+                        .foregroundStyle(IOSTheme.warning(scheme))
+                        .accessibilityHidden(true)
+                    Text("Radar frames outdated")
+                        .font(.caption.weight(.medium))
+                    Button("Refresh") { radar.reload() }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(IOSTheme.accent(scheme))
+                        .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.bottom, 12)
             }
         }
     }
@@ -435,11 +451,13 @@ struct RadarView: View {
         } label: {
             Image(systemName: radar.isPlaying ? "pause.fill" : "play.fill")
                 .font(.body.weight(.semibold))
-                .frame(width: 42, height: 42)
+                .frame(width: 44, height: 44)
                 .background(Circle().fill(IOSTheme.subtleFill(scheme)))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .disabled(frames.count < 2)
+        .opacity(frames.count < 2 ? 0.45 : 1.0)
         .accessibilityLabel(radar.isPlaying ? "Pause radar animation" : "Play radar animation")
 
         let speedButton = Button {
@@ -448,7 +466,7 @@ struct RadarView: View {
             Text("\(radar.speed)×")
                 .font(.footnote.weight(.semibold))
                 .monospacedDigit()
-                .frame(minWidth: 42, minHeight: 36)
+                .frame(minWidth: 44, minHeight: 44)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(IOSTheme.subtleFill(scheme)))
                 .contentShape(Rectangle())
         }

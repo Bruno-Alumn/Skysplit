@@ -8,6 +8,7 @@ struct RootView: View {
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var sync: IOSTailscaleSyncService
     var initialShowSettings: Bool = false
+    var initialShowCities: Bool = false
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -39,9 +40,13 @@ struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
-            if initialShowSettings && !hasAppliedInitialSheet {
+            if !hasAppliedInitialSheet {
                 hasAppliedInitialSheet = true
-                showSettingsSheet = true
+                if initialShowSettings {
+                    showSettingsSheet = true
+                } else if initialShowCities {
+                    showCitiesSheet = true
+                }
             }
         }
         .sheet(isPresented: $showCitiesSheet) {

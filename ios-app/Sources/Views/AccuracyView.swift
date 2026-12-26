@@ -318,8 +318,8 @@ struct AccuracyView: View {
         let ruleColor = IOSTheme.hairline(scheme, contrast: contrast)
 
         return Canvas { context, size in
-            guard size.width > 40, size.height > 20 else { return }
-            let plot = CGRect(x: 30, y: 8, width: size.width - 36, height: size.height - 16)
+            guard size.width > 44, size.height > 20 else { return }
+            let plot = CGRect(x: 34, y: 8, width: size.width - 40, height: size.height - 16)
             func xPos(_ day: Int) -> CGFloat {
                 let norm = min(max(Double(day - minDay) / Double(maxDay - minDay), 0), 1)
                 return plot.minX + CGFloat(norm) * plot.width
@@ -334,7 +334,7 @@ struct AccuracyView: View {
                 var line = Path()
                 line.move(to: CGPoint(x: plot.minX, y: y))
                 line.addLine(to: CGPoint(x: plot.maxX, y: y))
-                context.stroke(line, with: .color(ruleColor), style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
+                context.stroke(line, with: .color(ruleColor), style: StrokeStyle(lineWidth: contrast == .increased ? 0.75 : 0.5, dash: [2, 3]))
 
                 let lbl = context.resolve(
                     Text(UnitFormatter.fixed(tick, 0))
@@ -344,20 +344,41 @@ struct AccuracyView: View {
                 context.draw(lbl, at: CGPoint(x: plot.minX - 5, y: y), anchor: .trailing)
             }
 
-            for series in trend.series where series.points.count >= 2 {
+            for series in trend.series where !series.points.isEmpty {
                 guard let model = WeatherModel.named(series.modelID) else { continue }
-                var path = Path()
-                for pt in series.points where pt.score.isFinite {
-                    let p = CGPoint(x: xPos(pt.day), y: yPos(pt.score))
-                    if path.isEmpty { path.move(to: p) } else { path.addLine(to: p) }
+                let color = model.color(scheme)
+                var run: [CGPoint] = []
+                func flushRun() {
+                    defer { run.removeAll(keepingCapacity: true) }
+                    guard !run.isEmpty else { return }
+                    if run.count == 1, let pt = run.first {
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: pt.x - 2.5, y: pt.y - 2.5, width: 5, height: 5)),
+                            with: .color(color)
+                        )
+                        return
+                    }
+                    var path = Path()
+                    path.move(to: run[0])
+                    for p in run.dropFirst() { path.addLine(to: p) }
+                    context.stroke(
+                        path,
+                        with: .color(color),
+                        style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+                    )
                 }
-                context.stroke(
-                    path,
-                    with: .color(model.color(scheme)),
-                    style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
-                )
+
+                for pt in series.points {
+                    if pt.score.isFinite {
+                        run.append(CGPoint(x: xPos(pt.day), y: yPos(pt.score)))
+                    } else {
+                        flushRun()
+                    }
+                }
+                flushRun()
             }
         }
+        .environment(\.layoutDirection, .leftToRight)
     }
 
     // MARK: - Ranked Leaderboard

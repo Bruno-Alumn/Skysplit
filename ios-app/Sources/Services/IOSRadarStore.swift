@@ -2,6 +2,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import Network
 import SwiftUI
 import UIKit
 
@@ -36,6 +37,7 @@ private actor IOSRadarTileLoader {
     private static let maxTimelineBytes = 512 * 1024
     private static let maxTileBytes = 2 * 1024 * 1024
     private static let maxTilePixelDimension = 1024
+    private static let maxTimelineRetries = 1
 
     private let managedSession: ManagedURLSession
     private let disk: TileDiskCache?
@@ -68,15 +70,49 @@ private actor IOSRadarTileLoader {
         }
         var request = URLRequest(url: RainViewerParser.timelineURL)
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        let (data, response) = try await managedSession.session.data(for: request)
-        try check(response, isRainViewer: true, byteCount: data.count, maxBytes: Self.maxTimelineBytes)
-        return try RainViewerParser.timeline(from: data)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        for attempt in 0...Self.maxTimelineRetries {
+            try Task.checkCancellation()
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await managedSession.session.data(for: request)
+            } catch {
+                if attempt < Self.maxTimelineRetries && HTTPResilience.isRetryableTransportError(error) {
+                    let delay = HTTPResilience.retryDelay(attempt: attempt)
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    continue
+                }
+                throw error
+            }
+            if let http = response as? HTTPURLResponse,
+               HTTPResilience.isRetryableHTTPStatus(http.statusCode),
+               attempt < Self.maxTimelineRetries {
+                let headerRetry = http.statusCode == 503
+                    ? HTTPResilience.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"), minSeconds: 0.1, maxSeconds: 300)
+                    : nil
+                if let headerRetry, headerRetry > 4.0 {
+                    rainViewerCooldownUntil = Date().addingTimeInterval(min(max(headerRetry, 10), 300))
+                    throw URLError(.resourceUnavailable)
+                }
+                let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
+                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                continue
+            }
+            try check(response, isRainViewer: true, data: data, maxBytes: Self.maxTimelineBytes, expectJSON: true)
+            return try RainViewerParser.timeline(from: data)
+        }
+        throw URLError(.badServerResponse)
     }
 
     func tile(_ address: String) async throws -> IOSRadarTile {
         let isMap = MapTiles.isMap(address)
         if let saved = disk?.data(for: address) {
-            if let decoded = Self.decode(saved, isMap: isMap) { return decoded }
+            if Self.hasValidRasterMagicBytes(saved), let decoded = Self.decode(saved, isMap: isMap) {
+                return decoded
+            }
+            // Evict corrupted or non-raster cached bytes immediately.
             disk?.remove(address)
         }
         guard let url = URL(string: address), NetworkSecurity.isAllowedURL(url, policy: .radar) else {
@@ -91,19 +127,60 @@ private actor IOSRadarTileLoader {
         }
         let (data, response) = try await managedSession.session.data(from: url)
         do {
-            try check(response, isRainViewer: !isMap, byteCount: data.count, maxBytes: Self.maxTileBytes)
+            try check(response, isRainViewer: !isMap, data: data, maxBytes: Self.maxTileBytes, expectJSON: false)
         } catch IOSRadarTileError.expiredFrame {
             disk?.remove(address)
             throw IOSRadarTileError.expiredFrame
         }
-        guard let decoded = Self.decode(data, isMap: isMap) else {
+        guard Self.hasValidRasterMagicBytes(data), let decoded = Self.decode(data, isMap: isMap) else {
             throw URLError(.cannotDecodeContentData)
         }
         disk?.store(data, for: address, timeToLive: isMap ? TileDiskCache.mapTimeToLive : TileDiskCache.radarTimeToLive)
         return decoded
     }
 
-    private func check(_ response: URLResponse, isRainViewer: Bool, byteCount: Int, maxBytes: Int) throws {
+    /// Strict PNG / JPEG / WebP raster magic-byte validation so captive-portal HTML/JSON/SVG never poison `TileDiskCache`.
+    static func hasValidRasterMagicBytes(_ data: Data) -> Bool {
+        let count = data.count
+        guard count >= 3 else { return false }
+        let b0 = data[data.startIndex]
+        let b1 = data[data.index(data.startIndex, offsetBy: 1)]
+        let b2 = data[data.index(data.startIndex, offsetBy: 2)]
+        // JPEG: FF D8 FF
+        if b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF {
+            return true
+        }
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        if count >= 8,
+           b0 == 0x89, b1 == 0x50, b2 == 0x4E,
+           data[data.index(data.startIndex, offsetBy: 3)] == 0x47,
+           data[data.index(data.startIndex, offsetBy: 4)] == 0x0D,
+           data[data.index(data.startIndex, offsetBy: 5)] == 0x0A,
+           data[data.index(data.startIndex, offsetBy: 6)] == 0x1A,
+           data[data.index(data.startIndex, offsetBy: 7)] == 0x0A {
+            return true
+        }
+        // WebP: RIFF....WEBP (>= 12 bytes)
+        if count >= 12,
+           b0 == 0x52, b1 == 0x49, b2 == 0x46,
+           data[data.index(data.startIndex, offsetBy: 3)] == 0x46,
+           data[data.index(data.startIndex, offsetBy: 8)] == 0x57,
+           data[data.index(data.startIndex, offsetBy: 9)] == 0x45,
+           data[data.index(data.startIndex, offsetBy: 10)] == 0x42,
+           data[data.index(data.startIndex, offsetBy: 11)] == 0x50 {
+            return true
+        }
+        return false
+    }
+
+    private func check(
+        _ response: URLResponse,
+        isRainViewer: Bool,
+        data: Data,
+        maxBytes: Int,
+        expectJSON: Bool
+    ) throws {
+        let byteCount = data.count
         if let http = response as? HTTPURLResponse {
             if http.expectedContentLength > Int64(maxBytes) || byteCount > maxBytes {
                 throw URLError(.dataLengthExceedsMaximum)
@@ -125,22 +202,113 @@ private actor IOSRadarTileLoader {
             guard (200..<300).contains(http.statusCode) else {
                 throw URLError(.badServerResponse)
             }
+            // Reject captive-portal HTML intercepts BEFORE resetting cooldowns or caching.
+            if IOSForecastService.isCaptivePortalHTML(response: http, data: data) {
+                throw URLError(.cannotDecodeContentData)
+            }
+            if expectJSON && !IOSForecastService.looksLikeJSON(data) {
+                throw URLError(.cannotDecodeContentData)
+            }
+            if !expectJSON && !Self.hasValidRasterMagicBytes(data) {
+                throw URLError(.cannotDecodeContentData)
+            }
             if isRainViewer { rainViewerCooldownUntil = nil }
-        } else if byteCount > maxBytes {
-            throw URLError(.dataLengthExceedsMaximum)
+        } else {
+            if byteCount > maxBytes {
+                throw URLError(.dataLengthExceedsMaximum)
+            }
+            if IOSForecastService.isCaptivePortalHTML(response: nil, data: data) {
+                throw URLError(.cannotDecodeContentData)
+            }
+            if expectJSON && !IOSForecastService.looksLikeJSON(data) {
+                throw URLError(.cannotDecodeContentData)
+            }
+            if !expectJSON && !Self.hasValidRasterMagicBytes(data) {
+                throw URLError(.cannotDecodeContentData)
+            }
         }
     }
 
     private static func decode(_ data: Data, isMap: Bool) -> IOSRadarTile? {
         guard !data.isEmpty, data.count <= maxTileBytes,
+              hasValidRasterMagicBytes(data),
               let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        // Inspect header dimensions before decoding full bitmap to reject decompression bombs.
+        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = props[kCGImagePropertyPixelWidth] as? Int,
+           let height = props[kCGImagePropertyPixelHeight] as? Int,
+           (width <= 0 || height <= 0 || width > maxTilePixelDimension || height > maxTilePixelDimension) {
+            return nil
+        }
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
         guard let image = CGImageSourceCreateImageAtIndex(source, 0, options),
               image.width > 0, image.height > 0,
               image.width <= maxTilePixelDimension, image.height <= maxTilePixelDimension else {
             return nil
         }
-        return .image(image)
+        return !isMap && isTransparent(image) ? .empty : .image(image)
+    }
+
+    /// Fast zero-allocation alpha check so clear-sky RainViewer tiles store `.empty` (0 bytes) instead of ~1 MB bitmaps.
+    private static func isTransparent(_ image: CGImage) -> Bool {
+        switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast:
+            return false
+        default:
+            break
+        }
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return true }
+
+        if image.bitsPerComponent == 8,
+           image.bitsPerPixel == 32,
+           let cfData = image.dataProvider?.data,
+           let base = CFDataGetBytePtr(cfData)
+        {
+            let byteCount = CFDataGetLength(cfData)
+            let bytesPerRow = image.bytesPerRow
+            if bytesPerRow >= width * 4, byteCount >= bytesPerRow * height {
+                let alphaOffset: Int
+                switch image.alphaInfo {
+                case .first, .premultipliedFirst: alphaOffset = 0
+                case .last, .premultipliedLast: alphaOffset = 3
+                default: alphaOffset = -1
+                }
+                if alphaOffset >= 0 {
+                    for y in stride(from: 0, to: height, by: 8) {
+                        let rowBase = y * bytesPerRow + alphaOffset
+                        for x in stride(from: 0, to: width, by: 8) {
+                            if base[rowBase + x * 4] != 0 { return false }
+                        }
+                    }
+                    for y in 0..<height {
+                        let rowBase = y * bytesPerRow + alphaOffset
+                        for x in 0..<width {
+                            if base[rowBase + x * 4] != 0 { return false }
+                        }
+                    }
+                    return true
+                }
+            }
+        }
+
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return false }
+        return stride(from: 3, to: pixels.count, by: 4).allSatisfy { pixels[$0] == 0 }
     }
 }
 
@@ -152,7 +320,9 @@ final class IOSRadarStore: ObservableObject {
     private static let lastFrameDuration: TimeInterval = 1.2
     private static let maxRadarTiles = 9
     private static let maxConcurrentRequests = 6
-    private static let timelineFreshFor: TimeInterval = 600
+    private static let timelineFreshFor: TimeInterval = 5 * 60
+    private static let expiredRefreshCooldown: TimeInterval = 30
+    private static let prefetchDebounceDelay: TimeInterval = 0.12
     private static let maxMemoryTileCount = 96
     private static let maxMemoryBytes = 16 * 1024 * 1024
 
@@ -166,6 +336,7 @@ final class IOSRadarStore: ObservableObject {
     @Published var cityPins: [IOSRadarCityPin] = []
     @Published private(set) var isLoading = false
     @Published private(set) var hasFailed = false
+    @Published private(set) var isTimelineStale = false
     @Published private(set) var tileRevision: UInt64 = 0
     @Published private(set) var stormTrack: StormTrack?
     @Published private(set) var isDemoMode = false
@@ -179,8 +350,14 @@ final class IOSRadarStore: ObservableObject {
     private var failedBackoff = RadarFailureBackoff()
     private var timelineTask: Task<Void, Never>?
     private var timelineFetchedAt: Date?
+    private var lastExpiredRefreshAt: Date?
     private var playbackTask: Task<Void, Never>?
+    private var prefetchDebounceTask: Task<Void, Never>?
     private var tileTasks: [String: Task<Void, Never>] = [:]
+    private var pathMonitor: NWPathMonitor?
+    private let pathQueue = DispatchQueue(label: "io.github.brunoalumn.skysplit.ios.radar.net", qos: .utility)
+    private var networkRecovery = NetworkRecoveryTracker(debounceDelay: 1.0, cooldown: 10.0)
+    private var networkRecoveryTask: Task<Void, Never>?
     private var viewportSize = CGSize(width: 390, height: 420)
     private var isActive = false
     private var resumePlaybackOnActive = false
@@ -203,6 +380,10 @@ final class IOSRadarStore: ObservableObject {
         if let observer = memoryWarningObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        pathMonitor?.pathUpdateHandler = nil
+        pathMonitor?.cancel()
+        networkRecoveryTask?.cancel()
+        prefetchDebounceTask?.cancel()
         timelineTask?.cancel()
         playbackTask?.cancel()
         tileTasks.values.forEach { $0.cancel() }
@@ -220,13 +401,17 @@ final class IOSRadarStore: ObservableObject {
         if nextPoint != cityPoint {
             cityPoint = nextPoint
             camera = RadarCamera(center: nextPoint, zoom: RadarCamera.defaultZoom)
+            failedBackoff = RadarFailureBackoff()
+            cancelInFlightTiles()
         }
         if isDemo {
+            stopPathMonitor()
             seedDemoTimeline()
             return
         }
+        startPathMonitorIfNeeded()
         loadTimelineIfNeeded()
-        prefetchVisibleTiles()
+        schedulePrefetch(delay: 0)
     }
 
     func pauseForInactive() {
@@ -234,6 +419,8 @@ final class IOSRadarStore: ObservableObject {
             resumePlaybackOnActive = true
             stopPlayback()
         }
+        prefetchDebounceTask?.cancel()
+        prefetchDebounceTask = nil
         cancelInFlightTiles()
     }
 
@@ -256,6 +443,9 @@ final class IOSRadarStore: ObservableObject {
         }
         isActive = false
         stopPlayback()
+        stopPathMonitor()
+        prefetchDebounceTask?.cancel()
+        prefetchDebounceTask = nil
         timelineTask?.cancel()
         timelineTask = nil
         isLoading = false
@@ -265,10 +455,80 @@ final class IOSRadarStore: ObservableObject {
         }
     }
 
+    private func startPathMonitorIfNeeded() {
+        guard pathMonitor == nil else { return }
+        networkRecovery.reset()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let isSatisfied = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                self?.handleNetworkPathUpdate(isSatisfied: isSatisfied)
+            }
+        }
+        pathMonitor = monitor
+        monitor.start(queue: pathQueue)
+    }
+
+    private func stopPathMonitor() {
+        pathMonitor?.pathUpdateHandler = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        networkRecoveryTask?.cancel()
+        networkRecoveryTask = nil
+        networkRecovery.reset()
+    }
+
+    private func handleNetworkPathUpdate(isSatisfied: Bool) {
+        guard isActive, !isDemoMode else { return }
+        switch networkRecovery.handlePathChange(isSatisfied: isSatisfied) {
+        case .none:
+            break
+        case .cancelPending:
+            networkRecoveryTask?.cancel()
+            networkRecoveryTask = nil
+        case let .scheduleRecovery(delay):
+            networkRecoveryTask?.cancel()
+            networkRecoveryTask = Task { [weak self] in
+                if delay > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+                guard let self, !Task.isCancelled, self.isActive, !self.isDemoMode else { return }
+                self.networkRecoveryTask = nil
+                let now = Date()
+                let expired = self.timeline?.isExpired(now: now) ?? true
+                let needsRecovery = self.timeline == nil || self.hasFailed || self.isTimelineStale || expired || self.hasMissingVisibleTiles(now: now)
+                if self.networkRecovery.consumeScheduledRecovery(
+                    needsRecovery: needsRecovery,
+                    isAlreadyRefreshing: self.isLoading
+                ) {
+                    self.failedBackoff = RadarFailureBackoff()
+                    if self.timeline == nil || self.hasFailed || self.isTimelineStale || expired {
+                        self.loadTimeline(force: true)
+                    }
+                    self.schedulePrefetch(delay: 0)
+                }
+            }
+        }
+    }
+
+    private func hasMissingVisibleTiles(now: Date) -> Bool {
+        visibleTileAddresses().contains { failedBackoff.isActive($0, now: now) || !memoryTiles.contains($0) }
+    }
+
     private func cancelInFlightTiles() {
         tileTasks.values.forEach { $0.cancel() }
         tileTasks.removeAll()
         inFlight.removeAll()
+    }
+
+    private func cancelObsoleteInFlightTiles(keeping needed: Set<String>, preserveBaseMap: Bool) {
+        for (address, task) in tileTasks {
+            if needed.contains(address) { continue }
+            if preserveBaseMap && MapTiles.isMap(address) { continue }
+            task.cancel()
+            tileTasks.removeValue(forKey: address)
+            inFlight.remove(address)
+        }
     }
 
     private func handleMemoryWarning() {
@@ -283,7 +543,8 @@ final class IOSRadarStore: ObservableObject {
 
     func recenter() {
         camera = RadarCamera(center: cityPoint, zoom: RadarCamera.defaultZoom)
-        prefetchVisibleTiles()
+        cancelObsoleteInFlightTiles(keeping: Set(visibleTileAddresses()), preserveBaseMap: false)
+        schedulePrefetch(delay: 0)
     }
 
     func updateViewport(_ size: CGSize) {
@@ -291,23 +552,29 @@ final class IOSRadarStore: ObservableObject {
         let changed = abs(size.width - viewportSize.width) > 4 || abs(size.height - viewportSize.height) > 4
         viewportSize = size
         if changed && isActive && !isDemoMode {
-            prefetchVisibleTiles()
+            schedulePrefetch(delay: 0.08)
         }
     }
 
     func pan(by translation: CGSize) {
         camera = camera.panned(byX: Double(translation.width), y: Double(translation.height), tileSize: Double(RadarTimeline.tileSize))
-        prefetchVisibleTiles()
+        guard isActive, !isDemoMode else { return }
+        cancelObsoleteInFlightTiles(keeping: Set(visibleTileAddresses()), preserveBaseMap: false)
+        schedulePrefetch(delay: Self.prefetchDebounceDelay)
     }
 
     func zoom(by factor: Double) {
         camera = camera.zoomed(by: factor, tileSize: Double(RadarTimeline.tileSize))
-        prefetchVisibleTiles()
+        guard isActive, !isDemoMode else { return }
+        cancelObsoleteInFlightTiles(keeping: Set(visibleTileAddresses()), preserveBaseMap: false)
+        schedulePrefetch(delay: Self.prefetchDebounceDelay)
     }
 
     func zoomStep(_ delta: Double) {
         camera = camera.zoomed(to: camera.zoom + delta, tileSize: Double(RadarTimeline.tileSize))
-        prefetchVisibleTiles()
+        guard isActive, !isDemoMode else { return }
+        cancelObsoleteInFlightTiles(keeping: Set(visibleTileAddresses()), preserveBaseMap: false)
+        schedulePrefetch(delay: Self.prefetchDebounceDelay)
     }
 
     func togglePlayback() {
@@ -324,14 +591,45 @@ final class IOSRadarStore: ObservableObject {
     }
 
     func selectFrame(_ index: Int) {
-        guard let timeline, timeline.frames.indices.contains(index) else { return }
-        frameIndex = index
-        prefetchVisibleTiles()
+        guard let timeline, !timeline.frames.isEmpty else { return }
+        if isPlaying {
+            stopPlayback()
+        }
+        let next = timeline.clampedIndex(index)
+        let changed = next != frameIndex
+        frameIndex = next
+        guard !isDemoMode else { return }
+        if timeline.isExpired(now: Date()) {
+            handleExpiredManifest()
+        }
+        if changed {
+            cancelObsoleteInFlightTiles(keeping: Set(visibleTileAddresses()), preserveBaseMap: true)
+        }
+        schedulePrefetch(delay: changed ? Self.prefetchDebounceDelay : 0)
     }
 
     func cachedImage(for address: String) -> CGImage? {
         guard let tile = memoryTiles.peek(address), case let .image(img) = tile else { return nil }
         return img
+    }
+
+    /// Returns the best available radar tile image for `tileID`, falling back to adjacent frames while loading
+    /// (and returning `nil` immediately when the current frame decoded as transparent `.empty`).
+    func displayedRadarImage(for tileID: TileID) -> CGImage? {
+        guard let timeline else { return nil }
+        for frame in [frameIndex, frameIndex - 1, frameIndex + 1, frameIndex - 2] {
+            guard timeline.frames.indices.contains(frame) else { continue }
+            let url = timeline.tileURL(frame: timeline.frames[frame], tile: tileID)
+            switch memoryTiles.peek(url) {
+            case let .image(image)?:
+                return image
+            case .empty?:
+                return nil
+            case nil:
+                continue
+            }
+        }
+        return nil
     }
 
     func visibleMapTiles(in size: CGSize) -> [VisibleTile] {
@@ -368,15 +666,36 @@ final class IOSRadarStore: ObservableObject {
         }
         failedBackoff = RadarFailureBackoff()
         hasFailed = false
+        isTimelineStale = false
+        lastExpiredRefreshAt = nil
         loadTimeline(force: true)
-        prefetchVisibleTiles()
+        schedulePrefetch(delay: 0)
     }
 
     private func loadTimelineIfNeeded() {
-        let isStale = timelineFetchedAt.map { Date().timeIntervalSince($0) >= Self.timelineFreshFor } ?? true
-        if timeline == nil || hasFailed || isStale {
-            loadTimeline(force: false)
+        let now = Date()
+        let isStale = timelineFetchedAt.map { now.timeIntervalSince($0) >= Self.timelineFreshFor } ?? true
+        let isExpired = timeline?.isExpired(now: now) ?? true
+        if timeline == nil || hasFailed || isStale || isExpired {
+            loadTimeline(force: isExpired && timeline != nil)
         }
+    }
+
+    /// Triggers a 30-second debounced RainViewer manifest refresh when displayed frames expire (`>= 30 min`) or return HTTP 404/410.
+    private func handleExpiredManifest(now: Date = Date()) {
+        guard isActive, !isDemoMode else { return }
+        if !isTimelineStale {
+            isTimelineStale = true
+        }
+        if timelineTask != nil { return }
+        if let last = lastExpiredRefreshAt {
+            let elapsed = now.timeIntervalSince(last)
+            if elapsed >= 0 && elapsed < Self.expiredRefreshCooldown {
+                return
+            }
+        }
+        lastExpiredRefreshAt = now
+        loadTimeline(force: true)
     }
 
     private func loadTimeline(force: Bool) {
@@ -389,21 +708,36 @@ final class IOSRadarStore: ObservableObject {
             do {
                 let loaded = try await self.loader.timeline()
                 guard !Task.isCancelled else { return }
-                self.timeline = loaded
-                self.timelineFetchedAt = Date()
-                if loaded.frames.isEmpty {
-                    self.frameIndex = 0
-                } else {
-                    self.frameIndex = min(max(0, loaded.latestPastIndex), loaded.frames.count - 1)
+                let now = Date()
+                let previousTimeline = self.timeline
+                let previousIndex = self.frameIndex
+                self.timelineFetchedAt = now
+                self.isTimelineStale = loaded.isExpired(now: now)
+                if loaded != previousTimeline {
+                    let nextIndex = RadarTimeline.resolvedFrameIndex(
+                        previousTimeline: previousTimeline,
+                        previousIndex: previousIndex,
+                        newTimeline: loaded
+                    )
+                    self.timeline = loaded
+                    self.frameIndex = nextIndex
+                    if loaded.frames.count < 2 {
+                        self.stopPlayback()
+                    }
+                    self.failedBackoff.removeAll { !MapTiles.isMap($0) }
                 }
                 self.isLoading = false
                 self.hasFailed = false
-                self.prefetchVisibleTiles()
+                self.schedulePrefetch(delay: 0)
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
-                let timelineExpired = self.timelineFetchedAt.map { Date().timeIntervalSince($0) >= Self.timelineFreshFor } ?? true
-                self.hasFailed = self.timeline == nil || force || timelineExpired
+                let now = Date()
+                let manifestExpired = self.timeline?.isExpired(now: now) ?? true
+                if manifestExpired && self.timeline != nil {
+                    self.isTimelineStale = true
+                }
+                self.hasFailed = self.timeline == nil || force
             }
             self.timelineTask = nil
         }
@@ -420,6 +754,22 @@ final class IOSRadarStore: ObservableObject {
             }
         }
         return addresses
+    }
+
+    private func schedulePrefetch(delay: TimeInterval) {
+        guard isActive, !isDemoMode else { return }
+        prefetchDebounceTask?.cancel()
+        if delay <= 0 {
+            prefetchDebounceTask = nil
+            prefetchVisibleTiles()
+            return
+        }
+        prefetchDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.isActive, !self.isDemoMode else { return }
+            self.prefetchDebounceTask = nil
+            self.prefetchVisibleTiles()
+        }
     }
 
     func prefetchVisibleTiles() {
@@ -454,15 +804,15 @@ final class IOSRadarStore: ObservableObject {
                     self.inFlight.remove(address)
                     self.tileTasks.removeValue(forKey: address)
                     self.failedBackoff.record(address, now: Date(), cooldown: 300)
-                    if self.timelineTask == nil {
-                        self.loadTimeline(force: false)
-                    }
+                    self.handleExpiredManifest()
                 } catch {
                     self.inFlight.remove(address)
                     self.tileTasks.removeValue(forKey: address)
-                    self.failedBackoff.record(address, now: Date(), cooldown: 30)
-                    if self.isActive && !self.isDemoMode {
-                        self.prefetchVisibleTiles()
+                    if !Task.isCancelled {
+                        self.failedBackoff.record(address, now: Date(), cooldown: 30)
+                        if self.isActive && !self.isDemoMode {
+                            self.prefetchVisibleTiles()
+                        }
                     }
                 }
             }
@@ -476,12 +826,15 @@ final class IOSRadarStore: ObservableObject {
         playbackTask?.cancel()
         playbackTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self, self.isPlaying, let tl = self.timeline, !tl.frames.isEmpty else { break }
-                let isLast = self.frameIndex == tl.frames.count - 1
+                guard let self, self.isPlaying, let tl = self.timeline, tl.frames.count > 1 else { break }
+                if !self.isDemoMode && tl.isExpired(now: Date()) {
+                    self.handleExpiredManifest()
+                }
+                let isLast = self.frameIndex >= tl.frames.count - 1
                 let delay = (isLast ? Self.lastFrameDuration : Self.frameDuration) / Double(max(self.speed, 1))
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                guard !Task.isCancelled, self.isPlaying else { break }
-                self.frameIndex = (self.frameIndex + 1) % tl.frames.count
+                guard !Task.isCancelled, self.isPlaying, let currentTL = self.timeline, !currentTL.frames.isEmpty else { break }
+                self.frameIndex = (self.frameIndex + 1) % currentTL.frames.count
                 if !self.isDemoMode {
                     self.prefetchVisibleTiles()
                 }
@@ -512,5 +865,6 @@ final class IOSRadarStore: ObservableObject {
         stormTrack = StormTrack(bearingToDegrees: 62, speedMs: 11.4, correlation: 0.86)
         isLoading = false
         hasFailed = false
+        isTimelineStale = false
     }
 }

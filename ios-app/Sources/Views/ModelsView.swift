@@ -42,7 +42,7 @@ struct ModelsView: View {
 
                     heroHeader(summary)
 
-                    modelChipsRow
+                    ModelChipsBar(store: store, scrubber: store.scrubber)
 
                     VStack(alignment: .leading, spacing: 14) {
                         metricHeaderRow
@@ -107,7 +107,7 @@ struct ModelsView: View {
         .measureWidth($containerWidth)
         .background(IOSTheme.background(scheme))
         .refreshable {
-            store.refresh(force: true)
+            await store.refreshAsync(force: true)
         }
     }
 
@@ -283,107 +283,6 @@ struct ModelsView: View {
         return parts.joined(separator: ", ")
     }
 
-    // MARK: - Model Chips
-
-    private var modelChipsRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(store.applicableModels) { model in
-                    let isEnabled = store.isModelEnabled(model.id)
-                    let isFocused = store.scrubber.focusedModelID == model.id
-                    let currentValue = store.comparison?.sample(model.id, at: store.scrubber.scrubbedHour ?? 0)?[store.metric]
-                    let status = store.statuses[model.id]
-
-                    Button {
-                        if isEnabled {
-                            store.scrubber.toggleModelFocus(model.id)
-                        } else {
-                            store.toggleModel(model.id)
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(isEnabled ? model.color(scheme) : Color.secondary.opacity(0.35))
-                                .frame(width: 7, height: 7)
-                                .accessibilityHidden(true)
-                            Text(model.shortName)
-                                .font(.footnote.weight(isFocused ? .semibold : .medium))
-                                .foregroundStyle(isEnabled ? .primary : .secondary)
-                                .fixedSize(horizontal: true, vertical: false)
-                            if let val = currentValue, isEnabled {
-                                Text(store.formatter.compact(val, metric: store.metric))
-                                    .font(.caption.weight(.medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            } else if case .needsKey = status {
-                                Image(systemName: "key.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            } else if case .loading = status {
-                                ProgressView()
-                                    .controlSize(.mini)
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(minHeight: 32)
-                        .background(
-                            Capsule()
-                                .fill(isFocused ? model.color(scheme).opacity(0.16) : IOSTheme.subtleFill(scheme))
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    isFocused ? model.color(scheme) : IOSTheme.hairline(scheme, contrast: contrast),
-                                    lineWidth: isFocused ? 1.2 : (contrast == .increased ? 1 : 0.5)
-                                )
-                        )
-                        .opacity(isEnabled ? 1.0 : 0.55)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button(isEnabled ? "Hide \(model.name)" : "Show \(model.name)") {
-                            store.toggleModel(model.id)
-                        }
-                        if isEnabled {
-                            Button(isFocused ? "Clear Focus" : "Focus \(model.name) vs Consensus") {
-                                store.scrubber.toggleModelFocus(model.id)
-                            }
-                        }
-                    }
-                    .accessibilityLabel(modelChipAccessibilityLabel(model: model, isEnabled: isEnabled, isFocused: isFocused, value: currentValue, status: status))
-                    .accessibilityHint(isEnabled ? "Double-tap to focus or clear focus. Long-press to hide." : "Double-tap to enable this model.")
-                    .accessibilityAddTraits(isFocused ? .isSelected : [])
-                }
-            }
-            .padding(.vertical, 2)
-        }
-    }
-
-    private func modelChipAccessibilityLabel(
-        model: WeatherModel,
-        isEnabled: Bool,
-        isFocused: Bool,
-        value: Double?,
-        status: ModelStatus?
-    ) -> String {
-        var parts = [model.name]
-        if !isEnabled {
-            parts.append("hidden")
-        } else {
-            if let value {
-                parts.append(store.formatter.detailed(value, metric: store.metric))
-            } else if case .needsKey = status {
-                parts.append("needs API key")
-            } else if case .loading = status {
-                parts.append("loading")
-            }
-            parts.append(isFocused ? "focused" : "enabled")
-        }
-        return parts.joined(separator: ", ")
-    }
-
     // MARK: - Insights Strip
 
     private var insightsStrip: some View {
@@ -508,16 +407,28 @@ struct ModelsView: View {
 
     private func advisoryBanner(_ advisory: WeatherAdvisory) -> some View {
         let tint = IOSTheme.severityColor(advisory.severity, scheme: scheme)
+        let extraCount = max(store.advisories.count - 1, 0)
         return HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.subheadline)
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(advisory.isOfficial ? advisory.source : advisory.severity.label) · \(advisory.title)")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(tint)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Text("\(advisory.isOfficial ? advisory.source : advisory.severity.label) · \(advisory.title)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if extraCount > 0 {
+                        Text("+\(extraCount)")
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(tint)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(tint.opacity(scheme == .dark ? 0.22 : 0.14)))
+                    }
+                }
                 Text(advisory.summary)
                     .font(.footnote)
                     .foregroundStyle(.primary)
@@ -536,7 +447,7 @@ struct ModelsView: View {
                 .strokeBorder(tint.opacity(contrast == .increased ? 0.6 : 0.35), lineWidth: contrast == .increased ? 1 : 0.75)
         )
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(advisory.isOfficial ? advisory.source : advisory.severity.label) weather advisory: \(advisory.title). \(advisory.summary)")
+        .accessibilityLabel(ChartLayout.severeAdvisorySummary(advisories: store.advisories, timeLabels: store.timeLabels))
     }
 
     // MARK: - Loading & Error States
@@ -567,5 +478,115 @@ struct ModelsView: View {
             .buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity, minHeight: 280)
+    }
+}
+
+/// Isolated model-chips strip observing `IOSScrubber` directly so tapping chips and dragging
+/// the chart immediately updates focused rings & scrubbed values without re-rendering all of `ModelsView`.
+private struct ModelChipsBar: View {
+    @ObservedObject var store: IOSWeatherStore
+    @ObservedObject var scrubber: IOSScrubber
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let hour = scrubber.scrubbedHour ?? 0
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(store.applicableModels) { model in
+                    let isEnabled = store.isModelEnabled(model.id)
+                    let isFocused = scrubber.focusedModelID == model.id
+                    let currentValue = store.activeChartComparison?.sample(model.id, at: hour)?[store.metric]
+                    let status = store.statuses[model.id]
+
+                    Button {
+                        if isEnabled {
+                            scrubber.toggleModelFocus(model.id)
+                        } else {
+                            store.toggleModel(model.id)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(isEnabled ? model.color(scheme) : Color.secondary.opacity(0.35))
+                                .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
+                            Text(model.shortName)
+                                .font(.footnote.weight(isFocused ? .semibold : .medium))
+                                .foregroundStyle(isEnabled ? .primary : .secondary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            if let val = currentValue, val.isFinite, isEnabled {
+                                Text(store.formatter.compact(val, metric: store.metric))
+                                    .font(.caption.weight(.medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            } else if case .needsKey = status {
+                                Image(systemName: "key.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            } else if case .loading = status {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .frame(minHeight: 34)
+                        .background(
+                            Capsule()
+                                .fill(isFocused ? model.color(scheme).opacity(0.16) : IOSTheme.subtleFill(scheme))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    isFocused ? model.color(scheme) : IOSTheme.hairline(scheme, contrast: contrast),
+                                    lineWidth: isFocused ? 1.2 : (contrast == .increased ? 1 : 0.5)
+                                )
+                        )
+                        .opacity(isEnabled ? 1.0 : 0.55)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button(isEnabled ? "Hide \(model.name)" : "Show \(model.name)") {
+                            store.toggleModel(model.id)
+                        }
+                        if isEnabled {
+                            Button(isFocused ? "Clear Focus" : "Focus \(model.name) vs Consensus") {
+                                scrubber.toggleModelFocus(model.id)
+                            }
+                        }
+                    }
+                    .accessibilityLabel(chipAccessibilityLabel(model: model, isEnabled: isEnabled, isFocused: isFocused, value: currentValue, status: status))
+                    .accessibilityHint(isEnabled ? "Double-tap to focus or clear focus. Long-press to hide." : "Double-tap to enable this model.")
+                    .accessibilityAddTraits(isFocused ? .isSelected : [])
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func chipAccessibilityLabel(
+        model: WeatherModel,
+        isEnabled: Bool,
+        isFocused: Bool,
+        value: Double?,
+        status: ModelStatus?
+    ) -> String {
+        var parts = [model.name]
+        if !isEnabled {
+            parts.append("hidden")
+        } else {
+            if let value, value.isFinite {
+                parts.append(store.formatter.detailed(value, metric: store.metric))
+            } else if case .needsKey = status {
+                parts.append("needs API key")
+            } else if case .loading = status {
+                parts.append("loading")
+            }
+            parts.append(isFocused ? "focused" : "enabled")
+        }
+        return parts.joined(separator: ", ")
     }
 }
