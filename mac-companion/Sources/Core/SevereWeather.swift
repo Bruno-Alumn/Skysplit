@@ -84,6 +84,7 @@ enum SevereWeatherEngine {
         officialWarnings: [WeatherAdvisory] = [],
         formatter: UnitFormatter = UnitFormatter(temperature: .celsius, wind: .kmh),
         timeZone: TimeZone = .current,
+        uses24Hours: Bool? = nil,
         now: Date = Date()
     ) -> [WeatherAdvisory] {
         var bestByID: [String: WeatherAdvisory] = [:]
@@ -108,7 +109,8 @@ enum SevereWeatherEngine {
             consensusAdvisories = detectConsensusAdvisories(
                 in: comparison,
                 formatter: formatter,
-                timeZone: timeZone
+                timeZone: timeZone,
+                uses24Hours: uses24Hours
             )
         } else {
             consensusAdvisories = []
@@ -130,11 +132,12 @@ enum SevereWeatherEngine {
     static func detectConsensusAdvisories(
         in comparison: Comparison,
         formatter: UnitFormatter = UnitFormatter(temperature: .celsius, wind: .kmh),
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        uses24Hours: Bool? = nil
     ) -> [WeatherAdvisory] {
         let count = min(comparison.grid.size, lookaheadHours)
         guard count > 0 else { return [] }
-        let labels = TimeLabels(timeZone: timeZone)
+        let labels = TimeLabels(timeZone: timeZone, uses24Hours: uses24Hours)
         var advisories: [WeatherAdvisory] = []
 
         // 1. Wind Gusts

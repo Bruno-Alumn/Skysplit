@@ -29,6 +29,7 @@ struct ShareCardSnapshot: Equatable, Sendable {
     let spreadDetailText: String?
     let isAccuracyWeighted: Bool
     let metric: Metric
+    let precipitationUnit: PrecipitationUnit
     let scale: ChartScale
     let hourCount: Int
     let envelopeMin: [Double?]
@@ -100,7 +101,8 @@ struct ShareCardSnapshot: Equatable, Sendable {
             return ShareCardSeries(model: model, values: values)
         }
 
-        let scale = ChartScale(values: allValues, metric: metric)
+        let rainMinSpan: Double? = (metric == .rain && formatter.precipitation == .inches) ? 0.1 : nil
+        let scale = ChartScale(values: allValues, metric: metric, minSpan: rainMinSpan)
 
         let nowConsensus = comparison.consensus.first
         let heroTempValue = summary?.temperature?.median ?? nowConsensus?[.temperature]?.median
@@ -146,6 +148,7 @@ struct ShareCardSnapshot: Equatable, Sendable {
             spreadDetailText: spreadDetailText,
             isAccuracyWeighted: comparison.isAccuracyWeighted,
             metric: metric,
+            precipitationUnit: formatter.precipitation,
             scale: scale,
             hourCount: hourCount,
             envelopeMin: envMin,

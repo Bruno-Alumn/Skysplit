@@ -156,6 +156,7 @@ struct AtmosphereSolarSection: View {
                     BarometricPressureChartView(
                         history: pressureHistory,
                         scrubber: scrubber,
+                        formatter: store.formatter,
                         labels: store.timeLabels,
                         scheme: scheme,
                         contrast: effectiveContrast,
@@ -270,8 +271,8 @@ struct AtmosphereSolarSection: View {
         isChartExpanded: Bool,
         hasRapidDrop: Bool
     ) -> some View {
-        let value = pressure.map(UnitFormatter.pressure) ?? "–"
-        let subtitle = trend.map { "\($0.direction.label) · \(UnitFormatter.pressureDelta($0.deltaHpa)) / 3h" }
+        let value = pressure.map { store.formatter.pressure($0) } ?? "–"
+        let subtitle = trend.map { "\($0.direction.label) · \(store.formatter.pressureDelta($0.deltaHpa)) / 3h" }
             ?? "Sea-level pressure"
         let arrowColor: Color = {
             switch trend?.direction {
@@ -636,8 +637,10 @@ private struct SolarDaylightArcView: View {
     }
 
     var body: some View {
-        let sunriseText = solarDay.sunrise.map(labels.time) ?? (solarDay.isPolarDay ? "00:00" : "–")
-        let sunsetText = solarDay.sunset.map(labels.time) ?? (solarDay.isPolarDay ? "24:00" : "–")
+        let sunriseText = solarDay.sunrise.map(labels.time)
+            ?? (solarDay.isPolarDay ? TimeLabels.clockHourLabel(0, uses24Hours: labels.uses24Hours) : "–")
+        let sunsetText = solarDay.sunset.map(labels.time)
+            ?? (solarDay.isPolarDay ? (labels.uses24Hours ? "24:00" : "12 AM") : "–")
         let daylightTitle: String = {
             if solarDay.isPolarDay { return "Midnight sun" }
             if solarDay.isPolarNight { return "Polar night" }
@@ -1129,6 +1132,7 @@ private struct AQIScaleBarCanvas: View {
 private struct BarometricPressureChartView: View {
     let history: PressureHistory48h
     @ObservedObject var scrubber: Scrubber
+    let formatter: UnitFormatter
     let labels: TimeLabels
     let scheme: ColorScheme
     let contrast: ColorSchemeContrast
@@ -1144,13 +1148,22 @@ private struct BarometricPressureChartView: View {
             let rawSpan = max(history.maxHpa - history.minHpa, 4.0)
             let paddedMin = floor(history.minHpa - rawSpan * 0.12)
             let paddedMax = ceil(history.maxHpa + rawSpan * 0.14)
-            let rangeText = "\(Int(history.minHpa.rounded()))–\(Int(history.maxHpa.rounded())) hPa"
-            let netText = "\(UnitFormatter.pressureDelta(history.netChangeHpa)) hPa / 48 h"
+            let minText = formatter.pressure(history.minHpa, includeUnit: false)
+            let maxText = formatter.pressure(history.maxHpa, includeUnit: true)
+            let rangeText = "\(minText)–\(maxText)"
+            let netText = "\(formatter.pressureDelta(history.netChangeHpa, includeUnit: true)) / 48 h"
 
             let spoken: String = {
-                var parts = ["48-hour sea-level barometric pressure ranging from \(Int(history.minHpa.rounded())) to \(Int(history.maxHpa.rounded())) hectopascals, net change \(netText)"]
+                var parts = [
+                    "48-hour sea-level barometric pressure ranging from \(minText) to \(formatter.pressure(history.maxHpa, includeUnit: false)) \(formatter.pressure.spokenName), net change \(netText)",
+                ]
                 for marker in history.frontMarkers {
-                    parts.append("\(marker.label) around \(labels.dayTime(marker.time))")
+                    let markerLabel = formatter.pressureFrontLabel(
+                        dropHpa: marker.dropHpa,
+                        windowHours: marker.windowHours,
+                        isSevere: marker.isSevere
+                    )
+                    parts.append("\(markerLabel) around \(labels.dayTime(marker.time))")
                 }
                 return parts.joined(separator: ". ")
             }()
@@ -1216,13 +1229,19 @@ private struct BarometricPressureChartView: View {
                             let tint = marker.isSevere
                                 ? Theme.color(for: .low, scheme: scheme)
                                 : Theme.color(for: .medium, scheme: scheme)
+                            let markerLabel = formatter.pressureFrontLabel(
+                                dropHpa: marker.dropHpa,
+                                windowHours: marker.windowHours,
+                                isSevere: marker.isSevere
+                            )
                             Button {
                                 onSelectHour(marker.hourIndex)
                             } label: {
                                 HStack(spacing: 5) {
                                     PressureTrendArrowCanvas(direction: .falling, color: tint)
                                         .frame(width: 10, height: 10)
-                                    Text("\(marker.label) · \(labels.dayTime(marker.time))")
+                                        .accessibilityHidden(true)
+                                    Text("\(markerLabel) · \(labels.dayTime(marker.time))")
                                         .font(.system(size: 9.5, weight: .medium))
                                         .monospacedDigit()
                                         .foregroundStyle(.primary)
@@ -1241,7 +1260,7 @@ private struct BarometricPressureChartView: View {
                             }
                             .buttonStyle(.plain)
                             .help("Jump to \(labels.dayTime(marker.time)) in the forecast chart")
-                            .accessibilityLabel("\(marker.label) around \(labels.dayTime(marker.time))")
+                            .accessibilityLabel("\(markerLabel) around \(labels.dayTime(marker.time))")
                             .accessibilityHint("Click to jump to this hour in the forecast chart")
                         }
                     }
@@ -1287,14 +1306,14 @@ private struct BarometricPressureChartView: View {
         borders.addLine(to: CGPoint(x: size.width - padRight, y: plotBottom))
         context.stroke(borders, with: .color(.primary.opacity(0.10)), lineWidth: 0.5)
 
-        // 1013 hPa standard sea-level atmosphere reference line
+        // 1013.25 hPa (29.92 inHg / 760 mmHg) standard sea-level atmosphere reference line
         if 1013.25 > paddedMin + 0.8, 1013.25 < paddedMax - 0.8 {
             let refY = yFor(1013.25)
             var refLine = Path()
             refLine.move(to: CGPoint(x: plotLeft, y: refY))
             refLine.addLine(to: CGPoint(x: size.width - padRight, y: refY))
             context.stroke(refLine, with: .color(.primary.opacity(0.24)), style: StrokeStyle(lineWidth: 0.75, dash: [3.5, 3.5]))
-            let refText = context.resolve(Text("1013").font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
+            let refText = context.resolve(Text(verbatim: formatter.pressure.standardAtmosphereLabel).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
             context.draw(refText, at: CGPoint(x: size.width - padRight, y: max(refY - 2, padTop + 8)), anchor: .bottomTrailing)
         }
 
@@ -1379,9 +1398,9 @@ private struct BarometricPressureChartView: View {
         context.fill(Path(ellipseIn: CGRect(x: ax - 4.2, y: ay - 4.2, width: 8.4, height: 8.4)), with: .color(Theme.canvasHalo(scheme)))
         context.fill(Path(ellipseIn: CGRect(x: ax - 2.6, y: ay - 2.6, width: 5.2, height: 5.2)), with: .color(.primary))
 
-        // Y-axis labels (verbatim integer hPa without locale thousands separator)
-        let topText = context.resolve(Text(verbatim: String(Int(paddedMax.rounded()))).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
-        let botText = context.resolve(Text(verbatim: String(Int(paddedMin.rounded()))).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
+        // Y-axis labels in active pressure unit (no locale thousands separator)
+        let topText = context.resolve(Text(verbatim: formatter.pressure(paddedMax, includeUnit: false)).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
+        let botText = context.resolve(Text(verbatim: formatter.pressure(paddedMin, includeUnit: false)).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
         context.draw(topText, at: CGPoint(x: axisLabelW - 4, y: padTop), anchor: .topTrailing)
         context.draw(botText, at: CGPoint(x: axisLabelW - 4, y: plotBottom), anchor: .bottomTrailing)
 

@@ -76,7 +76,7 @@ struct PopoverView: View {
         .frame(width: Theme.popoverSize.width)
         .frame(height: height)
         .frame(maxHeight: height == nil ? .infinity : nil)
-        .environment(\.displayAccessibility, appearance.accessibility)
+        .environment(\.displayAccessibility, appearance.accessibility ?? displayAccessibility)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: scheme)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: appearance.accessibility)
     }
@@ -191,7 +191,7 @@ private struct NoticeBar: View {
         @ViewBuilder trailing: () -> Trailing
     ) -> some View {
         HStack(spacing: 7) {
-            Image(systemName: symbol).foregroundStyle(tint)
+            Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
             Text(text)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -203,6 +203,7 @@ private struct NoticeBar: View {
         .padding(.vertical, 6)
         .frame(minHeight: 32)
         .card()
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -278,6 +279,7 @@ private struct HeaderBar: View {
                 .menuStyle(.borderlessButton)
                 .help("Choose a city (⌘K, ⌘1–⌘9, ⌘[ / ⌘])")
                 .accessibilityLabel(cityMenuAccessibilityLabel(switchable: switchable, activeIndex: activeIdx))
+                .accessibilityHint("Switch saved cities or search for a new city")
 
                 if switchable.count >= 2, let activeIdx {
                     HeaderCityDots(
@@ -333,6 +335,7 @@ private struct HeaderBar: View {
             .layoutPriority(1)
             .help("Copy or share PNG forecast card (⌘C)")
             .accessibilityLabel("Share forecast card")
+            .accessibilityHint("Copy, share, or save a PNG forecast card")
 
             Button {
                 store.refresh(force: true)
@@ -355,6 +358,8 @@ private struct HeaderBar: View {
             .layoutPriority(1)
             .help("Refresh (⌘R)")
             .accessibilityLabel("Refresh")
+            .accessibilityValue(store.isRefreshing ? "Refreshing" : "")
+            .accessibilityHint("Refresh forecasts from all weather models")
 
             Menu {
                 Picker("Temperature", selection: $store.temperatureUnit) {
@@ -366,6 +371,24 @@ private struct HeaderBar: View {
                 Picker("Wind", selection: $store.windUnit) {
                     ForEach(WindUnit.allCases, id: \.self) { unit in
                         Text(unit.symbol).tag(unit)
+                    }
+                }
+                .pickerStyle(.inline)
+                Picker("Precipitation", selection: $store.precipitationUnit) {
+                    ForEach(PrecipitationUnit.allCases, id: \.self) { unit in
+                        Text(unit.symbol).tag(unit)
+                    }
+                }
+                .pickerStyle(.inline)
+                Picker("Pressure", selection: $store.pressureUnit) {
+                    ForEach(PressureUnit.allCases, id: \.self) { unit in
+                        Text(unit.symbol).tag(unit)
+                    }
+                }
+                .pickerStyle(.inline)
+                Picker("Clock", selection: $store.clockFormat) {
+                    ForEach(ClockFormat.allCases, id: \.self) { format in
+                        Text(format.title).tag(format)
                     }
                 }
                 .pickerStyle(.inline)
@@ -392,16 +415,16 @@ private struct HeaderBar: View {
                     Toggle("Rain Starting (<2 h)", isOn: $store.alertSettings.rainStartingAlertsEnabled)
                         .disabled(!store.alertSettings.divergenceAlertsEnabled)
                     Divider()
-                    Menu("Rain Threshold (\(Int(store.alertSettings.rainThresholdMm.rounded())) mm)") {
+                    Menu("Rain Threshold (\(rainThresholdLabel(store.alertSettings.rainThresholdMm)))") {
                         ForEach(AlertSettings.rainThresholdsMm, id: \.self) { mm in
                             Button {
                                 store.alertSettings.rainThresholdMm = mm
                                 store.alertSettings.divergenceStrictMode = mm >= 6.0 && store.alertSettings.tempSpreadThresholdC >= 7.0
                             } label: {
                                 if abs(store.alertSettings.rainThresholdMm - mm) < 0.1 {
-                                    Label("\(Int(mm.rounded())) mm / 3 h", systemImage: "checkmark")
+                                    Label("\(rainThresholdLabel(mm)) / 3 h", systemImage: "checkmark")
                                 } else {
-                                    Text("\(Int(mm.rounded())) mm / 3 h")
+                                    Text("\(rainThresholdLabel(mm)) / 3 h")
                                 }
                             }
                         }
@@ -427,10 +450,11 @@ private struct HeaderBar: View {
                             Button {
                                 store.setQuietHoursPreset(preset)
                             } label: {
+                                let label = preset.title(uses24Hours: store.resolvedUses24Hours)
                                 if currentQuietPreset == preset {
-                                    Label(preset.title, systemImage: "checkmark")
+                                    Label(label, systemImage: "checkmark")
                                 } else {
-                                    Text(preset.title)
+                                    Text(label)
                                 }
                             }
                         }
@@ -476,6 +500,7 @@ private struct HeaderBar: View {
             .layoutPriority(1)
             .help("Units and settings")
             .accessibilityLabel("Units and settings")
+            .accessibilityValue("\(store.temperatureUnit.symbol), \(store.windUnit.symbol), \(store.precipitationUnit.symbol), \(store.pressureUnit.symbol), \(store.clockFormat.title)")
         }
         .padding(.horizontal, Theme.margin)
         .frame(height: 40)
@@ -543,8 +568,19 @@ private struct HeaderBar: View {
     }
 
     private var quietHoursLabel: String {
-        guard store.alertSettings.quietHoursEnabled else { return "Off" }
-        return String(format: "%02d:00–%02d:00", store.alertSettings.quietHoursStartHour, store.alertSettings.quietHoursEndHour)
+        QuietHoursPreset.formatWindow(
+            enabled: store.alertSettings.quietHoursEnabled,
+            startHour: store.alertSettings.quietHoursStartHour,
+            endHour: store.alertSettings.quietHoursEndHour,
+            uses24Hours: store.resolvedUses24Hours
+        )
+    }
+
+    private func rainThresholdLabel(_ mm: Double) -> String {
+        switch store.precipitationUnit {
+        case .mm: return "\(Int(mm.rounded())) mm"
+        case .inches: return store.formatter.precipitation(mm)
+        }
     }
 
     private func tempThresholdLabel(_ deltaC: Double) -> String {
@@ -616,11 +652,15 @@ private struct StatusCard: View {
                 Image(systemName: "icloud.slash")
                     .font(.system(size: 26, weight: .light))
                     .foregroundStyle(.secondary)
-                Text("No forecast").font(.headline)
-                Text(failure.message)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                    .accessibilityHidden(true)
+                VStack(spacing: 6) {
+                    Text("No forecast").font(.headline)
+                    Text(failure.message)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .accessibilityElement(children: .combine)
                 Button("Try Again") { store.refresh(force: true) }
             } else {
                 ProgressView().controlSize(.small)
@@ -658,17 +698,20 @@ private struct FooterView: View {
                 } label: {
                     HStack(spacing: 3) {
                         if let updated = store.lastUpdated {
-                            Text("Updated \(TimeLabels(timeZone: .current).time(updated))").monospacedDigit()
+                            Text("Updated \(store.localTimeLabels.time(updated))").monospacedDigit()
                         } else {
                             Text("Diagnostics")
                         }
                         Image(systemName: store.showDiagnostics ? "chevron.up" : "chevron.down")
                             .font(.system(size: 8, weight: .semibold))
+                            .accessibilityHidden(true)
                     }
                 }
                 .buttonStyle(.plain)
                 .help("Show model freshness & cache diagnostics")
                 .accessibilityLabel("Model freshness and cache diagnostics")
+                .accessibilityValue(store.showDiagnostics ? "Expanded" : "Collapsed")
+                .accessibilityHint(store.showDiagnostics ? "Click to hide diagnostics" : "Click to show model freshness and cache diagnostics")
             }
             .font(.system(size: 10))
             .foregroundStyle(.secondary)

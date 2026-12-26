@@ -137,10 +137,10 @@ struct TailscaleSyncView: View {
                 Text("Optional").font(.system(size: 11.5)).foregroundStyle(.secondary)
             }
             HStack(spacing: 6) {
-                secretField("None needed", text: $passphraseDraft, isVisible: isPassphraseVisible) {
+                secretField("None needed", accessibilityLabel: "Sync passphrase", text: $passphraseDraft, isVisible: isPassphraseVisible) {
                     service.setPassphrase(passphraseDraft)
                 }
-                revealButton($isPassphraseVisible).disabled(passphraseDraft.isEmpty)
+                revealButton($isPassphraseVisible, targetName: "passphrase").disabled(passphraseDraft.isEmpty)
                 if hasUnsavedPassphrase {
                     Button("Save") { service.setPassphrase(passphraseDraft) }
                         .keyboardShortcut(.defaultAction)
@@ -217,10 +217,10 @@ struct TailscaleSyncView: View {
                     Spacer(minLength: 4)
                 }
                 HStack(spacing: 6) {
-                    secretField("Paste your key here", text: $keyDraft, isVisible: isKeyVisible) {
+                    secretField("Paste your key here", accessibilityLabel: "AEMET API key", text: $keyDraft, isVisible: isKeyVisible) {
                         service.setAEMETKey(keyDraft)
                     }
-                    revealButton($isKeyVisible).disabled(keyDraft.isEmpty)
+                    revealButton($isKeyVisible, targetName: "AEMET API key").disabled(keyDraft.isEmpty)
                     Button("Save") { service.setAEMETKey(keyDraft) }
                         .disabled(SyncAPIKeys.cleaned(keyDraft) == service.aemetKey)
                     if !service.aemetKey.isEmpty {
@@ -333,12 +333,13 @@ struct TailscaleSyncView: View {
                 TextField("Add a device by its name or 100.x.y.z address", text: $newPeer)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(addPeer)
+                    .accessibilityLabel("Add device by name or Tailscale IP address")
                 Button("Add", action: addPeer)
                     .disabled(newPeer.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .controlSize(.small)
             if let incoming = service.lastIncoming {
-                Text("Last sync started by another device: \(incoming.name), \(TimeLabels(timeZone: .current).time(incoming.date))")
+                Text("Last sync started by another device: \(incoming.name), \(service.localTimeLabels.time(incoming.date))")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -370,6 +371,7 @@ struct TailscaleSyncView: View {
     /// A field for something secret, which is only readable when asked.
     private func secretField(
         _ prompt: String,
+        accessibilityLabel: String,
         text: Binding<String>,
         isVisible: Bool,
         onSubmit: @escaping () -> Void
@@ -385,17 +387,18 @@ struct TailscaleSyncView: View {
         .font(.system(size: 12, design: isVisible && !text.wrappedValue.isEmpty ? .monospaced : .default))
         .autocorrectionDisabled()
         .onSubmit(onSubmit)
+        .accessibilityLabel(accessibilityLabel)
     }
 
-    private func revealButton(_ isVisible: Binding<Bool>) -> some View {
+    private func revealButton(_ isVisible: Binding<Bool>, targetName: String) -> some View {
         Button {
             isVisible.wrappedValue.toggle()
         } label: {
             Image(systemName: isVisible.wrappedValue ? "eye.slash" : "eye")
                 .frame(width: 16)
         }
-        .help(isVisible.wrappedValue ? "Hide" : "Show")
-        .accessibilityLabel(isVisible.wrappedValue ? "Hide" : "Show")
+        .help(isVisible.wrappedValue ? "Hide \(targetName)" : "Show \(targetName)")
+        .accessibilityLabel(isVisible.wrappedValue ? "Hide \(targetName)" : "Show \(targetName)")
     }
 }
 
@@ -444,12 +447,14 @@ private struct PeerRow: View {
             .disabled(!canAsk || isBusy)
             .opacity(isOffline ? 0.55 : 1)
             .help(isOffline ? "Device appears offline. Click to check anyway." : "Checks that Skysplit answers there, and how fast")
+            .accessibilityLabel("Test connection to \(peer.name)")
             Button("Sync now") {
                 Task { await service.sync(with: peer) }
             }
             .fixedSize()
             .disabled(!canAsk || isBusy)
             .opacity(isOffline ? 0.55 : 1)
+            .accessibilityLabel("Sync now with \(peer.name)")
             if peer.manualEntry != nil {
                 Button {
                     service.removePeer(peer)
@@ -521,6 +526,7 @@ private struct SyncSwitch: View {
     @Binding var isOn: Bool
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -534,6 +540,12 @@ private struct SyncSwitch: View {
             ZStack(alignment: isOn ? .trailing : .leading) {
                 Capsule()
                     .fill(isOn ? Theme.accent(scheme) : Color.primary.opacity(scheme == .dark ? 0.18 : 0.14))
+                    .overlay(
+                        Capsule().strokeBorder(
+                            contrast == .increased ? Theme.border(scheme, contrast: .increased) : Color.clear,
+                            lineWidth: 1
+                        )
+                    )
                     .frame(width: 40, height: 22)
                 Circle()
                     .fill(Color.white)
@@ -546,6 +558,7 @@ private struct SyncSwitch: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Tailscale Sync")
         .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityHint("Toggle automatic sync across your Tailscale devices")
         .accessibilityAddTraits(.isButton)
     }
 }

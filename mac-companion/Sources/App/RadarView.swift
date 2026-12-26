@@ -17,7 +17,11 @@ struct RadarSection: View {
         VStack(spacing: 10) {
             RadarMap(store: store, radar: radar)
             PlaybackPanel(radar: radar, labels: store.timeLabels)
-            RadarLegend(timeline: radar.timeline, hasMissingTiles: radar.hasMissingTiles)
+            RadarLegend(
+                timeline: radar.timeline,
+                precipitationUnit: store.precipitationUnit,
+                hasMissingTiles: radar.hasMissingTiles
+            )
         }
         .padding(Theme.margin)
         .onDisappear { radar.deactivate() }
@@ -70,6 +74,7 @@ private struct RadarMap: View {
                     radar.zoomStep(1, focus: focus(location, in: proxy.size))
                 }
                 .accessibilityLabel("Rain radar around \(store.city?.name ?? "the city")")
+                .accessibilityHint("Drag to pan, pinch to zoom, use left and right arrows to step frames, press Space to play or pause")
                 if radar.showCityPins {
                     RadarCityPinsLayer(store: store, radar: radar, viewportSize: proxy.size)
                 }
@@ -782,6 +787,7 @@ private struct MapButton: View {
         .onHover { isHovered = $0 && isEnabled }
         .help(help)
         .accessibilityLabel(help)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }
 
@@ -975,6 +981,7 @@ private struct PlaybackPanel: View {
             .disabled(!isAvailable)
             .help("Speed of the animation")
             .accessibilityLabel("Speed: \(radar.speed) times")
+            .accessibilityHint("Click to cycle animation playback speed")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -1148,9 +1155,10 @@ private struct FrameScrubber: View {
 
 // MARK: - Legend
 
-/// Calibrated RainViewer Universal Blue scale showing dBZ reflectivity and mm/h rainfall rate.
+/// Calibrated RainViewer Universal Blue scale showing dBZ reflectivity and rainfall rate (`mm/h` or `in/h`).
 private struct RadarLegend: View {
     let timeline: RadarTimeline?
+    let precipitationUnit: PrecipitationUnit
     let hasMissingTiles: Bool
 
     @Environment(\.colorScheme) private var scheme
@@ -1160,6 +1168,8 @@ private struct RadarLegend: View {
 
     var body: some View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let rateSymbol = precipitationUnit.rateSymbol
+        let rateSpoken = precipitationUnit.spokenRateName
         VStack(spacing: 4) {
             HStack(spacing: 8) {
                 VStack(spacing: 2.5) {
@@ -1173,7 +1183,7 @@ private struct RadarLegend: View {
 
                     HStack {
                         ForEach(RadarIntensityScale.stops, id: \.label) { stop in
-                            let tick = showDbz ? stop.dbzLabel : stop.mmPerHourLabel
+                            let tick = showDbz ? stop.dbzLabel : stop.rateLabel(for: precipitationUnit)
                             Text("\(stop.label) \(tick)")
                                 .font(.system(size: 9.5))
                                 .monospacedDigit()
@@ -1186,12 +1196,12 @@ private struct RadarLegend: View {
                 }
                 .frame(maxWidth: .infinity)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel("Precipitation intensity scale in \(showDbz ? "decibels" : "millimeters per hour")")
+                .accessibilityLabel("Precipitation intensity scale in \(showDbz ? "decibels" : rateSpoken)")
 
                 Button {
                     showDbz.toggle()
                 } label: {
-                    Text(showDbz ? "dBZ" : "mm/h")
+                    Text(showDbz ? "dBZ" : rateSymbol)
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 6)
@@ -1205,8 +1215,8 @@ private struct RadarLegend: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("Click to toggle calibrated radar intensity scale between mm/h and dBZ")
-                .accessibilityLabel("Switch radar intensity unit to \(showDbz ? "millimeters per hour" : "decibels")")
+                .help("Click to toggle calibrated radar intensity scale between \(rateSymbol) and dBZ")
+                .accessibilityLabel("Switch radar intensity unit to \(showDbz ? rateSpoken : "decibels")")
             }
 
             HStack {
@@ -1227,6 +1237,6 @@ private struct RadarLegend: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
         }
-        .help("Calibrated reflectivity scale: Light 20 dBZ (0.5 mm/h) · Moderate 30 dBZ (2.5 mm/h) · Heavy 40 dBZ (12 mm/h) · Storm 50+ dBZ (50+ mm/h)")
+        .help(RadarIntensityScale.helpText(for: precipitationUnit))
     }
 }

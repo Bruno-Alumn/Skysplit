@@ -46,6 +46,10 @@ struct SnapshotOptions {
     /// Taller than the popover, to show what would need scrolling.
     var height: CGFloat?
     var isDark = false
+    /// Switches units to °F, mph, in, inHg, and 12-hour clock for imperial visual QA.
+    var isImperial = false
+    /// Simulates macOS Increase Contrast display accessibility for visual QA.
+    var increaseContrast = false
 
     /// - Returns: nil when the app is launched normally.
     init?(arguments: [String]) {
@@ -80,6 +84,8 @@ struct SnapshotOptions {
         isShareCard = arguments.contains("--share-card")
         height = value(of: "--height").flatMap { Double($0) }.map { CGFloat($0) }
         isDark = arguments.contains("--dark")
+        isImperial = arguments.contains("--imperial")
+        increaseContrast = arguments.contains("--increase-contrast")
     }
 }
 
@@ -110,6 +116,13 @@ enum Snapshot {
         if let preset = options.outdoorPreset { store.outdoorPreset = preset }
         if options.hasDiagnosticsDemo { store.showDiagnostics = true }
         if options.isAccuracyWeighted { store.weightConsensusByAccuracy = true }
+        if options.isImperial {
+            store.temperatureUnit = .fahrenheit
+            store.windUnit = .mph
+            store.precipitationUnit = .inches
+            store.pressureUnit = .inHg
+            store.clockFormat = .h12
+        }
 
         if let syncDemo = options.syncDemo {
             Task {
@@ -295,12 +308,16 @@ enum Snapshot {
         if options.hasCitiesDemo {
             seedCitiesDemo(into: store)
         }
+        let a11yOverride: DisplayAccessibility? = options.increaseContrast
+            ? DisplayAccessibility(reduceTransparency: true, increaseContrast: true)
+            : nil
         let hosting: NSView
         if let query = options.searchQuery {
             hosting = NSHostingView(
                 rootView: CitySearchView(store: store, isPresented: .constant(true), query: query)
                     .frame(width: size.width, height: size.height)
                     .background(background)
+                    .environment(\.displayAccessibility, a11yOverride)
                     .environment(\.controlActiveState, .key)
             )
         } else {
@@ -313,6 +330,7 @@ enum Snapshot {
                     height: size.height
                 )
                 .background(background)
+                .environment(\.displayAccessibility, a11yOverride)
                 .environment(\.controlActiveState, .key)
             )
         }

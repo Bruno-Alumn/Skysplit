@@ -163,6 +163,8 @@ struct SevereAdvisoryStrip: View {
                             .foregroundStyle(accent)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Inspect peak hour for \(advisory.title)")
+                    .accessibilityHint("Jump to this hour in the forecast chart")
                 }
             }
         }

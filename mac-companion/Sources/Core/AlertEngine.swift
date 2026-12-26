@@ -38,14 +38,17 @@ enum QuietHoursPreset: String, CaseIterable, Sendable {
     }
 
     var title: String {
-        switch self {
-        case .off: return "Off"
-        case .night21To07: return "21:00 – 07:00"
-        case .night22To07: return "22:00 – 07:00"
-        case .night23To07: return "23:00 – 07:00"
-        case .night22To08: return "22:00 – 08:00"
-        case .night23To08: return "23:00 – 08:00"
-        }
+        title(uses24Hours: true)
+    }
+
+    func title(uses24Hours: Bool) -> String {
+        guard let window else { return "Off" }
+        return "\(TimeLabels.clockHourLabel(window.start, uses24Hours: uses24Hours)) – \(TimeLabels.clockHourLabel(window.end, uses24Hours: uses24Hours))"
+    }
+
+    static func formatWindow(enabled: Bool, startHour: Int, endHour: Int, uses24Hours: Bool) -> String {
+        guard enabled else { return "Off" }
+        return "\(TimeLabels.clockHourLabel(startHour, uses24Hours: uses24Hours))–\(TimeLabels.clockHourLabel(endHour, uses24Hours: uses24Hours))"
     }
 
     static func matching(enabled: Bool, startHour: Int, endHour: Int) -> QuietHoursPreset {
@@ -111,7 +114,23 @@ enum AlertEngine {
         return hour >= start || hour < end
     }
 
-    /// Evaluates whether a notification should fire right now, enforcing quiet hours and deduplication cooldowns.
+    /// Prunes expired cooldown entries and caps the map to `maxEntries` most recent keys.
+    static func prunedCooldowns(
+        _ cooldowns: [String: Date],
+        now: Date = Date(),
+        maxAge: TimeInterval = 24 * 3600,
+        maxEntries: Int = 64
+    ) -> [String: Date] {
+        let valid = cooldowns.filter { _, sentAt in
+            let elapsed = now.timeIntervalSince(sentAt)
+            return elapsed >= -300 && elapsed < maxAge
+        }
+        guard valid.count > maxEntries else { return valid }
+        let kept = valid.sorted { $0.value > $1.value }.prefix(maxEntries)
+        return Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+    }
+
+    /// Evaluates whether a notification should fire right now, enforcing quiet hours and per-key deduplication cooldowns.
     static func evaluate(
         comparison: Comparison,
         city: City,
@@ -123,7 +142,9 @@ enum AlertEngine {
         officialWarnings: [WeatherAdvisory] = [],
         lastFingerprint: String? = nil,
         lastSentAt: Date? = nil,
-        localTimeZone: TimeZone = .current
+        cooldowns: [String: Date] = [:],
+        localTimeZone: TimeZone = .current,
+        uses24Hours: Bool? = nil
     ) -> AlertNotification? {
         guard settings.divergenceAlertsEnabled else { return nil }
         if settings.quietHoursEnabled,
@@ -145,6 +166,7 @@ enum AlertEngine {
                 officialWarnings: officialWarnings,
                 formatter: formatter,
                 timeZone: cityZone,
+                uses24Hours: uses24Hours,
                 now: now
             )
             if let top = advisories.first(where: { $0.isOfficial || $0.severity >= .severe }) {
@@ -162,38 +184,46 @@ enum AlertEngine {
         }
 
         if candidate == nil, settings.rainStartingAlertsEnabled,
-           let body = detectRainStartingAlert(
-               comparison: comparison,
+           let nowcast = ConsensusEngine.rainApproachingNowcast(
+               in: comparison,
                now: now,
                radarStart: radarStart,
-               radarPeakMmH: radarPeakMmH,
-               timeZone: cityZone
+               radarPeakMmH: radarPeakMmH
            ) {
+            let body = formatRainStartingAlert(nowcast: nowcast, timeZone: cityZone, uses24Hours: uses24Hours)
             let title = "\(city.name) · Rain starting soon"
+            let startHourBucket = Int((nowcast.start.timeIntervalSince1970 / secondsPerHour).rounded(.down))
             candidate = AlertNotification(
                 kind: .rainStarting,
                 title: title,
                 body: body,
-                fingerprint: "\(city.id)|\(title)|\(body)",
+                fingerprint: "rain|\(city.id)|\(startHourBucket)",
                 cooldown: rainAlertCooldown
             )
-        } else if candidate == nil, let body = detectDivergenceAlert(
+        } else if candidate == nil, let divergence = detectDivergenceAlertDetail(
             comparison: comparison,
             settings: settings,
             formatter: formatter,
-            timeZone: cityZone
+            timeZone: cityZone,
+            uses24Hours: uses24Hours
         ) {
             let title = "\(city.name) · Models diverge"
             candidate = AlertNotification(
                 kind: .divergence,
                 title: title,
-                body: body,
-                fingerprint: "\(city.id)|\(title)|\(body)",
+                body: divergence.body,
+                fingerprint: "divergence|\(city.id)|\(divergence.key)",
                 cooldown: divergenceAlertCooldown
             )
         }
 
         guard let alert = candidate else { return nil }
+        if let priorSentAt = cooldowns[alert.fingerprint] {
+            let elapsed = now.timeIntervalSince(priorSentAt)
+            if elapsed >= 0, elapsed < alert.cooldown {
+                return nil
+            }
+        }
         if let lastFingerprint, lastFingerprint == alert.fingerprint, let lastSentAt {
             let elapsed = now.timeIntervalSince(lastSentAt)
             if elapsed >= 0, elapsed < alert.cooldown {
@@ -209,7 +239,8 @@ enum AlertEngine {
         now: Date,
         radarStart: Date? = nil,
         radarPeakMmH: Double? = nil,
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        uses24Hours: Bool? = nil
     ) -> String? {
         guard let nowcast = ConsensusEngine.rainApproachingNowcast(
             in: comparison,
@@ -217,11 +248,19 @@ enum AlertEngine {
             radarStart: radarStart,
             radarPeakMmH: radarPeakMmH
         ) else { return nil }
+        return formatRainStartingAlert(nowcast: nowcast, timeZone: timeZone, uses24Hours: uses24Hours)
+    }
+
+    private static func formatRainStartingAlert(
+        nowcast: RainNowcast,
+        timeZone: TimeZone,
+        uses24Hours: Bool?
+    ) -> String {
         let countdown = ConsensusEngine.formatNowcastCountdown(
             minutes: nowcast.minutesUntilStart,
             approximate: nowcast.source == .models
         )
-        let clock = TimeLabels(timeZone: timeZone).time(nowcast.start)
+        let clock = TimeLabels(timeZone: timeZone, uses24Hours: uses24Hours).time(nowcast.start)
         var parts = ["Rain starting \(countdown) (\(clock))"]
         if nowcast.totalModels > 0 {
             parts.append("\(nowcast.rainyModels)/\(nowcast.totalModels) models")
@@ -232,14 +271,36 @@ enum AlertEngine {
         return parts.joined(separator: " · ")
     }
 
+    private struct DivergenceDetail {
+        let key: String
+        let body: String
+    }
+
     /// Detects significant model divergence over the next 36 hours.
     /// Priority: rain splits (3 h window) -> gust splits (±2 h tolerance) -> daytime temperature splits.
     static func detectDivergenceAlert(
         comparison: Comparison,
         settings: AlertSettings = AlertSettings(),
         formatter: UnitFormatter = UnitFormatter(temperature: .celsius, wind: .kmh),
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        uses24Hours: Bool? = nil
     ) -> String? {
+        detectDivergenceAlertDetail(
+            comparison: comparison,
+            settings: settings,
+            formatter: formatter,
+            timeZone: timeZone,
+            uses24Hours: uses24Hours
+        )?.body
+    }
+
+    private static func detectDivergenceAlertDetail(
+        comparison: Comparison,
+        settings: AlertSettings,
+        formatter: UnitFormatter,
+        timeZone: TimeZone,
+        uses24Hours: Bool?
+    ) -> DivergenceDetail? {
         guard comparison.modelIDs.count >= 2, comparison.grid.size > 0 else { return nil }
         let safeRain = settings.rainThresholdMm.isFinite ? settings.rainThresholdMm : 3.0
         let safeTemp = settings.tempSpreadThresholdC.isFinite ? settings.tempSpreadThresholdC : 5.0
@@ -248,13 +309,14 @@ enum AlertEngine {
         let quietShare = settings.divergenceStrictMode ? 0.5 : 0.4
         let gustThresholdMs = (settings.divergenceStrictMode ? 75.0 : 55.0) / 3.6
         let lookahead = min(comparison.grid.size, lookaheadHours)
-        let labels = TimeLabels(timeZone: timeZone)
+        let labels = TimeLabels(timeZone: timeZone, uses24Hours: uses24Hours)
 
         if let rain = detectRainAlert(
             comparison: comparison,
             lookahead: lookahead,
             rainThresholdMm: rainThresholdMm,
             quietShare: quietShare,
+            formatter: formatter,
             labels: labels
         ) {
             return rain
@@ -284,13 +346,14 @@ enum AlertEngine {
         lookahead: Int,
         rainThresholdMm: Double,
         quietShare: Double,
+        formatter: UnitFormatter,
         labels: TimeLabels
-    ) -> String? {
+    ) -> DivergenceDetail? {
         let lastStart = lookahead - rainWindowHours
         guard lastStart >= 0 else { return nil }
 
         var bestPeakMm = -1.0
-        var bestMessage: String?
+        var bestDetail: DivergenceDetail?
 
         for start in 0...lastStart {
             var wettestModel: String?
@@ -334,13 +397,18 @@ enum AlertEngine {
                         peakIdx = h
                     }
                 }
-                let whenText = labels.dayTime(comparison.grid.time(at: peakIdx))
-                let rainText = "\(UnitFormatter.fixed(wettestTotal, 1)) mm"
+                let peakTime = comparison.grid.time(at: peakIdx)
+                let whenText = labels.dayTime(peakTime)
+                let rainText = formatter.detailed(wettestTotal, metric: .rain)
                 let dryText = formatModelList(dryModels, total: reporting)
-                bestMessage = "\(whenText) · \(shortName(wettestModel)) sees \(rainText) rain vs \(dryText) dry"
+                let hourBucket = Int((peakTime.timeIntervalSince1970 / secondsPerHour).rounded(.down))
+                bestDetail = DivergenceDetail(
+                    key: "rain|\(hourBucket)|\(wettestModel)",
+                    body: "\(whenText) · \(shortName(wettestModel)) sees \(rainText) rain vs \(dryText) dry"
+                )
             }
         }
-        return bestMessage
+        return bestDetail
     }
 
     private static func detectGustAlert(
@@ -350,9 +418,9 @@ enum AlertEngine {
         quietShare: Double,
         formatter: UnitFormatter,
         labels: TimeLabels
-    ) -> String? {
+    ) -> DivergenceDetail? {
         var bestGustMs = -1.0
-        var bestMessage: String?
+        var bestDetail: DivergenceDetail?
         let totalHours = comparison.grid.size
 
         for i in 0..<lookahead {
@@ -391,13 +459,18 @@ enum AlertEngine {
 
             if strongestAtHour > bestGustMs {
                 bestGustMs = strongestAtHour
-                let whenText = labels.dayTime(comparison.grid.time(at: i))
+                let peakTime = comparison.grid.time(at: i)
+                let whenText = labels.dayTime(peakTime)
                 let gustText = formatter.detailed(strongestAtHour, metric: .wind)
                 let calmText = formatModelList(calmModels, total: reporting)
-                bestMessage = "\(whenText) · \(shortName(strongestModel)) sees \(gustText) gusts vs \(calmText) calm"
+                let hourBucket = Int((peakTime.timeIntervalSince1970 / secondsPerHour).rounded(.down))
+                bestDetail = DivergenceDetail(
+                    key: "gust|\(hourBucket)|\(strongestModel)",
+                    body: "\(whenText) · \(shortName(strongestModel)) sees \(gustText) gusts vs \(calmText) calm"
+                )
             }
         }
-        return bestMessage
+        return bestDetail
     }
 
     private static func detectTemperatureAlert(
@@ -407,11 +480,11 @@ enum AlertEngine {
         formatter: UnitFormatter,
         timeZone: TimeZone,
         labels: TimeLabels
-    ) -> String? {
+    ) -> DivergenceDetail? {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         var bestSpread = -1.0
-        var bestMessage: String?
+        var bestDetail: DivergenceDetail?
 
         for i in 0..<lookahead {
             let time = comparison.grid.time(at: i)
@@ -441,10 +514,14 @@ enum AlertEngine {
                 let whenText = labels.dayTime(time)
                 let highText = formatter.temperature(highVal)
                 let lowText = formatter.temperature(lowVal)
-                bestMessage = "\(whenText) · \(shortName(highModel)) \(highText) vs \(shortName(lowModel)) \(lowText)"
+                let hourBucket = Int((time.timeIntervalSince1970 / secondsPerHour).rounded(.down))
+                bestDetail = DivergenceDetail(
+                    key: "temp|\(hourBucket)|\(highModel)|\(lowModel)",
+                    body: "\(whenText) · \(shortName(highModel)) \(highText) vs \(shortName(lowModel)) \(lowText)"
+                )
             }
         }
-        return bestMessage
+        return bestDetail
     }
 
     private static func shortName(_ id: String) -> String {

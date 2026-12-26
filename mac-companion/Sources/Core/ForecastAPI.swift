@@ -16,6 +16,9 @@ enum ForecastAPI {
         "pressure_msl", "uv_index", "weather_code",
     ]
 
+    /// Maximum geocoding query length accepted before hitting Open-Meteo.
+    static let maxGeocodingQueryLength = 120
+
     /// Truncating avoids being throttled, and gives more privacy. That's about 10 m.
     /// MET Norway doesn't accept more decimals anyway.
     static func truncated(_ coordinate: Double) -> Double {
@@ -24,10 +27,29 @@ enum ForecastAPI {
         return rounded == 0 ? 0 : rounded
     }
 
+    /// Normalizes a user-entered city search string: strips control characters, collapses whitespace runs,
+    /// applies NFC normalization for diacritic consistency, and caps length.
+    static func sanitizeGeocodingQuery(_ raw: String) -> String {
+        let filteredScalars = raw.unicodeScalars.map { scalar -> UnicodeScalar in
+            if CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) {
+                return UnicodeScalar(32)
+            }
+            return scalar
+        }
+        let collapsed = String(String.UnicodeScalarView(filteredScalars))
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+            .precomposedStringWithCanonicalMapping
+        if collapsed.count <= maxGeocodingQueryLength {
+            return collapsed
+        }
+        return String(collapsed.prefix(maxGeocodingQueryLength)).trimmingCharacters(in: .whitespaces)
+    }
+
     static func openMeteoURL(modelID: String, latitude: Double, longitude: Double) -> URL {
         url("https://api.open-meteo.com/v1/forecast", [
-            ("latitude", coordinate(latitude)),
-            ("longitude", coordinate(longitude)),
+            ("latitude", latitudeString(latitude)),
+            ("longitude", longitudeString(longitude)),
             ("hourly", openMeteoHourly.joined(separator: ",")),
             ("models", modelID),
             ("forecast_days", String(forecastDays)),
@@ -42,8 +64,8 @@ enum ForecastAPI {
     /// - Parameter pastHours: how far to go back in time.
     static func pastHoursURL(latitude: Double, longitude: Double, pastHours: Int) -> URL {
         url("https://api.open-meteo.com/v1/forecast", [
-            ("latitude", coordinate(latitude)),
-            ("longitude", coordinate(longitude)),
+            ("latitude", latitudeString(latitude)),
+            ("longitude", longitudeString(longitude)),
             ("hourly", "temperature_2m,precipitation,wind_speed_10m"),
             ("past_hours", String(min(max(pastHours, 1), maxPastHours))),
             // The rain of an hour is given at the end of it.
@@ -59,8 +81,8 @@ enum ForecastAPI {
 
     static func metNorwayURL(latitude: Double, longitude: Double) -> URL {
         url("https://api.met.no/weatherapi/locationforecast/2.0/compact", [
-            ("lat", coordinate(latitude)),
-            ("lon", coordinate(longitude)),
+            ("lat", latitudeString(latitude)),
+            ("lon", longitudeString(longitude)),
         ])
     }
 
@@ -71,8 +93,8 @@ enum ForecastAPI {
 
     static func airQualityURL(latitude: Double, longitude: Double, forecastDays: Int = 3) -> URL {
         url("https://air-quality-api.open-meteo.com/v1/air-quality", [
-            ("latitude", coordinate(latitude)),
-            ("longitude", coordinate(longitude)),
+            ("latitude", latitudeString(latitude)),
+            ("longitude", longitudeString(longitude)),
             ("hourly", openMeteoAirQualityHourly.joined(separator: ",")),
             ("forecast_days", String(min(max(forecastDays, 1), 5))),
             ("timeformat", "unixtime"),
@@ -81,39 +103,44 @@ enum ForecastAPI {
     }
 
     static func geocodingURL(query: String, language: String = "en", count: Int = 8) -> URL {
-        url("https://geocoding-api.open-meteo.com/v1/search", [
-            ("name", query),
-            ("count", String(count)),
-            ("language", language),
+        let cleanQuery = sanitizeGeocodingQuery(query)
+        let cleanLang = String(language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().prefix(8))
+        let safeLang = cleanLang.isEmpty ? "en" : cleanLang
+        let safeCount = min(max(count, 1), 100)
+        return url("https://geocoding-api.open-meteo.com/v1/search", [
+            ("name", cleanQuery),
+            ("count", String(safeCount)),
+            ("language", safeLang),
             ("format", "json"),
         ])
     }
 
     static func officialWarningsEndpoint(for city: City) -> OfficialWarningEndpoint? {
-        guard let code = city.countryCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+        guard city.hasValidCoordinates,
+              let code = city.countryCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
               !code.isEmpty else { return nil }
         switch code {
         case "US", "PR", "VI", "GU", "AS", "MP":
             return OfficialWarningEndpoint(
                 provider: .nws,
                 url: url("https://api.weather.gov/alerts/active", [
-                    ("point", "\(coordinate(city.latitude)),\(coordinate(city.longitude))"),
+                    ("point", "\(latitudeString(city.latitude)),\(longitudeString(city.longitude))"),
                 ])
             )
         case "NO", "SJ":
             return OfficialWarningEndpoint(
                 provider: .metNorway,
                 url: url("https://api.met.no/weatherapi/metalerts/2.0/current.json", [
-                    ("lat", coordinate(city.latitude)),
-                    ("lon", coordinate(city.longitude)),
+                    ("lat", latitudeString(city.latitude)),
+                    ("lon", longitudeString(city.longitude)),
                 ])
             )
         case "DE":
             return OfficialWarningEndpoint(
                 provider: .brightSkyDWD,
                 url: url("https://api.brightsky.dev/alerts", [
-                    ("lat", coordinate(city.latitude)),
-                    ("lon", coordinate(city.longitude)),
+                    ("lat", latitudeString(city.latitude)),
+                    ("lon", longitudeString(city.longitude)),
                 ])
             )
         default:
@@ -129,13 +156,22 @@ enum ForecastAPI {
         }
     }
 
-    private static func coordinate(_ value: Double) -> String {
-        String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), truncated(value))
+    private static func latitudeString(_ value: Double) -> String {
+        let clamped = value.isFinite ? min(max(value, -90.0), 90.0) : 0.0
+        return String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), truncated(clamped))
+    }
+
+    private static func longitudeString(_ value: Double) -> String {
+        let clamped = value.isFinite ? min(max(value, -180.0), 180.0) : 0.0
+        return String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), truncated(clamped))
     }
 
     private static func url(_ base: String, _ query: [(String, String)]) -> URL {
         var components = URLComponents(string: base)!
         components.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
+        if let encoded = components.percentEncodedQuery, encoded.contains("+") {
+            components.percentEncodedQuery = encoded.replacingOccurrences(of: "+", with: "%2B")
+        }
         return components.url!
     }
 }
@@ -544,20 +580,28 @@ enum ForecastParser {
     static func geocoding(_ data: Data) throws -> [City] {
         let response = try JSONDecoder().decode(GeocodingResponse.self, from: data)
         if response.error == true { throw ForecastParseError.rejected(response.reason ?? "Unknown error") }
+        func cleaned(_ value: String?) -> String? {
+            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed.precomposedStringWithCanonicalMapping
+        }
         return (response.results ?? []).compactMap { place in
+            guard let name = cleaned(place.name) else { return nil }
             guard place.latitude.isFinite, place.longitude.isFinite,
                   (-90...90).contains(place.latitude), (-180...180).contains(place.longitude) else {
                 return nil
             }
+            let lat = place.latitude == 0 ? 0.0 : place.latitude
+            let lon = place.longitude == 0 ? 0.0 : place.longitude
+            let tz = cleaned(place.timezone).flatMap { TimeZone(identifier: $0) != nil ? $0 : nil }
             return City(
                 id: place.id,
-                name: place.name,
-                region: place.admin1,
-                country: place.country,
-                countryCode: place.countryCode,
-                latitude: place.latitude,
-                longitude: place.longitude,
-                timeZoneID: place.timezone
+                name: name,
+                region: cleaned(place.admin1),
+                country: cleaned(place.country),
+                countryCode: cleaned(place.countryCode)?.uppercased(),
+                latitude: lat,
+                longitude: lon,
+                timeZoneID: tz
             )
         }
     }

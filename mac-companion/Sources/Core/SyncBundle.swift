@@ -415,6 +415,18 @@ enum SyncUnitName {
         default: return nil
         }
     }
+
+    static func precipitation(_ unit: PrecipitationUnit) -> String {
+        unit.wireCode
+    }
+
+    static func precipitationUnit(_ name: String) -> PrecipitationUnit? {
+        switch name.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "mm", "millimeters", "millimetres": return .mm
+        case "in", "inch", "inches": return .inches
+        default: return nil
+        }
+    }
 }
 
 // MARK: - Tailscale

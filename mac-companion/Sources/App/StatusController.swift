@@ -19,6 +19,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
         let symbolName: String?
         let increaseContrast: Bool
         let tooltip: String
+        let accessibilityDescription: String
     }
 
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -48,6 +49,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
         observation?.cancel()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
         NSObject.cancelPreviousPerformRequests(withTarget: self)
     }
 
@@ -98,6 +100,21 @@ final class StatusController: NSObject, NSPopoverDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(localeDidChange), name: NSLocale.currentLocaleDidChangeNotification, object: nil
+        )
+        notifications?.onOpenCityAndTab = { [weak self] cityID, tab in
+            guard let self else { return }
+            if let cityID {
+                self.store.selectCityByID(cityID)
+            }
+            self.store.tab = tab
+            if !self.popover.isShown {
+                self.showPopover()
+            } else {
+                AppActivation.activate()
+            }
+        }
         notifications?.onOpenTab = { [weak self] tab in
             guard let self else { return }
             self.store.tab = tab
@@ -122,11 +139,17 @@ final class StatusController: NSObject, NSPopoverDelegate {
             ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         let symbolName = showSymbol ? (summary?.symbolName ?? "cloud.sun.fill") : nil
         let tip = tooltip(summary)
+        let a11yDescription = AccessibilityFormatting.statusBarDescription(
+            cityName: store.city?.name,
+            summary: summary,
+            formatter: store.formatter
+        )
         let signature = MenuBarSignature(
             title: title,
             symbolName: symbolName,
             increaseContrast: increaseContrast,
-            tooltip: tip
+            tooltip: tip,
+            accessibilityDescription: a11yDescription
         )
         guard force || signature != lastMenuBarSignature else { return }
         lastMenuBarSignature = signature
@@ -135,7 +158,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
             let symbolWeight: NSFont.Weight = increaseContrast ? .semibold : .medium
             let image = NSImage(
                 systemSymbolName: symbolName,
-                accessibilityDescription: "Skysplit"
+                accessibilityDescription: a11yDescription
             )?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13, weight: symbolWeight))
             image?.isTemplate = true
             button.image = image
@@ -152,6 +175,12 @@ final class StatusController: NSObject, NSPopoverDelegate {
             attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: titleWeight)]
         )
         button.toolTip = tip
+        button.setAccessibilityLabel(a11yDescription)
+    }
+
+    @objc private func localeDidChange() {
+        store.handleLocaleDidChange()
+        updateButton(force: false)
     }
 
     private func handleAppearanceChange() {
@@ -258,6 +287,10 @@ final class StatusController: NSObject, NSPopoverDelegate {
         let hasOtherModifiers = !modifiers.subtracting(.command).isEmpty
 
         if store.isSearching || store.city == nil {
+            // Respect active IME / dead-key composition (diacritics, CJK) inside the search field.
+            if (window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
+                return false
+            }
             guard let command = PopoverShortcuts.searchCommand(
                 for: key,
                 isCommandDown: isCommandDown,
@@ -270,6 +303,16 @@ final class StatusController: NSObject, NSPopoverDelegate {
 
         // What is typed goes to the field that has the focus.
         guard !(window.firstResponder is NSText) else { return false }
+        // Escape clears active chart/model/day pins before letting NSPopover dismiss.
+        if key == .escape && !isCommandDown && !hasOtherModifiers {
+            if store.scrubber.pinned != nil || store.scrubber.pinnedModelID != nil || store.selectedDayIndex != nil {
+                store.scrubber.pinned = nil
+                store.scrubber.pinnedModelID = nil
+                store.clearDaySelection()
+                return true
+            }
+            return false
+        }
         guard let command = PopoverShortcuts.command(
             for: key,
             tab: store.tab,
@@ -400,8 +443,13 @@ final class StatusController: NSObject, NSPopoverDelegate {
             startHour: store.alertSettings.quietHoursStartHour,
             endHour: store.alertSettings.quietHoursEndHour
         )
+        let uses24h = store.resolvedUses24Hours
         for preset in QuietHoursPreset.allCases {
-            let item = NSMenuItem(title: preset.title, action: #selector(selectQuietHoursPreset(_:)), keyEquivalent: "")
+            let item = NSMenuItem(
+                title: preset.title(uses24Hours: uses24h),
+                action: #selector(selectQuietHoursPreset(_:)),
+                keyEquivalent: ""
+            )
             item.target = self
             item.representedObject = preset.rawValue
             item.state = activeQuiet == preset ? .on : .off

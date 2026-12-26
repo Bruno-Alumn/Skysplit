@@ -12,6 +12,13 @@ enum TemperatureUnit: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    var spokenName: String {
+        switch self {
+        case .celsius: return "degrees Celsius"
+        case .fahrenheit: return "degrees Fahrenheit"
+        }
+    }
+
     func convert(_ celsius: Double) -> Double {
         switch self {
         case .celsius: return celsius
@@ -53,16 +60,123 @@ enum WindUnit: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// Turns values stored in °C, m/s, mm and % into what is displayed.
+enum PrecipitationUnit: String, CaseIterable, Codable, Sendable {
+    case mm
+    case inches
+
+    var symbol: String {
+        switch self {
+        case .mm: return "mm"
+        case .inches: return "in"
+        }
+    }
+
+    var rateSymbol: String {
+        switch self {
+        case .mm: return "mm/h"
+        case .inches: return "in/h"
+        }
+    }
+
+    var snowSymbol: String {
+        switch self {
+        case .mm: return "cm"
+        case .inches: return "in"
+        }
+    }
+
+    var wireCode: String { symbol }
+
+    var spokenRateName: String {
+        switch self {
+        case .mm: return "millimeters per hour"
+        case .inches: return "inches per hour"
+        }
+    }
+
+    func convert(_ millimeters: Double) -> Double {
+        switch self {
+        case .mm: return millimeters
+        case .inches: return millimeters / 25.4
+        }
+    }
+
+    func convertSnowCm(_ centimeters: Double) -> Double {
+        switch self {
+        case .mm: return centimeters
+        case .inches: return centimeters / 2.54
+        }
+    }
+}
+
+enum PressureUnit: String, CaseIterable, Codable, Sendable {
+    case hpa
+    case inHg
+    case mmHg
+
+    var symbol: String {
+        switch self {
+        case .hpa: return "hPa"
+        case .inHg: return "inHg"
+        case .mmHg: return "mmHg"
+        }
+    }
+
+    var spokenName: String {
+        switch self {
+        case .hpa: return "hectopascals"
+        case .inHg: return "inches of mercury"
+        case .mmHg: return "millimeters of mercury"
+        }
+    }
+
+    var valueDecimals: Int {
+        switch self {
+        case .hpa, .mmHg: return 0
+        case .inHg: return 2
+        }
+    }
+
+    var deltaDecimals: Int {
+        switch self {
+        case .hpa, .mmHg: return 1
+        case .inHg: return 2
+        }
+    }
+
+    var standardAtmosphereLabel: String {
+        switch self {
+        case .hpa: return "1013"
+        case .inHg: return "29.92"
+        case .mmHg: return "760"
+        }
+    }
+
+    func convert(_ hpa: Double) -> Double {
+        switch self {
+        case .hpa: return hpa
+        case .inHg: return hpa * 0.029529983071445
+        case .mmHg: return hpa * 0.75006168270417
+        }
+    }
+
+    func convertDelta(_ deltaHpa: Double) -> Double {
+        convert(deltaHpa)
+    }
+}
+
+/// Turns values stored in °C, m/s, mm, hPa and % into what is displayed.
 struct UnitFormatter: Equatable, Sendable {
     var temperature: TemperatureUnit = .celsius
     var wind: WindUnit = .kmh
+    var precipitation: PrecipitationUnit = .mm
+    var pressure: PressureUnit = .hpa
 
     func unitLabel(for metric: Metric) -> String {
         switch metric {
         case .temperature: return temperature.symbol
         case .wind: return wind.symbol
-        case .rain: return "mm"
+        case .rain: return precipitation.symbol
         case .clouds: return "%"
         }
     }
@@ -72,7 +186,8 @@ struct UnitFormatter: Equatable, Sendable {
         switch metric {
         case .temperature: return temperature.convert(value)
         case .wind: return wind.convert(value)
-        case .rain, .clouds: return value
+        case .rain: return precipitation.convert(value)
+        case .clouds: return value
         }
     }
 
@@ -100,9 +215,16 @@ struct UnitFormatter: Equatable, Sendable {
         case .temperature, .wind, .clouds:
             return Self.fixed(convert(value, metric: metric), 0)
         case .rain:
-            // Hundredths of a millimeter are noise: a short zero reads better in a narrow cell.
-            if value < 0.05 { return "0" }
-            return Self.fixed(value, value < 9.95 ? 1 : 0)
+            let converted = precipitation.convert(max(value, 0))
+            switch precipitation {
+            case .mm:
+                // Hundredths of a millimeter are noise: a short zero reads better in a narrow cell.
+                if converted < 0.05 { return "0" }
+                return Self.fixed(converted, converted < 9.95 ? 1 : 0)
+            case .inches:
+                if converted < 0.005 { return "0" }
+                return Self.fixed(converted, converted < 9.995 ? 2 : 1)
+            }
         }
     }
 
@@ -112,12 +234,51 @@ struct UnitFormatter: Equatable, Sendable {
         switch metric {
         case .temperature: return temperature(value, decimals: 1)
         case .wind: return Self.fixed(wind.convert(value), 0) + " " + wind.symbol
-        case .rain: return Self.fixed(value, 1) + " mm"
+        case .rain:
+            let converted = precipitation.convert(value)
+            let decimals = precipitation == .inches ? 2 : 1
+            return Self.fixed(converted, decimals) + " " + precipitation.symbol
         case .clouds: return Self.fixed(value, 0) + "%"
         }
     }
 
-    /// A gap between two models, such as "4.2°" or "12 km/h".
+    /// Formatted precipitation accumulation (`"4.2 mm"`, `"18 mm"`, `"0.16 in"`, `"10.2 in"`).
+    func precipitation(_ millimeters: Double, includeUnit: Bool = true) -> String {
+        guard millimeters.isFinite else { return includeUnit ? "– \(precipitation.symbol)" : "–" }
+        let converted = precipitation.convert(max(millimeters, 0))
+        let number: String
+        switch precipitation {
+        case .mm:
+            number = Self.fixed(converted, converted >= 9.95 ? 0 : 1)
+        case .inches:
+            number = Self.fixed(converted, converted >= 9.995 ? 1 : 2)
+        }
+        return includeUnit ? "\(number) \(precipitation.symbol)" : number
+    }
+
+    /// Formatted precipitation intensity rate (`"2.5 mm/h"` or `"0.10 in/h"`).
+    func precipitationRate(_ millimetersPerHour: Double) -> String {
+        guard millimetersPerHour.isFinite else { return "– \(precipitation.rateSymbol)" }
+        let converted = precipitation.convert(max(millimetersPerHour, 0))
+        let number: String
+        switch precipitation {
+        case .mm:
+            number = Self.fixed(converted, converted >= 9.95 ? 0 : 1)
+        case .inches:
+            number = Self.fixed(converted, converted >= 9.995 ? 1 : 2)
+        }
+        return "\(number) \(precipitation.rateSymbol)"
+    }
+
+    /// Formatted estimated snow depth (`"3.5 cm"` or `"1.4 in"`).
+    func snowDepth(_ centimeters: Double, includeUnit: Bool = true) -> String {
+        guard centimeters.isFinite else { return includeUnit ? "– \(precipitation.snowSymbol)" : "–" }
+        let converted = precipitation.convertSnowCm(max(centimeters, 0))
+        let number = Self.fixed(converted, converted >= 9.95 ? 0 : 1)
+        return includeUnit ? "\(number) \(precipitation.snowSymbol)" : number
+    }
+
+    /// A gap between two models, such as "4.2°", "12 km/h", or "0.15 in".
     func delta(_ value: Double, metric: Metric) -> String {
         guard value.isFinite else { return "–" }
         switch metric {
@@ -126,12 +287,16 @@ struct UnitFormatter: Equatable, Sendable {
         }
     }
 
-    /// Signed difference against consensus, such as "+1.4°", "−0.8°", "+6 km/h", "−0.5 mm", "+10%".
+    /// Signed difference against consensus, such as "+1.4°", "−0.8°", "+6 km/h", "−0.5 mm", "−0.04 in", "+10%".
     func signedDelta(_ value: Double, metric: Metric) -> String {
         guard value.isFinite else { return "–" }
         let converted = convertDelta(value, metric: metric)
         guard converted.isFinite else { return "–" }
-        let threshold: Double = (metric == .temperature || metric == .rain) ? 0.05 : 0.5
+        let threshold: Double = switch metric {
+        case .temperature: 0.05
+        case .rain: precipitation == .inches ? 0.005 : 0.05
+        case .wind, .clouds: 0.5
+        }
         let prefix: String
         if converted >= threshold {
             prefix = "+"
@@ -147,29 +312,55 @@ struct UnitFormatter: Equatable, Sendable {
         case .wind:
             return prefix + Self.fixed(magnitude, 0) + " " + wind.symbol
         case .rain:
-            return prefix + Self.fixed(magnitude < 0.05 ? 0 : magnitude, 1) + " mm"
+            let decimals = precipitation == .inches ? 2 : 1
+            return prefix + Self.fixed(magnitude < threshold ? 0 : magnitude, decimals) + " " + precipitation.symbol
         case .clouds:
             return prefix + Self.fixed(magnitude, 0) + "%"
         }
     }
 
-    static func pressure(_ hpa: Double) -> String {
+    /// Formatted sea-level pressure in the user's preferred unit (`"1013 hPa"`, `"29.92 inHg"`, `"760 mmHg"`).
+    func pressure(_ hpa: Double, includeUnit: Bool = true) -> String {
         guard hpa.isFinite else { return "–" }
-        return "\(Int(hpa.rounded())) hPa"
+        let converted = pressure.convert(hpa)
+        guard converted.isFinite else { return "–" }
+        let number = Self.fixed(converted, pressure.valueDecimals)
+        return includeUnit ? "\(number) \(pressure.symbol)" : number
     }
 
-    static func pressureDelta(_ deltaHpa: Double) -> String {
+    /// Formatted signed barometric pressure delta (`"+1.5"`, `"−0.19 inHg"`, etc.).
+    func pressureDelta(_ deltaHpa: Double, includeUnit: Bool = false) -> String {
         guard deltaHpa.isFinite else { return "–" }
+        let converted = pressure.convertDelta(deltaHpa)
+        guard converted.isFinite else { return "–" }
+        let decimals = pressure.deltaDecimals
+        let threshold = decimals >= 2 ? 0.005 : 0.05
         let prefix: String
-        if deltaHpa >= 0.05 {
+        if converted >= threshold {
             prefix = "+"
-        } else if deltaHpa <= -0.05 {
+        } else if converted <= -threshold {
             prefix = "−"
         } else {
             prefix = ""
         }
-        let mag = abs(deltaHpa)
-        return prefix + Self.fixed(mag < 0.05 ? 0 : mag, 1)
+        let mag = abs(converted)
+        let number = prefix + Self.fixed(mag < threshold ? 0 : mag, decimals)
+        return includeUnit ? "\(number) \(pressure.symbol)" : number
+    }
+
+    /// Formatted barometric storm-front marker label in the active pressure unit.
+    func pressureFrontLabel(dropHpa: Double, windowHours: Int, isSevere: Bool) -> String {
+        let prefix = isSevere ? "Steep front" : "Rapid drop"
+        let delta = pressureDelta(dropHpa, includeUnit: true)
+        return "\(prefix) · \(delta) / \(windowHours)h"
+    }
+
+    static func pressure(_ hpa: Double) -> String {
+        UnitFormatter().pressure(hpa)
+    }
+
+    static func pressureDelta(_ deltaHpa: Double) -> String {
+        UnitFormatter().pressureDelta(deltaHpa)
     }
 
     static func duration(minutes: Int) -> String {

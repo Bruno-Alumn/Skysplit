@@ -22,17 +22,21 @@ extension City {
         timeZoneID: String?
     ) -> City {
         // About 100 m: enough for the weather and the map.
-        let latitude = (latitude * 1000).rounded() / 1000
-        let longitude = (longitude * 1000).rounded() / 1000
+        let safeLat = latitude.isFinite ? min(max(latitude, -90.0), 90.0) : 0.0
+        let safeLon = longitude.isFinite ? min(max(longitude, -180.0), 180.0) : 0.0
+        let roundedLat = (safeLat * 1000).rounded() / 1000
+        let roundedLon = (safeLon * 1000).rounded() / 1000
+        let normLat = roundedLat == 0 ? 0.0 : roundedLat
+        let normLon = roundedLon == 0 ? 0.0 : roundedLon
         return City(
             // Another place has another id, so that an answer for the previous one is never taken for the new one.
-            id: locatedIDBase + SyncReconciler.syntheticID(latitude: latitude, longitude: longitude),
-            name: name.flatMap { $0.isEmpty ? nil : $0 } ?? currentLocationName,
+            id: locatedIDBase + SyncReconciler.syntheticID(latitude: normLat, longitude: normLon),
+            name: name.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? currentLocationName,
             region: region,
             country: country,
             countryCode: countryCode,
-            latitude: latitude,
-            longitude: longitude,
+            latitude: normLat,
+            longitude: normLon,
             timeZoneID: timeZoneID
         )
     }
@@ -46,13 +50,16 @@ extension City {
         return city
     }
 
-    /// In meters, along the surface.
+    /// In meters, along the surface (antimeridian-safe Haversine; returns `.infinity` for non-finite coordinates).
     func distance(to other: City) -> Double {
+        guard latitude.isFinite, longitude.isFinite, other.latitude.isFinite, other.longitude.isFinite else {
+            return .infinity
+        }
         let toRadians = Double.pi / 180
         let latitudes = (latitude * toRadians, other.latitude * toRadians)
         let a = pow(sin((latitudes.1 - latitudes.0) / 2), 2)
             + cos(latitudes.0) * cos(latitudes.1) * pow(sin((other.longitude - longitude) * toRadians / 2), 2)
-        return 2 * 6_371_000 * asin(min(1, a.squareRoot()))
+        return 2 * 6_371_000 * asin(min(max(a, 0), 1).squareRoot())
     }
 }
 

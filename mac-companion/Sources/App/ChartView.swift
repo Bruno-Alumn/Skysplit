@@ -59,6 +59,8 @@ struct ChartSection: View {
                 .frame(height: 176)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(chartAccessibilityLabel(for: data))
+                .accessibilityValue(chartAccessibilityValue(for: data))
+                .accessibilityHint("Use left and right arrow keys or adjust value to inspect hour by hour")
                 .accessibilityAdjustableAction { direction in
                     let maxHour = max(data.hours - 1, 0)
                     let current = store.scrubber.hour ?? (direction == .increment ? -1 : maxHour + 1)
@@ -134,6 +136,19 @@ struct ChartSection: View {
             gustNote = ", gusts peaking at \(store.formatter.detailed(peakGust, metric: .wind))"
         }
         return "\(store.metric.name) forecast chart for \(horizonLabel), consensus ranging from \(loStr) to \(hiStr)\(gustNote) across \(data.models.count) models"
+    }
+
+    private func chartAccessibilityValue(for data: ChartData) -> String {
+        guard data.hours > 0 else { return "" }
+        let idx = min(max(store.scrubber.hour ?? 0, 0), data.hours - 1)
+        let when = data.labels.dayTime(data.comparison.grid.time(at: idx))
+        guard let env = data.comparison.consensus[idx][data.metric] else { return "\(when), no data" }
+        let median = data.formatter.detailed(env.median, metric: data.metric)
+        if env.count >= 2 {
+            let spread = data.formatter.delta(env.spread, metric: data.metric)
+            return "\(when), consensus \(median), spread \(spread)"
+        }
+        return "\(when), \(median)"
     }
 
     private func legend(hasGusts: Bool) -> some View {
@@ -331,7 +346,8 @@ struct ChartData: Equatable {
         self.gustMedians = gusts
         self.gustMediansMs = gustsMs
         self.hasGusts = foundGusts
-        self.scale = ChartScale(values: values, metric: metric)
+        let rainMinSpan: Double? = (metric == .rain && formatter.precipitation == .inches) ? 0.1 : nil
+        self.scale = ChartScale(values: values, metric: metric, minSpan: rainMinSpan)
     }
 
     var hours: Int { comparison.grid.size }

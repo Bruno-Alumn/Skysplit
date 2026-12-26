@@ -1,6 +1,29 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import Foundation
 
+/// User clock format preference matching Android's `ClockFormat`.
+enum ClockFormat: String, CaseIterable, Codable, Sendable {
+    case system
+    case h12
+    case h24
+
+    var title: String {
+        switch self {
+        case .system: return "System"
+        case .h12: return "12-hour"
+        case .h24: return "24-hour"
+        }
+    }
+
+    func resolved24Hours(locale: Locale = .current) -> Bool {
+        switch self {
+        case .system: return TimeLabels.prefers24Hours(locale)
+        case .h12: return false
+        case .h24: return true
+        }
+    }
+}
+
 /// Hours and days as they are written in the popover, in the local time of the city.
 struct TimeLabels: Equatable, Sendable {
     let uses24Hours: Bool
@@ -16,6 +39,16 @@ struct TimeLabels: Equatable, Sendable {
         calendar.locale = locale
         self.calendar = calendar
         self.uses24Hours = uses24Hours ?? Self.prefers24Hours(locale)
+    }
+
+    init(timeZone: TimeZone, clockFormat: ClockFormat, locale: Locale = .current) {
+        self.init(timeZone: timeZone, locale: locale, uses24Hours: clockFormat.resolved24Hours(locale: locale))
+    }
+
+    static func invalidateLocaleCache() {
+        cacheLock.lock()
+        prefers24HourCache.removeAll()
+        cacheLock.unlock()
     }
 
     static func prefers24Hours(_ locale: Locale) -> Bool {
@@ -35,6 +68,15 @@ struct TimeLabels: Equatable, Sendable {
         prefers24HourCache[key] = result
         cacheLock.unlock()
         return result
+    }
+
+    /// Formats an integer clock hour (`0...23`) as `"22:00"` (24h) or `"10 PM"` (12h).
+    static func clockHourLabel(_ hour: Int, uses24Hours: Bool) -> String {
+        let normalized = ((hour % 24) + 24) % 24
+        if uses24Hours { return String(format: "%02d:00", normalized) }
+        let twelveHour = normalized % 12 == 0 ? 12 : normalized % 12
+        let suffix = normalized < 12 ? "AM" : "PM"
+        return "\(twelveHour) \(suffix)"
     }
 
     func hourOfDay(_ date: Date) -> Int {

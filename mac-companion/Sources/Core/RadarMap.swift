@@ -309,13 +309,21 @@ enum RadarPreloadPolicy {
     }
 }
 
-/// RainViewer Universal Blue (scheme 2) precipitation scale calibrated to dBZ and mm/h (Z = 200 R^1.6).
+/// RainViewer Universal Blue (scheme 2) precipitation scale calibrated to dBZ and rainfall rate (Z = 200 R^1.6).
 enum RadarIntensityScale {
     struct Stop: Equatable, Sendable {
         let label: String
         let dbzLabel: String
         let mmPerHourLabel: String
+        let inchesPerHourLabel: String
         let hex: UInt32
+
+        func rateLabel(for unit: PrecipitationUnit) -> String {
+            switch unit {
+            case .mm: return mmPerHourLabel
+            case .inches: return inchesPerHourLabel
+            }
+        }
     }
 
     /// 10 stepped color bands from 15 dBZ (light drizzle) to 60 dBZ (extreme storm/hail).
@@ -324,11 +332,17 @@ enum RadarIntensityScale {
     ]
 
     static let stops: [Stop] = [
-        Stop(label: "Light", dbzLabel: "20 dBZ", mmPerHourLabel: "0.5", hex: 0x00A3E0),
-        Stop(label: "Mod", dbzLabel: "30 dBZ", mmPerHourLabel: "2.5", hex: 0x005588),
-        Stop(label: "Heavy", dbzLabel: "40 dBZ", mmPerHourLabel: "12", hex: 0xFFAA00),
-        Stop(label: "Storm", dbzLabel: "50+ dBZ", mmPerHourLabel: "50+", hex: 0xC10000),
+        Stop(label: "Light", dbzLabel: "20 dBZ", mmPerHourLabel: "0.5", inchesPerHourLabel: "0.02", hex: 0x00A3E0),
+        Stop(label: "Mod", dbzLabel: "30 dBZ", mmPerHourLabel: "2.5", inchesPerHourLabel: "0.10", hex: 0x005588),
+        Stop(label: "Heavy", dbzLabel: "40 dBZ", mmPerHourLabel: "12", inchesPerHourLabel: "0.5", hex: 0xFFAA00),
+        Stop(label: "Storm", dbzLabel: "50+ dBZ", mmPerHourLabel: "50+", inchesPerHourLabel: "2.0+", hex: 0xC10000),
     ]
+
+    static func helpText(for unit: PrecipitationUnit) -> String {
+        let unitLabel = unit.rateSymbol
+        let items = stops.map { "\($0.label) \($0.dbzLabel) (\($0.rateLabel(for: unit)) \(unitLabel))" }
+        return "Calibrated reflectivity scale: " + items.joined(separator: " · ")
+    }
 
     /// Estimates rainfall intensity in mm/h from a decoded Universal Blue RGBA pixel.
     static func estimateRateMmH(red: UInt8, green: UInt8, blue: UInt8, alpha: UInt8) -> Double? {

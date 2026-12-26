@@ -28,6 +28,8 @@ struct ModelChips: View {
                         isFocused: isOn && status != .needsKey && scrubber.focusedModelID == model.id,
                         status: status,
                         value: value(of: model),
+                        spokenValue: spokenValue(of: model),
+                        localTimeLabels: store.localTimeLabels,
                         onHoverModel: { hovering in
                             if hovering && isOn && status != .needsKey {
                                 scrubber.hoveredModelID = model.id
@@ -91,6 +93,17 @@ struct ModelChips: View {
         case .wind, .rain: return formatter.compact(value, metric: store.metric)
         }
     }
+
+    private func spokenValue(of model: WeatherModel) -> String? {
+        guard let value = store.comparison?.sample(model.id, at: 0)?[store.metric] else { return nil }
+        let formatter = store.formatter
+        switch store.metric {
+        case .temperature:
+            return "\(formatter.temperature(value, decimals: 1)) \(formatter.temperature.spokenName)"
+        case .wind, .rain, .clouds:
+            return formatter.detailed(value, metric: store.metric)
+        }
+    }
 }
 
 private struct ModelChip: View {
@@ -100,6 +113,8 @@ private struct ModelChip: View {
     let status: ModelStatus
     /// For the current hour. Nil when the model is off or has no data.
     let value: String?
+    let spokenValue: String?
+    let localTimeLabels: TimeLabels
     let onHoverModel: (Bool) -> Void
     let onAction: () -> Void
 
@@ -124,6 +139,7 @@ private struct ModelChip: View {
                     .strokeBorder(model.color(scheme), lineWidth: 1.5)
                     .background(Circle().fill(model.color(scheme).opacity(isOn ? 1 : 0)))
                     .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
                 Text(model.shortName)
                     .font(.system(size: 11.5, weight: isFocused ? .semibold : .medium))
                     .foregroundStyle(isOn ? .primary : .secondary)
@@ -173,7 +189,7 @@ private struct ModelChip: View {
         case let .failed(failure):
             return "Unavailable: \(failure.message)"
         case .loaded:
-            return isOn ? (value ?? "No data") : "Hidden"
+            return isOn ? (spokenValue ?? value ?? "No data") : "Hidden"
         }
     }
 
@@ -234,7 +250,7 @@ private struct ModelChip: View {
         case let .failed(failure):
             return "\(model.name): \(failure.message)"
         case let .loaded(fetchedAt, isStale):
-            let time = TimeLabels(timeZone: .current).time(fetchedAt)
+            let time = localTimeLabels.time(fetchedAt)
             let state = isStale ? "couldn't be updated, showing the forecast of \(time)" : "updated at \(time)"
             return "\(model.name): \(state). Click to \(isOn ? "hide" : "show"); Option-click to compare vs consensus."
         }

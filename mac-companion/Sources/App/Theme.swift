@@ -398,7 +398,7 @@ struct UnderlineTabBar<Item: Hashable>: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(items, id: \.self) { item in
+            ForEach(Array(items.enumerated()), id: \.element) { index, item in
                 let isSelected = selection == item
                 let isHovered = hovered == item
                 Button {
@@ -421,6 +421,8 @@ struct UnderlineTabBar<Item: Hashable>: View {
                 .onHover { isHovering in
                     hovered = isHovering ? item : (hovered == item ? nil : hovered)
                 }
+                .accessibilityLabel("\(title(item)) tab")
+                .accessibilityHint("Press \(index + 1) to switch to \(title(item))")
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }

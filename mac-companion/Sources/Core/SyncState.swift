@@ -9,6 +9,8 @@ struct SyncLocalSettings: Equatable, Sendable {
     var disabledModelIDs: Set<String>
     var temperatureUnit: TemperatureUnit
     var windUnit: WindUnit
+    var precipitationUnit: PrecipitationUnit? = nil
+    var clockFormat: ClockFormat? = nil
     var alertSettings: AlertSettings? = nil
     var weightConsensusByAccuracy: Bool? = nil
     var showAirQuality: Bool? = nil
@@ -93,15 +95,20 @@ enum SyncReconciler {
         }
         record.modelFingerprint = modelFingerprint
 
-        let unitFingerprint = fingerprint(of: local.temperatureUnit, local.windUnit)
+        let unitFingerprint = fingerprint(
+            of: local.temperatureUnit,
+            local.windUnit,
+            precipitation: local.precipitationUnit,
+            clockFormat: local.clockFormat
+        )
         if let section = bundle.units {
             if record.unitFingerprint != unitFingerprint {
                 bundle.units = SyncUnits(
                     updatedAt: stamp(now, after: section.updatedAt),
                     temperature: SyncUnitName.temperature(local.temperatureUnit),
                     speed: SyncUnitName.speed(local.windUnit),
-                    precipitation: section.precipitation,
-                    clock24h: section.clock24h
+                    precipitation: local.precipitationUnit.map(SyncUnitName.precipitation) ?? section.precipitation,
+                    clock24h: local.clockFormat?.resolved24Hours() ?? section.clock24h
                 )
             }
         } else {
@@ -109,8 +116,8 @@ enum SyncReconciler {
                 updatedAt: 0,
                 temperature: SyncUnitName.temperature(local.temperatureUnit),
                 speed: SyncUnitName.speed(local.windUnit),
-                precipitation: defaults.precipitation,
-                clock24h: defaults.clock24h
+                precipitation: local.precipitationUnit.map(SyncUnitName.precipitation) ?? defaults.precipitation,
+                clock24h: local.clockFormat?.resolved24Hours() ?? defaults.clock24h
             )
         }
         record.unitFingerprint = unitFingerprint
@@ -224,6 +231,12 @@ enum SyncReconciler {
         if let units = merged.units, units != record.bundle.units {
             settings.temperatureUnit = SyncUnitName.temperatureUnit(units.temperature) ?? local.temperatureUnit
             settings.windUnit = SyncUnitName.windUnit(units.speed) ?? local.windUnit
+            if local.precipitationUnit != nil, let syncedPrecip = SyncUnitName.precipitationUnit(units.precipitation) {
+                settings.precipitationUnit = syncedPrecip
+            }
+            if local.clockFormat != nil {
+                settings.clockFormat = units.clock24h ? .h24 : .h12
+            }
         }
         if let prefs = merged.preferences, prefs != record.bundle.preferences,
            local.alertSettings != nil, local.weightConsensusByAccuracy != nil {
@@ -292,7 +305,12 @@ enum SyncReconciler {
     static func adopt(_ settings: SyncLocalSettings, in record: inout SyncRecord) {
         record.cityFingerprint = fingerprint(of: settings.cities)
         record.modelFingerprint = fingerprint(of: settings.disabledModelIDs)
-        record.unitFingerprint = fingerprint(of: settings.temperatureUnit, settings.windUnit)
+        record.unitFingerprint = fingerprint(
+            of: settings.temperatureUnit,
+            settings.windUnit,
+            precipitation: settings.precipitationUnit,
+            clockFormat: settings.clockFormat
+        )
         if let alerts = settings.alertSettings, let weightByAcc = settings.weightConsensusByAccuracy {
             record.preferencesFingerprint = fingerprint(
                 of: alerts,
@@ -324,7 +342,12 @@ enum SyncReconciler {
         }
         return record.cityFingerprint != fingerprint(of: settings.cities)
             || record.modelFingerprint != fingerprint(of: settings.disabledModelIDs)
-            || record.unitFingerprint != fingerprint(of: settings.temperatureUnit, settings.windUnit)
+            || record.unitFingerprint != fingerprint(
+                of: settings.temperatureUnit,
+                settings.windUnit,
+                precipitation: settings.precipitationUnit,
+                clockFormat: settings.clockFormat
+            )
             || prefsChanged
     }
 
@@ -360,15 +383,30 @@ enum SyncReconciler {
         disabledModelIDs.sorted().joined(separator: ",")
     }
 
-    static func fingerprint(of temperature: TemperatureUnit, _ wind: WindUnit) -> String {
-        temperature.rawValue + "|" + wind.rawValue
+    static func fingerprint(
+        of temperature: TemperatureUnit,
+        _ wind: WindUnit,
+        precipitation: PrecipitationUnit? = nil,
+        clockFormat: ClockFormat? = nil
+    ) -> String {
+        let base = temperature.rawValue + "|" + wind.rawValue
+        if precipitation == nil && clockFormat == nil {
+            return base
+        }
+        let precipPart = precipitation?.rawValue ?? ""
+        let clockPart = clockFormat.map { $0.resolved24Hours() ? "24h" : "12h" } ?? ""
+        return "\(base)|\(precipPart)|\(clockPart)"
     }
 
     // MARK: Cities
 
     static func isSamePlace(_ city: SyncCity, _ other: City) -> Bool {
-        abs(city.latitude - other.latitude) <= sameCityTolerance
-            && abs(city.longitude - other.longitude) <= sameCityTolerance
+        guard city.latitude.isFinite, city.longitude.isFinite,
+              other.latitude.isFinite, other.longitude.isFinite else { return false }
+        let dLat = abs(city.latitude - other.latitude)
+        let rawDLon = abs(city.longitude - other.longitude)
+        let dLon = min(rawDLon, 360.0 - rawDLon)
+        return dLat <= sameCityTolerance && dLon <= sameCityTolerance
     }
 
     /// - Parameter previous: the cities of the section that is replaced. Those that stay are sent as they came,

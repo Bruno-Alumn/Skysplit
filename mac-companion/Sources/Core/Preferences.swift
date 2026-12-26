@@ -10,6 +10,9 @@ struct Preferences {
         static let locatedCity = "locatedCity"
         static let temperatureUnit = "temperatureUnit"
         static let windUnit = "windUnit"
+        static let precipitationUnit = "precipitationUnit"
+        static let pressureUnit = "pressureUnit"
+        static let clockFormat = "clockFormat"
         static let disabledModelIDs = "disabledModelIDs"
         static let metric = "metric"
         static let stepHours = "stepHours"
@@ -33,6 +36,7 @@ struct Preferences {
         static let quietHoursEndHour = "quietHoursEndHour"
         static let lastAlertFingerprint = "lastAlertFingerprint"
         static let lastAlertAt = "lastAlertAt"
+        static let alertCooldowns = "alertCooldowns"
         static let lastUpdateCheck = "lastUpdateCheck"
         static let latestRelease = "latestRelease"
         static let syncEnabled = "syncEnabled"
@@ -91,6 +95,30 @@ struct Preferences {
                 ?? (Self.usesMiles ? .mph : .kmh)
         }
         nonmutating set { defaults.set(newValue.rawValue, forKey: Key.windUnit) }
+    }
+
+    var precipitationUnit: PrecipitationUnit {
+        get {
+            defaults.string(forKey: Key.precipitationUnit).flatMap(PrecipitationUnit.init(rawValue:))
+                ?? (Self.usesImperialUnits ? .inches : .mm)
+        }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Key.precipitationUnit) }
+    }
+
+    var pressureUnit: PressureUnit {
+        get {
+            defaults.string(forKey: Key.pressureUnit).flatMap(PressureUnit.init(rawValue:))
+                ?? (Self.usesImperialUnits ? .inHg : .hpa)
+        }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Key.pressureUnit) }
+    }
+
+    var clockFormat: ClockFormat {
+        get {
+            defaults.string(forKey: Key.clockFormat).flatMap(ClockFormat.init(rawValue:))
+                ?? .system
+        }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Key.clockFormat) }
     }
 
     /// Storing the models that are off means a model added later is on by default.
@@ -208,6 +236,22 @@ struct Preferences {
     var lastAlertAt: Date? {
         get { (defaults.object(forKey: Key.lastAlertAt) as? Double).map(Date.init(timeIntervalSince1970:)) }
         nonmutating set { defaults.set(newValue?.timeIntervalSince1970, forKey: Key.lastAlertAt) }
+    }
+
+    /// Bounded per-key alert cooldown timestamps surviving restarts and city switches.
+    var alertCooldowns: [String: Date] {
+        get {
+            var map = ((defaults.dictionary(forKey: Key.alertCooldowns) as? [String: Double]) ?? [:])
+                .mapValues(Date.init(timeIntervalSince1970:))
+            if map.isEmpty, let legacyKey = lastAlertFingerprint, let legacyAt = lastAlertAt {
+                map[legacyKey] = legacyAt
+            }
+            return map
+        }
+        nonmutating set {
+            let pruned = AlertEngine.prunedCooldowns(newValue, now: Date())
+            defaults.set(pruned.mapValues(\.timeIntervalSince1970), forKey: Key.alertCooldowns)
+        }
     }
 
     /// When GitHub was last asked for a newer version, whatever the answer was.

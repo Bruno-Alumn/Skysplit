@@ -34,7 +34,7 @@ struct RainTimelineSection: View {
                         )
                     }
                     if !timeline.isDry, let totals = timeline.totals24h {
-                        PrecipitationTotalsBar(totals: totals, scheme: scheme)
+                        PrecipitationTotalsBar(totals: totals, formatter: store.formatter, scheme: scheme)
                     }
                     if !timeline.isDry {
                         legend(hasGaps: timeline.rows.contains { $0.amounts.contains { $0 == nil } })
@@ -265,6 +265,7 @@ private struct RainScrubLayer: View {
 /// Minimalist 24-hour accumulated rainfall vs snowfall split bar inside Rain Timeline.
 private struct PrecipitationTotalsBar: View {
     let totals: PrecipitationTotals24h
+    let formatter: UnitFormatter
     let scheme: ColorScheme
 
     private var snowColor: Color {
@@ -276,13 +277,13 @@ private struct PrecipitationTotalsBar: View {
     }
 
     var body: some View {
-        let totalText = Self.formatMm(totals.medianTotalMm)
+        let totalText = formatter.precipitation(totals.medianTotalMm)
         let rangeText: String? = (totals.modelCount >= 2 && totals.maxTotalMm - totals.minTotalMm >= 0.1)
-            ? "(\(Self.formatMmBare(totals.minTotalMm))–\(Self.formatMm(totals.maxTotalMm)))"
+            ? "(\(formatter.precipitation(totals.minTotalMm, includeUnit: false))–\(formatter.precipitation(totals.maxTotalMm)))"
             : nil
-        let rainText = totals.hasRain ? "Rain \(Self.formatMm(totals.rainMm))" : nil
+        let rainText = totals.hasRain ? "Rain \(formatter.precipitation(totals.rainMm))" : nil
         let snowText = totals.hasSnow
-            ? "Snow ~\(Self.formatCm(totals.estimatedSnowCm)) (\(Self.formatMm(totals.snowWaterEqMm)) liquid)"
+            ? "Snow ~\(formatter.snowDepth(totals.estimatedSnowCm)) (\(formatter.precipitation(totals.snowWaterEqMm)) liquid)"
             : nil
 
         VStack(alignment: .leading, spacing: 5) {
@@ -373,17 +374,5 @@ private struct PrecipitationTotalsBar: View {
         if let rainText { parts.append(rainText) }
         if let snowText { parts.append(snowText) }
         return parts.joined(separator: ". ")
-    }
-
-    private static func formatMmBare(_ mm: Double) -> String {
-        UnitFormatter.fixed(mm, mm >= 10 ? 0 : 1)
-    }
-
-    private static func formatMm(_ mm: Double) -> String {
-        "\(formatMmBare(mm)) mm"
-    }
-
-    private static func formatCm(_ cm: Double) -> String {
-        "\(UnitFormatter.fixed(cm, cm >= 10 ? 0 : 1)) cm"
     }
 }

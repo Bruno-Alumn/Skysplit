@@ -66,6 +66,8 @@ struct HeroCard: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(heroAccessibilityLabel)
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 6) {
                     weatherIcon
@@ -140,6 +142,16 @@ struct HeroCard: View {
             + " to \(formatter.temperature(temperature.max, decimals: 1))"
     }
 
+    private var heroAccessibilityLabel: String {
+        let header = store.comparison?.isAccuracyWeighted == true ? "Accuracy-weighted consensus now" : "Consensus now"
+        guard let temp = summary.temperature else { return "\(header), no temperature data" }
+        var parts = ["\(header), \(store.formatter.temperature(temp.median)) \(store.formatter.temperature.spokenName)"]
+        if temp.count >= 2 {
+            parts.append("\(temp.count) models ranging from \(store.formatter.temperature(temp.min, decimals: 1)) to \(store.formatter.temperature(temp.max, decimals: 1))")
+        }
+        return parts.joined(separator: ", ")
+    }
+
     // MARK: Rain
 
     @ViewBuilder
@@ -151,6 +163,7 @@ struct HeroCard: View {
                 Image(systemName: expected ? "drop.fill" : "drop")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(tint)
+                    .accessibilityHidden(true)
                 Text(rainText(outlook))
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
@@ -173,7 +186,7 @@ struct HeroCard: View {
                     lineWidth: effectiveContrast == .increased ? 1 : 0.5
                 )
             )
-            .help("Models seeing at least 0.1 mm in the next \(ConsensusSummary.rainOutlookHours) hours")
+            .help("Models seeing at least \(store.formatter.precipitation(0.1)) in the next \(ConsensusSummary.rainOutlookHours) hours")
             .accessibilityElement(children: .combine)
         }
     }
@@ -261,6 +274,7 @@ private struct AgreementPill: View {
                 Circle()
                     .fill(dotColor)
                     .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
             }
             Text(text)
                 .font(.system(size: 11.5, weight: .semibold))
@@ -282,6 +296,14 @@ private struct AgreementPill: View {
         )
         .help("± is half the gap between the coldest and the warmest model")
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(spokenAgreement)
+    }
+
+    private var spokenAgreement: String {
+        guard let temperature = summary.temperature, let confidence = summary.confidence else {
+            return "One model, nothing to compare"
+        }
+        return "Model spread \(formatter.halfSpread(temperature)) \(formatter.temperature.spokenName), \(confidence.label) agreement"
     }
 
     private var text: String {
@@ -358,6 +380,7 @@ private struct InsightPill: View {
         .allowsHitTesting(hour != nil)
         .onHover { isHovered = $0 && hour != nil }
         .accessibilityLabel("\(title): \(value), \(detail)")
+        .accessibilityHint(hour != nil ? (isSelected ? "Click to unpin this hour" : "Click to inspect this hour on the chart") : "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -553,7 +576,7 @@ private struct CustomOutdoorThresholdsPanel: View {
         VStack(alignment: .leading, spacing: 6) {
             thresholdRow(label: "Sky") {
                 ForEach(OutdoorDaylightMode.allCases, id: \.self) { mode in
-                    chip(mode.label, selected: current.daylightMode == mode) {
+                    chip(mode.label, accessibilityLabel: "Sky: \(mode.label)", selected: current.daylightMode == mode) {
                         var next = current
                         next.daylightMode = mode
                         store.customOutdoorThresholds = next
@@ -563,7 +586,8 @@ private struct CustomOutdoorThresholdsPanel: View {
             thresholdRow(label: "Wind") {
                 let nearest = Self.windLimitsKmh.min(by: { abs($0 - current.maxWindKmh) < abs($1 - current.maxWindKmh) }) ?? 25
                 ForEach(Self.windLimitsKmh, id: \.self) { kmh in
-                    chip("≤\(windLabel(kmh))", selected: abs(nearest - kmh) < 0.1) {
+                    let formatted = windLabel(kmh)
+                    chip("≤\(formatted)", accessibilityLabel: "Max wind \(formatted)", selected: abs(nearest - kmh) < 0.1) {
                         var next = current
                         next.maxWindKmh = kmh
                         store.customOutdoorThresholds = next
@@ -573,7 +597,8 @@ private struct CustomOutdoorThresholdsPanel: View {
             thresholdRow(label: "Clouds") {
                 let nearest = Self.cloudLimitsPct.min(by: { abs($0 - current.maxCloudPct) < abs($1 - current.maxCloudPct) }) ?? 80
                 ForEach(Self.cloudLimitsPct, id: \.self) { pct in
-                    chip(pct >= 99.5 ? "Any" : "≤\(Int(pct))%", selected: abs(nearest - pct) < 0.1) {
+                    let label = pct >= 99.5 ? "Any" : "≤\(Int(pct))%"
+                    chip(label, accessibilityLabel: "Max cloud cover \(label)", selected: abs(nearest - pct) < 0.1) {
                         var next = current
                         next.maxCloudPct = pct
                         store.customOutdoorThresholds = next
@@ -590,7 +615,10 @@ private struct CustomOutdoorThresholdsPanel: View {
                     let label = (band.min <= -14 && band.max >= 39)
                         ? "Any"
                         : "\(tempLimit(band.min))–\(tempLimit(band.max))"
-                    chip(label, selected: idx == nearestIdx) {
+                    let spoken = (band.min <= -14 && band.max >= 39)
+                        ? "Temperature range Any"
+                        : "Temperature range \(tempLimit(band.min)) to \(tempLimit(band.max)) \(store.temperatureUnit.spokenName)"
+                    chip(label, accessibilityLabel: spoken, selected: idx == nearestIdx) {
                         var next = current
                         next.minTempC = band.min
                         next.maxTempC = band.max
@@ -624,7 +652,7 @@ private struct CustomOutdoorThresholdsPanel: View {
         }
     }
 
-    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func chip(_ title: String, accessibilityLabel: String? = nil, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 9.5, weight: selected ? .semibold : .regular))
@@ -643,7 +671,7 @@ private struct CustomOutdoorThresholdsPanel: View {
                 )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(title)
+        .accessibilityLabel(accessibilityLabel ?? title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

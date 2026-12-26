@@ -127,6 +127,16 @@ final class WeatherStore: ObservableObject {
     @Published var windUnit: WindUnit {
         didSet { preferences.windUnit = windUnit }
     }
+    @Published var precipitationUnit: PrecipitationUnit {
+        didSet { preferences.precipitationUnit = precipitationUnit }
+    }
+    @Published var pressureUnit: PressureUnit {
+        didSet { preferences.pressureUnit = pressureUnit }
+    }
+    @Published var clockFormat: ClockFormat {
+        didSet { preferences.clockFormat = clockFormat }
+    }
+    @Published private(set) var localeRevision = 0
     @Published var metric: Metric {
         didSet { preferences.metric = metric }
     }
@@ -336,12 +346,19 @@ final class WeatherStore: ObservableObject {
         radarCityPins = preferences.radarCityPins
         radar.showCityPins = preferences.radarCityPins
         alertSettings = preferences.alertSettings
-        cities = preferences.cities
+        let dedupedCities = City.deduplicatedSavedCities(preferences.cities)
+        if dedupedCities != preferences.cities {
+            preferences.cities = dedupedCities
+        }
+        cities = dedupedCities
         let followsLocation = location != nil && preferences.followsLocation == true
         self.followsLocation = followsLocation
         city = (followsLocation ? preferences.locatedCity : nil) ?? Self.savedCity(preferences)
         temperatureUnit = preferences.temperatureUnit
         windUnit = preferences.windUnit
+        precipitationUnit = preferences.precipitationUnit
+        pressureUnit = preferences.pressureUnit
+        clockFormat = preferences.clockFormat
         metric = preferences.metric
         stepHours = preferences.stepHours
         disabledModelIDs = preferences.disabledModelIDs
@@ -361,11 +378,30 @@ final class WeatherStore: ObservableObject {
     // MARK: - What views read
 
     var formatter: UnitFormatter {
-        UnitFormatter(temperature: temperatureUnit, wind: windUnit)
+        UnitFormatter(
+            temperature: temperatureUnit,
+            wind: windUnit,
+            precipitation: precipitationUnit,
+            pressure: pressureUnit
+        )
+    }
+
+    var resolvedUses24Hours: Bool {
+        _ = localeRevision
+        return clockFormat.resolved24Hours()
     }
 
     var timeLabels: TimeLabels {
-        TimeLabels(timeZone: city?.timeZone ?? .current)
+        TimeLabels(timeZone: city?.timeZone ?? .current, uses24Hours: resolvedUses24Hours)
+    }
+
+    var localTimeLabels: TimeLabels {
+        TimeLabels(timeZone: .current, uses24Hours: resolvedUses24Hours)
+    }
+
+    func handleLocaleDidChange() {
+        TimeLabels.invalidateLocaleCache()
+        localeRevision &+= 1
     }
 
     /// Last known device-location city, if resolved.
@@ -615,7 +651,8 @@ final class WeatherStore: ObservableObject {
             comparison: comparison,
             officialWarnings: officialWarnings,
             formatter: formatter,
-            timeZone: city?.timeZone ?? .current
+            timeZone: city?.timeZone ?? .current,
+            uses24Hours: resolvedUses24Hours
         )
     }
 
@@ -661,11 +698,42 @@ final class WeatherStore: ObservableObject {
         show(city)
     }
 
-    private func show(_ city: City) {
-        if !city.isCurrentLocation, !cities.contains(where: { $0.id == city.id }) {
-            cities.append(city)
-            preferences.cities = cities
+    /// True when `candidate` is already present in saved cities (by ID, folded name, or coordinate proximity).
+    func isCitySaved(_ candidate: City) -> Bool {
+        cities.contains { $0.matchesSavedCity(candidate) }
+    }
+
+    /// Selects a city by ID (used when opening a delivered macOS notification).
+    func selectCityByID(_ cityID: Int) {
+        if let located = preferences.locatedCity, located.id == cityID {
+            useCurrentLocation()
+            return
         }
+        if let saved = cities.first(where: { $0.id == cityID }) {
+            select(saved)
+        }
+    }
+
+    private func show(_ incoming: City) {
+        guard incoming.hasValidCoordinates else { return }
+        var resolved = incoming
+        if !incoming.isCurrentLocation {
+            if let existingIndex = cities.firstIndex(where: { $0.matchesSavedCity(incoming) }) {
+                let existing = cities[existingIndex]
+                // Upgrade synthetic synced city metadata in-place if user picks a richer GeoNames hit.
+                if existing.id < 0 && incoming.id > 0 {
+                    cities[existingIndex] = incoming
+                    preferences.cities = cities
+                    resolved = incoming
+                } else {
+                    resolved = existing
+                }
+            } else {
+                cities.append(incoming)
+                preferences.cities = cities
+            }
+        }
+        let city = resolved
         guard self.city?.id != city.id else { return }
         cityGeneration &+= 1
         refreshGeneration &+= 1
@@ -775,6 +843,20 @@ final class WeatherStore: ObservableObject {
         do {
             return .success(try await service.searchCities(query, language: Self.language))
         } catch {
+            return .failure(error as? FetchFailure ?? .offline)
+        }
+    }
+
+    /// Cancellation-aware geocoding search returning `nil` when superseded/cancelled so callers never show a false offline error.
+    func searchCitiesCancellable(_ query: String) async -> Result<[City], FetchFailure>? {
+        do {
+            let matches = try await service.searchCities(query, language: Self.language)
+            if Task.isCancelled { return nil }
+            return .success(matches)
+        } catch is CancellationError {
+            return nil
+        } catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { return nil }
             return .failure(error as? FetchFailure ?? .offline)
         }
     }
@@ -948,6 +1030,7 @@ final class WeatherStore: ObservableObject {
             city: city,
             settings: alertSettings,
             formatter: formatter,
+            uses24Hours: resolvedUses24Hours,
             now: now,
             radarStart: radarNowcastStart,
             radarPeakMmH: radarNowcastPeakMmH,
@@ -964,6 +1047,8 @@ final class WeatherStore: ObservableObject {
             disabledModelIDs: disabledModelIDs,
             temperatureUnit: temperatureUnit,
             windUnit: windUnit,
+            precipitationUnit: precipitationUnit,
+            clockFormat: clockFormat,
             alertSettings: alertSettings,
             weightConsensusByAccuracy: weightConsensusByAccuracy,
             showAirQuality: showAirQuality,
@@ -978,6 +1063,12 @@ final class WeatherStore: ObservableObject {
     func apply(_ settings: SyncLocalSettings) {
         if temperatureUnit != settings.temperatureUnit { temperatureUnit = settings.temperatureUnit }
         if windUnit != settings.windUnit { windUnit = settings.windUnit }
+        if let syncedPrecip = settings.precipitationUnit, syncedPrecip != precipitationUnit {
+            precipitationUnit = syncedPrecip
+        }
+        if let syncedClock = settings.clockFormat, syncedClock != clockFormat {
+            clockFormat = syncedClock
+        }
         if let syncedAlerts = settings.alertSettings, syncedAlerts != alertSettings {
             alertSettings = syncedAlerts
         }

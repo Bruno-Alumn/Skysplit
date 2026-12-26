@@ -342,8 +342,16 @@ private struct LeaderboardRow: View {
         }
         .padding(.vertical, 8)
         .help(catalog?.name ?? model.modelID)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Number \(rank): \(catalog?.name ?? model.modelID)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spokenSummary(rank: rank, name: catalog?.name ?? model.modelID))
+    }
+
+    private func spokenSummary(rank: Int, name: String) -> String {
+        let scoreText = AccuracyLabels.value(of: model.accuracy, metric: metric, formatter: formatter) ?? "no score"
+        let unitText = AccuracyLabels.unit(of: metric)
+        var parts = ["Rank \(rank): \(name), \(scoreText) \(unitText)"]
+        parts.append(contentsOf: notes.map { $0.replacingOccurrences(of: "\u{a0}", with: " ") })
+        return parts.joined(separator: ". ")
     }
 
     /// What is behind the place of the model, and the way it is wrong when it is.
@@ -401,7 +409,8 @@ private struct WaitingRow: View {
         }
         .padding(.vertical, 7)
         .help(model?.name ?? id)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(model?.name ?? id), waiting for ranking, \(min(checks, AccuracyEngine.minSamples)) of \(AccuracyEngine.minSamples) checks")
     }
 }
 
@@ -432,6 +441,7 @@ private struct WeightedConsensusCard: View {
                 .tint(Theme.accent(scheme))
                 .controlSize(.small)
                 .accessibilityLabel("Weight consensus by accuracy")
+                .accessibilityHint(subtitle)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)

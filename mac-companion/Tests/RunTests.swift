@@ -552,6 +552,8 @@ enum RunTests {
         await aemetAndTailnetTests()
         print("Pass 2 Hardening & Parity")
         await pass2HardeningTests()
+        print("Pass 3 Hardening & Parity")
+        pass3HardeningTests()
 
         print("")
         if failures.isEmpty {
@@ -6723,6 +6725,369 @@ enum RunTests {
             let wp = WorldPoint(latitude: .nan, longitude: .infinity)
             expect(wp.x.isFinite && wp.y.isFinite)
             expectEqual(StormTrack.estimate(prevGrid: Array(repeating: .nan, count: 64), currGrid: Array(repeating: 0.5, count: 64), gridSize: 8, metersPerCell: 1000, deltaSeconds: 600), nil)
+        }
+    }
+
+    // MARK: Pass 3 Hardening & Parity
+
+    static func pass3HardeningTests() {
+        test("geocoding query sanitization, URL encoding, and polar/antimeridian parsing") {
+            // Control chars, extra spaces, NFD diacritics -> clean NFC
+            let nfdSao = "  Sa\u{0303}o\t\n  Paulo\u{0007}  "
+            expectEqual(ForecastAPI.sanitizeGeocodingQuery(nfdSao), "São Paulo")
+            let overlong = String(repeating: "a", count: 200)
+            expectEqual(ForecastAPI.sanitizeGeocodingQuery(overlong).count, ForecastAPI.maxGeocodingQueryLength)
+
+            // '+' is percent-encoded as %2B and count/language are sanitized
+            let plusURL = ForecastAPI.geocodingURL(query: "Saint+Denis", language: "  ", count: 500)
+            expect(plusURL.absoluteString.contains("Saint%2BDenis"))
+            let comps = URLComponents(url: plusURL, resolvingAgainstBaseURL: false)
+            expectEqual(comps?.queryItems?.first(where: { $0.name == "language" })?.value, "en")
+            expectEqual(comps?.queryItems?.first(where: { $0.name == "count" })?.value, "100")
+
+            // Polar (±90) and antimeridian (±180) accepted; out-of-range & blank names rejected; -0.0 normalized
+            let payload = """
+            {
+              "results": [
+                {"id": 1, "name": "North Pole", "latitude": 90.0, "longitude": 180.0, "timezone": "UTC"},
+                {"id": 2, "name": "South Pole", "latitude": -90.0, "longitude": -180.0, "timezone": "Antarctica/McMurdo"},
+                {"id": 3, "name": "Null Island", "latitude": -0.0, "longitude": -0.0, "timezone": "Invalid/Zone"},
+                {"id": 4, "name": "Too North", "latitude": 90.1, "longitude": 0.0},
+                {"id": 5, "name": "Too East", "latitude": 0.0, "longitude": 180.1},
+                {"id": 6, "name": "   ", "latitude": 10.0, "longitude": 10.0}
+              ]
+            }
+            """
+            let parsed = try ForecastParser.geocoding(Data(payload.utf8))
+            expectEqual(parsed.map(\.id), [1, 2, 3])
+            expectEqual(parsed[2].timeZoneID, nil)
+            expectEqual(parsed[2].latitude.sign, .plus)
+            expectEqual(parsed[2].longitude.sign, .plus)
+        }
+
+        test("diacritic-folded disambiguation, duplicate saved-city prevention, and antimeridian distance") {
+            let malagaAccented = City(id: 1, name: "Málaga", region: "Andalusia", country: "Spain", latitude: 36.7213, longitude: -4.4214)
+            let malagaPlain = City(id: 2, name: "Malaga", region: "Andalusia", country: "Spain", latitude: 36.7200, longitude: -4.4200)
+            let malagaNFD = City(id: 3, name: "Ma\u{0301}laga", region: "Andalusia", country: "Spain", latitude: 36.7210, longitude: -4.4210)
+            let disamb = City.disambiguated([malagaAccented, malagaPlain, malagaNFD])
+            expectEqual(disamb.count, 1)
+            expectEqual(disamb[0].city.id, 1)
+
+            // Saved-city duplicate prevention: same ID, <1.5km localized name, folded name within 15km
+            let lisbonEN = City(id: 2267057, name: "Lisbon", region: "Lisbon", country: "Portugal", latitude: 38.7167, longitude: -9.1333)
+            let lisboaSynced = City(id: -12345, name: "Lisboa", region: nil, country: "Portugal", latitude: 38.7170, longitude: -9.1330)
+            let zurichAcc = City(id: 10, name: "Zürich", region: "Zurich", country: "Switzerland", latitude: 47.3769, longitude: 8.5417)
+            let zurichPlain = City(id: 11, name: "Zurich", region: "Zurich", country: "Switzerland", latitude: 47.4100, longitude: 8.5417)
+            let springfieldIL = City(id: 20, name: "Springfield", region: "Illinois", country: "USA", latitude: 39.7817, longitude: -89.6501)
+            let springfieldMO = City(id: 21, name: "Springfield", region: "Missouri", country: "USA", latitude: 37.2090, longitude: -93.2923)
+            let badCity = City(id: 99, name: "Broken", latitude: .nan, longitude: 0)
+            expect(lisbonEN.matchesSavedCity(lisboaSynced))
+            expect(zurichAcc.matchesSavedCity(zurichPlain))
+            expect(!springfieldIL.matchesSavedCity(springfieldMO))
+            let deduped = City.deduplicatedSavedCities([lisbonEN, lisboaSynced, zurichAcc, zurichPlain, springfieldIL, springfieldMO, badCity])
+            expectEqual(deduped.map(\.id), [2267057, 10, 20, 21])
+
+            // Negative-zero coordinates format as 0.0°N 0.0°E, never 0.0°S or −0.0°
+            expectEqual(City.formattedCoordinates(latitude: -0.01, longitude: -0.02), "0.0°N 0.0°E")
+
+            // Antimeridian distance and SyncReconciler.isSamePlace
+            let east180 = City(id: 30, name: "Taveuni E", latitude: -16.8, longitude: 179.996)
+            let west180 = City(id: 31, name: "Taveuni W", latitude: -16.8, longitude: -179.996)
+            expect(east180.distance(to: west180) < 1_500.0)
+            expect(east180.distance(to: badCity).isInfinite)
+            let syncWest = SyncCity(name: "Taveuni", country: "Fiji", latitude: -16.8, longitude: -179.996, timeZone: "Pacific/Fiji", forecastSource: "openmeteo")
+            expect(SyncReconciler.isSamePlace(syncWest, east180))
+
+            // City.located clamps out-of-range and NaN
+            let clampedLoc = City.located(latitude: 120.0, longitude: -250.0, name: " ", timeZoneID: nil)
+            expectEqual(clampedLoc.latitude, 90.0)
+            expectEqual(clampedLoc.longitude, -180.0)
+            expectEqual(clampedLoc.name, City.currentLocationName)
+            let nanLoc = City.located(latitude: .nan, longitude: .infinity, name: "Test", timeZoneID: nil)
+            expect(nanLoc.hasValidCoordinates)
+        }
+
+        test("precipitation (mm/in), pressure (hPa/inHg/mmHg), and clock (12h/24h) units across formatters & scales") {
+            let imperial = UnitFormatter(temperature: .fahrenheit, wind: .mph, precipitation: .inches, pressure: .inHg)
+            expectEqual(imperial.unitLabel(for: .temperature), "°F")
+            expectEqual(imperial.unitLabel(for: .wind), "mph")
+            expectEqual(imperial.unitLabel(for: .rain), "in")
+            expectEqual(imperial.compact(0.0, metric: .rain), "0")
+            expectEqual(imperial.compact(0.1, metric: .rain), "0")
+            expectEqual(imperial.compact(2.54, metric: .rain), "0.10")
+            expectEqual(imperial.detailed(2.54, metric: .rain), "0.10 in")
+            expectEqual(imperial.signedDelta(2.54, metric: .rain), "+0.10 in")
+            expectEqual(imperial.signedDelta(-2.54, metric: .rain), "−0.10 in")
+            expectEqual(imperial.precipitation(25.4), "1.00 in")
+            expectEqual(imperial.precipitationRate(12.7), "0.50 in/h")
+            expectEqual(imperial.snowDepth(5.08), "2.0 in")
+
+            // Pressure units: hPa, inHg, mmHg
+            let metric = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+            let mmhg = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .mmHg)
+            expectEqual(metric.pressure(1013.25), "1013 hPa")
+            expectEqual(imperial.pressure(1013.25), "29.92 inHg")
+            expectEqual(mmhg.pressure(1013.25), "760 mmHg")
+            expectEqual(imperial.pressureDelta(-6.4, includeUnit: true), "−0.19 inHg")
+            expectEqual(imperial.pressureFrontLabel(dropHpa: -6.4, windowHours: 3, isSevere: true), "Steep front · −0.19 inHg / 3h")
+            expectEqual(imperial.pressure(.nan), "–")
+            expectEqual(imperial.pressureDelta(.infinity, includeUnit: true), "–")
+
+            // ChartScale scales inches rain without 1.0 in (= 25.4 mm) floor and uses 2 decimals
+            let rainInScale = ChartScale(values: [0.0, 0.04, 0.12], metric: .rain, minSpan: 0.1)
+            expect(rainInScale.upper <= 0.25)
+            expectEqual(rainInScale.decimals, 2)
+
+            // RadarIntensityScale supports in/h
+            expectEqual(RadarIntensityScale.stops.first?.rateLabel(for: .inches), "0.02")
+            expect(RadarIntensityScale.helpText(for: .inches).contains("in/h"))
+
+            // ClockFormat & TimeLabels 12h/24h
+            expectEqual(ClockFormat.h12.resolved24Hours(), false)
+            expectEqual(ClockFormat.h24.resolved24Hours(), true)
+            expectEqual(TimeLabels.clockHourLabel(22, uses24Hours: true), "22:00")
+            expectEqual(TimeLabels.clockHourLabel(22, uses24Hours: false), "10 PM")
+            expectEqual(TimeLabels.clockHourLabel(0, uses24Hours: false), "12 AM")
+            expectEqual(QuietHoursPreset.night22To07.title(uses24Hours: false), "10 PM – 7 AM")
+            expectEqual(QuietHoursPreset.night22To07.title(uses24Hours: true), "22:00 – 07:00")
+
+            // Preferences persist precipitationUnit, pressureUnit, clockFormat
+            let prefs = Preferences(defaults: MemoryDefaults())
+            prefs.precipitationUnit = .inches
+            prefs.pressureUnit = .inHg
+            prefs.clockFormat = .h12
+            expectEqual(prefs.precipitationUnit, .inches)
+            expectEqual(prefs.pressureUnit, .inHg)
+            expectEqual(prefs.clockFormat, .h12)
+
+            // ShareCardSnapshot honors imperial units & 12h clock
+            let city = City(id: 5128581, name: "New York", countryCode: "US", latitude: 40.7128, longitude: -74.0060, timeZoneID: "UTC")
+            let comp = Comparison(
+                forecasts: [
+                    ModelForecast(modelID: WeatherModel.ecmwf.id, fetchedAt: noon, points: [
+                        ForecastPoint(time: noon, temperature: 10, windSpeed: 5, precipitation: 2.54, cloudCover: 50),
+                        ForecastPoint(time: hour(1), temperature: 11, windSpeed: 6, precipitation: 1.27, cloudCover: 60),
+                    ]),
+                ],
+                grid: TimeGrid(start: noon, size: 2)
+            )
+            let share = ShareCardSnapshot.build(
+                city: city,
+                comparison: comp,
+                summary: ConsensusSummary(comparison: comp, isDaylight: true),
+                metric: .rain,
+                formatter: imperial,
+                timeLabels: TimeLabels(timeZone: utc, clockFormat: .h12)
+            )
+            expectEqual(share.precipitationUnit, .inches)
+            expect(share.subtitle.contains("in"))
+            expect(share.subtitle.contains("12 PM"))
+            expectEqual(share.modelRows.first?.valueText, "0.10 in")
+            expectEqual(share.scale.decimals, 2)
+        }
+
+        test("SyncReconciler round-trips precipitationUnit and clockFormat in SyncUnits") {
+            var record = SyncRecord()
+            var local = SyncLocalSettings(
+                cities: [syncLisbon],
+                disabledModelIDs: [],
+                temperatureUnit: .celsius,
+                windUnit: .kmh,
+                precipitationUnit: .mm,
+                clockFormat: .h24
+            )
+            _ = SyncReconciler.outgoing(record: &record, local: local, apiKeys: nil, now: syncNow)
+            local.precipitationUnit = .inches
+            local.clockFormat = .h12
+            expect(SyncReconciler.hasLocalChanges(local, since: record))
+            let sent = SyncReconciler.outgoing(record: &record, local: local, apiKeys: nil, now: syncNow + 5000)
+            expectEqual(sent.units?.precipitation, "in")
+            expectEqual(sent.units?.clock24h, false)
+
+            // Incoming remote units apply precipitationUnit and clockFormat
+            let remote = SyncBundle(units: SyncUnits(updatedAt: syncNow + 10_000, temperature: "F", speed: "mph", precipitation: "mm", clock24h: true))
+            let merged = SyncBundle.merge(local: sent, remote: remote)
+            let outcome = SyncReconciler.incorporate(merged, record: &record, local: local)
+            expectEqual(outcome.settings.temperatureUnit, .fahrenheit)
+            expectEqual(outcome.settings.windUnit, .mph)
+            expectEqual(outcome.settings.precipitationUnit, .mm)
+            expectEqual(outcome.settings.clockFormat, .h24)
+        }
+
+        test("quiet hours wrap-around, equal bounds, DST, half-hour TZ, and multi-city alert dedupe") {
+            // Equal bounds -> never quiet
+            expect(!AlertEngine.isInQuietHours(date: noon, startHour: 7, endHour: 7, timeZone: utc))
+            // Same-day window 13..15
+            expect(!AlertEngine.isInQuietHours(date: noon, startHour: 13, endHour: 15, timeZone: utc))
+            expect(AlertEngine.isInQuietHours(date: hour(1), startHour: 13, endHour: 15, timeZone: utc))
+            expect(!AlertEngine.isInQuietHours(date: hour(3), startHour: 13, endHour: 15, timeZone: utc))
+            // Overnight wrap 22..7 with negative/out-of-range hour inputs (-2 == 22, 31 == 7)
+            expect(AlertEngine.isInQuietHours(date: hour(11), startHour: -2, endHour: 31, timeZone: utc)) // 23:00
+            expect(AlertEngine.isInQuietHours(date: hour(18), startHour: -2, endHour: 31, timeZone: utc)) // 06:00
+            expect(!AlertEngine.isInQuietHours(date: hour(19), startHour: -2, endHour: 31, timeZone: utc)) // 07:00
+            // Half-hour TZ (Asia/Kolkata = UTC+5:30): 17:00 UTC -> 22:30 IST (quiet in 22..7)
+            let kolkata = TimeZone(identifier: "Asia/Kolkata")!
+            expect(AlertEngine.isInQuietHours(date: hour(5), startHour: 22, endHour: 7, timeZone: kolkata))
+            expect(!AlertEngine.isInQuietHours(date: hour(4), startHour: 22, endHour: 7, timeZone: kolkata)) // 21:30 IST
+            // DST spring-forward in Europe/Madrid (2026-03-29 01:00 UTC jumps 02:00->03:00 CEST)
+            let madridTZ = TimeZone(identifier: "Europe/Madrid")!
+            let dstSpring = Date(timeIntervalSince1970: 1_774_746_000) // 2026-03-29 01:00 UTC -> 03:00 CEST
+            expect(AlertEngine.isInQuietHours(date: dstSpring, startHour: 22, endHour: 7, timeZone: madridTZ))
+
+            // Rain-starting dedupe stays stable as countdown ticks down (45m -> 35m)
+            let cityA = City(id: 1001, name: "Lisbon", latitude: 38.72, longitude: -9.14, timeZoneID: "UTC")
+            let cityB = City(id: 1002, name: "Porto", latitude: 41.15, longitude: -8.61, timeZoneID: "UTC")
+            let wetRows: [[HourlySample?]] = [
+                [sample(15, rain: 0), sample(15, rain: 0)],
+                [sample(15, rain: 2.0), sample(15, rain: 2.5)],
+                [sample(15, rain: 2.0), sample(15, rain: 2.5)],
+            ]
+            let rainComp = compare(wetRows)
+            var alertSettings = AlertSettings()
+            alertSettings.divergenceAlertsEnabled = true
+            alertSettings.quietHoursEnabled = false
+            let fmtImperial = UnitFormatter(temperature: .fahrenheit, wind: .mph, precipitation: .inches, pressure: .inHg)
+
+            let t1 = noon.addingTimeInterval(15 * 60) // 45 min before hour(1)
+            let t2 = noon.addingTimeInterval(25 * 60) // 35 min before hour(1)
+            let first = AlertEngine.evaluate(
+                comparison: rainComp,
+                city: cityA,
+                settings: alertSettings,
+                formatter: fmtImperial,
+                now: t1,
+                localTimeZone: utc,
+                uses24Hours: false
+            )
+            expectEqual(first?.kind, .rainStarting)
+            expect(first?.body.contains("1 PM") == true)
+
+            var cooldowns: [String: Date] = [:]
+            if let fp = first?.fingerprint { cooldowns[fp] = t1 }
+            // 10 minutes later, countdown string changed (~45m -> ~35m) but fingerprint is identical -> suppressed!
+            let second = AlertEngine.evaluate(
+                comparison: rainComp,
+                city: cityA,
+                settings: alertSettings,
+                formatter: fmtImperial,
+                now: t2,
+                cooldowns: cooldowns,
+                localTimeZone: utc,
+                uses24Hours: false
+            )
+            expectEqual(second, nil)
+
+            // City B still fires independently, and City A stays suppressed even after City B fires!
+            let cityBAlert = AlertEngine.evaluate(
+                comparison: rainComp,
+                city: cityB,
+                settings: alertSettings,
+                formatter: fmtImperial,
+                now: t2,
+                cooldowns: cooldowns,
+                localTimeZone: utc,
+                uses24Hours: false
+            )
+            expectEqual(cityBAlert?.kind, .rainStarting)
+            if let fp = cityBAlert?.fingerprint { cooldowns[fp] = t2 }
+            let cityAAgain = AlertEngine.evaluate(
+                comparison: rainComp,
+                city: cityA,
+                settings: alertSettings,
+                formatter: fmtImperial,
+                now: t2.addingTimeInterval(60),
+                cooldowns: cooldowns,
+                localTimeZone: utc,
+                uses24Hours: false
+            )
+            expectEqual(cityAAgain, nil)
+
+            // Rain divergence alert formats in inches and 12h clock
+            let divRows: [[HourlySample?]] = (0..<6).map { h in
+                if h >= 3 && h < 6 {
+                    return [sample(18, rain: 2.54), sample(18, rain: 0.0)]
+                }
+                return [sample(18, rain: 0.0), sample(18, rain: 0.0)]
+            }
+            let divComp = compare(divRows)
+            let divBody = AlertEngine.detectDivergenceAlert(
+                comparison: divComp,
+                settings: alertSettings,
+                formatter: fmtImperial,
+                timeZone: utc,
+                uses24Hours: false
+            )
+            expect(divBody?.contains("0.30 in") == true)
+            expect(divBody?.contains("3 PM") == true)
+
+            // SevereWeatherEngine honors inches & 12h clock
+            let heavyRows: [[HourlySample?]] = (0..<6).map { h in
+                h == 3 ? [sample(18, rain: 12.7), sample(18, rain: 12.7)] : [sample(18, rain: 0), sample(18, rain: 0)]
+            }
+            let sev = SevereWeatherEngine.evaluate(
+                comparison: compare(heavyRows),
+                formatter: fmtImperial,
+                timeZone: utc,
+                uses24Hours: false,
+                now: noon
+            )
+            expect(sev.first?.summary.contains("0.50 in/h") == true)
+            expect(sev.first?.summary.contains("3 PM") == true)
+
+            // Cooldown map pruning caps at 64 entries and drops expired keys
+            var oversized: [String: Date] = [:]
+            for i in 0..<80 {
+                oversized["key-\(i)"] = noon.addingTimeInterval(-Double(i) * 60)
+            }
+            oversized["expired"] = noon.addingTimeInterval(-30 * 3600)
+            let pruned = AlertEngine.prunedCooldowns(oversized, now: noon)
+            expectEqual(pruned.count, 64)
+            expect(pruned["expired"] == nil)
+            expect(pruned["key-0"] != nil)
+        }
+
+        test("search generation guard, keyboard shortcuts, and VoiceOver status-bar descriptions") {
+            var tracker = SearchGenerationTracker()
+            let g1 = tracker.begin()
+            expect(tracker.isCurrent(g1))
+            let g2 = tracker.begin()
+            expect(!tracker.isCurrent(g1))
+            expect(tracker.isCurrent(g2))
+
+            // Search & popover shortcuts
+            expectEqual(PopoverShortcuts.command(for: .character("k"), tab: .models, isCommandDown: true), .openCitySearch)
+            expectEqual(PopoverShortcuts.command(for: .character("f"), tab: .models, isCommandDown: true), .openCitySearch)
+            expectEqual(PopoverShortcuts.command(for: .character("["), tab: .models, isCommandDown: true), .stepCity(-1))
+            expectEqual(PopoverShortcuts.command(for: .character("]"), tab: .models, isCommandDown: true), .stepCity(1))
+            expectEqual(PopoverShortcuts.command(for: .character("0"), tab: .models, isCommandDown: true), .selectCurrentLocation)
+            expectEqual(PopoverShortcuts.searchCommand(for: .upArrow), .move(-1))
+            expectEqual(PopoverShortcuts.searchCommand(for: .downArrow), .move(1))
+            expectEqual(PopoverShortcuts.searchCommand(for: .returnKey), .confirm)
+            expectEqual(PopoverShortcuts.searchCommand(for: .escape), .dismiss)
+            expectEqual(PopoverShortcuts.searchCommand(for: .character("2"), isCommandDown: true), .selectCity(index: 1))
+            expectEqual(PopoverShortcuts.moveSelection(from: nil, by: 1, count: 3), 0)
+            expectEqual(PopoverShortcuts.moveSelection(from: nil, by: -1, count: 3), 2)
+            expectEqual(PopoverShortcuts.moveSelection(from: 2, by: 1, count: 3), 2)
+
+            // VoiceOver status-bar descriptions
+            expectEqual(
+                AccessibilityFormatting.statusBarDescription(cityName: nil, summary: nil, formatter: UnitFormatter()),
+                "Skysplit weather, no city selected"
+            )
+            let dryComp = temperatures([[20, 21, 20]])
+            let drySummary = ConsensusSummary(comparison: dryComp, isDaylight: true)
+            let descC = AccessibilityFormatting.statusBarDescription(
+                cityName: "Lisbon",
+                summary: drySummary,
+                formatter: UnitFormatter(temperature: .celsius, wind: .kmh)
+            )
+            expect(descC.contains("Lisbon") && descC.contains("20°") && descC.contains("degrees Celsius") && descC.contains("High agreement"))
+            let descF = AccessibilityFormatting.statusBarDescription(
+                cityName: "New York",
+                summary: drySummary,
+                formatter: UnitFormatter(temperature: .fahrenheit, wind: .mph)
+            )
+            expect(descF.contains("New York") && descF.contains("68°") && descF.contains("degrees Fahrenheit"))
         }
     }
 }

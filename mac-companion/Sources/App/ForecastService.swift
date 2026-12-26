@@ -356,8 +356,10 @@ struct ForecastService: Sendable {
     }
 
     func searchCities(_ query: String, language: String) async throws -> [City] {
+        let sanitized = ForecastAPI.sanitizeGeocodingQuery(query)
+        guard sanitized.count >= 2 else { return [] }
         do {
-            let data = try await data(from: ForecastAPI.geocodingURL(query: query, language: language))
+            let data = try await data(from: ForecastAPI.geocodingURL(query: sanitized, language: language))
             return try ForecastParser.geocoding(data)
         } catch {
             if Self.isCancellation(error) { throw CancellationError() }

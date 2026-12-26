@@ -135,6 +135,26 @@ struct MatrixView: View {
                 }
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Hourly \(data.metric.name.lowercased()) table in \(data.formatter.unitLabel(for: data.metric)) across \(data.models.count) models")
+        .accessibilityValue(selectedColumnSummary)
+        .accessibilityHint("Adjust value to step through hours")
+        .accessibilityAdjustableAction { direction in
+            guard !data.columns.isEmpty else { return }
+            let currentCol = scrubber.hour.flatMap(data.columnIndex(containing:)) ?? 0
+            let nextCol = min(max(currentCol + (direction == .increment ? 1 : -1), 0), data.columns.count - 1)
+            scrubber.isHoveringMatrix = false
+            scrubber.pinned = data.columns[nextCol].hours.lowerBound
+        }
+    }
+
+    private var selectedColumnSummary: String {
+        guard !data.columns.isEmpty else { return "" }
+        let idx = scrubber.hour.flatMap(data.columnIndex(containing:)) ?? 0
+        let col = data.columns[min(max(idx, 0), data.columns.count - 1)]
+        let when = data.labels.dayTime(col.time)
+        guard let median = col.consensus[data.metric]?.median else { return "\(when), no data" }
+        return "\(when), consensus \(data.formatter.detailed(median, metric: data.metric))"
     }
 
     private func hover(_ hour: Int?) {

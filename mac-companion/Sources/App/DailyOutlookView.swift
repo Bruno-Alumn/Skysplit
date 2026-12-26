@@ -329,7 +329,7 @@ private struct DayExpandedEnvelopePanel: View {
                 )
             }
 
-            DayPrecipitationSplitView(day: day, scheme: scheme)
+            DayPrecipitationSplitView(day: day, formatter: formatter, scheme: scheme)
 
             if !day.modelSummaries.isEmpty {
                 DayModelSummaryGrid(
@@ -520,6 +520,7 @@ private struct DailyEnvelopeSparklineCanvas: View {
 
 private struct DayPrecipitationSplitView: View {
     let day: DailyOutlook
+    let formatter: UnitFormatter
     let scheme: ColorScheme
 
     private var snowColor: Color {
@@ -539,6 +540,7 @@ private struct DayPrecipitationSplitView: View {
                 Image(systemName: "drop")
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 Text(totalCount > 0 ? "All \(totalCount) models dry" : "Dry")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
@@ -546,13 +548,13 @@ private struct DayPrecipitationSplitView: View {
         } else {
             let env = day.precipitationEnvelope
             let medianMm = env?.median ?? day.precipitation ?? 0
-            let totalText = Self.formatMm(medianMm)
+            let totalText = formatter.precipitation(medianMm)
             let rangeText: String? = (env.map { $0.count >= 2 && $0.max - $0.min >= 0.1 } == true)
-                ? "(\(Self.formatMmBare(env!.min))–\(Self.formatMm(env!.max)))"
+                ? "(\(formatter.precipitation(env!.min, includeUnit: false))–\(formatter.precipitation(env!.max)))"
                 : nil
-            let rainText = day.hasRain ? "Rain \(Self.formatMm(day.rainMm))" : nil
+            let rainText = day.hasRain ? "Rain \(formatter.precipitation(day.rainMm))" : nil
             let snowText = day.hasSnow
-                ? "Snow ~\(Self.formatCm(day.estimatedSnowCm)) (\(Self.formatMm(day.snowWaterEqMm)) liq.)"
+                ? "Snow ~\(formatter.snowDepth(day.estimatedSnowCm)) (\(formatter.precipitation(day.snowWaterEqMm)) liq.)"
                 : nil
 
             VStack(alignment: .leading, spacing: 4) {
@@ -632,18 +634,6 @@ private struct DayPrecipitationSplitView: View {
             )
         }
     }
-
-    private static func formatMmBare(_ mm: Double) -> String {
-        UnitFormatter.fixed(mm, mm >= 10 ? 0 : 1)
-    }
-
-    private static func formatMm(_ mm: Double) -> String {
-        "\(formatMmBare(mm)) mm"
-    }
-
-    private static func formatCm(_ cm: Double) -> String {
-        "\(UnitFormatter.fixed(cm, cm >= 10 ? 0 : 1)) cm"
-    }
 }
 
 private struct DayModelSummaryGrid: View {
@@ -664,13 +654,14 @@ private struct DayModelSummaryGrid: View {
                 let lo = item.lowTempC.map { formatter.temperature($0) } ?? "–"
                 let hi = item.highTempC.map { formatter.temperature($0) } ?? "–"
                 let rain: String? = item.totalPrecipMm.flatMap { mm in
-                    mm >= 0.1 ? "\(UnitFormatter.fixed(mm, mm >= 10 ? 0 : 1)) mm" : nil
+                    mm >= 0.1 ? formatter.precipitation(mm) : nil
                 }
 
                 HStack(spacing: 4) {
                     Circle()
                         .fill(model?.color(scheme) ?? .secondary)
                         .frame(width: 5.5, height: 5.5)
+                        .accessibilityHidden(true)
                     Text(model?.shortName ?? item.modelID)
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(.primary)
@@ -699,6 +690,11 @@ private struct DayModelSummaryGrid: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .strokeBorder(Theme.border(scheme, contrast: contrast), lineWidth: contrast == .increased ? 0.8 : 0.5)
+                )
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(
+                    "\(model?.name ?? item.modelID), low \(lo), high \(hi)"
+                        + (rain.map { ", precipitation \($0)" } ?? "")
                 )
             }
         }

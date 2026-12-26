@@ -384,8 +384,9 @@ enum ShareCardRenderer {
             cg.setFillColor(palette.rainFill.cgColor)
             let stepPx = plot.width / CGFloat(max(count, 1))
             let barHalfW = min(max(stepPx * 0.28, 3), 10)
+            let rainBarThreshold = snapshot.precipitationUnit == .inches ? 0.002 : 0.05
             for i in 0..<count {
-                guard let val = snapshot.envelopeMedian[i], val >= 0.05 else { continue }
+                guard let val = snapshot.envelopeMedian[i], val.isFinite, val >= rainBarThreshold else { continue }
                 let topY = yFor(val)
                 let barHeight = max(plot.maxY - topY, 4)
                 let cx = xFor(i)

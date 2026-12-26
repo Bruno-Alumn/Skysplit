@@ -19,9 +19,16 @@ struct CitySearchView: View {
         case result(City)
     }
 
+    private struct SearchTrigger: Equatable {
+        let query: String
+        let retryNonce: Int
+    }
+
     @State private var query: String
     @State private var phase = Phase.idle
     @State private var highlightedIndex: Int?
+    @State private var retryNonce = 0
+    @State private var searchTracker = SearchGenerationTracker()
     @FocusState private var isFocused: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -42,13 +49,17 @@ struct CitySearchView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                     TextField("Search for a city", text: $query)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13.5))
                         .focused($isFocused)
                         .onSubmit(confirmSelection)
+                        .accessibilityLabel("Search for a city")
+                        .accessibilityHint("Type at least 2 characters to search worldwide cities")
                     if phase == .searching {
                         ProgressView().controlSize(.small)
+                            .accessibilityLabel("Searching")
                     } else if !query.isEmpty {
                         Button {
                             query = ""
@@ -82,6 +93,7 @@ struct CitySearchView: View {
                     Button("Done") { isPresented = false }
                         .controlSize(.small)
                         .keyboardShortcut(.cancelAction)
+                        .accessibilityHint("Close city search")
                 }
             }
             .padding(.horizontal, Theme.margin)
@@ -124,9 +136,10 @@ struct CitySearchView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, Theme.margin)
                 .frame(height: 26)
+                .accessibilityHidden(true)
             }
         }
-        .task(id: query) { await search() }
+        .task(id: SearchTrigger(query: query, retryNonce: retryNonce)) { await search() }
         .task {
             store.refreshCityGlances()
             // The popover becomes the key window a moment after it shows up.
@@ -139,12 +152,17 @@ struct CitySearchView: View {
         }
     }
 
+    private var matchingSavedCities: [City] {
+        guard !sanitizedQuery.isEmpty else { return [] }
+        return store.cities.filter { $0.matchesSearchQuery(sanitizedQuery) }
+    }
+
     private var navigableItems: [NavItem] {
         switch phase {
         case let .results(cities):
             return City.disambiguated(cities).map { .result($0.city) }
         case .failed:
-            return []
+            return matchingSavedCities.map(NavItem.saved)
         case .idle, .searching:
             return [.currentLocation] + store.cities.map(NavItem.saved)
         }
@@ -154,17 +172,42 @@ struct CitySearchView: View {
     private var content: some View {
         switch phase {
         case let .results(cities) where cities.isEmpty:
-            message("No city matches \"\(trimmedQuery)\".")
+            VStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 22, weight: .light))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text("No city matches \"\(sanitizedQuery)\".")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                Text("Check spelling or try a nearby larger city.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Clear Search") {
+                    query = ""
+                    highlightedIndex = nil
+                    isFocused = true
+                }
+                .controlSize(.small)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 32)
+            .padding(.horizontal, 24)
         case let .results(cities):
             let items = City.disambiguated(cities)
             ForEach(Array(items.enumerated()), id: \.element.city.id) { index, item in
+                let saved = store.isCitySaved(item.city)
                 CityRow(
                     city: item.city,
                     detail: item.detail,
-                    isSelected: false,
+                    isSelected: store.city.map { $0.matchesSavedCity(item.city) && !$0.isCurrentLocation } ?? false,
+                    isSavedResult: saved,
                     isHighlighted: highlightedIndex == index,
                     glance: nil,
                     formatter: store.formatter,
+                    uses24Hours: store.resolvedUses24Hours,
                     shortcutHint: nil,
                     onRemove: nil
                 ) {
@@ -173,8 +216,64 @@ struct CitySearchView: View {
                 .id(NavItem.result(item.city))
             }
         case let .failed(failure):
-            message(failure.message)
+            VStack(spacing: 10) {
+                Image(systemName: failureIcon(for: failure))
+                    .font(.system(size: 22, weight: .light))
+                    .foregroundStyle(Theme.warning(scheme))
+                    .accessibilityHidden(true)
+                Text("Couldn't search cities")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(failure.message)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Try Again") {
+                    retrySearch()
+                }
+                .controlSize(.small)
+                .accessibilityHint("Retry searching for \(sanitizedQuery)")
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 26)
+            .padding(.horizontal, 24)
+
+            let localMatches = matchingSavedCities
+            if !localMatches.isEmpty {
+                Text("Saved matches")
+                    .textCase(.uppercase)
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 4)
+                    .padding(.bottom, 4)
+                ForEach(Array(localMatches.enumerated()), id: \.element.id) { index, city in
+                    let isSelected = city.id == store.city?.id && store.city?.isCurrentLocation != true
+                    CityRow(
+                        city: city,
+                        detail: city.subtitle,
+                        isSelected: isSelected,
+                        isSavedResult: false,
+                        isHighlighted: highlightedIndex == index,
+                        glance: store.cityGlances[city.id],
+                        formatter: store.formatter,
+                        uses24Hours: store.resolvedUses24Hours,
+                        shortcutHint: nil,
+                        onRemove: nil
+                    ) {
+                        pick(city)
+                    }
+                    .id(NavItem.saved(city))
+                }
+            }
         case .idle, .searching:
+            if sanitizedQuery.count == 1 {
+                Text("Type at least 2 characters to search worldwide cities.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+            }
             let located = store.locatedCity ?? (store.city?.isCurrentLocation == true ? store.city : nil)
             let locatedGlance = located.flatMap { store.cityGlances[$0.id] }
             CurrentLocationRow(
@@ -183,6 +282,7 @@ struct CitySearchView: View {
                 isHighlighted: highlightedIndex == 0,
                 glance: locatedGlance,
                 formatter: store.formatter,
+                uses24Hours: store.resolvedUses24Hours,
                 shortcutHint: "⌘0"
             ) {
                 store.useCurrentLocation()
@@ -191,7 +291,29 @@ struct CitySearchView: View {
             .id(NavItem.currentLocation)
 
             if store.cities.isEmpty {
-                message("Skysplit compares six weather models for one place.\nSearch for your city to start.")
+                VStack(spacing: 8) {
+                    Image(systemName: "cloud.sun.fill")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(Theme.accent(scheme), Color(hex: scheme == .dark ? 0xF5BE41 : 0xE5980B))
+                        .font(.system(size: 26, weight: .medium))
+                        .accessibilityHidden(true)
+                    Text("Compare weather models")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text("Skysplit compares leading forecast models side by side for any city — showing where they agree and where they split.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Text("Search above or pick Current location to start.")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 30)
+                .padding(.horizontal, 24)
+                .accessibilityElement(children: .combine)
             } else {
                 Text("Saved cities")
                     .textCase(.uppercase)
@@ -207,9 +329,11 @@ struct CitySearchView: View {
                         city: city,
                         detail: city.subtitle,
                         isSelected: isSelected,
+                        isSavedResult: false,
                         isHighlighted: highlightedIndex == index + 1,
                         glance: store.cityGlances[city.id],
                         formatter: store.formatter,
+                        uses24Hours: store.resolvedUses24Hours,
                         shortcutHint: index < 9 ? "⌘\(index + 1)" : nil,
                         onRemove: store.cities.count > 1 ? { store.remove(city) } : nil
                     ) {
@@ -218,6 +342,15 @@ struct CitySearchView: View {
                     .id(NavItem.saved(city))
                 }
             }
+        }
+    }
+
+    private func failureIcon(for failure: FetchFailure) -> String {
+        switch failure {
+        case .offline: return "wifi.slash"
+        case .timedOut: return "clock.badge.exclamationmark"
+        case .rateLimited: return "hourglass"
+        default: return "exclamationmark.triangle"
         }
     }
 
@@ -242,6 +375,10 @@ struct CitySearchView: View {
             activate(items[idx])
             return
         }
+        if case .failed = phase {
+            retrySearch()
+            return
+        }
         if case let .results(cities) = phase, let first = City.disambiguated(cities).first?.city {
             pick(first)
         }
@@ -257,18 +394,8 @@ struct CitySearchView: View {
         }
     }
 
-    private func message(_ text: String) -> some View {
-        Text(text)
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 40)
-            .padding(.horizontal, 24)
-    }
-
-    private var trimmedQuery: String {
-        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var sanitizedQuery: String {
+        ForecastAPI.sanitizeGeocodingQuery(query)
     }
 
     private func pick(_ city: City) {
@@ -276,10 +403,15 @@ struct CitySearchView: View {
         isPresented = false
     }
 
-    /// Runs again each time the text changes, the previous run being cancelled.
+    private func retrySearch() {
+        retryNonce &+= 1
+    }
+
+    /// Runs again each time the text changes or Retry is tapped; monotonic generation prevents stale overwrites.
     private func search() async {
         highlightedIndex = nil
-        let text = trimmedQuery
+        let generation = searchTracker.begin()
+        let text = sanitizedQuery
         // The service only matches names from two letters on.
         guard text.count >= 2 else {
             phase = .idle
@@ -288,9 +420,9 @@ struct CitySearchView: View {
         phase = .searching
         // Waits for a pause in typing.
         try? await Task.sleep(nanoseconds: 300_000_000)
-        if Task.isCancelled { return }
-        let result = await store.searchCities(text)
-        if Task.isCancelled { return }
+        guard !Task.isCancelled, searchTracker.isCurrent(generation) else { return }
+        guard let result = await store.searchCitiesCancellable(text) else { return }
+        guard !Task.isCancelled, searchTracker.isCurrent(generation) else { return }
         switch result {
         case let .success(cities): phase = .results(cities)
         case let .failure(failure): phase = .failed(failure)
@@ -304,6 +436,7 @@ private struct CurrentLocationRow: View {
     let isHighlighted: Bool
     let glance: CityGlance?
     let formatter: UnitFormatter
+    let uses24Hours: Bool
     let shortcutHint: String?
     let onPick: () -> Void
 
@@ -321,6 +454,7 @@ private struct CurrentLocationRow: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Theme.accent(scheme))
                     .frame(width: 16)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Current location")
                         .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
@@ -340,6 +474,7 @@ private struct CurrentLocationRow: View {
                     CityGlanceBadge(
                         glance: glance,
                         timeZone: locatedCity?.timeZone ?? .current,
+                        uses24Hours: uses24Hours,
                         formatter: formatter
                     )
                 }
@@ -354,6 +489,7 @@ private struct CurrentLocationRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(spokenLabel)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -361,9 +497,24 @@ private struct CurrentLocationRow: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(isHighlighted ? Theme.accent(scheme).opacity(0.55) : Color.clear, lineWidth: 1)
+                .strokeBorder(
+                    isHighlighted ? Theme.accent(scheme).opacity(effectiveContrast == .increased ? 0.85 : 0.55) : Color.clear,
+                    lineWidth: effectiveContrast == .increased ? 1.5 : 1
+                )
         )
         .onHover { isHovered = $0 }
+    }
+
+    private var spokenLabel: String {
+        var parts = ["Current location"]
+        if let locatedCity, locatedCity.name != City.currentLocationName {
+            parts.append(locatedCity.name)
+        }
+        if let temp = glance?.temperature {
+            parts.append("\(formatter.temperature(temp.median)) \(formatter.temperature.spokenName)")
+        }
+        if isSelected { parts.append("selected") }
+        return parts.joined(separator: ", ")
     }
 
     private var rowFill: Color {
@@ -377,9 +528,11 @@ private struct CityRow: View {
     let city: City
     let detail: String
     let isSelected: Bool
+    let isSavedResult: Bool
     let isHighlighted: Bool
     let glance: CityGlance?
     let formatter: UnitFormatter
+    let uses24Hours: Bool
     let shortcutHint: String?
     /// Nil when the city can't be removed.
     let onRemove: (() -> Void)?
@@ -400,9 +553,20 @@ private struct CityRow: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(isSelected ? Theme.accent(scheme) : Color.secondary)
                         .frame(width: 16)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(city.name)
-                            .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                        HStack(spacing: 5) {
+                            Text(city.name)
+                                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                            if isSavedResult {
+                                Text("Saved")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(Theme.accent(scheme))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Theme.accent(scheme).opacity(scheme == .dark ? 0.18 : 0.10)))
+                            }
+                        }
                         if !detail.isEmpty {
                             Text(detail)
                                 .font(.system(size: 11))
@@ -416,6 +580,7 @@ private struct CityRow: View {
                         CityGlanceBadge(
                             glance: glance,
                             timeZone: city.timeZone,
+                            uses24Hours: uses24Hours,
                             formatter: formatter
                         )
                     }
@@ -424,7 +589,9 @@ private struct CityRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
+            .accessibilityLabel(spokenLabel)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .modifier(RemoveAccessibilityAction(cityName: city.name, onRemove: onRemove))
 
             if let onRemove, isHovered {
                 Button(action: onRemove) {
@@ -458,7 +625,10 @@ private struct CityRow: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(isHighlighted ? Theme.accent(scheme).opacity(0.55) : Color.clear, lineWidth: 1)
+                .strokeBorder(
+                    isHighlighted ? Theme.accent(scheme).opacity(effectiveContrast == .increased ? 0.85 : 0.55) : Color.clear,
+                    lineWidth: effectiveContrast == .increased ? 1.5 : 1
+                )
         )
         .contextMenu {
             if let onRemove {
@@ -468,6 +638,17 @@ private struct CityRow: View {
         .onHover { isHovered = $0 }
     }
 
+    private var spokenLabel: String {
+        var parts = [city.name]
+        if !detail.isEmpty { parts.append(detail) }
+        if isSavedResult { parts.append("already saved") }
+        if let temp = glance?.temperature {
+            parts.append("\(formatter.temperature(temp.median)) \(formatter.temperature.spokenName)")
+        }
+        if isSelected { parts.append("selected") }
+        return parts.joined(separator: ", ")
+    }
+
     private var rowFill: Color {
         if isHighlighted { return Theme.accent(scheme).opacity(scheme == .dark ? 0.16 : 0.10) }
         if isHovered { return Color.primary.opacity(0.07) }
@@ -475,10 +656,24 @@ private struct CityRow: View {
     }
 }
 
+private struct RemoveAccessibilityAction: ViewModifier {
+    let cityName: String
+    let onRemove: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let onRemove {
+            content.accessibilityAction(named: Text("Remove \(cityName)"), onRemove)
+        } else {
+            content
+        }
+    }
+}
+
 /// Compact cached temperature, agreement dot, SF symbol, and 12-hour rain/spread preview.
 private struct CityGlanceBadge: View {
     let glance: CityGlance
     let timeZone: TimeZone
+    let uses24Hours: Bool
     let formatter: UnitFormatter
 
     @Environment(\.colorScheme) private var scheme
@@ -490,6 +685,7 @@ private struct CityGlanceBadge: View {
                     Image(systemName: glance.symbolName)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(glance.isRainExpected ? Theme.rain(scheme) : .secondary)
+                        .accessibilityHidden(true)
                     Text(formatter.temperature(temp.median))
                         .font(.system(size: 13, weight: .semibold))
                         .monospacedDigit()
@@ -497,6 +693,7 @@ private struct CityGlanceBadge: View {
                         Circle()
                             .fill(Theme.color(for: confidence, scheme: scheme))
                             .frame(width: 5.5, height: 5.5)
+                            .accessibilityHidden(true)
                     }
                 }
                 if let subtitle = detailText {
@@ -517,7 +714,7 @@ private struct CityGlanceBadge: View {
                 return ("Rain now", true)
             }
             if let rainStart = glance.rainStart {
-                return ("Rain \(TimeLabels(timeZone: timeZone).time(rainStart))", true)
+                return ("Rain \(TimeLabels(timeZone: timeZone, uses24Hours: uses24Hours).time(rainStart))", true)
             }
             if let outlook = glance.rainOutlook, outlook.totalModels >= 2 {
                 return ("\(outlook.rainyModels)/\(outlook.totalModels) rain", true)

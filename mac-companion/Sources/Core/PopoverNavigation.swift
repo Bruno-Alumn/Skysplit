@@ -147,3 +147,37 @@ enum PopoverShortcuts {
         return min(max(current + delta, 0), count - 1)
     }
 }
+
+/// Monotonic search-generation guard ensuring slow earlier geocoding responses never overwrite newer queries.
+struct SearchGenerationTracker: Equatable, Sendable {
+    private(set) var current: UInt64 = 0
+
+    @discardableResult
+    mutating func begin() -> UInt64 {
+        current &+= 1
+        return current
+    }
+
+    func isCurrent(_ generation: UInt64) -> Bool {
+        generation == current
+    }
+}
+
+/// VoiceOver description builders for the menu-bar status item and key controls.
+enum AccessibilityFormatting {
+    static func statusBarDescription(
+        cityName: String?,
+        summary: ConsensusSummary?,
+        formatter: UnitFormatter
+    ) -> String {
+        guard let cityName, !cityName.isEmpty else { return "Skysplit weather, no city selected" }
+        guard let summary, let temp = summary.temperature else { return "Skysplit weather for \(cityName)" }
+        var parts = ["Skysplit, \(cityName), \(formatter.temperature(temp.median)) \(formatter.temperature.spokenName)"]
+        if summary.isRainExpected, let outlook = summary.rainOutlook {
+            parts.append("\(outlook.rainyModels) of \(outlook.totalModels) models see rain")
+        } else if let confidence = summary.confidence {
+            parts.append("\(formatter.halfSpread(temp)), \(confidence.label) agreement")
+        }
+        return parts.joined(separator: ", ")
+    }
+}

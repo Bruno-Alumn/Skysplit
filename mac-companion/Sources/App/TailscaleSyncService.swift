@@ -92,6 +92,9 @@ final class TailscaleSyncService: ObservableObject {
     /// How this Mac names itself to other devices.
     let deviceName: String
 
+    /// Local-time formatter honoring the user's 12h/24h clock preference.
+    var localTimeLabels: TimeLabels { store.localTimeLabels }
+
     private let store: WeatherStore
     private let preferences: Preferences
     private let secrets: SyncSecretStore

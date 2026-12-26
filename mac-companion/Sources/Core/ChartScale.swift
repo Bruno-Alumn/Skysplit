@@ -15,10 +15,15 @@ struct ChartScale: Equatable, Sendable {
     }
 
     /// Enough to tell two ticks apart.
-    var decimals: Int { step < 1 ? 1 : 0 }
+    var decimals: Int {
+        if step < 0.1 - 1e-9 { return 2 }
+        if step < 1 - 1e-9 { return 1 }
+        return 0
+    }
 
     /// - Parameter values: in the displayed unit.
-    init(values: [Double], metric: Metric) {
+    /// - Parameter minSpan: optional override (e.g. `0.1` for precipitation in inches).
+    init(values: [Double], metric: Metric, minSpan customMinSpan: Double? = nil) {
         if metric == .clouds {
             (lower, upper, step) = (0, 100, 25)
             return
@@ -28,7 +33,8 @@ struct ChartScale: Equatable, Sendable {
         var low = finite.min() ?? 0
         var high = finite.max() ?? 0
         // A flat line in the middle of the chart says "models agree" better than a zoom on tenths of a degree.
-        let minSpan: Double = metric == .rain ? 1 : 4
+        let defaultSpan: Double = metric == .rain ? 1 : 4
+        let minSpan = (customMinSpan.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }) ?? defaultSpan
         if metric == .temperature {
             if high - low < minSpan {
                 let middle = (low + high) / 2
