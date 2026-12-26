@@ -195,7 +195,10 @@ struct DailyOutlook: Equatable, Sendable {
             guard !wetSnowRatios.isEmpty else { return 0.0 }
             let raw: Double?
             if useWeights && wetSnowRatios.filter(\.isRanked).count >= 2 {
-                raw = ConsensusEngine.weightedMean(of: wetSnowRatios.map { ($0.value, $0.weight) })
+                raw = ConsensusEngine.weightedMean(
+                    of: wetSnowRatios.map { ($0.value, $0.weight) },
+                    minOutlierDelta: ConsensusEngine.snowRatioMinOutlierDelta
+                )
             } else {
                 raw = ConsensusEngine.median(wetSnowRatios.map(\.value))
             }

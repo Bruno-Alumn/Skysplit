@@ -4,6 +4,7 @@ import Foundation
 /// Why a model has no forecast.
 enum FetchFailure: Error, Equatable, Sendable {
     case offline
+    case captivePortal
     case timedOut
     case rateLimited
     case server
@@ -13,6 +14,7 @@ enum FetchFailure: Error, Equatable, Sendable {
     var message: String {
         switch self {
         case .offline: return "Can't reach the server. Check your connection."
+        case .captivePortal: return "Network sign-in required. Open a browser to connect."
         case .timedOut: return "The server took too long to answer."
         case .rateLimited: return "Too many requests. Try again later."
         case .server: return "The server had a problem."
@@ -256,8 +258,11 @@ final class ForecastService: Sendable {
             throw AEMETError.noMunicipality
         }
 
-        // Primary: AEMET web geolocation endpoint (fast, lightweight HTML).
-        if let htmlData = try? await data(from: AEMET.geolocationURL(latitude: city.latitude, longitude: city.longitude)),
+        // Primary: AEMET web geolocation endpoint (fast, lightweight HTML — legitimately returns text/html).
+        if let htmlData = try? await data(
+            from: AEMET.geolocationURL(latitude: city.latitude, longitude: city.longitude),
+            allowHTML: true
+        ),
            let code = AEMET.parseMunicipalityID(fromGeolocationData: htmlData) {
             await aemetMunicipalities.store(
                 municipalityID: code,
@@ -347,6 +352,9 @@ final class ForecastService: Sendable {
             }
             guard let http = response as? HTTPURLResponse else {
                 guard data.count <= maxBytes else { throw FetchFailure.server }
+                if NetworkSecurity.isCaptivePortalHTML(contentType: nil, data: data) {
+                    throw FetchFailure.captivePortal
+                }
                 return data
             }
             if http.expectedContentLength > Int64(maxBytes) || data.count > maxBytes {
@@ -354,6 +362,12 @@ final class ForecastService: Sendable {
             }
             switch http.statusCode {
             case 200..<300:
+                if NetworkSecurity.isCaptivePortalHTML(
+                    contentType: http.value(forHTTPHeaderField: "Content-Type"),
+                    data: data
+                ) {
+                    throw FetchFailure.captivePortal
+                }
                 return data
             case 401, 403:
                 throw AEMETError.unauthorized
@@ -420,7 +434,7 @@ final class ForecastService: Sendable {
             let raw = try await data(from: endpoint.url)
             if Task.isCancelled { return nil }
             let now = Date()
-            let warnings = SevereWeatherParser.parse(provider: endpoint.provider, data: raw, now: now)
+            let warnings = try SevereWeatherParser.parseStrict(provider: endpoint.provider, data: raw, now: now)
             let entry = OfficialWarningsCache(fetchedAt: now, warnings: warnings)
             await cache.storeOfficialWarnings(entry, for: key)
             return entry
@@ -463,7 +477,11 @@ final class ForecastService: Sendable {
         }
     }
 
-    private func data(from url: URL, maxBytes: Int = ForecastService.maxResponseBytes) async throws -> Data {
+    private func data(
+        from url: URL,
+        maxBytes: Int = ForecastService.maxResponseBytes,
+        allowHTML: Bool = false
+    ) async throws -> Data {
         guard NetworkSecurity.isAllowedURL(url, policy: .forecastProviders) else {
             throw FetchFailure.server
         }
@@ -485,6 +503,9 @@ final class ForecastService: Sendable {
             }
             guard let http = response as? HTTPURLResponse else {
                 guard data.count <= maxBytes else { throw FetchFailure.server }
+                if !allowHTML && NetworkSecurity.isCaptivePortalHTML(contentType: nil, data: data) {
+                    throw FetchFailure.captivePortal
+                }
                 return data
             }
             if http.expectedContentLength > Int64(maxBytes) || data.count > maxBytes {
@@ -492,6 +513,13 @@ final class ForecastService: Sendable {
             }
             switch http.statusCode {
             case 200..<300:
+                if !allowHTML && NetworkSecurity.isCaptivePortalHTML(
+                    contentType: http.value(forHTTPHeaderField: "Content-Type"),
+                    data: data
+                ) {
+                    // Reject captive-portal HTML-200 cleanly without clearing rate limits or poisoning 429 cooldowns.
+                    throw FetchFailure.captivePortal
+                }
                 if !host.isEmpty { await hostRateLimiter.recordSuccess(host: host) }
                 return data
             case 429:
@@ -528,6 +556,9 @@ final class ForecastService: Sendable {
 
     private static func failure(for error: Error) -> FetchFailure {
         if let failure = error as? FetchFailure { return failure }
+        if let parseErr = error as? SevereWeatherParseError {
+            return parseErr == .captivePortalHTML ? .captivePortal : .server
+        }
         if let aemetError = error as? AEMETError {
             switch aemetError {
             case .unauthorized: return .invalidKey

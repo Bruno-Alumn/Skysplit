@@ -5,6 +5,8 @@ import Foundation
 enum ForecastAligner {
     /// Beyond that, we would be making up data.
     private static let maxInterpolationGap: TimeInterval = 6 * secondsPerHour
+    /// Hard cap on multi-hour precipitation step spans (parity with Android `ForecastAligner.MAX_PRECIP_STEP_HOURS`).
+    static let maxPrecipitationStepHours = 24
 
     /// - Returns: one entry per hour of the grid. Hours for which the model has no data are nil.
     static func align(_ forecast: ModelForecast, to grid: TimeGrid) -> [HourlySample?] {
@@ -13,15 +15,21 @@ enum ForecastAligner {
         let sorted = isSorted(rawPoints) ? rawPoints : rawPoints.sorted { $0.time < $1.time }
         let points = deduplicated(sorted)
 
-        // Index of the last point starting at or before the current hour.
+        // Index of the last point starting at or before the current hour, plus the last point carrying precip/prob.
         var cursor = -1
+        var lastPrecipCursor = -1
         return grid.indices.map { index in
             let time = grid.time(at: index)
-            while cursor + 1 < points.count, points[cursor + 1].time <= time { cursor += 1 }
+            while cursor + 1 < points.count, points[cursor + 1].time <= time {
+                cursor += 1
+                if points[cursor].precipitation != nil || points[cursor].precipitationProbability != nil {
+                    lastPrecipCursor = cursor
+                }
+            }
 
             let previous = cursor >= 0 ? points[cursor] : nil
             let next = cursor + 1 < points.count ? points[cursor + 1] : nil
-            let overlapping = overlappingPoints(points, cursor: cursor, time: time)
+            let overlapping = overlappingPoints(points, cursor: cursor, lastPrecipCursor: lastPrecipCursor, time: time)
             let precip = accumulate(overlapping, time: time)
             let sample = HourlySample(
                 temperature: interpolate(time, previous, next, \.temperature),
@@ -137,7 +145,8 @@ enum ForecastAligner {
             }
         }
         if let previous, let prevCode = previous.weatherCode {
-            let stepEnd = previous.time.addingTimeInterval(Double(max(1, previous.precipitationHours)) * secondsPerHour)
+            let clampedHours = min(max(1, previous.precipitationHours), maxPrecipitationStepHours)
+            let stepEnd = previous.time.addingTimeInterval(Double(clampedHours) * secondsPerHour)
             if time < stepEnd { return prevCode }
         }
         return nil
@@ -168,14 +177,16 @@ enum ForecastAligner {
 
     private static func longStep(_ point: ForecastPoint) -> PrecipitationStep? {
         if let step = point.precipitationStep { return step }
-        guard let amount = point.precipitation, amount.isFinite, amount >= 0, point.precipitationHours > 1 else {
+        let clampedHours = min(max(1, point.precipitationHours), maxPrecipitationStepHours)
+        guard let amount = point.precipitation, amount.isFinite, amount >= 0, clampedHours > 1 else {
             return nil
         }
-        return PrecipitationStep(start: point.time, hours: point.precipitationHours, total: amount)
+        return PrecipitationStep(start: point.time, hours: clampedHours, total: amount)
     }
 
     private static func effectivePrecipitationEnd(_ point: ForecastPoint, nextPoint: ForecastPoint?) -> Date {
-        let naturalEnd = point.time.addingTimeInterval(Double(max(1, point.precipitationHours)) * secondsPerHour)
+        let clampedHours = min(max(1, point.precipitationHours), maxPrecipitationStepHours)
+        let naturalEnd = point.time.addingTimeInterval(Double(clampedHours) * secondsPerHour)
         // Clamp pre-spread hourly points carrying step metadata so overlapping hourly points are never double-counted.
         if let nextPoint,
            nextPoint.time > point.time,
@@ -187,12 +198,27 @@ enum ForecastAligner {
     }
 
     /// Points whose precipitation period includes a part of the hour starting at `time`.
-    /// Periods don't overlap each other, so there are at most two of them.
-    private static func overlappingPoints(_ points: [ForecastPoint], cursor: Int, time: Date) -> [OverlappingEntry] {
+    /// Checks `lastPrecipCursor` when an intermediate non-precip point sits inside an active multi-hour step
+    /// (parity with Android `ForecastAligner`).
+    private static func overlappingPoints(
+        _ points: [ForecastPoint],
+        cursor: Int,
+        lastPrecipCursor: Int,
+        time: Date
+    ) -> [OverlappingEntry] {
         var result: [OverlappingEntry] = []
         let hourEnd = time.addingTimeInterval(secondsPerHour)
-        for offset in 0...1 {
-            let idx = cursor + offset
+        let primaryIdx: Int
+        if cursor >= 0,
+           points[cursor].precipitation == nil,
+           points[cursor].precipitationProbability == nil,
+           lastPrecipCursor >= 0 {
+            primaryIdx = lastPrecipCursor
+        } else {
+            primaryIdx = cursor
+        }
+        let candidateIndices: [Int] = (cursor + 1 != primaryIdx) ? [primaryIdx, cursor + 1] : [primaryIdx]
+        for idx in candidateIndices {
             guard idx >= 0, idx < points.count else { continue }
             let pt = points[idx]
             let nextPt = idx + 1 < points.count ? points[idx + 1] : nil

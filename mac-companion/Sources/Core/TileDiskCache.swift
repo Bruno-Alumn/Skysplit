@@ -38,6 +38,7 @@ final class TileDiskCache: @unchecked Sendable {
 
     private let directory: URL
     private let maxSize: Int
+    private let validateRasterImages: Bool
     private let clock: @Sendable () -> Date
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
@@ -48,9 +49,16 @@ final class TileDiskCache: @unchecked Sendable {
     /// - Parameters:
     ///   - directory: must not be used for anything else.
     ///   - maxSize: in bytes.
-    init(directory: URL, maxSize: Int = TileDiskCache.defaultMaxSize, clock: @escaping @Sendable () -> Date = { Date() }) {
+    ///   - validateRasterImages: when true, rejects non-PNG/JPEG/WebP writes and purges corrupt files on read.
+    init(
+        directory: URL,
+        maxSize: Int = TileDiskCache.defaultMaxSize,
+        validateRasterImages: Bool = false,
+        clock: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.directory = directory
         self.maxSize = maxSize
+        self.validateRasterImages = validateRasterImages
         self.clock = clock
     }
 
@@ -84,6 +92,10 @@ final class TileDiskCache: @unchecked Sendable {
                 delete(name)
                 return nil
             }
+            if validateRasterImages && !NetworkSecurity.isValidRasterImage(data) {
+                delete(name)
+                return nil
+            }
             lastRank += 1
             entry.rank = lastRank
             entries[name] = entry
@@ -93,7 +105,28 @@ final class TileDiskCache: @unchecked Sendable {
         }
     }
 
+    /// Reads cached tile bytes only when they pass PNG/JPEG/WebP magic-byte validation,
+    /// purging any corrupt or captive-portal HTML file found on disk.
+    func rasterData(for key: String) -> Data? {
+        guard let bytes = data(for: key) else { return nil }
+        guard NetworkSecurity.isValidRasterImage(bytes) else {
+            remove(key)
+            return nil
+        }
+        return bytes
+    }
+
+    /// Stores tile bytes only when they pass PNG/JPEG/WebP magic-byte validation so captive-portal
+    /// HTML or corrupt responses can never pollute the disk cache.
+    @discardableResult
+    func storeRasterTile(_ data: Data, for key: String, timeToLive: TimeInterval) -> Bool {
+        guard NetworkSecurity.isValidRasterImage(data) else { return false }
+        store(data, for: key, timeToLive: timeToLive)
+        return true
+    }
+
     func store(_ data: Data, for key: String, timeToLive: TimeInterval) {
+        if validateRasterImages && !NetworkSecurity.isValidRasterImage(data) { return }
         locked {
             load()
             let name = Self.name(of: key)

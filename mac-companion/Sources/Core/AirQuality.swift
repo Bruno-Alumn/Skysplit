@@ -73,17 +73,25 @@ struct AirQualityPoint: Codable, Equatable, Sendable {
     var olivePollen: Double?
     var ragweedPollen: Double?
 
+    private var validEuropeanAQI: Int? {
+        europeanAQI.flatMap { $0 >= 0 ? $0 : nil }
+    }
+
+    private var validUSAQI: Int? {
+        usAQI.flatMap { $0 >= 0 ? $0 : nil }
+    }
+
     func aqiValue(for scale: AQIScale) -> Int? {
         switch scale {
-        case .european: return europeanAQI ?? usAQI
-        case .us: return usAQI ?? europeanAQI
+        case .european: return validEuropeanAQI ?? validUSAQI
+        case .us: return validUSAQI ?? validEuropeanAQI
         }
     }
 
     func resolvedScale(preferring scale: AQIScale) -> AQIScale {
         switch scale {
-        case .european: return europeanAQI != nil ? .european : .us
-        case .us: return usAQI != nil ? .us : .european
+        case .european: return validEuropeanAQI != nil ? .european : .us
+        case .us: return validUSAQI != nil ? .us : .european
         }
     }
 

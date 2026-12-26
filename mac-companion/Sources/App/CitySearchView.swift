@@ -186,6 +186,8 @@ struct CitySearchView: View {
 
     private var navigableItems: [NavItem] {
         switch phase {
+        case let .results(items) where items.isEmpty:
+            return matchingSavedCities.map(NavItem.saved)
         case let .results(items):
             return items.map { .result($0.city) }
         case .failed:
@@ -222,6 +224,40 @@ struct CitySearchView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 32)
             .padding(.horizontal, 24)
+
+            let localMatches = City.disambiguatedSaved(matchingSavedCities)
+            if !localMatches.isEmpty {
+                Text("Saved matches")
+                    .textCase(.uppercase)
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 4)
+                    .padding(.bottom, 4)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(Array(localMatches.enumerated()), id: \.element.city.id) { index, item in
+                    let city = item.city
+                    let isSelected = city.id == store.city?.id && store.city?.isCurrentLocation != true
+                    CityRow(
+                        city: city,
+                        detail: item.detail,
+                        isSelected: isSelected,
+                        isSavedResult: false,
+                        isHighlighted: highlightedIndex == index,
+                        glance: store.cityGlances[city.id],
+                        formatter: store.formatter,
+                        uses24Hours: store.resolvedUses24Hours,
+                        shortcutHint: nil,
+                        onMoveUp: nil,
+                        onMoveDown: nil,
+                        onRemove: nil
+                    ) {
+                        pick(city)
+                    }
+                    .id(NavItem.saved(city))
+                }
+            }
         case let .results(items):
             ForEach(Array(items.enumerated()), id: \.element.city.id) { index, item in
                 let saved = store.isCitySaved(item.city)
@@ -395,6 +431,7 @@ struct CitySearchView: View {
     private func failureIcon(for failure: FetchFailure) -> String {
         switch failure {
         case .offline: return "wifi.slash"
+        case .captivePortal: return "wifi.exclamationmark"
         case .timedOut: return "clock.badge.exclamationmark"
         case .rateLimited: return "hourglass"
         default: return "exclamationmark.triangle"

@@ -566,6 +566,8 @@ enum RunTests {
         await pass8HardeningTests()
         print("Pass 9 Hardening: Menu Bar, Alerts, Radar Memory/Antimeridian, Accuracy Salvage & Export Parity")
         await pass9HardeningTests()
+        print("Pass 11 Hardening: Captive-Portal/Raster Security, Outlier-Resistant Consensus & DST/Chart/AQI Parity")
+        await pass11HardeningTests()
 
         print("")
         if failures.isEmpty {
@@ -11154,6 +11156,402 @@ enum RunTests {
             // Verify production defaults match spec
             expectEqual(HomeAssistantServer.defaultMaxConnections, 16)
             expectClose(HomeAssistantServer.defaultHeaderReadTimeout, 5.0)
+        }
+    }
+
+    // MARK: Pass 11 Hardening & Cross-Platform Contract Parity
+
+    static func pass11HardeningTests() async {
+        test("NetworkSecurity detects captive-portal HTML-200 and validates PNG/JPEG/WebP raster magic bytes") {
+            let validJSON = Data(#"{"hourly":{"time":[1797940800],"temperature_2m":[18.5]}}"#.utf8)
+            let validGeoJSON = Data(#"{"type":"FeatureCollection","features":[]}"#.utf8)
+            let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D])
+            let jpegBytes = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+            let webpBytes = Data([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50])
+
+            // 1. Content-Type HTML & XHTML detection (even with empty or JSON-looking body)
+            expect(NetworkSecurity.isCaptivePortalHTML(contentType: "text/html", data: validJSON))
+            expect(NetworkSecurity.isCaptivePortalHTML(contentType: "text/html; charset=utf-8", data: Data()))
+            expect(NetworkSecurity.isCaptivePortalHTML(contentType: "TEXT/HTML; charset=ISO-8859-1", data: validJSON))
+            expect(NetworkSecurity.isCaptivePortalHTML(contentType: "application/xhtml+xml; charset=utf-8", data: Data()))
+
+            // 2. Prefix sniffing when Content-Type is absent or spoofed as application/json / image/png
+            let htmlPayloads: [Data] = [
+                Data("<!DOCTYPE html><html><body>Hotel Wi-Fi Login</body></html>".utf8),
+                Data([0xEF, 0xBB, 0xBF]) + Data("  \r\n  <!doctype html><html></html>".utf8),
+                Data("\n\t<HTML lang=\"en\"><head><title>Sign in</title></head></html>".utf8),
+                Data("<head><meta http-equiv=\"refresh\" content=\"0;url=https://portal.local\"></head>".utf8),
+                Data("<body>Please authenticate</body>".utf8),
+                Data("<script>window.location='http://captive.apple.com'</script>".utf8),
+                Data("<!-- captive portal redirect -->\n<!DOCTYPE html><html></html>".utf8),
+                Data("<!-- proxy --><html lang=\"es\"><body>Login</body></html>".utf8),
+            ]
+            for payload in htmlPayloads {
+                expect(NetworkSecurity.isCaptivePortalHTML(contentType: "application/json", data: payload))
+                expect(NetworkSecurity.isCaptivePortalHTML(contentType: "image/png", data: payload))
+                expect(NetworkSecurity.isCaptivePortalHTML(contentType: nil, data: payload))
+            }
+
+            // 3. Clean JSON, GeoJSON, empty, and raster images must NOT false-positive as captive portal
+            expect(!NetworkSecurity.isCaptivePortalHTML(contentType: "application/json; charset=utf-8", data: validJSON))
+            expect(!NetworkSecurity.isCaptivePortalHTML(contentType: "application/geo+json", data: validGeoJSON))
+            expect(!NetworkSecurity.isCaptivePortalHTML(contentType: "image/png", data: pngBytes))
+            expect(!NetworkSecurity.isCaptivePortalHTML(contentType: "image/jpeg", data: jpegBytes))
+            expect(!NetworkSecurity.isCaptivePortalHTML(contentType: "image/webp", data: webpBytes))
+            expect(!NetworkSecurity.isCaptivePortalHTML(contentType: nil, data: Data()))
+
+            // 4. Raster magic-byte validation
+            expectEqual(NetworkSecurity.detectRasterImageFormat(pngBytes), .png)
+            expectEqual(NetworkSecurity.detectRasterImageFormat(jpegBytes), .jpeg)
+            expectEqual(NetworkSecurity.detectRasterImageFormat(webpBytes), .webp)
+            expect(NetworkSecurity.isValidRasterImage(pngBytes))
+            expect(NetworkSecurity.isValidRasterImage(jpegBytes))
+            expect(NetworkSecurity.isValidRasterImage(webpBytes))
+
+            let invalidRasterPayloads: [Data] = [
+                Data(),
+                Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A]), // truncated 7-byte PNG
+                Data([0xFF, 0xD8]),                               // truncated 2-byte JPEG
+                Data([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42]), // 11-byte WebP
+                Data([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]), // RIFF WAVE, not WEBP
+                Data("<html><body>Portal</body></html>".utf8),
+                Data("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".utf8),
+                validJSON,
+            ]
+            for bad in invalidRasterPayloads {
+                expectEqual(NetworkSecurity.detectRasterImageFormat(bad), nil)
+                expect(!NetworkSecurity.isValidRasterImage(bad))
+            }
+
+            // 5. TileDiskCache raster-tile guard rejects HTML/JSON writes and purges poisoned disk files on read
+            let dir = temporaryDirectory("raster-guard")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let disk = TileDiskCache(directory: dir, maxSize: 100_000)
+            let htmlTile = Data("<!DOCTYPE html><html><body>Login</body></html>".utf8)
+            expect(!disk.storeRasterTile(htmlTile, for: "https://tilecache.rainviewer.com/bad.png", timeToLive: 1200))
+            expectEqual(disk.count, 0)
+            expect(disk.storeRasterTile(pngBytes, for: "https://tilecache.rainviewer.com/good.png", timeToLive: 1200))
+            expectEqual(disk.rasterData(for: "https://tilecache.rainviewer.com/good.png"), pngBytes)
+            // Poison disk directly with non-image bytes via raw store, verify rasterData purges it
+            disk.store(htmlTile, for: "https://tilecache.rainviewer.com/poisoned.png", timeToLive: 1200)
+            expectEqual(disk.rasterData(for: "https://tilecache.rainviewer.com/poisoned.png"), nil)
+            expectEqual(disk.data(for: "https://tilecache.rainviewer.com/poisoned.png"), nil)
+        }
+
+        test("SevereWeatherParser.parseStrict rejects captive-portal HTML and error JSON so cached warnings are never wiped") {
+            let futureExpiry = "2026-12-26T20:00:00Z"
+            let html200 = Data("<!DOCTYPE html><html><body>Sign in to Wi-Fi</body></html>".utf8)
+            let brokenJSON = Data("{not valid json".utf8)
+            let errorJSON = Data(#"{"status":500,"title":"Unexpected Problem","detail":"Backend error"}"#.utf8)
+            let emptyNWS = Data(#"{"type":"FeatureCollection","features":[]}"#.utf8)
+            let emptyDWD = Data(#"{"alerts":[]}"#.utf8)
+            let validNWS = Data("""
+            {"type":"FeatureCollection","features":[{"id":"nws-1","properties":{"event":"Tornado Warning","severity":"Extreme","headline":"Tornado Warning","onset":"2026-12-22T11:00:00Z","expires":"\(futureExpiry)"}}]}
+            """.utf8)
+
+            for provider in [OfficialWarningProvider.nws, .metNorway, .brightSkyDWD] {
+                for bad in [html200, brokenJSON, errorJSON] {
+                    var threw = false
+                    do {
+                        _ = try SevereWeatherParser.parseStrict(provider: provider, data: bad, now: noon)
+                    } catch {
+                        threw = true
+                    }
+                    expect(threw, "parseStrict(\(provider)) must throw on corrupt/HTML/error payload")
+                }
+            }
+
+            let okEmptyNWS = try SevereWeatherParser.parseStrict(provider: .nws, data: emptyNWS, now: noon)
+            expectEqual(okEmptyNWS.count, 0)
+            let okEmptyDWD = try SevereWeatherParser.parseStrict(provider: .brightSkyDWD, data: emptyDWD, now: noon)
+            expectEqual(okEmptyDWD.count, 0)
+            let okActiveNWS = try SevereWeatherParser.parseStrict(provider: .nws, data: validNWS, now: noon)
+            expectEqual(okActiveNWS.count, 1)
+            expectEqual(okActiveNWS[0].severity, .extreme)
+        }
+
+        test("Provider parsers reject out-of-range physical sentinels and handle RTL/CJK geocoding commas") {
+            let t0 = Int(noon.timeIntervalSince1970)
+            let wildOM = Data("""
+            {"hourly":{
+              "time":[\(t0), \(t0 + 3600)],
+              "temperature_2m":[-999.0, 22.0],
+              "apparent_temperature":[5000.0, 21.0],
+              "wind_speed_10m":[5000.0, 4.0],
+              "wind_gusts_10m":[9999.0, 7.0],
+              "precipitation":[0.0, 999999.0],
+              "uv_index":[99.0, 4.0],
+              "weather_code":[999, 2]
+            }}
+            """.utf8)
+            let pts = try ForecastParser.openMeteo(wildOM)
+            expectEqual(pts.count, 2)
+            expectEqual(pts[0].temperature, nil)
+            expectEqual(pts[0].apparentTemperature, nil)
+            expectEqual(pts[0].windSpeed, nil)
+            expectEqual(pts[0].windGusts, nil)
+            expectEqual(pts[0].precipitation, nil)
+            expectEqual(pts[0].uvIndex, nil)
+            expectEqual(pts[0].weatherCode, nil)
+            expectClose(pts[1].temperature, 22.0)
+            expectClose(pts[1].windSpeed, 4.0)
+            expectEqual(pts[1].weatherCode, 2)
+
+            // RTL Arabic comma & CJK comma geocoding plans
+            let arabicPlan = ForecastAPI.geocodingSearchPlan(for: "القاهرة، مصر")
+            expectEqual(arabicPlan?.baseQuery, "القاهرة")
+            expectEqual(arabicPlan?.qualifier, "مصر")
+            let cjkPlan = ForecastAPI.geocodingSearchPlan(for: "東京、日本")
+            expectEqual(cjkPlan?.baseQuery, "東京")
+            expectEqual(cjkPlan?.qualifier, "日本")
+            let fullwidthPlan = ForecastAPI.geocodingSearchPlan(for: "大阪，日本")
+            expectEqual(fullwidthPlan?.baseQuery, "大阪")
+            expectEqual(fullwidthPlan?.qualifier, "日本")
+        }
+
+        test("Android<->Swift contract: accuracy-weighted consensus MAD outlier suppression (W1-W4) & slice daylight parity") {
+            // W1: rogue +30°C with heavy weight 2.5 is excluded; full envelope min/max/spread/count preserved
+            let w1Pairs: [(Double, Double)] = [(20.0, 1.0), (20.5, 1.0), (21.0, 1.0), (20.2, 1.0), (50.0, 2.5)]
+            let w1Env = ConsensusEngine.weightedEnvelope(of: w1Pairs)
+            expectClose(w1Env?.median, 20.425, accuracy: 1e-6)
+            expectClose(w1Env?.unweightedMedian, 20.5, accuracy: 1e-6)
+            expectClose(w1Env?.min, 20.0, accuracy: 1e-6)
+            expectClose(w1Env?.max, 50.0, accuracy: 1e-6)
+            expectClose(w1Env?.spread, 30.0, accuracy: 1e-6)
+            expectEqual(w1Env?.count, 5)
+
+            // W2: MAD == 0 + rogue -30°C with heavy weight 2.5
+            let w2Pairs: [(Double, Double)] = [(20.0, 2.0), (20.0, 1.5), (20.0, 1.0), (-10.0, 2.5)]
+            let w2Env = ConsensusEngine.weightedEnvelope(of: w2Pairs)
+            expectClose(w2Env?.median, 20.0, accuracy: 1e-6)
+            expectClose(w2Env?.unweightedMedian, 20.0, accuracy: 1e-6)
+            expectClose(w2Env?.spread, 30.0, accuracy: 1e-6)
+
+            // W3: existing normal spread (no outlier clipping)
+            let w3Pairs: [(Double, Double)] = [(20.0, 2.5), (14.0, 0.5), (15.0, 0.5)]
+            let w3Env = ConsensusEngine.weightedEnvelope(of: w3Pairs)
+            expectClose(w3Env?.median, 64.5 / 3.5, accuracy: 1e-6)
+            expectClose(w3Env?.unweightedMedian, 15.0, accuracy: 1e-6)
+
+            // W4: wide linear spread (no false clip)
+            let w4Pairs: [(Double, Double)] = [(10.0, 1.0), (20.0, 1.0), (30.0, 1.0), (40.0, 2.0)]
+            let w4Env = ConsensusEngine.weightedEnvelope(of: w4Pairs)
+            expectClose(w4Env?.median, 28.0, accuracy: 1e-6)
+            expectClose(w4Env?.unweightedMedian, 25.0, accuracy: 1e-6)
+
+            // End-to-end Comparison with rogue model +30°C off & metric-specific minOutlierDelta (clouds 25%, UV 3.0)
+            let grid = TimeGrid(start: noon, size: 4)
+            let ids = ["m1", "m2", "m3", "m4", "rogue"]
+            let weights = ["m1": 1.0, "m2": 1.0, "m3": 1.0, "m4": 1.0, "rogue": 2.5]
+            let samples: [String: [HourlySample?]] = [
+                "m1": Array(repeating: HourlySample(temperature: 20.0, uvIndex: 5.0, windSpeed: 3.0, precipitation: 0.0, cloudCover: 20.0), count: 4),
+                "m2": Array(repeating: HourlySample(temperature: 20.5, uvIndex: 5.2, windSpeed: 3.2, precipitation: 0.0, cloudCover: 25.0), count: 4),
+                "m3": Array(repeating: HourlySample(temperature: 21.0, uvIndex: 4.8, windSpeed: 3.1, precipitation: 0.0, cloudCover: 30.0), count: 4),
+                "m4": Array(repeating: HourlySample(temperature: 20.2, uvIndex: 5.0, windSpeed: 3.0, precipitation: 0.0, cloudCover: 22.0), count: 4),
+                "rogue": Array(repeating: HourlySample(temperature: 50.0, uvIndex: 14.0, windSpeed: 40.0, precipitation: 50.0, cloudCover: 100.0), count: 4),
+            ]
+            let comp = Comparison(grid: grid, modelIDs: ids, samples: samples, modelWeights: weights, daylight: [true, false, false, true])
+            expectClose(comp.consensus[0][.temperature]?.median, 20.425, accuracy: 1e-6)
+            expectClose(comp.consensus[0][.temperature]?.unweightedMedian, 20.5, accuracy: 1e-6)
+            expectClose(comp.consensus[0][.clouds]?.median, 24.25, accuracy: 1e-6) // rogue 100% excluded (> 25% delta)
+            expectClose(comp.consensus[0].uvIndex, 5.0, accuracy: 1e-6)            // rogue UV 14 excluded (> 3.0 delta)
+            expectClose(comp.consensus[1].uvIndex, 0.0, accuracy: 1e-6)            // night hour clamped to 0
+
+            // Comparison.slice preserves daylight-clamped UV without recomputing away daylight
+            let sliced = comp.slice(1..<3)
+            expectClose(sliced.consensus[0].uvIndex, 0.0, accuracy: 1e-6)
+            expectClose(sliced.consensus[1].uvIndex, 0.0, accuracy: 1e-6)
+
+            // Direct ConsensusEngine.consensus filters corrupt negative wind/rain/clouds and ignores negative rain in rainAgreement
+            let corruptSamples: [HourlySample?] = [
+                HourlySample(temperature: 15.0, windSpeed: -5.0, precipitation: -2.0, cloudCover: -10.0),
+                HourlySample(temperature: 15.0, windSpeed: 4.0, precipitation: 0.5, cloudCover: 120.0),
+                HourlySample(temperature: 15.0, windSpeed: 6.0, precipitation: 0.5, cloudCover: 60.0),
+            ]
+            let cleanCons = ConsensusEngine.consensus(of: corruptSamples)
+            expectEqual(cleanCons[.wind]?.count, 2)
+            expectClose(cleanCons[.wind]?.median, 5.0, accuracy: 1e-6)
+            expectEqual(cleanCons[.rain]?.count, 2)
+            expectEqual(cleanCons.rainAgreement, RainAgreement(rainyModels: 2, totalModels: 2))
+            expectEqual(cleanCons[.clouds]?.count, 2)
+            expectClose(cleanCons[.clouds]?.median, 80.0, accuracy: 1e-6) // 120 clamped to 100, median(60, 100) = 80
+        }
+
+        test("ForecastAligner preserves active 6h precipitation across intermediate temp-only points and caps step hours") {
+            let pts = [
+                ForecastPoint(time: hour(0), temperature: 10.0, precipitation: 6.0, precipitationHours: 6),
+                ForecastPoint(time: hour(3), temperature: 13.0, precipitation: nil, precipitationHours: 1),
+                ForecastPoint(time: hour(6), temperature: 16.0, precipitation: 0.0, precipitationHours: 6),
+            ]
+            let aligned = ForecastAligner.align(ModelForecast(modelID: "met", fetchedAt: noon, points: pts), to: TimeGrid(start: noon, size: 7))
+            for h in 0..<6 {
+                expectClose(aligned[h]?.precipitation, 1.0, accuracy: 1e-6)
+            }
+            expectClose(aligned[6]?.precipitation, 0.0, accuracy: 1e-6)
+
+            // Malformed giant precipitationHours is safely capped to 24h (parity with Android MAX_PRECIP_STEP_HOURS)
+            let giantStep = [
+                ForecastPoint(time: hour(0), temperature: 10.0, precipitation: 24.0, precipitationHours: 999_999),
+            ]
+            let giantAligned = ForecastAligner.align(ModelForecast(modelID: "bad", fetchedAt: noon, points: giantStep), to: TimeGrid(start: noon, size: 26))
+            expectClose(giantAligned[0]?.precipitation, 1.0, accuracy: 1e-6)
+            expectClose(giantAligned[23]?.precipitation, 1.0, accuracy: 1e-6)
+            expectEqual(giantAligned[24]?.precipitation, nil)
+        }
+
+        test("Android<->Swift contract: DST spring-forward, fall-back, midnight-DST & half-hour TZ alignment") {
+            let madrid = TimeZone(identifier: "Europe/Madrid")!
+            let ny = TimeZone(identifier: "America/New_York")!
+            let santiago = TimeZone(identifier: "America/Santiago")!
+            let kolkata = TimeZone(identifier: "Asia/Kolkata")!
+
+            // 1. Europe/Madrid 2026-03-29 spring-forward (23h day): 00:00 CET = 2026-03-28T23:00:00Z
+            let madridSpringStart = Date(timeIntervalSince1970: 1_774_738_800) // 2026-03-28 23:00Z
+            let madridSpringGrid = TimeGrid.starting(at: madridSpringStart, daysAfterToday: 0, timeZone: madrid)
+            expectEqual(madridSpringGrid.size, 23)
+            let springBlocks3h = madridSpringGrid.blocks(stepHours: 3, timeZone: madrid)
+            // First block 00:00..02:59 loses 02:00 -> only 2 hours (00:00 CET, 01:00 CET); remaining 7 blocks are 3h each
+            expectEqual(springBlocks3h.count, 8)
+            expectEqual(springBlocks3h[0].count, 2)
+            expectEqual(springBlocks3h[1].count, 3)
+
+            // Mixed 1h + 3h + 6h forecasts aligned on spring-forward grid
+            let m1h = ModelForecast(modelID: "m1h", fetchedAt: madridSpringStart, points: (0..<23).map { h in
+                ForecastPoint(time: madridSpringGrid.time(at: h), temperature: 10.0 + Double(h), precipitation: 0.0)
+            })
+            let m3h = ModelForecast(modelID: "m3h", fetchedAt: madridSpringStart, points: stride(from: 0, to: 25, by: 3).map { h in
+                ForecastPoint(time: madridSpringStart.addingTimeInterval(Double(h) * 3600), temperature: 10.0 + Double(h), precipitation: 3.0, precipitationHours: 3)
+            })
+            let springComp = Comparison(forecasts: [m1h, m3h], grid: madridSpringGrid)
+            expectEqual(springComp.consensus.count, 23)
+            expectClose(springComp.sample("m3h", at: 2)?.temperature, 12.0, accuracy: 1e-6)
+            expectClose(springComp.sample("m3h", at: 2)?.precipitation, 1.0, accuracy: 1e-6)
+
+            // 2. Europe/Madrid 2026-10-25 fall-back (25h day): 00:00 CEST = 2026-10-24T22:00:00Z
+            let madridFallStart = Date(timeIntervalSince1970: 1_792_879_200) // 2026-10-24 22:00Z
+            let madridFallGrid = TimeGrid.starting(at: madridFallStart, daysAfterToday: 0, timeZone: madrid)
+            expectEqual(madridFallGrid.size, 25)
+            let fallBlocks3h = madridFallGrid.blocks(stepHours: 3, timeZone: madrid)
+            // First block 00:00..02:59 repeats 02:00 -> 4 hours!
+            expectEqual(fallBlocks3h.count, 8)
+            expectEqual(fallBlocks3h[0].count, 4)
+
+            // 3. America/New_York 2026-03-08 (23h) & 2026-11-01 (25h)
+            let nySpringStart = Date(timeIntervalSince1970: 1_772_946_000) // 2026-03-08 05:00Z = 00:00 EST
+            expectEqual(TimeGrid.starting(at: nySpringStart, daysAfterToday: 0, timeZone: ny).size, 23)
+            let nyFallStart = Date(timeIntervalSince1970: 1_793_505_600)   // 2026-11-01 04:00Z = 00:00 EDT
+            expectEqual(TimeGrid.starting(at: nyFallStart, daysAfterToday: 0, timeZone: ny).size, 25)
+
+            // 4. America/Santiago 2026-09-06 midnight-DST spring-forward (00:00 -> 01:00 CLST = 04:00Z, 23h day)
+            let santiagoStart = Date(timeIntervalSince1970: 1_788_667_200) // 2026-09-06 04:00Z
+            let santiagoGrid = TimeGrid.starting(at: santiagoStart, daysAfterToday: 0, timeZone: santiago)
+            expectEqual(santiagoGrid.size, 23)
+
+            // 5. Asia/Kolkata +05:30 rollover (2026-06-20T18:45:00Z = 2026-06-21 00:15 IST)
+            let kolkataNow = Date(timeIntervalSince1970: 1_781_981_100)
+            let kolkataGrid = TimeGrid.starting(at: kolkataNow, daysAfterToday: 6, timeZone: kolkata)
+            let kolkataModel = ModelForecast(modelID: "ecmwf", fetchedAt: kolkataNow, points: kolkataGrid.indices.map { i in
+                ForecastPoint(time: kolkataGrid.time(at: i), temperature: 29.0, precipitation: 0.0)
+            })
+            let kolkataDays = DailyOutlook.days(in: Comparison(forecasts: [kolkataModel], grid: kolkataGrid), timeZone: kolkata, now: kolkataNow)
+            expectEqual(kolkataDays.count, 7)
+        }
+
+        test("Android<->Swift contract: AQI boundary tiers, pollen/negative AQI guards & ChartScale edge/overflow fixtures") {
+            // EEA boundaries: <20, <40, <60, <80, <100, >=100
+            expectEqual(AirQualityMetrics.severityTier(aqi: 19, scale: .european), 0)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 20, scale: .european), 1)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 39, scale: .european), 1)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 40, scale: .european), 2)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 59, scale: .european), 2)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 60, scale: .european), 3)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 79, scale: .european), 3)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 80, scale: .european), 4)
+            expectEqual(AirQualityMetrics.categoryLabel(aqi: 99, scale: .european), "Very poor")
+            expectEqual(AirQualityMetrics.categoryLabel(aqi: 100, scale: .european), "Extremely poor")
+
+            // US EPA boundaries: <=50, <=100, <=150, <=200, <=300, >300
+            expectEqual(AirQualityMetrics.severityTier(aqi: 50, scale: .us), 0)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 51, scale: .us), 1)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 100, scale: .us), 1)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 101, scale: .us), 2)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 150, scale: .us), 2)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 151, scale: .us), 3)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 200, scale: .us), 3)
+            expectEqual(AirQualityMetrics.severityTier(aqi: 201, scale: .us), 4)
+            expectEqual(AirQualityMetrics.categoryLabel(aqi: 300, scale: .us), "Very unhealthy")
+            expectEqual(AirQualityMetrics.categoryLabel(aqi: 301, scale: .us), "Hazardous")
+
+            // Negative AQI fallback + negative/NaN pollen guard
+            let aq = AirQualityPoint(time: noon, europeanAQI: -5, usAQI: 42, alderPollen: -1, birchPollen: .nan, grassPollen: 25)
+            expectEqual(aq.aqiValue(for: .european), 42)
+            expectEqual(aq.resolvedScale(preferring: .european), .us)
+            expectEqual(aq.pollenSummary.dominantType, "Grass")
+            expectEqual(aq.pollenSummary.level, .moderate)
+
+            // ChartScale fixtures: flat-zero rain, [-40, 50]°C, flat -40°C, hurricane 180 km/h, all-NaN, extreme overflow
+            let fixtures: [(values: [Double], metric: Metric)] = [
+                ([0.0, 0.0, -0.0], .rain),
+                ([-40.0, 50.0], .temperature),
+                ([-40.0, -40.0], .temperature),
+                ([0.0, 180.0], .wind),
+                ([.nan, .infinity, -.infinity], .temperature),
+                ([-1e308, 1e308], .temperature),
+                ([1e300, 1e300], .temperature),
+            ]
+            for (vals, metric) in fixtures {
+                let sc = ChartScale(values: vals, metric: metric)
+                expect(sc.lower.isFinite && sc.upper.isFinite && sc.step.isFinite)
+                expect(sc.step > 0 && sc.upper > sc.lower)
+                expect(!sc.ticks.isEmpty)
+                for tick in sc.ticks where tick == 0 {
+                    expect(tick.sign == .plus, "tick must never be signed -0.0")
+                }
+            }
+            let extremeTemp = ChartScale(values: [-40.0, 50.0], metric: .temperature)
+            expectEqual(extremeTemp.ticks, [-50.0, -25.0, 0.0, 25.0, 50.0])
+        }
+
+        test("Deterministic fuzz: outlier-weighted consensus invariance and raster/HTML validator safety") {
+            var state: UInt64 = 0x5EED_CAFE_1111_2026
+            func nextRand() -> UInt64 {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                return state
+            }
+            func nextUnit() -> Double {
+                Double(nextRand() >> 11) / Double(1 << 53)
+            }
+
+            // 1. 120 random tight clusters + 1 rogue outlier (+/- 25..60°C, weight up to 3.0)
+            for _ in 0..<120 {
+                let base = -30.0 + nextUnit() * 75.0
+                var pairs: [(Double, Double)] = []
+                for _ in 0..<4 {
+                    let v = base + (nextUnit() - 0.5) * 2.0
+                    let w = 0.5 + nextUnit() * 1.5
+                    pairs.append((v, w))
+                }
+                let sign: Double = (nextRand() & 1) == 0 ? 1.0 : -1.0
+                let rogue = base + sign * (25.0 + nextUnit() * 35.0)
+                let rogueWeight = 1.0 + nextUnit() * 2.0
+                pairs.append((rogue, rogueWeight))
+
+                let env = ConsensusEngine.weightedEnvelope(of: pairs)!
+                expect(abs(env.median - base) <= 1.25, "rogue \(rogue) dragged weighted median \(env.median) away from cluster \(base)")
+                expectEqual(env.count, 5)
+            }
+
+            // 2. Random non-image buffers must not pass raster magic-byte validation unless starting with PNG/JPEG/WebP signature
+            for _ in 0..<80 {
+                let len = Int(nextRand() % 32)
+                var bytes = [UInt8](repeating: 0, count: len)
+                for i in 0..<len { bytes[i] = UInt8(truncatingIfNeeded: nextRand()) }
+                let data = Data(bytes)
+                let isPNG = len >= 8 && bytes.prefix(8).elementsEqual([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+                let isJPEG = len >= 3 && bytes.prefix(3).elementsEqual([0xFF, 0xD8, 0xFF])
+                let isWebP = len >= 12 && bytes[0..<4].elementsEqual([0x52, 0x49, 0x46, 0x46]) && bytes[8..<12].elementsEqual([0x57, 0x45, 0x42, 0x50])
+                expectEqual(NetworkSecurity.isValidRasterImage(data), isPNG || isJPEG || isWebP)
+            }
         }
     }
 }

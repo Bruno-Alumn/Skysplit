@@ -609,7 +609,7 @@ enum AEMET {
                 for entry in day.temperatura?.elements ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
                           let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &tempSeen),
-                          let val = parseDouble(entry.value) else { continue }
+                          let val = parseTemperature(entry.value) else { continue }
                     buckets[date, default: HourBucket()].temperature = val
                 }
 
@@ -617,7 +617,7 @@ enum AEMET {
                 for entry in day.sensTermica?.elements ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
                           let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &feelsSeen),
-                          let val = parseDouble(entry.value) else { continue }
+                          let val = parseTemperature(entry.value) else { continue }
                     buckets[date, default: HourBucket()].apparentTemperature = val
                 }
 
@@ -659,15 +659,15 @@ enum AEMET {
                         if let dirCode = entry.direccion?.first, let degrees = windDirectionDegrees(dirCode) {
                             bucket.windDirection = degrees
                         }
-                        if let speedStr = entry.velocidad?.first, let speedKmh = parseNonNegative(speedStr) {
+                        if let speedStr = entry.velocidad?.first, let speedKmh = parseNonNegative(speedStr, max: 540.0) {
                             bucket.windSpeed = speedKmh / 3.6
                         }
-                        if let gustKmh = parsedGust {
+                        if let gustKmh = parsedGust, gustKmh <= 540.0 {
                             bucket.windGusts = gustKmh / 3.6
                             gustSeen[h] = max(gustSeen[h, default: 0], windSeen[h, default: 0])
                         }
                         buckets[date] = bucket
-                    } else if let gustKmh = parsedGust {
+                    } else if let gustKmh = parsedGust, gustKmh <= 540.0 {
                         guard let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &gustSeen) else { continue }
                         buckets[date, default: HourBucket()].windGusts = gustKmh / 3.6
                     }
@@ -737,7 +737,7 @@ enum AEMET {
 
     private static let negativeZeroTolerance = 1e-6
 
-    /// Parses AEMET precipitation strings, treating `"Ip"` (inapreciable / trace) as `0.0` and rejecting `< -1e-6` as `nil`.
+    /// Parses AEMET precipitation strings, treating `"Ip"` (inapreciable / trace) as `0.0` and rejecting `< -1e-6` or `> 1000 mm` as `nil`.
     static func parsePrecipitation(_ raw: String?) -> Double? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
@@ -745,11 +745,17 @@ enum AEMET {
         if trimmed.caseInsensitiveCompare("Ip") == .orderedSame {
             return 0.0
         }
-        return parseNonNegative(trimmed)
+        return parseNonNegative(trimmed, max: 1000.0)
     }
 
-    private static func parseNonNegative(_ raw: String?) -> Double? {
+    private static func parseTemperature(_ raw: String?) -> Double? {
+        guard let val = parseDouble(raw), (-100.0...70.0).contains(val) else { return nil }
+        return val
+    }
+
+    private static func parseNonNegative(_ raw: String?, max upper: Double? = nil) -> Double? {
         guard let val = parseDouble(raw), val >= -negativeZeroTolerance else { return nil }
+        if let upper, val > upper { return nil }
         return max(val, 0)
     }
 

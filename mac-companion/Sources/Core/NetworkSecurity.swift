@@ -249,6 +249,93 @@ enum NetworkSecurity {
         }
         return data
     }
+
+    // MARK: - Captive-portal HTML-200 & raster magic-byte validation
+
+    /// Supported raster tile formats validated strictly by file magic bytes.
+    enum RasterImageFormat: String, Equatable, Sendable {
+        case png
+        case jpeg
+        case webp
+    }
+
+    private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    private static let jpegSignature: [UInt8] = [0xFF, 0xD8, 0xFF]
+    private static let riffSignature: [UInt8] = [0x52, 0x49, 0x46, 0x46]
+    private static let webpSignature: [UInt8] = [0x57, 0x45, 0x42, 0x50]
+
+    /// Detects PNG (8-byte signature), JPEG (`FF D8 FF`), or WebP (`RIFF....WEBP`, >= 12 bytes)
+    /// directly from raw bytes before image decoding or disk caching.
+    static func detectRasterImageFormat(_ data: Data) -> RasterImageFormat? {
+        guard data.count >= 3 else { return nil }
+        let headerCount = min(data.count, 12)
+        var header = [UInt8](repeating: 0, count: headerCount)
+        data.copyBytes(to: &header, count: headerCount)
+
+        if headerCount >= 8 && header[0..<8].elementsEqual(pngSignature) {
+            return .png
+        }
+        if header[0..<3].elementsEqual(jpegSignature) {
+            return .jpeg
+        }
+        if headerCount >= 12 && header[0..<4].elementsEqual(riffSignature) && header[8..<12].elementsEqual(webpSignature) {
+            return .webp
+        }
+        return nil
+    }
+
+    /// True iff `data` begins with valid PNG, JPEG, or WebP magic bytes.
+    static func isValidRasterImage(_ data: Data) -> Bool {
+        detectRasterImageFormat(data) != nil
+    }
+
+    /// Detects captive-portal or proxy `HTTP 200 OK` HTML/XHTML interceptions from either the HTTP
+    /// `Content-Type` header (`text/html`, `application/xhtml+xml`) or the leading payload bytes
+    /// (after stripping optional UTF-8 BOM and leading ASCII whitespace).
+    /// Parity-aligned with Android `NetworkSecurity.isCaptivePortalHtml`.
+    static func isCaptivePortalHTML(contentType: String?, data: Data) -> Bool {
+        if let rawType = contentType {
+            let mediaType = rawType
+                .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+                .first?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+            if mediaType == "text/html" || mediaType == "application/xhtml+xml" {
+                return true
+            }
+        }
+
+        let clean = stripUTF8BOM(data)
+        guard !clean.isEmpty else { return false }
+
+        // Skip leading ASCII whitespace (` `, `\t`, `\r`, `\n`) without allocating the full payload.
+        var idx = clean.startIndex
+        let scanLimit = clean.index(clean.startIndex, offsetBy: min(clean.count, 512))
+        while idx < scanLimit {
+            let b = clean[idx]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                idx = clean.index(after: idx)
+            } else {
+                break
+            }
+        }
+        guard idx < scanLimit else { return false }
+
+        let endIdx = clean.index(idx, offsetBy: min(clean.distance(from: idx, to: clean.endIndex), 512))
+        let prefix = String(decoding: clean[idx..<endIdx], as: UTF8.self).lowercased()
+
+        if prefix.hasPrefix("<!doctype html")
+            || prefix.hasPrefix("<html")
+            || prefix.hasPrefix("<head")
+            || prefix.hasPrefix("<body")
+            || prefix.hasPrefix("<script") {
+            return true
+        }
+        if prefix.hasPrefix("<!--") && (prefix.contains("<html") || prefix.contains("<!doctype")) {
+            return true
+        }
+        return false
+    }
 }
 
 /// Decodes an individual JSON array element lossily so a single `null` or corrupt object never fails the whole array.

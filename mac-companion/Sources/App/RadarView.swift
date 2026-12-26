@@ -233,11 +233,15 @@ private struct RadarMap: View {
         let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
         return VStack(spacing: 8) {
             if radar.hasFailed {
-                Image(systemName: "icloud.slash")
+                Image(systemName: radar.isCaptivePortal ? "wifi.exclamationmark" : "icloud.slash")
                     .font(.system(size: 22, weight: .light))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Text("Couldn't load the radar.\nCheck your connection.")
+                Text(
+                    radar.isCaptivePortal
+                        ? "Network sign-in required.\nOpen a browser to connect."
+                        : "Couldn't load the radar.\nCheck your connection."
+                )
                     .font(.callout)
                     .multilineTextAlignment(.center)
                 Button("Try Again") { radar.retry() }
@@ -283,6 +287,8 @@ private struct RadarCanvas: View, Animatable {
     }
 
     private static let radarOpacity = 0.8
+    private static let darkMapMatrix = buildMapMatrix(.dark)
+    private static let lightMapMatrix = buildMapMatrix(.light)
 
     var body: some View {
         let _ = radar.revision
@@ -489,6 +495,10 @@ private struct RadarCanvas: View, Animatable {
     /// Colors of the map must be discreet, otherwise the rain is hard to see. In the dark theme, light becomes dark
     /// and the other way round. Same recipe as Skysplit for Android.
     static func mapMatrix(_ scheme: ColorScheme) -> ColorMatrix {
+        scheme == .dark ? darkMapMatrix : lightMapMatrix
+    }
+
+    private static func buildMapMatrix(_ scheme: ColorScheme) -> ColorMatrix {
         let isDark = scheme == .dark
         let saturation: Float = isDark ? 0 : 0.3
         let scale: Float = isDark ? -0.8 : 0.85

@@ -497,6 +497,12 @@ enum SevereWeatherEngine {
     }
 }
 
+/// Errors thrown by `SevereWeatherParser.parseStrict` when an endpoint returns HTML or malformed/error JSON.
+enum SevereWeatherParseError: Error, Equatable, Sendable {
+    case captivePortalHTML
+    case invalidPayload
+}
+
 /// JSON parsers for NOAA NWS, MET Norway MetAlerts 2.0, and Bright Sky DWD official weather warnings.
 enum SevereWeatherParser {
     private struct GeoJSONResponse: Decodable {
@@ -574,17 +580,34 @@ enum SevereWeatherParser {
     }
 
     static func parse(provider: OfficialWarningProvider, data: Data, now: Date = Date()) -> [WeatherAdvisory] {
+        (try? parseStrict(provider: provider, data: data, now: now)) ?? []
+    }
+
+    /// Strict parser that throws on captive-portal HTML, malformed JSON, or error JSON objects lacking
+    /// the expected `features`/`alerts` collection, so callers never overwrite cached active warnings
+    /// with an empty list on transient proxy/server errors.
+    static func parseStrict(provider: OfficialWarningProvider, data: Data, now: Date = Date()) throws -> [WeatherAdvisory] {
+        if NetworkSecurity.isCaptivePortalHTML(contentType: nil, data: data) {
+            throw SevereWeatherParseError.captivePortalHTML
+        }
         switch provider {
-        case .nws: return parseNWS(data, now: now)
-        case .metNorway: return parseMetNorway(data, now: now)
-        case .brightSkyDWD: return parseBrightSky(data, now: now)
+        case .nws: return try parseNWSStrict(data, now: now)
+        case .metNorway: return try parseMetNorwayStrict(data, now: now)
+        case .brightSkyDWD: return try parseBrightSkyStrict(data, now: now)
         }
     }
 
     static func parseNWS(_ data: Data, now: Date = Date()) -> [WeatherAdvisory] {
+        (try? parseNWSStrict(data, now: now)) ?? []
+    }
+
+    private static func parseNWSStrict(_ data: Data, now: Date = Date()) throws -> [WeatherAdvisory] {
         let clean = NetworkSecurity.stripUTF8BOM(data)
-        guard let decoded = try? JSONDecoder().decode(GeoJSONResponse.self, from: clean) else { return [] }
-        return (decoded.features?.elements ?? []).compactMap { feature in
+        let decoded = try JSONDecoder().decode(GeoJSONResponse.self, from: clean)
+        guard let features = decoded.features?.elements else {
+            throw SevereWeatherParseError.invalidPayload
+        }
+        return features.compactMap { feature in
             guard let p = feature.properties else { return nil }
             if isSuppressedStatus(p.status) { return nil }
             guard let severity = mapCAPSeverity(p.severity) else { return nil }
@@ -617,9 +640,16 @@ enum SevereWeatherParser {
     }
 
     static func parseMetNorway(_ data: Data, now: Date = Date()) -> [WeatherAdvisory] {
+        (try? parseMetNorwayStrict(data, now: now)) ?? []
+    }
+
+    private static func parseMetNorwayStrict(_ data: Data, now: Date = Date()) throws -> [WeatherAdvisory] {
         let clean = NetworkSecurity.stripUTF8BOM(data)
-        guard let decoded = try? JSONDecoder().decode(GeoJSONResponse.self, from: clean) else { return [] }
-        return (decoded.features?.elements ?? []).compactMap { feature in
+        let decoded = try JSONDecoder().decode(GeoJSONResponse.self, from: clean)
+        guard let features = decoded.features?.elements else {
+            throw SevereWeatherParseError.invalidPayload
+        }
+        return features.compactMap { feature in
             guard let p = feature.properties else { return nil }
             if isSuppressedStatus(p.status) { return nil }
             guard let severity = mapCAPSeverity(p.severity)
@@ -654,9 +684,16 @@ enum SevereWeatherParser {
     }
 
     static func parseBrightSky(_ data: Data, now: Date = Date()) -> [WeatherAdvisory] {
+        (try? parseBrightSkyStrict(data, now: now)) ?? []
+    }
+
+    private static func parseBrightSkyStrict(_ data: Data, now: Date = Date()) throws -> [WeatherAdvisory] {
         let clean = NetworkSecurity.stripUTF8BOM(data)
-        guard let decoded = try? JSONDecoder().decode(BrightSkyResponse.self, from: clean) else { return [] }
-        return (decoded.alerts?.elements ?? []).compactMap { alert in
+        let decoded = try JSONDecoder().decode(BrightSkyResponse.self, from: clean)
+        guard let alerts = decoded.alerts?.elements else {
+            throw SevereWeatherParseError.invalidPayload
+        }
+        return alerts.compactMap { alert in
             if isSuppressedStatus(alert.status) { return nil }
             guard let severity = mapCAPSeverity(alert.severity) else { return nil }
             guard let title = nonEmpty(alert.eventEn) ?? nonEmpty(alert.eventDe) ?? nonEmpty(alert.event) else { return nil }

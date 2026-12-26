@@ -868,8 +868,10 @@ final class WeatherStore: ObservableObject {
             if case let .failed(failure) = status(of: model) { return failure }
             return nil
         }
-        // Being offline explains everything else.
-        return failures.first { $0 == .offline } ?? failures.first
+        // Captive-portal sign-in and offline network state explain everything else.
+        return failures.first { $0 == .captivePortal }
+            ?? failures.first { $0 == .offline }
+            ?? failures.first
     }
 
     // MARK: - Cities
@@ -1848,14 +1850,30 @@ final class WeatherStore: ObservableObject {
             return
         }
 
-        let grid = TimeGrid.starting(at: now, hours: Self.horizonHours)
         let weights = weightConsensusByAccuracy ? AccuracyEngine.modelWeights(from: accuracy) : [:]
         // An hour is a day hour when the sun is up at its middle.
         let isDaylight: (Date) -> Bool = { time in
             Solar.isDaylight(at: time.addingTimeInterval(1800), latitude: city.latitude, longitude: city.longitude)
         }
-        let gridDaylight = grid.indices.map { isDaylight(grid.time(at: $0)) }
-        let comparison = Comparison(forecasts: enabled, grid: grid, modelWeights: weights, daylight: gridDaylight)
+        // Build the full 7-day grid once and derive the 48 h horizon via zero-recomputation slicing.
+        let daysGrid = TimeGrid.starting(
+            at: now,
+            daysAfterToday: DailyOutlook.daysAfterToday,
+            timeZone: city.timeZone
+        )
+        let fullDaylight = daysGrid.indices.map { isDaylight(daysGrid.time(at: $0)) }
+        let fullComparison = Comparison(forecasts: enabled, grid: daysGrid, modelWeights: weights, daylight: fullDaylight)
+
+        let comparison: Comparison
+        let gridDaylight: [Bool]
+        if daysGrid.size >= Self.horizonHours {
+            comparison = fullComparison.slice(0..<Self.horizonHours)
+            gridDaylight = Array(fullDaylight.prefix(Self.horizonHours))
+        } else {
+            let grid = TimeGrid.starting(at: now, hours: Self.horizonHours)
+            gridDaylight = grid.indices.map { isDaylight(grid.time(at: $0)) }
+            comparison = Comparison(forecasts: enabled, grid: grid, modelWeights: weights, daylight: gridDaylight)
+        }
         summary = ConsensusSummary(
             comparison: comparison,
             isDaylight: Solar.isDaylight(at: now, latitude: city.latitude, longitude: city.longitude)
@@ -1866,14 +1884,6 @@ final class WeatherStore: ObservableObject {
             customThresholds: customOutdoorThresholds,
             isDaylight: isDaylight
         )
-        // Goes further than the 48 h chart, whose first hours are the same.
-        let daysGrid = TimeGrid.starting(
-            at: now,
-            daysAfterToday: DailyOutlook.daysAfterToday,
-            timeZone: city.timeZone
-        )
-        let fullDaylight = daysGrid.indices.map { isDaylight(daysGrid.time(at: $0)) }
-        let fullComparison = Comparison(forecasts: enabled, grid: daysGrid, modelWeights: weights, daylight: fullDaylight)
         days = DailyOutlook.days(in: fullComparison, timeZone: city.timeZone, now: now)
         if let index = selectedDayIndex, !days.indices.contains(index) {
             selectedDayIndex = nil

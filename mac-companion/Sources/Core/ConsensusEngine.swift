@@ -221,23 +221,49 @@ struct Comparison: Equatable, Sendable {
         }
     }
 
+    private init(
+        grid: TimeGrid,
+        modelIDs: [String],
+        samples: [String: [HourlySample?]],
+        modelWeights: [String: Double],
+        isAccuracyWeighted: Bool,
+        consensus: [Consensus]
+    ) {
+        self.grid = grid
+        self.modelIDs = modelIDs
+        self.samples = samples
+        self.modelWeights = modelWeights
+        self.isAccuracyWeighted = isAccuracyWeighted
+        self.consensus = consensus
+    }
+
     func sample(_ modelID: String, at index: Int) -> HourlySample? {
         guard let hours = samples[modelID], hours.indices.contains(index) else { return nil }
         return hours[index]
     }
 
     /// Sub-window of this comparison, keeping only the hours in `range` clamped to the grid.
+    /// Slices precomputed consensus directly so daylight-clamped UV is preserved without redundant recomputation.
     func slice(_ range: Range<Int>) -> Comparison {
         let lower = min(max(range.lowerBound, 0), grid.size)
         let upper = min(max(range.upperBound, lower), grid.size)
         let clamped = lower..<upper
         let slicedGrid = TimeGrid(start: grid.time(at: lower), size: clamped.count)
         var slicedSamples: [String: [HourlySample?]] = [:]
+        slicedSamples.reserveCapacity(modelIDs.count)
         for id in modelIDs {
             guard let hours = samples[id] else { continue }
             slicedSamples[id] = clamped.map { hours.indices.contains($0) ? hours[$0] : nil }
         }
-        return Comparison(grid: slicedGrid, modelIDs: modelIDs, samples: slicedSamples, modelWeights: modelWeights)
+        let slicedConsensus = Array(consensus[clamped])
+        return Comparison(
+            grid: slicedGrid,
+            modelIDs: modelIDs,
+            samples: slicedSamples,
+            modelWeights: modelWeights,
+            isAccuracyWeighted: isAccuracyWeighted,
+            consensus: slicedConsensus
+        )
     }
 
     /// One column of the matrix, covering one or several hours.
@@ -473,6 +499,31 @@ enum ConsensusEngine {
     /// A spread of 3.0000000000000004 is still a spread of 3.
     private static let epsilon = 1e-6
 
+    /// Minimum MAD outlier floor per metric family (matching Android `ConsensusEngine` Pass 11 contract).
+    static let defaultMinOutlierDelta = 6.0
+    static let percentageMinOutlierDelta = 25.0
+    static let uvMinOutlierDelta = 3.0
+    static let snowRatioMinOutlierDelta = 0.4
+
+    private static func sanitizedMetricValue(_ sample: HourlySample, metric: Metric) -> Double? {
+        guard let raw = sample[metric], raw.isFinite else { return nil }
+        switch metric {
+        case .temperature:
+            return raw
+        case .wind, .rain:
+            return raw >= -epsilon ? max(raw, 0) : nil
+        case .clouds:
+            return raw >= -epsilon ? min(max(raw, 0), 100) : nil
+        }
+    }
+
+    private static func minOutlierDelta(for metric: Metric) -> Double {
+        switch metric {
+        case .clouds: return percentageMinOutlierDelta
+        case .temperature, .wind, .rain: return defaultMinOutlierDelta
+        }
+    }
+
     // MARK: - One hour
 
     static func consensus(of samples: [HourlySample?], isDaylight: Bool? = nil) -> Consensus {
@@ -481,7 +532,7 @@ enum ConsensusEngine {
 
         var envelopes: [Metric: Envelope] = [:]
         for metric in Metric.allCases {
-            envelopes[metric] = envelope(of: available.compactMap { $0[metric] })
+            envelopes[metric] = envelope(of: available.compactMap { sanitizedMetricValue($0, metric: metric) })
         }
         let humidityMedian = median(available.compactMap { $0.humidity.flatMap { $0.isFinite && $0 >= -epsilon ? min(max($0, 0), 100) : nil } })
         let dewPointMedian = median(available.compactMap(\.dewPoint)) ?? {
@@ -505,7 +556,10 @@ enum ConsensusEngine {
             windGusts: envelope(of: available.compactMap { $0.windGusts.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } }),
             windDirection: averageDirection(
                 available.compactMap { sample in
-                    sample.windDirection.map { (direction: $0, speed: max(sample.windSpeed ?? 0, 0)) }
+                    sample.windDirection.map { dir in
+                        let safeSpeed = (sample.windSpeed.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }) ?? 0
+                        return (direction: dir, speed: safeSpeed)
+                    }
                 }
             ),
             precipitationProbability: median(available.compactMap {
@@ -518,8 +572,8 @@ enum ConsensusEngine {
 
     /// Accuracy-weighted consensus preserving each metric's unweighted median in `Envelope.unweightedMedian`.
     /// When `rankedFlags` is provided, each metric requires at least 2 explicitly ranked models contributing
-    /// data to apply weighted mean, falling back cleanly to the unweighted median when short-horizon models
-    /// drop off mid-week so unranked models never suffer an arithmetic-mean cliff.
+    /// data to apply outlier-resistant weighted mean, falling back cleanly to the unweighted median when
+    /// short-horizon models drop off mid-week so unranked models never suffer an arithmetic-mean cliff.
     static func consensus(
         of samples: [HourlySample?],
         weights: [Double],
@@ -534,7 +588,7 @@ enum ConsensusEngine {
         }
         if paired.isEmpty { return Consensus() }
 
-        func envFor(_ extract: (HourlySample) -> Double?) -> Envelope? {
+        func envFor(minOutlierDelta: Double = defaultMinOutlierDelta, _ extract: (HourlySample) -> Double?) -> Envelope? {
             let items: [(value: Double, weight: Double, isRanked: Bool)] = paired.compactMap { item in
                 guard let v = extract(item.sample), v.isFinite else { return nil }
                 return (v, item.weight, item.isRanked)
@@ -542,12 +596,12 @@ enum ConsensusEngine {
             guard !items.isEmpty else { return nil }
             let rankedCount = items.filter(\.isRanked).count
             if rankedCount >= 2 {
-                return weightedEnvelope(of: items.map { ($0.value, $0.weight) })
+                return weightedEnvelope(of: items.map { ($0.value, $0.weight) }, minOutlierDelta: minOutlierDelta)
             }
             return envelope(of: items.map(\.value))
         }
 
-        func scalarFor(_ extract: (HourlySample) -> Double?) -> Double? {
+        func scalarFor(minOutlierDelta: Double = defaultMinOutlierDelta, _ extract: (HourlySample) -> Double?) -> Double? {
             let items: [(value: Double, weight: Double, isRanked: Bool)] = paired.compactMap { item in
                 guard let v = extract(item.sample), v.isFinite else { return nil }
                 return (v, item.weight, item.isRanked)
@@ -555,16 +609,20 @@ enum ConsensusEngine {
             guard !items.isEmpty else { return nil }
             let rankedCount = items.filter(\.isRanked).count
             if rankedCount >= 2 {
-                return weightedMean(of: items.map { ($0.value, $0.weight) })
+                return weightedMean(of: items.map { ($0.value, $0.weight) }, minOutlierDelta: minOutlierDelta)
             }
             return median(items.map(\.value))
         }
 
         var envelopes: [Metric: Envelope] = [:]
         for metric in Metric.allCases {
-            envelopes[metric] = envFor { $0[metric] }
+            envelopes[metric] = envFor(minOutlierDelta: minOutlierDelta(for: metric)) {
+                sanitizedMetricValue($0, metric: metric)
+            }
         }
-        let humidityWeighted = scalarFor { $0.humidity.flatMap { $0.isFinite && $0 >= -epsilon ? min(max($0, 0), 100) : nil } }
+        let humidityWeighted = scalarFor(minOutlierDelta: percentageMinOutlierDelta) {
+            $0.humidity.flatMap { $0.isFinite && $0 >= -epsilon ? min(max($0, 0), 100) : nil }
+        }
         let dewPointWeighted = scalarFor(\.dewPoint) ?? {
             if let temp = envelopes[.temperature]?.median, let humidityWeighted {
                 return Solar.dewPoint(temperature: temp, humidity: humidityWeighted)
@@ -573,7 +631,9 @@ enum ConsensusEngine {
         }()
         let rain = rainAgreement(of: paired.compactMap { $0.sample.rainAmount })
         let rankedWindCount = paired.filter { $0.isRanked && $0.sample.windDirection?.isFinite == true }.count
-        let rawUV = scalarFor { $0.uvIndex.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } }
+        let rawUV = scalarFor(minOutlierDelta: uvMinOutlierDelta) {
+            $0.uvIndex.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil }
+        }
         let resolvedUV: Double? = (rawUV != nil && isDaylight == false) ? 0.0 : rawUV
         return Consensus(
             envelopes: envelopes,
@@ -593,7 +653,7 @@ enum ConsensusEngine {
                     }
                 }
             ),
-            precipitationProbability: scalarFor {
+            precipitationProbability: scalarFor(minOutlierDelta: percentageMinOutlierDelta) {
                 $0.precipitationProbability.flatMap { $0.isFinite && $0 >= -epsilon ? min(max($0, 0), 100) : nil }
             },
             rainAgreement: rain,
@@ -601,13 +661,38 @@ enum ConsensusEngine {
         )
     }
 
-    static func weightedMean(of pairs: [(value: Double, weight: Double)]) -> Double? {
+    /// MAD-guarded accuracy-weighted mean matching Android `ConsensusEngine` Pass 11 contract.
+    /// For `>= 3` positive-weight finite pairs, excludes rogue outliers with `|v - median| > max(3.5 * 1.4826 * MAD, minOutlierDelta)`
+    /// whenever at least 2 inliers remain, preventing a single broken model from skewing weighted consensus.
+    static func weightedMean(
+        of pairs: [(value: Double, weight: Double)],
+        minOutlierDelta: Double = defaultMinOutlierDelta
+    ) -> Double? {
         let finitePairs = pairs.filter { $0.value.isFinite }
         if finitePairs.isEmpty { return nil }
         if finitePairs.count == 1 { return finitePairs[0].value }
+
+        let positivePairs = finitePairs.filter { $0.weight.isFinite && $0.weight > 0 }
+        guard !positivePairs.isEmpty else {
+            return median(finitePairs.map(\.value))
+        }
+        if positivePairs.count == 1 { return positivePairs[0].value }
+
+        let activePairs: [(value: Double, weight: Double)]
+        if positivePairs.count >= 3, let med = median(positivePairs.map(\.value)) {
+            let deviations = positivePairs.map { abs($0.value - med) }
+            let mad = median(deviations) ?? 0.0
+            let safeMinDelta = (minOutlierDelta.isFinite && minOutlierDelta > 0) ? minOutlierDelta : defaultMinOutlierDelta
+            let cutoff = max(3.5 * 1.4826 * mad, safeMinDelta)
+            let inliers = positivePairs.filter { abs($0.value - med) <= cutoff + 1e-9 }
+            activePairs = inliers.count >= 2 ? inliers : positivePairs
+        } else {
+            activePairs = positivePairs
+        }
+
         var weightedSum = 0.0
         var totalWeight = 0.0
-        for pair in finitePairs where pair.weight.isFinite && pair.weight > 0 {
+        for pair in activePairs {
             weightedSum += pair.value * pair.weight
             totalWeight += pair.weight
         }
@@ -618,12 +703,15 @@ enum ConsensusEngine {
         return median(finitePairs.map(\.value))
     }
 
-    static func weightedEnvelope(of pairs: [(value: Double, weight: Double)]) -> Envelope? {
+    static func weightedEnvelope(
+        of pairs: [(value: Double, weight: Double)],
+        minOutlierDelta: Double = defaultMinOutlierDelta
+    ) -> Envelope? {
         let finitePairs = pairs.filter { $0.value.isFinite }
         guard !finitePairs.isEmpty else { return nil }
         let values = finitePairs.map(\.value)
         guard let unweighted = median(values), let minVal = values.min(), let maxVal = values.max() else { return nil }
-        let weighted = weightedMean(of: finitePairs) ?? unweighted
+        let weighted = weightedMean(of: finitePairs, minOutlierDelta: minOutlierDelta) ?? unweighted
         return Envelope(
             median: weighted,
             min: minVal,
@@ -893,9 +981,9 @@ enum ConsensusEngine {
 
     /// - Parameter amounts: see `HourlySample.rainAmount`.
     static func rainAgreement(of amounts: [Double]) -> RainAgreement? {
-        let finite = amounts.filter(\.isFinite)
-        if finite.isEmpty { return nil }
-        return RainAgreement(rainyModels: finite.filter(isRain).count, totalModels: finite.count)
+        let valid = amounts.filter { $0.isFinite && $0 >= -epsilon }
+        if valid.isEmpty { return nil }
+        return RainAgreement(rainyModels: valid.filter(isRain).count, totalModels: valid.count)
     }
 
     /// Confidence is the weakest of temperature and rain confidences: models agreeing on the temperature don't help

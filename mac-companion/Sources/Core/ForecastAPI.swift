@@ -67,7 +67,8 @@ enum ForecastAPI {
 
         var baseQuery: String?
         var qualifier: String?
-        if let comma = primary.firstIndex(of: ",") {
+        let commaSeparators: Set<Character> = [",", "\u{060C}", "\u{3001}", "\u{FF0C}"]
+        if let comma = primary.firstIndex(where: { commaSeparators.contains($0) }) {
             let head = sanitizeGeocodingQuery(String(primary[..<comma]))
             let tail = sanitizeGeocodingQuery(String(primary[primary.index(after: comma)...]))
             if head.count >= 2, head != primary {
@@ -96,8 +97,9 @@ enum ForecastAPI {
     /// Falls back to unfiltered hits if none match so valid results are never hidden.
     static func filterGeocodingResults(_ cities: [City], qualifier: String?) -> [City] {
         guard let qualifier, !cities.isEmpty else { return cities }
+        let commaSeparators: Set<Character> = [",", "\u{060C}", "\u{3001}", "\u{FF0C}"]
         let tokens = qualifier
-            .split(whereSeparator: { $0 == "," || $0.isWhitespace })
+            .split(whereSeparator: { commaSeparators.contains($0) || $0.isWhitespace })
             .map { City.normalizedText(String($0)) }
             .filter { !$0.isEmpty }
         guard !tokens.isEmpty else { return cities }
@@ -335,9 +337,22 @@ enum ForecastParser {
     }
 
     /// Rejects physically impossible negatives (`< -1e-6`) as `nil` while clamping `-0.0` / rounding noise `[-1e-6, 0)` to `0.0`.
-    private static func nonNegative(_ value: Double?) -> Double? {
+    private static func nonNegative(_ value: Double?, max upper: Double? = nil) -> Double? {
         guard let value, value.isFinite, value >= -negativeZeroTolerance else { return nil }
+        if let upper, value > upper { return nil }
         return max(value, 0)
+    }
+
+    /// Physical terrestrial temperature bounds (`-100...70 °C`) rejecting corrupt sentinel payloads.
+    private static func validTemperature(_ value: Double?) -> Double? {
+        guard let value, value.isFinite, (-100.0...70.0).contains(value) else { return nil }
+        return value
+    }
+
+    /// Valid WMO weather interpretation code (`0...99`).
+    private static func validWMO(_ value: Int?) -> Int? {
+        guard let value, (0...99).contains(value) else { return nil }
+        return value
     }
 
     /// Rejects negative percentages (`< -1e-6`) as `nil`, clamps `[-1e-6, 0)` to `0.0`, and caps `> 100` to `100.0`.
@@ -388,7 +403,7 @@ enum ForecastParser {
             guard let ts = rawTime.value, ts.isFinite else { continue }
             let epoch = Int64(ts.rounded())
             rowByEpoch[epoch] = RawRow(epoch: epoch, index: index)
-            if let p = nonNegative(value(hourly.precipitation, index)) {
+            if let p = nonNegative(value(hourly.precipitation, index), max: 1000.0) {
                 precipByEpoch[epoch] = p
             }
             if let prob = percentage(value(hourly.precipitationProbability, index)) {
@@ -399,9 +414,9 @@ enum ForecastParser {
         let sortedRows = rowByEpoch.values.sorted { $0.epoch < $1.epoch }
         let points: [ForecastPoint] = sortedRows.map { row in
             let index = row.index
-            let temp = value(hourly.temperature, index)
+            let temp = validTemperature(value(hourly.temperature, index))
             let hum = percentage(value(hourly.humidity, index))
-            let dp = value(hourly.dewPoint, index) ?? {
+            let dp = validTemperature(value(hourly.dewPoint, index)) ?? {
                 if let temp, let hum { return Solar.dewPoint(temperature: temp, humidity: hum) }
                 return nil
             }()
@@ -412,18 +427,18 @@ enum ForecastParser {
             return ForecastPoint(
                 time: Date(timeIntervalSince1970: Double(row.epoch)),
                 temperature: temp,
-                apparentTemperature: value(hourly.apparentTemperature, index),
+                apparentTemperature: validTemperature(value(hourly.apparentTemperature, index)),
                 dewPoint: dp,
                 humidity: hum,
                 surfacePressure: validPressure(value(hourly.pressureMsl, index)) ?? validPressure(value(hourly.surfacePressure, index)),
-                uvIndex: nonNegative(value(hourly.uvIndex, index)),
-                windSpeed: nonNegative(value(hourly.windSpeed, index)),
-                windGusts: nonNegative(value(hourly.windGusts, index)),
+                uvIndex: nonNegative(value(hourly.uvIndex, index), max: 30.0),
+                windSpeed: nonNegative(value(hourly.windSpeed, index), max: 150.0),
+                windGusts: nonNegative(value(hourly.windGusts, index), max: 150.0),
                 windDirection: value(hourly.windDirection, index).map { positiveRemainder($0, 360) },
                 precipitation: shiftedPrecip,
                 precipitationProbability: shiftedProb,
                 cloudCover: percentage(value(hourly.cloudCover, index)),
-                weatherCode: intValue(hourly.weatherCode, index)
+                weatherCode: validWMO(intValue(hourly.weatherCode, index))
             )
         }
         return try withoutEmptyEnd(points.withPrecipitationSteps(stepHours: stepHours))
@@ -451,7 +466,7 @@ enum ForecastParser {
             guard let ts = rawTime.value, ts.isFinite else { continue }
             let epoch = Int64(ts.rounded())
             indexByEpoch[epoch] = index
-            if let p = nonNegative(value(hourly.precipitation, index)) {
+            if let p = nonNegative(value(hourly.precipitation, index), max: 1000.0) {
                 precipByEpoch[epoch] = p
             }
         }
@@ -460,8 +475,8 @@ enum ForecastParser {
             guard let index = indexByEpoch[epoch] else { return nil }
             let observation = HourlyObservation(
                 time: Date(timeIntervalSince1970: Double(epoch)),
-                temperature: value(hourly.temperature, index),
-                windSpeed: nonNegative(value(hourly.windSpeed, index)),
+                temperature: validTemperature(value(hourly.temperature, index)),
+                windSpeed: nonNegative(value(hourly.windSpeed, index), max: 150.0),
                 precipitation: precipByEpoch[epoch + 3_600]
             )
             let isEmpty = observation.temperature == nil && observation.windSpeed == nil
@@ -545,7 +560,7 @@ enum ForecastParser {
             let nextHour = next1?.details
             let nextHours = nextHour ?? next6?.details
             let symbolCode = next1?.summary?.symbolCode ?? next6?.summary?.symbolCode
-            let temp = finite(instant?.temperature?.value)
+            let temp = validTemperature(instant?.temperature?.value)
             let hum = percentage(instant?.humidity?.value)
             let dp: Double? = if let temp, let hum {
                 Solar.dewPoint(temperature: temp, humidity: hum)
@@ -558,10 +573,10 @@ enum ForecastParser {
                 dewPoint: dp,
                 humidity: hum,
                 surfacePressure: validPressure(instant?.pressure?.value),
-                windSpeed: nonNegative(instant?.windSpeed?.value),
-                windGusts: nonNegative(instant?.windGusts?.value),
+                windSpeed: nonNegative(instant?.windSpeed?.value, max: 150.0),
+                windGusts: nonNegative(instant?.windGusts?.value, max: 150.0),
                 windDirection: finite(instant?.windDirection?.value).map { positiveRemainder($0, 360) },
-                precipitation: nonNegative(nextHours?.precipitation?.value),
+                precipitation: nonNegative(nextHours?.precipitation?.value, max: 1000.0),
                 precipitationHours: nextHour != nil ? 1 : 6,
                 precipitationProbability: percentage(nextHours?.precipitationProbability?.value),
                 cloudCover: percentage(instant?.cloudCover?.value),
@@ -678,14 +693,14 @@ enum ForecastParser {
             throw ForecastParseError.noForecast
         }
 
-        func value(_ values: [LossyDouble]?, _ index: Int) -> Double? {
+        func value(_ values: [LossyDouble]?, _ index: Int, max upper: Double) -> Double? {
             guard let values, values.indices.contains(index) else { return nil }
-            return nonNegative(values[index].value)
+            return nonNegative(values[index].value, max: upper)
         }
 
         func aqiInt(_ values: [LossyDouble]?, _ index: Int) -> Int? {
-            guard let raw = value(values, index) else { return nil }
-            return Int(min(raw, 1_000).rounded())
+            guard let raw = value(values, index, max: 1_000) else { return nil }
+            return Int(raw.rounded())
         }
 
         var byEpoch: [Int64: AirQualityPoint] = [:]
@@ -693,15 +708,15 @@ enum ForecastParser {
             guard let ts = rawTS.value, ts.isFinite else { continue }
             let eu = aqiInt(hourly.europeanAQI, index)
             let us = aqiInt(hourly.usAQI, index)
-            let pm25 = value(hourly.pm25, index)
-            let pm10 = value(hourly.pm10, index)
-            let ozone = value(hourly.ozone, index)
-            let alder = value(hourly.alderPollen, index)
-            let birch = value(hourly.birchPollen, index)
-            let grass = value(hourly.grassPollen, index)
-            let mugwort = value(hourly.mugwortPollen, index)
-            let olive = value(hourly.olivePollen, index)
-            let ragweed = value(hourly.ragweedPollen, index)
+            let pm25 = value(hourly.pm25, index, max: 10_000)
+            let pm10 = value(hourly.pm10, index, max: 10_000)
+            let ozone = value(hourly.ozone, index, max: 10_000)
+            let alder = value(hourly.alderPollen, index, max: 100_000)
+            let birch = value(hourly.birchPollen, index, max: 100_000)
+            let grass = value(hourly.grassPollen, index, max: 100_000)
+            let mugwort = value(hourly.mugwortPollen, index, max: 100_000)
+            let olive = value(hourly.olivePollen, index, max: 100_000)
+            let ragweed = value(hourly.ragweedPollen, index, max: 100_000)
             let hasAny = eu != nil || us != nil || pm25 != nil || pm10 != nil || ozone != nil
                 || alder != nil || birch != nil || grass != nil || mugwort != nil || olive != nil || ragweed != nil
             guard hasAny else { continue }

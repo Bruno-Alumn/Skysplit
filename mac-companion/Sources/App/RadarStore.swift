@@ -25,6 +25,8 @@ enum RadarTile {
 enum RadarTileError: Error, Equatable {
     /// RainViewer returned HTTP 404/410 for a radar frame tile, indicating the manifest has expired.
     case expiredFrame
+    /// Captive portal / proxy intercepted the request with an HTTP 200 HTML sign-in page.
+    case captivePortal
 }
 
 /// Downloads the list of radar images and the tiles, and keeps tiles on the disk.
@@ -74,13 +76,19 @@ actor RadarTileLoader {
         var request = URLRequest(url: RainViewerParser.timelineURL)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await managedSession.session.data(for: request)
-        try check(response, isRainViewer: true, byteCount: data.count, maxBytes: Self.maxTimelineBytes)
+        try check(
+            response,
+            isRainViewer: true,
+            data: data,
+            maxBytes: Self.maxTimelineBytes,
+            expectRasterImage: false
+        )
         return try RainViewerParser.timeline(from: data)
     }
 
     func tile(_ address: String) async throws -> RadarTile {
         let isMap = MapTiles.isMap(address)
-        if let saved = disk?.data(for: address) {
+        if let saved = disk?.rasterData(for: address) {
             if let tile = Self.decode(saved, isMap: isMap) { return tile }
             // Better to download it again than to never display it.
             disk?.remove(address)
@@ -102,13 +110,19 @@ actor RadarTileLoader {
         }
         let (data, response) = try await managedSession.session.data(from: url)
         do {
-            try check(response, isRainViewer: !isMap, byteCount: data.count, maxBytes: Self.maxTileBytes)
+            try check(
+                response,
+                isRainViewer: !isMap,
+                data: data,
+                maxBytes: Self.maxTileBytes,
+                expectRasterImage: true
+            )
         } catch RadarTileError.expiredFrame {
             disk?.remove(address)
             throw RadarTileError.expiredFrame
         }
         guard let tile = Self.decode(data, isMap: isMap) else { throw URLError(.cannotDecodeContentData) }
-        disk?.store(
+        disk?.storeRasterTile(
             data,
             for: address,
             timeToLive: isMap ? TileDiskCache.mapTimeToLive : TileDiskCache.radarTimeToLive
@@ -125,7 +139,14 @@ actor RadarTileLoader {
         disk?.clearAll()
     }
 
-    private func check(_ response: URLResponse, isRainViewer: Bool, byteCount: Int, maxBytes: Int) throws {
+    private func check(
+        _ response: URLResponse,
+        isRainViewer: Bool,
+        data: Data,
+        maxBytes: Int,
+        expectRasterImage: Bool
+    ) throws {
+        let byteCount = data.count
         if let http = response as? HTTPURLResponse {
             if http.expectedContentLength > Int64(maxBytes) || byteCount > maxBytes {
                 throw URLError(.dataLengthExceedsMaximum)
@@ -148,17 +169,35 @@ actor RadarTileLoader {
             if !(200..<300).contains(http.statusCode) {
                 throw URLError(.badServerResponse)
             }
+            if NetworkSecurity.isCaptivePortalHTML(
+                contentType: http.value(forHTTPHeaderField: "Content-Type"),
+                data: data
+            ) {
+                throw RadarTileError.captivePortal
+            }
+            if expectRasterImage && !NetworkSecurity.isValidRasterImage(data) {
+                throw URLError(.cannotDecodeContentData)
+            }
             if isRainViewer {
                 rainViewerCooldownUntil = nil
             }
-        } else if byteCount > maxBytes {
-            throw URLError(.dataLengthExceedsMaximum)
+        } else {
+            if byteCount > maxBytes {
+                throw URLError(.dataLengthExceedsMaximum)
+            }
+            if NetworkSecurity.isCaptivePortalHTML(contentType: nil, data: data) {
+                throw RadarTileError.captivePortal
+            }
+            if expectRasterImage && !NetworkSecurity.isValidRasterImage(data) {
+                throw URLError(.cannotDecodeContentData)
+            }
         }
     }
 
-    /// - Returns: nil if it's not an image or exceeds safe pixel bounds.
+    /// - Returns: nil if it's not a valid PNG/JPEG/WebP image or exceeds safe pixel bounds.
     private static func decode(_ data: Data, isMap: Bool) -> RadarTile? {
         guard !data.isEmpty, data.count <= maxTileBytes,
+              NetworkSecurity.isValidRasterImage(data),
               let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
            let width = props[kCGImagePropertyPixelWidth] as? Int,
@@ -261,6 +300,8 @@ final class RadarStore: ObservableObject {
     @Published private(set) var isLoadingTimeline = false
     /// The list of images couldn't be fetched, and there is none to show.
     @Published private(set) var hasFailed = false
+    /// True when a captive portal intercepted the RainViewer timeline with an HTML sign-in page.
+    @Published private(set) var isCaptivePortal = false
     /// True when the currently shown RainViewer manifest has aged past expiry (`>= 30 min`) or returned 404/410.
     @Published private(set) var isTimelineStale = false
     @Published private(set) var frameIndex = 0
@@ -338,6 +379,15 @@ final class RadarStore: ObservableObject {
     func run(latitude: Double, longitude: Double) async {
         let place = WorldPoint(latitude: latitude, longitude: longitude)
         if location != place {
+            settleTask?.cancel()
+            settleTask = nil
+            cameraTask?.cancel()
+            cameraTask = nil
+            stormTrackTask?.cancel()
+            stormTrackTask = nil
+            downloads.values.forEach { $0.cancel() }
+            downloads = [:]
+            queue = []
             location = place
             camera = RadarCamera(center: place, zoom: RadarCamera.defaultZoom)
             stormTrack = nil
@@ -444,6 +494,7 @@ final class RadarStore: ObservableObject {
         lastNowcastKey = nil
         lastExpiredRefreshAt = nil
         isTimelineStale = false
+        isCaptivePortal = false
     }
 
     func retry() {
@@ -488,6 +539,7 @@ final class RadarStore: ObservableObject {
             let refreshedAt = Date()
             timelineFetchedAt = refreshedAt
             hasFailed = false
+            isCaptivePortal = false
             isTimelineStale = fresh.isExpired(now: refreshedAt)
             if fresh != timeline {
                 // Stays on the latest observed ("Now") image when it was the one shown, and on the same time otherwise.
@@ -507,6 +559,7 @@ final class RadarStore: ObservableObject {
             }
         } catch {
             if Task.isCancelled { return }
+            isCaptivePortal = (error as? RadarTileError) == .captivePortal
             hasFailed = timeline == nil
             if let current = timeline, current.isExpired(now: Date()) {
                 isTimelineStale = true

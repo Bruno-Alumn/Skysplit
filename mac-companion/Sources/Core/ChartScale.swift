@@ -30,12 +30,12 @@ struct ChartScale: Equatable, Sendable {
             return
         }
 
-        let finite = values.filter(\.isFinite)
+        let finite = values.filter { $0.isFinite && abs($0) <= 1e9 }
         var low = finite.min() ?? 0
         var high = finite.max() ?? 0
         // A flat line in the middle of the chart says "models agree" better than a zoom on tenths of a degree.
         let defaultSpan: Double = metric == .rain ? 1 : 4
-        let minSpan = (customMinSpan.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }) ?? defaultSpan
+        let minSpan = (customMinSpan.flatMap { $0.isFinite && $0 > 0 && $0 <= 1e6 ? $0 : nil }) ?? defaultSpan
         if metric == .temperature {
             if high - low < minSpan {
                 let middle = (low + high) / 2
@@ -51,19 +51,30 @@ struct ChartScale: Equatable, Sendable {
         var step = Self.roundStep((high - low) / 4)
         var lower = Self.cleanZero((low / step).rounded(.down) * step)
         var upper = Self.cleanZero((high / step).rounded(.up) * step)
+        if !(upper > lower) || !lower.isFinite || !upper.isFinite {
+            lower = Self.cleanZero(low)
+            upper = Self.cleanZero(low + max(step, minSpan))
+            step = Self.roundStep((upper - lower) / 4)
+        }
 
         // Refine oversized 5×10^k steps (e.g. -40..50°C or 0..100 mm) to 2.5×10^k (25, 250...)
         // when the initial bounds would leave only 2–3 ticks across a wide extreme range.
-        let initialTickCount = Int(((upper - lower) / step).rounded()) + 1
-        if initialTickCount <= 3, step >= 10 {
-            let half = step / 2
-            let halfLower = Self.cleanZero((low / half).rounded(.down) * half)
-            let halfUpper = Self.cleanZero((high / half).rounded(.up) * half)
-            let halfCount = Int(((halfUpper - halfLower) / half).rounded()) + 1
-            if (4...6).contains(halfCount) {
-                step = half
-                lower = halfLower
-                upper = halfUpper
+        let rawInitialIntervals = (upper - lower) / step
+        if rawInitialIntervals.isFinite, rawInitialIntervals >= 0, rawInitialIntervals <= 10_000 {
+            let initialTickCount = Int(rawInitialIntervals.rounded()) + 1
+            if initialTickCount <= 3, step >= 10 {
+                let half = step / 2
+                let halfLower = Self.cleanZero((low / half).rounded(.down) * half)
+                let halfUpper = Self.cleanZero((high / half).rounded(.up) * half)
+                let rawHalfIntervals = (halfUpper - halfLower) / half
+                if rawHalfIntervals.isFinite, rawHalfIntervals >= 0, rawHalfIntervals <= 10_000 {
+                    let halfCount = Int(rawHalfIntervals.rounded()) + 1
+                    if (4...6).contains(halfCount) {
+                        step = half
+                        lower = halfLower
+                        upper = halfUpper
+                    }
+                }
             }
         }
 

@@ -175,7 +175,7 @@ private struct ChartPlotCard: View, Equatable {
             }
             HStack(spacing: 5) {
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(ChartCanvas.bandColor(scheme))
+                    .fill(ChartCanvas.bandColor(scheme, contrast: contrast))
                     .frame(width: 12, height: 8)
                 Text("Spread")
             }
@@ -452,8 +452,11 @@ struct ChartGeometry {
 struct ChartCanvas: View, Equatable {
     let data: ChartData
 
-    static func bandColor(_ scheme: ColorScheme) -> Color {
-        Theme.accent(scheme).opacity(scheme == .dark ? 0.22 : 0.14)
+    static func bandColor(_ scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+        if contrast == .increased {
+            return Theme.accent(scheme).opacity(scheme == .dark ? 0.30 : 0.22)
+        }
+        return Theme.accent(scheme).opacity(scheme == .dark ? 0.22 : 0.14)
     }
 
     var body: some View {
@@ -677,7 +680,7 @@ struct ChartCanvas: View, Equatable {
                 let top = geometry.y(single.max)
                 let bottom = geometry.y(single.min)
                 let rect = CGRect(x: x - 3, y: min(top, bottom), width: 6, height: max(abs(bottom - top), 2))
-                context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(Self.bandColor(data.scheme)))
+                context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(Self.bandColor(data.scheme, contrast: data.contrast)))
                 return
             }
             var path = Path()
@@ -689,7 +692,7 @@ struct ChartCanvas: View, Equatable {
                 path.addLine(to: CGPoint(x: geometry.x(Double(point.hour)), y: geometry.y(point.min)))
             }
             path.closeSubpath()
-            context.fill(path, with: .color(Self.bandColor(data.scheme)))
+            context.fill(path, with: .color(Self.bandColor(data.scheme, contrast: data.contrast)))
         }
 
         for hour in 0..<data.hours {
