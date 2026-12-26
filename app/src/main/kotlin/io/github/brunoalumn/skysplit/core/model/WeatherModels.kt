@@ -282,23 +282,48 @@ data class City(
             .joinToString(", ")
 
     val coordKey: String
-        get() = if (
-            latitude.isFinite() &&
-            longitude.isFinite() &&
-            latitude in -90.0..90.0 &&
-            longitude in -180.0..180.0
-        ) {
-            val safeLat = if (kotlin.math.abs(latitude) < 0.005) 0.0 else latitude
+        get() = canonicalCoordKey(latitude, longitude)
+
+    companion object {
+        private fun roundHalfAwayFromZeroCentidegrees(value: Double): Double {
+            val scaled = kotlin.math.abs(value) * 100.0
+            val rounded = kotlin.math.floor(scaled + 0.5) / 100.0
+            if (rounded == 0.0) return 0.0
+            return if (value < 0.0) -rounded else rounded
+        }
+
+        /**
+         * Canonical `%.2f,%.2f` coordinate key (US/POSIX locale) parity-locked across Android, macOS,
+         * iOS, and Home Assistant:
+         * - Half-away-from-zero centidegree rounding (`floor(|v| * 100 + 0.5) / 100`)
+         * - Signed-zero normalized (`|v| < 0.005 -> 0.00`)
+         * - Polar canonicalization (`|lat| >= 89.995 -> ±90.00,0.00`)
+         * - Antimeridian canonicalization (`|lon| >= 179.995 -> lat,180.00`)
+         */
+        fun canonicalCoordKey(latitude: Double, longitude: Double): String {
+            if (!latitude.isFinite() ||
+                !longitude.isFinite() ||
+                latitude !in -90.0..90.0 ||
+                longitude !in -180.0..180.0
+            ) {
+                return "0.00,0.00"
+            }
+            val safeLat = if (kotlin.math.abs(latitude) < 0.005) {
+                0.0
+            } else {
+                roundHalfAwayFromZeroCentidegrees(latitude).coerceIn(-90.0, 90.0)
+            }
             val safeLon = when {
                 kotlin.math.abs(safeLat) >= 89.995 -> 0.0
                 kotlin.math.abs(longitude) < 0.005 -> 0.0
                 kotlin.math.abs(longitude) >= 179.995 -> 180.0
-                else -> longitude
+                else -> roundHalfAwayFromZeroCentidegrees(longitude).coerceIn(-180.0, 180.0)
             }
-            String.format(Locale.US, "%.2f,%.2f", safeLat, safeLon)
-        } else {
-            "0.00,0.00"
+            val normLat = if (safeLat == 0.0) 0.0 else safeLat
+            val normLon = if (safeLon == 0.0) 0.0 else safeLon
+            return String.format(Locale.US, "%.2f,%.2f", normLat, normLon)
         }
+    }
 }
 
 /**

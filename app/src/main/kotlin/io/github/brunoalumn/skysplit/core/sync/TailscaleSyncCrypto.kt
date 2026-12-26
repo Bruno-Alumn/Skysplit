@@ -171,6 +171,18 @@ object TailscaleSyncCrypto {
     }
 
     /**
+     * Exact UTF-8 byte length of an `SKS1:` wire frame sealing [plaintextUtf8Bytes] plaintext bytes
+     * (`"SKS1:"` + standard Base64 of `nonce12 || ciphertext || tag16`, zero AES-GCM padding).
+     */
+    fun sealedFrameByteLength(plaintextUtf8Bytes: Int): Int {
+        if (plaintextUtf8Bytes < 0) return Int.MAX_VALUE
+        val combined = NONCE_BYTES.toLong() + plaintextUtf8Bytes.toLong() + TAG_BYTES.toLong()
+        val base64Len = ((combined + 2L) / 3L) * 4L
+        val total = FRAME_PREFIX.length.toLong() + base64Len
+        return total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    /**
      * Encrypts [plaintext] bytes into an `SKS1:` frame without trailing newline.
      * [nonce] must be random in production; only pass a fixed 12-byte nonce in deterministic tests.
      */
@@ -473,19 +485,26 @@ class SyncSession(
         )
     }
 
-    /** Creates and seals a request envelope (`PING` or `SYNC_EXCHANGE`). */
+    /** Creates and seals a request envelope (`PING` or `SYNC_EXCHANGE`), trimming accuracy if needed to stay `<= 512 KB`. */
     fun createRequest(
         type: String,
         bundle: SyncBundle? = null,
         nowMillis: Long,
     ): Pair<String, SyncEnvelope> {
+        val requestId = TailscaleSyncCrypto.randomId()
+        val fittedBundle = bundle?.fittedForSealedFrame(
+            envelopeId = requestId,
+            fromDevice = deviceName,
+            envelopeType = type,
+            nowMillis = nowMillis,
+        )
         val envelope = SyncEnvelope(
             v = SyncEnvelope.VERSION,
-            id = TailscaleSyncCrypto.randomId(),
+            id = requestId,
             ts = nowMillis,
             from = deviceName,
             type = type,
-            bundle = bundle,
+            bundle = fittedBundle,
         )
         return seal(envelope) to envelope
     }
@@ -536,11 +555,17 @@ class SyncSession(
             )
             SyncEnvelope.TYPE_SYNC_EXCHANGE -> {
                 val merged = onExchange(request.bundle ?: SyncBundle(), request.from)
+                val fitted = merged.fittedForSealedFrame(
+                    envelopeId = SyncEnvelope.REPLY_PREFIX + request.id,
+                    fromDevice = deviceName,
+                    envelopeType = SyncEnvelope.TYPE_SYNC_ACK,
+                    nowMillis = nowMillis,
+                )
                 request.answer(
                     type = SyncEnvelope.TYPE_SYNC_ACK,
                     from = deviceName,
                     nowMillis = nowMillis,
-                    bundle = merged,
+                    bundle = fitted,
                 )
             }
             else -> return null

@@ -20,13 +20,13 @@ import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.sync.SyncAccuracyCity
 import io.github.brunoalumn.skysplit.core.sync.TailscaleNetwork
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.BufferedInputStream
@@ -36,10 +36,15 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.URLDecoder
+import java.net.SocketTimeoutException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.util.Calendar
+import java.util.Collections
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.round
 
 /**
@@ -379,7 +384,7 @@ object HomeAssistantApiRouter {
         rawTarget: String,
         snapshot: HomeAssistantDataSnapshot,
     ): HaHttpResponse {
-        if (!method.equals("GET", ignoreCase = true)) {
+        if (method != "GET") {
             return HaHttpResponse(
                 statusCode = 405,
                 reasonPhrase = "Method Not Allowed",
@@ -387,12 +392,21 @@ object HomeAssistantApiRouter {
                 extraHeaders = mapOf("Allow" to "GET"),
             )
         }
+        if (rawTarget.isEmpty() || !rawTarget.startsWith("/") || '#' in rawTarget || rawTarget.any { isControlChar(it) || it.isWhitespace() }) {
+            return badRequest()
+        }
 
         val queryIdx = rawTarget.indexOf('?')
-        val path = (if (queryIdx >= 0) rawTarget.substring(0, queryIdx) else rawTarget)
-            .trimEnd('/')
-            .ifEmpty { "/" }
-        val queryParams = if (queryIdx >= 0) parseQuery(rawTarget.substring(queryIdx + 1)) else emptyMap()
+        val rawPath = if (queryIdx >= 0) rawTarget.substring(0, queryIdx) else rawTarget
+        if (".." in rawPath || '\\' in rawPath || '%' in rawPath) {
+            return badRequest()
+        }
+        val path = rawPath.trimEnd('/').ifEmpty { "/" }
+        val queryParams = if (queryIdx >= 0) {
+            parseQueryStrict(rawTarget.substring(queryIdx + 1)) ?: return badRequest()
+        } else {
+            emptyMap()
+        }
         val cityQuery = queryParams["city"]?.trim()?.takeIf { it.isNotEmpty() }
 
         return when (path) {
@@ -700,8 +714,9 @@ object HomeAssistantApiRouter {
         1, 2 -> "partlycloudy"
         3 -> "cloudy"
         45, 48 -> "fog"
-        51, 53, 55, 56, 57, 61, 63, 80, 81 -> "rainy"
-        65, 66, 67, 82 -> "pouring"
+        51, 53, 55, 61, 63, 80, 81 -> "rainy"
+        56, 57, 66, 67 -> "snowy-rainy"
+        65, 82 -> "pouring"
         71, 73, 75, 77, 85, 86 -> "snowy"
         95 -> "lightning-rainy"
         96, 99 -> "hail"
@@ -719,7 +734,7 @@ object HomeAssistantApiRouter {
             HaAccuracyModelDto(
                 id = s.model.wireId,
                 name = s.model.displayName,
-                score = roundOneDecimal(s.overallScore),
+                score = roundOneDecimal(s.overallScore) ?: 0.0,
                 weight = weights[s.model]?.let(::roundTwoDecimals),
                 tempMaeC = s.temperatureMaeC?.let(::roundTwoDecimals),
                 samples = s.sampleCount,
@@ -813,25 +828,84 @@ object HomeAssistantApiRouter {
         isActive = isActive,
     )
 
-    private fun parseQuery(query: String): Map<String, String> {
-        if (query.isBlank()) return emptyMap()
+    private fun parseQueryStrict(query: String): Map<String, String>? {
+        if (query.isEmpty()) return emptyMap()
+        if (query.length > MAX_QUERY_LENGTH) return null
         val out = LinkedHashMap<String, String>()
         for (pair in query.split('&')) {
             if (pair.isEmpty()) continue
             val eq = pair.indexOf('=')
             val rawKey = if (eq >= 0) pair.substring(0, eq) else pair
             val rawVal = if (eq >= 0) pair.substring(eq + 1) else ""
-            val key = runCatching { URLDecoder.decode(rawKey, "UTF-8") }.getOrDefault(rawKey)
-            val value = runCatching { URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault(rawVal)
+            val key = decodeQueryComponentStrict(rawKey) ?: return null
+            val value = decodeQueryComponentStrict(rawVal) ?: return null
             if (key.isNotEmpty()) out[key] = value
         }
         return out
     }
 
+    private fun decodeQueryComponentStrict(raw: String): String? {
+        if (raw.length > MAX_QUERY_COMPONENT_LENGTH) return null
+        val bytes = ByteArrayOutputStream(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            when {
+                ch == '%' -> {
+                    if (i + 2 >= raw.length) return null
+                    val hi = hexDigit(raw[i + 1]) ?: return null
+                    val lo = hexDigit(raw[i + 2]) ?: return null
+                    bytes.write((hi shl 4) or lo)
+                    i += 3
+                }
+                ch == '+' -> {
+                    bytes.write(' '.code)
+                    i++
+                }
+                ch.code < 0x80 -> {
+                    bytes.write(ch.code)
+                    i++
+                }
+                else -> {
+                    val utf8 = ch.toString().toByteArray(Charsets.UTF_8)
+                    bytes.write(utf8)
+                    i++
+                }
+            }
+        }
+        val decoded = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes.toByteArray()))
+                .toString()
+        } catch (_: CharacterCodingException) {
+            return null
+        }
+        if (decoded.any(::isControlChar)) return null
+        if (".." in decoded || '\\' in decoded) return null
+        return decoded
+    }
+
+    private fun hexDigit(ch: Char): Int? = when (ch) {
+        in '0'..'9' -> ch - '0'
+        in 'a'..'f' -> ch - 'a' + 10
+        in 'A'..'F' -> ch - 'A' + 10
+        else -> null
+    }
+
+    private fun isControlChar(ch: Char): Boolean = ch.code < 0x20 || ch.code == 0x7F
+
     private fun okJson(body: String): HaHttpResponse = HaHttpResponse(
         statusCode = 200,
         reasonPhrase = "OK",
         bodyJson = body,
+    )
+
+    private fun badRequest(): HaHttpResponse = HaHttpResponse(
+        statusCode = 400,
+        reasonPhrase = "Bad Request",
+        bodyJson = JSON.encodeToString(HaErrorResponse.serializer(), HaErrorResponse("bad_request")),
     )
 
     private fun notFound(code: String): HaHttpResponse = HaHttpResponse(
@@ -840,11 +914,22 @@ object HomeAssistantApiRouter {
         bodyJson = JSON.encodeToString(HaErrorResponse.serializer(), HaErrorResponse(code)),
     )
 
-    private fun roundOneDecimal(value: Double): Double =
-        if (value.isFinite()) round(value * 10.0) / 10.0 else 0.0
+    private fun roundOneDecimal(value: Double): Double? {
+        if (!value.isFinite()) return null
+        val r = round(value * 10.0) / 10.0
+        if (!r.isFinite()) return null
+        return if (r == 0.0) 0.0 else r
+    }
 
-    private fun roundTwoDecimals(value: Double): Double =
-        if (value.isFinite()) round(value * 100.0) / 100.0 else 0.0
+    private fun roundTwoDecimals(value: Double): Double? {
+        if (!value.isFinite()) return null
+        val r = round(value * 100.0) / 100.0
+        if (!r.isFinite()) return null
+        return if (r == 0.0) 0.0 else r
+    }
+
+    private const val MAX_QUERY_LENGTH: Int = 1_024
+    private const val MAX_QUERY_COMPONENT_LENGTH: Int = 256
 
     internal fun formatIsoUtc(epochMillis: Long): String {
         val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
@@ -878,8 +963,11 @@ class HomeAssistantApiServer(
     private val scope: CoroutineScope,
     private val snapshotProvider: suspend () -> HomeAssistantDataSnapshot,
     private val ipAllowlist: (InetAddress?) -> Boolean = HomeAssistantIpPolicy::isAllowedInetAddress,
+    private val headerReadDeadlineMillis: Long = DEFAULT_HEADER_READ_DEADLINE_MILLIS,
+    maxConcurrentConnections: Int = DEFAULT_MAX_CONCURRENT_CONNECTIONS,
 ) {
-    private val connectionLimit = Semaphore(MAX_CONCURRENT_CONNECTIONS)
+    private val connectionLimit = Semaphore(maxConcurrentConnections.coerceAtLeast(1))
+    private val activeSockets: MutableSet<Socket> = Collections.newSetFromMap(ConcurrentHashMap())
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
@@ -895,7 +983,7 @@ class HomeAssistantApiServer(
         return runCatching {
             val socket = ServerSocket().apply {
                 reuseAddress = true
-                bind(InetSocketAddress(port))
+                bind(InetSocketAddress(port), ACCEPT_BACKLOG)
             }
             serverSocket = socket
             acceptJob = scope.launch(Dispatchers.IO) {
@@ -906,10 +994,27 @@ class HomeAssistantApiServer(
                         } catch (_: IOException) {
                             break
                         }
-                        launch(Dispatchers.IO) {
-                            connectionLimit.withPermit {
-                                handleClient(client)
+                        // Strict concurrency cap: reject excess burst immediately without unbounded queuing.
+                        if (!connectionLimit.tryAcquire()) {
+                            closeQuietly(client)
+                            continue
+                        }
+                        activeSockets.add(client)
+                        try {
+                            launch(Dispatchers.IO) {
+                                try {
+                                    handleClient(client)
+                                } finally {
+                                    activeSockets.remove(client)
+                                    closeQuietly(client)
+                                    connectionLimit.release()
+                                }
                             }
+                        } catch (t: Throwable) {
+                            activeSockets.remove(client)
+                            closeQuietly(client)
+                            connectionLimit.release()
+                            if (t is CancellationException) throw t
                         }
                     }
                 } finally {
@@ -918,10 +1023,7 @@ class HomeAssistantApiServer(
                             serverSocket = null
                         }
                     }
-                    try {
-                        socket.close()
-                    } catch (_: Exception) {
-                    }
+                    closeQuietly(socket)
                 }
             }
             socket.localPort
@@ -934,16 +1036,26 @@ class HomeAssistantApiServer(
         acceptJob = null
         val socket = serverSocket
         serverSocket = null
-        try {
-            socket?.close()
-        } catch (_: Exception) {
+        closeQuietly(socket)
+        for (client in activeSockets.toList()) {
+            closeQuietly(client)
         }
+        activeSockets.clear()
+    }
+
+    private sealed class HeadReadResult {
+        data class Complete(val rawHead: String) : HeadReadResult()
+        data object TooLarge : HeadReadResult()
+        data object TimedOut : HeadReadResult()
+        data object IncompleteEof : HeadReadResult()
+        data object Empty : HeadReadResult()
     }
 
     private suspend fun handleClient(client: Socket) {
         try {
             client.tcpNoDelay = true
-            client.soTimeout = SOCKET_READ_TIMEOUT_MILLIS
+            val safeDeadlineMs = headerReadDeadlineMillis.coerceAtLeast(50L)
+            client.soTimeout = safeDeadlineMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
             if (!ipAllowlist(client.inetAddress)) {
                 writeResponse(
@@ -960,8 +1072,57 @@ class HomeAssistantApiServer(
                 return
             }
 
-            val rawHeaders = readBoundedHttpHead(BufferedInputStream(client.getInputStream()))
-            if (rawHeaders == null) {
+            val deadlineNanos = System.nanoTime() + safeDeadlineMs * 1_000_000L
+            val headResult = readBoundedHttpHead(
+                client = client,
+                input = BufferedInputStream(client.getInputStream()),
+                deadlineNanos = deadlineNanos,
+            )
+            val rawHeaders = when (headResult) {
+                is HeadReadResult.Complete -> headResult.rawHead
+                HeadReadResult.TooLarge -> {
+                    writeResponse(
+                        client,
+                        HaHttpResponse(
+                            statusCode = 431,
+                            reasonPhrase = "Request Header Fields Too Large",
+                            bodyJson = HomeAssistantApiRouter.JSON.encodeToString(
+                                HaErrorResponse.serializer(),
+                                HaErrorResponse("request_too_large"),
+                            ),
+                        ),
+                    )
+                    return
+                }
+                HeadReadResult.TimedOut -> {
+                    writeResponse(
+                        client,
+                        HaHttpResponse(
+                            statusCode = 408,
+                            reasonPhrase = "Request Timeout",
+                            bodyJson = HomeAssistantApiRouter.JSON.encodeToString(
+                                HaErrorResponse.serializer(),
+                                HaErrorResponse("request_timeout"),
+                            ),
+                        ),
+                    )
+                    return
+                }
+                HeadReadResult.IncompleteEof -> {
+                    writeResponse(client, badRequestResponse())
+                    return
+                }
+                HeadReadResult.Empty -> return
+            }
+
+            if (rawHeaders.any { ch -> ch.code < 0x20 && ch != '\r' && ch != '\n' && ch != '\t' || ch.code == 0x7F }) {
+                writeResponse(client, badRequestResponse())
+                return
+            }
+
+            val lines = rawHeaders.split("\r\n", "\n")
+            val requestLine = lines.firstOrNull().orEmpty()
+            if (requestLine.toByteArray(Charsets.UTF_8).size > MAX_REQUEST_LINE_BYTES) {
                 writeResponse(
                     client,
                     HaHttpResponse(
@@ -975,28 +1136,35 @@ class HomeAssistantApiServer(
                 )
                 return
             }
-            if (rawHeaders.isBlank()) return
 
-            val requestLine = rawHeaders.lineSequence().firstOrNull()?.trim().orEmpty()
-            val parts = requestLine.split(' ').filter { it.isNotEmpty() }
-            if (parts.size < 2) {
-                writeResponse(
-                    client,
-                    HaHttpResponse(
-                        statusCode = 400,
-                        reasonPhrase = "Bad Request",
-                        bodyJson = HomeAssistantApiRouter.JSON.encodeToString(
-                            HaErrorResponse.serializer(),
-                            HaErrorResponse("bad_request"),
-                        ),
-                    ),
-                )
+            val parts = requestLine.split(' ')
+            if (parts.size != 3 || parts.any { it.isEmpty() }) {
+                writeResponse(client, badRequestResponse())
+                return
+            }
+            val method = parts[0]
+            val target = parts[1]
+            val httpVersion = parts[2]
+            if (httpVersion != "HTTP/1.1" && httpVersion != "HTTP/1.0") {
+                writeResponse(client, badRequestResponse())
+                return
+            }
+            if (!method.all { it in '!'..'~' }) {
+                writeResponse(client, badRequestResponse())
+                return
+            }
+            if (!target.startsWith("/")) {
+                writeResponse(client, badRequestResponse())
                 return
             }
 
-            val method = parts[0]
-            val target = parts[1]
-            val response = if (!method.equals("GET", ignoreCase = true)) {
+            // Reject non-empty body framing headers on read-only GET requests (request-smuggling defense).
+            if (hasDisallowedBodyHeaders(lines.drop(1))) {
+                writeResponse(client, badRequestResponse())
+                return
+            }
+
+            val response = if (method != "GET") {
                 HaHttpResponse(
                     statusCode = 405,
                     reasonPhrase = "Method Not Allowed",
@@ -1007,46 +1175,114 @@ class HomeAssistantApiServer(
                     extraHeaders = mapOf("Allow" to "GET"),
                 )
             } else {
-                val snapshot = snapshotProvider()
+                val snapshot = try {
+                    snapshotProvider()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Never echo exception messages or stack traces (guarantees zero secret leakage).
+                    writeResponse(
+                        client,
+                        HaHttpResponse(
+                            statusCode = 500,
+                            reasonPhrase = "Internal Server Error",
+                            bodyJson = HomeAssistantApiRouter.JSON.encodeToString(
+                                HaErrorResponse.serializer(),
+                                HaErrorResponse("internal_error"),
+                            ),
+                        ),
+                    )
+                    return
+                }
                 HomeAssistantApiRouter.route(method = method, rawTarget = target, snapshot = snapshot)
             }
             writeResponse(client, response)
         } catch (_: IOException) {
             // Client closed or timed out; exit cleanly.
-        } finally {
-            try {
-                client.close()
-            } catch (_: Exception) {
-            }
         }
     }
 
+    private fun hasDisallowedBodyHeaders(headerLines: List<String>): Boolean {
+        for (line in headerLines) {
+            if (line.isEmpty()) break
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            val name = line.substring(0, colon).trim()
+            val value = line.substring(colon + 1).trim()
+            if (name.equals("Transfer-Encoding", ignoreCase = true)) {
+                return true
+            }
+            if (name.equals("Content-Length", ignoreCase = true)) {
+                val len = value.toLongOrNull() ?: return true
+                if (len != 0L) return true
+            }
+        }
+        return false
+    }
+
+    private fun badRequestResponse(): HaHttpResponse = HaHttpResponse(
+        statusCode = 400,
+        reasonPhrase = "Bad Request",
+        bodyJson = HomeAssistantApiRouter.JSON.encodeToString(
+            HaErrorResponse.serializer(),
+            HaErrorResponse("bad_request"),
+        ),
+    )
+
     /**
-     * Reads HTTP request line and headers up to `\r\n\r\n` (or `\n\n`), returning `null` if
-     * the incoming head exceeds [MAX_REQUEST_BYTES] (8 KB).
+     * Reads HTTP request line and headers up to `\r\n\r\n` (or `\n\n`), enforcing both the
+     * [MAX_REQUEST_BYTES] (8 KB) size cap AND a monotonic overall [deadlineNanos] slowloris budget.
      */
-    internal fun readBoundedHttpHead(input: BufferedInputStream): String? {
+    private fun readBoundedHttpHead(
+        client: Socket,
+        input: BufferedInputStream,
+        deadlineNanos: Long,
+    ): HeadReadResult {
         val out = ByteArrayOutputStream(512)
         var prev3 = -1
         var prev2 = -1
         var prev1 = -1
         while (true) {
-            val b = input.read()
-            if (b == -1) break
+            val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L).toInt()
+            if (remainingMs <= 0) {
+                return HeadReadResult.TimedOut
+            }
+            client.soTimeout = remainingMs.coerceAtLeast(1)
+            val b = try {
+                input.read()
+            } catch (_: SocketTimeoutException) {
+                return HeadReadResult.TimedOut
+            }
+            if (b == -1) {
+                return if (out.size() == 0) HeadReadResult.Empty else HeadReadResult.IncompleteEof
+            }
             if (out.size() >= MAX_REQUEST_BYTES) {
-                return null
+                return HeadReadResult.TooLarge
             }
             out.write(b)
             if ((prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) ||
                 (prev1 == '\n'.code && b == '\n'.code)
             ) {
-                break
+                return HeadReadResult.Complete(out.toString(Charsets.UTF_8.name()))
             }
             prev3 = prev2
             prev2 = prev1
             prev1 = b
         }
-        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private fun closeQuietly(socket: Socket?) {
+        try {
+            socket?.close()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun closeQuietly(socket: ServerSocket?) {
+        try {
+            socket?.close()
+        } catch (_: Exception) {
+        }
     }
 
     private fun writeResponse(client: Socket, response: HaHttpResponse) {
@@ -1075,13 +1311,15 @@ class HomeAssistantApiServer(
             client.shutdownOutput()
         } catch (_: Exception) {
         }
-        // Drain a tiny bounded amount of already-buffered request bytes so early 403/431 responses
-        // close with a clean TCP FIN instead of TCP RST on loopback/BSD stacks.
+        // RFC 7230 §6.6 graceful half-close drain: absorb a small bounded amount of in-flight
+        // client request bytes after FIN so early 403/431/408 replies don't trigger TCP RST on
+        // BSD/macOS/Android loopback stacks before the client reads the JSON error body.
         try {
+            client.soTimeout = 50
             val input = client.getInputStream()
             val scratch = ByteArray(1024)
             var drained = 0
-            while (drained < 4096 && input.available() > 0) {
+            while (drained < 4096) {
                 val n = input.read(scratch)
                 if (n <= 0) break
                 drained += n
@@ -1093,7 +1331,9 @@ class HomeAssistantApiServer(
     companion object {
         const val DEFAULT_HA_PORT: Int = 47836
         const val MAX_REQUEST_BYTES: Int = 8 * 1024
-        private const val MAX_CONCURRENT_CONNECTIONS: Int = 16
-        private const val SOCKET_READ_TIMEOUT_MILLIS: Int = 5_000
+        const val MAX_REQUEST_LINE_BYTES: Int = 2 * 1024
+        const val DEFAULT_MAX_CONCURRENT_CONNECTIONS: Int = 16
+        const val DEFAULT_HEADER_READ_DEADLINE_MILLIS: Long = 5_000L
+        private const val ACCEPT_BACKLOG: Int = 32
     }
 }

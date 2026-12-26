@@ -70,6 +70,45 @@ data class SyncBundle(
     /** Returns a copy stripped of private API keys. */
     fun withoutApiKeys(): SyncBundle = copy(apiKeys = null)
 
+    /**
+     * Deterministically trims [accuracy] (oldest UTC days first, then oldest pending, then cities)
+     * until the **actual sealed `SKS1:` encrypted wire frame** for the full [SyncEnvelope] fits
+     * within [maxFrameBytes] (`<= 512 KB`). All non-accuracy sections remain untouched.
+     */
+    fun fittedForSealedFrame(
+        envelopeId: String = "",
+        fromDevice: String = "",
+        envelopeType: String = SyncEnvelope.TYPE_SYNC_EXCHANGE,
+        nowMillis: Long = 0L,
+        maxFrameBytes: Int = TailscaleSyncCrypto.MAX_FRAME_BYTES,
+    ): SyncBundle {
+        val currentAcc = accuracy ?: return this
+        val probeId = envelopeId.ifEmpty { SyncEnvelope.REPLY_PREFIX + "0".repeat(32) }
+        fun fits(candidate: SyncBundle): Boolean {
+            val env = SyncEnvelope(
+                v = SyncEnvelope.VERSION,
+                id = probeId,
+                ts = nowMillis,
+                from = fromDevice,
+                type = envelopeType,
+                bundle = candidate,
+            )
+            val utf8Bytes = JSON.encodeToString(SyncEnvelope.serializer(), env).toByteArray(Charsets.UTF_8).size
+            return TailscaleSyncCrypto.sealedFrameByteLength(utf8Bytes) <= maxFrameBytes
+        }
+        if (fits(this)) return this
+
+        var acc: SyncAccuracy? = currentAcc
+        while (acc != null) {
+            val candidate = copy(accuracy = acc.takeUnless { it.isEmpty() })
+            if (fits(candidate)) return candidate
+            if (acc.isEmpty()) break
+            val trimmed = SyncAccuracy.trimOneStep(acc)
+            acc = if (trimmed == acc || trimmed.isEmpty()) null else trimmed
+        }
+        return copy(accuracy = null)
+    }
+
     fun encodeToJson(): String = JSON.encodeToString(serializer(), this)
 
     /** Rejects unknown/future major schema versions instead of silently coercing them. */
@@ -315,7 +354,7 @@ data class SyncBundle(
                 rainRelativeSum = obj.finiteDoubleOrNull("rs") ?: 0.0,
                 windRelativeCount = obj.intOrNull("wv") ?: 0,
                 windRelativeSum = obj.finiteDoubleOrNull("ws") ?: 0.0,
-                verifiedHoursMask = (obj.intOrNull("hm") ?: 0) and AccuracyEngine.VALID_HOURS_MASK,
+                verifiedHoursMask = obj.intOrNull("hm") ?: 0,
             )
             return AccuracyEngine.sanitizeBucketForSync(bucket)
         }
@@ -908,21 +947,8 @@ data class SyncAccuracyCity(
          * US locale, `|lat| < 0.005 -> 0.00`, `|lat| >= 89.995 -> lon 0.00`,
          * `|lon| < 0.005 -> 0.00`, `|lon| >= 179.995 -> 180.00`.
          */
-        fun canonicalCoordKey(latitude: Double, longitude: Double): String {
-            if (!latitude.isFinite() || !longitude.isFinite() ||
-                latitude !in -90.0..90.0 || longitude !in -180.0..180.0
-            ) {
-                return "0.00,0.00"
-            }
-            val safeLat = if (abs(latitude) < 0.005) 0.0 else latitude
-            val safeLon = when {
-                abs(safeLat) >= 89.995 -> 0.0
-                abs(longitude) < 0.005 -> 0.0
-                abs(longitude) >= 179.995 -> 180.0
-                else -> longitude
-            }
-            return String.format(Locale.US, "%.2f,%.2f", safeLat, safeLon)
-        }
+        fun canonicalCoordKey(latitude: Double, longitude: Double): String =
+            City.canonicalCoordKey(latitude, longitude)
 
         /**
          * Parses a wire `coordKey` (`"lat,lon"`, tolerating `"lat_lon"` fallback) into validated
@@ -1033,14 +1059,22 @@ data class SyncAccuracy(
         val effectiveNow = nowMillis ?: inferReferenceNowMillis(cities)
         val mergedByCity = ArrayList<SyncAccuracyCity>()
 
-        for (rawCity in cities) {
-            val normKey = SyncAccuracyCity.normalizeCoordKey(rawCity.coordKey) ?: continue
+        // Pre-sort by normalized coordKey so proximity-collapsing is strictly order-independent.
+        val normalizedIncoming = cities
+            .mapNotNull { rawCity ->
+                val normKey = SyncAccuracyCity.normalizeCoordKey(rawCity.coordKey) ?: return@mapNotNull null
+                normKey to rawCity
+            }
+            .sortedBy { it.first }
+
+        for ((normKey, rawCity) in normalizedIncoming) {
             val cleanName = rawCity.cityName.trim().take(120)
             val normalizedPending = rawCity.pending.mapNotNull { snap ->
                 val targetMs = SyncAccuracyCity.normalizeWireEpochMillis(snap.targetEpochMillis)
+                if (targetMs <= 0L) return@mapNotNull null
                 val rainStartMs = snap.rainStartEpochMillis
                     ?.let(SyncAccuracyCity::normalizeWireEpochMillis)
-                    ?.takeIf { it != targetMs }
+                    ?.takeIf { it > 0L && it != targetMs }
                 AccuracyEngine.sanitizeSnapshotForSync(
                     snap.copy(
                         targetEpochMillis = targetMs,
@@ -1070,8 +1104,11 @@ data class SyncAccuracy(
                     remote = history,
                     nowMillis = effectiveNow,
                 )
+                val canonicalKey = minOf(existing.coordKey, normKey)
+                val canonicalName = pickDeterministicCityName(existing.cityName, cleanName)
                 mergedByCity[existingIdx] = existing.copy(
-                    cityName = existing.cityName.ifBlank { cleanName },
+                    coordKey = canonicalKey,
+                    cityName = canonicalName,
                     buckets = combined.buckets,
                     pending = combined.pending,
                 )
@@ -1150,27 +1187,30 @@ data class SyncAccuracy(
                 inferReferenceNowMillis(loc.cities),
                 inferReferenceNowMillis(rem.cities),
             )
-            val combinedCities = ArrayList<SyncAccuracyCity>(loc.cities.size + rem.cities.size)
-            combinedCities.addAll(loc.cities)
+            val allIncoming = (loc.cities + rem.cities).sortedBy { it.coordKey }
+            val combinedCities = ArrayList<SyncAccuracyCity>(allIncoming.size)
 
-            for (remoteCity in rem.cities) {
+            for (incomingCity in allIncoming) {
                 val matchIdx = combinedCities.indexOfFirst {
-                    SyncAccuracyCity.matchesCoordKey(it.coordKey, remoteCity.coordKey)
+                    SyncAccuracyCity.matchesCoordKey(it.coordKey, incomingCity.coordKey)
                 }
                 if (matchIdx >= 0) {
                     val existing = combinedCities[matchIdx]
+                    val canonicalKey = minOf(existing.coordKey, incomingCity.coordKey)
+                    val canonicalName = pickDeterministicCityName(existing.cityName, incomingCity.cityName)
                     val mergedHistory = AccuracyEngine.mergeHistories(
-                        local = existing.toHistoryFile(existing.coordKey),
-                        remote = remoteCity.toHistoryFile(remoteCity.coordKey),
+                        local = existing.toHistoryFile(canonicalKey),
+                        remote = incomingCity.toHistoryFile(canonicalKey),
                         nowMillis = effectiveNow,
                     )
                     combinedCities[matchIdx] = existing.copy(
-                        cityName = existing.cityName.ifBlank { remoteCity.cityName },
+                        coordKey = canonicalKey,
+                        cityName = canonicalName,
                         buckets = mergedHistory.buckets,
                         pending = mergedHistory.pending,
                     )
                 } else {
-                    combinedCities.add(remoteCity)
+                    combinedCities.add(incomingCity)
                 }
             }
 
@@ -1213,17 +1253,33 @@ data class SyncAccuracy(
             return if (raw > maxAllowed) nowMillis.coerceAtLeast(0L) else raw
         }
 
+        private fun pickDeterministicCityName(a: String, b: String): String {
+            val cleanA = a.trim().take(120)
+            val cleanB = b.trim().take(120)
+            return when {
+                cleanA.isEmpty() -> cleanB
+                cleanB.isEmpty() -> cleanA
+                else -> minOf(cleanA, cleanB)
+            }
+        }
+
+        private const val MAX_REASONABLE_UTC_DAY: Int = 100_000 // ~year 2243
+        private const val MAX_REASONABLE_EPOCH_MILLIS: Long = 8_640_000_000_000_000L
+
         private fun inferReferenceNowMillis(cities: List<SyncAccuracyCity>): Long {
             var maxDayMillis = 0L
             var maxPendingMillis = 0L
             for (city in cities) {
                 for (b in city.buckets) {
+                    if (b.utcDay !in 1..MAX_REASONABLE_UTC_DAY) continue
                     val dayEnd = b.utcDay.toLong() * ForecastAligner.DAY_MILLIS + (ForecastAligner.DAY_MILLIS - 1L)
                     if (dayEnd > maxDayMillis) maxDayMillis = dayEnd
                 }
                 for (p in city.pending) {
                     val targetMs = SyncAccuracyCity.normalizeWireEpochMillis(p.targetEpochMillis)
-                    if (targetMs > maxPendingMillis) maxPendingMillis = targetMs
+                    if (targetMs in 1L..MAX_REASONABLE_EPOCH_MILLIS && targetMs > maxPendingMillis) {
+                        maxPendingMillis = targetMs
+                    }
                 }
             }
             val inferred = maxOf(maxDayMillis, maxPendingMillis)
@@ -1309,6 +1365,11 @@ data class SyncAccuracy(
         private fun encodedUtf8Bytes(accuracy: SyncAccuracy): Int =
             SyncBundle.JSON.encodeToString(serializer(), accuracy).toByteArray(Charsets.UTF_8).size
 
+        internal fun trimOneStep(accuracy: SyncAccuracy): SyncAccuracy {
+            val trimmedCities = canonicalizeCities(trimOldestDataStep(accuracy.cities))
+            return accuracy.copy(cities = trimmedCities)
+        }
+
         private fun trimOldestDataStep(cities: List<SyncAccuracyCity>): List<SyncAccuracyCity> {
             val minDay = cities.flatMap { it.buckets }.minOfOrNull { it.utcDay }
             if (minDay != null) {
@@ -1375,18 +1436,26 @@ object TailscaleNetwork {
     /**
      * Parses a dotted IPv4 address (optionally with `[brackets]`, `%iface` scope, or `::ffff:`
      * IPv4-mapped IPv6 prefix) into 4 unsigned byte values (`0..255`), or returns null if invalid.
+     * Rejects octal-ambiguous leading zeros (`010.0.0.1`), empty zone IDs, and control characters.
      */
     fun ipv4Bytes(address: String): IntArray? {
-        var host = stripHostDecorators(address)
-        if (host.startsWith("::ffff:", ignoreCase = true)) {
-            host = host.substring(7)
+        val host = stripHostDecorators(address) ?: return null
+        if (host.contains(':')) {
+            val v6 = ipv6Bytes(address) ?: return null
+            val isV4Mapped = (0 until 10).all { v6[it] == 0 } && v6[10] == 0xFF && v6[11] == 0xFF
+            return if (isV4Mapped) intArrayOf(v6[12], v6[13], v6[14], v6[15]) else null
         }
+        return parseStrictIpv4Octets(host)
+    }
+
+    private fun parseStrictIpv4Octets(host: String): IntArray? {
         val parts = host.split('.')
         if (parts.size != 4) return null
         val bytes = IntArray(4)
         for (i in 0 until 4) {
             val part = parts[i]
             if (part.isEmpty() || part.length > 3) return null
+            if (part.length > 1 && part[0] == '0') return null
             var value = 0
             for (ch in part) {
                 if (ch !in '0'..'9') return null
@@ -1399,40 +1468,67 @@ object TailscaleNetwork {
     }
 
     /**
-     * Parses an IPv6 literal (with optional `[brackets]` and `%scope`, supporting `::` compression)
+     * Parses an IPv6 literal (with optional `[brackets]` and `%scope`, supporting `::` compression
+     * and RFC 4291 trailing dotted IPv4 like `::ffff:100.64.0.1` or `0:0:0:0:0:ffff:100.64.0.1`)
      * into 16 unsigned byte values (`0..255`), or returns null if invalid.
      */
     fun ipv6Bytes(address: String): IntArray? {
-        val host = stripHostDecorators(address)
+        val host = stripHostDecorators(address) ?: return null
         if (!host.contains(':')) return null
-        // Reject IPv4-embedded dotted forms here (IPv4-mapped ::ffff:a.b.c.d is handled by ipv4Bytes).
-        if (host.contains('.')) return null
 
         val doubleColonIdx = host.indexOf("::")
         if (doubleColonIdx >= 0 && host.indexOf("::", doubleColonIdx + 2) >= 0) {
             return null // Multiple "::" compressions are invalid in RFC 4291.
         }
 
+        // Handle RFC 4291 IPv4-embedded IPv6 suffix (e.g., "::ffff:100.64.0.1", "0:0:0:0:0:ffff:8.8.8.8").
+        val trailingIpv4: IntArray?
+        val hexPart: String
+        val targetHexGroups: Int
+        if (host.contains('.')) {
+            val lastColon = host.lastIndexOf(':')
+            if (lastColon < 0) return null
+            val v4Part = host.substring(lastColon + 1)
+            trailingIpv4 = parseStrictIpv4Octets(v4Part) ?: return null
+            hexPart = if (lastColon > 0 && host[lastColon - 1] == ':') {
+                // Keep the "::" marker intact when the IPv4 immediately follows "::" (e.g. "::100.64.0.1").
+                host.substring(0, lastColon + 1)
+            } else {
+                host.substring(0, lastColon)
+            }
+            targetHexGroups = 6
+        } else {
+            trailingIpv4 = null
+            hexPart = host
+            targetHexGroups = 8
+        }
+
         val groups = IntArray(8)
-        if (doubleColonIdx >= 0) {
-            val leftStr = host.substring(0, doubleColonIdx)
-            val rightStr = host.substring(doubleColonIdx + 2)
+        val hexDoubleColon = hexPart.indexOf("::")
+        if (hexDoubleColon >= 0) {
+            val leftStr = hexPart.substring(0, hexDoubleColon)
+            val rightStr = hexPart.substring(hexDoubleColon + 2)
             val leftParts = if (leftStr.isEmpty()) emptyList() else leftStr.split(':')
             val rightParts = if (rightStr.isEmpty()) emptyList() else rightStr.split(':')
-            if (leftParts.size + rightParts.size > 7) return null
+            if (leftParts.size + rightParts.size > targetHexGroups - 1) return null
             for (i in leftParts.indices) {
                 groups[i] = parseHexGroup(leftParts[i]) ?: return null
             }
-            val rightStart = 8 - rightParts.size
+            val rightStart = targetHexGroups - rightParts.size
             for (i in rightParts.indices) {
                 groups[rightStart + i] = parseHexGroup(rightParts[i]) ?: return null
             }
         } else {
-            val parts = host.split(':')
-            if (parts.size != 8) return null
-            for (i in 0 until 8) {
+            val parts = hexPart.split(':')
+            if (parts.size != targetHexGroups) return null
+            for (i in 0 until targetHexGroups) {
                 groups[i] = parseHexGroup(parts[i]) ?: return null
             }
+        }
+
+        if (trailingIpv4 != null) {
+            groups[6] = (trailingIpv4[0] shl 8) or trailingIpv4[1]
+            groups[7] = (trailingIpv4[2] shl 8) or trailingIpv4[3]
         }
 
         val bytes = IntArray(16)
@@ -1443,23 +1539,37 @@ object TailscaleNetwork {
         return bytes
     }
 
-    private fun stripHostDecorators(raw: String): String {
+    private fun stripHostDecorators(raw: String): String? {
+        if (raw.any { Character.isISOControl(it) }) return null
         var host = raw.trim()
+        if (host.isEmpty() || host.any { it.isWhitespace() }) return null
         val trailingScope = if (host.startsWith('[') && host.contains("]%")) {
             host.indexOf("]%")
         } else {
             -1
         }
         if (trailingScope >= 0) {
+            val zone = host.substring(trailingScope + 2)
+            if (zone.isEmpty() || !isValidZoneId(zone)) return null
             host = host.substring(0, trailingScope + 1)
         }
-        if (host.startsWith('[') && host.endsWith(']') && host.length > 2) {
+        if (host.startsWith('[') || host.endsWith(']')) {
+            if (!host.startsWith('[') || !host.endsWith(']') || host.length <= 2) return null
             host = host.substring(1, host.length - 1)
         }
         val scopeIdx = host.indexOf('%')
-        if (scopeIdx >= 0) host = host.substring(0, scopeIdx)
-        return host.trim()
+        if (scopeIdx >= 0) {
+            val zone = host.substring(scopeIdx + 1)
+            if (zone.isEmpty() || !isValidZoneId(zone)) return null
+            host = host.substring(0, scopeIdx)
+        }
+        return host.takeIf { it.isNotEmpty() }
     }
+
+    private fun isValidZoneId(zone: String): Boolean =
+        zone.length <= 64 && zone.all { ch ->
+            ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' || ch == '-' || ch == '.'
+        }
 
     private fun parseHexGroup(group: String): Int? {
         if (group.isEmpty() || group.length > 4) return null
@@ -1588,7 +1698,7 @@ object TailscaleNetwork {
             while (addrs.hasMoreElements()) {
                 val addr = addrs.nextElement()
                 val rawHost = addr.hostAddress ?: continue
-                val cleanHost = stripHostDecorators(rawHost)
+                val cleanHost = stripHostDecorators(rawHost) ?: continue
                 when {
                     addr is Inet4Address && isTailscaleIpv4(cleanHost) -> return cleanHost
                     addr is Inet6Address && ipv6Fallback == null && isTailscaleIpv6(cleanHost) -> {

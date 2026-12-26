@@ -1476,6 +1476,11 @@ class TailscaleSyncManager(
                     nowMillis = now,
                     allowApiKeys = allowKeys,
                     peerLabel = senderLabel,
+                ).fittedForSealedFrame(
+                    envelopeId = SyncEnvelope.REPLY_PREFIX + request.id,
+                    fromDevice = deviceName,
+                    envelopeType = SyncEnvelope.TYPE_SYNC_ACK,
+                    nowMillis = now,
                 )
                 rememberIncomingPeer(
                     remoteHost = normalizedHost,
@@ -1708,7 +1713,7 @@ class TailscaleSyncManager(
         }
         _syncState.update {
             it.copy(
-                accuracyMeshPooledCities = maxOf(it.accuracyMeshPooledCities, mergedAccuracy.cities.size),
+                accuracyMeshPooledCities = mergedAccuracy.cities.size,
                 lastAccuracyMeshSyncMillis = nowMillis,
             )
         }

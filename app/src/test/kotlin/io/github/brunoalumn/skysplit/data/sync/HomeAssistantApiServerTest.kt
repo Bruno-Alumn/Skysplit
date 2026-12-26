@@ -420,4 +420,259 @@ class HomeAssistantApiServerTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `IP allowlist strictly enforces IPv4-mapped IPv6, CGNAT, Tailscale IPv6, zone IDs, broadcast, multicast, and leading zeros`() {
+        val allowed = listOf(
+            "100.64.0.0",
+            "100.64.0.1",
+            "100.127.255.255",
+            "::ffff:100.64.0.1",
+            "::ffff:6440:0001",
+            "0:0:0:0:0:ffff:100.64.0.1",
+            "0000:0000:0000:0000:0000:ffff:127.0.0.1",
+            "::FFFF:100.64.0.1%utun0",
+            "[::ffff:100.64.0.1%utun0]",
+            "fd7a:115c:a1e0::",
+            "fd7a:115c:a1e0::1%utun0",
+            "fd7a:115c:a1e0:ffff:ffff:ffff:ffff:ffff",
+            "fe80::1%utun0",
+            "[fe80::1]%utun0",
+            "febf:ffff::1",
+        )
+        for (ip in allowed) {
+            assertTrue(HomeAssistantIpPolicy.isAllowedAddress(ip), "Expected $ip to be allowed")
+        }
+
+        val rejected = listOf(
+            "100.63.255.255",
+            "100.128.0.0",
+            "0.0.0.0",
+            "0.1.2.3",
+            "255.255.255.255",
+            "224.0.0.1",
+            "239.255.255.250",
+            "169.254.1.1",
+            "010.0.0.1", // leading zero octal ambiguity
+            "100.064.0.1",
+            "0127.0.0.1",
+            "::",
+            "ff02::1",
+            "fec0::1",
+            "fbff:ffff::1",
+            "fe7f:ffff::1",
+            "::ffff:8.8.8.8",
+            "::ffff:0808:0808",
+            "0:0:0:0:0:ffff:8.8.8.8",
+            "::ffff:0.0.0.0",
+            "::ffff:0:0",
+            "::ffff:100.63.255.255",
+            "::ffff:100.128.0.0",
+            "::ffff:224.0.0.1",
+            "::ffff:255.255.255.255",
+            "fe80::1%", // empty zone ID
+            "fe80::1%utun0\r\n", // control char in zone ID
+        )
+        for (ip in rejected) {
+            assertFalse(HomeAssistantIpPolicy.isAllowedAddress(ip), "Expected $ip to be rejected")
+        }
+
+        // Tailscale IPv6 /48 exact boundaries
+        assertFalse(io.github.brunoalumn.skysplit.core.sync.TailscaleNetwork.isTailscaleIpv6("fd7a:115c:a1df:ffff:ffff:ffff:ffff:ffff"))
+        assertTrue(io.github.brunoalumn.skysplit.core.sync.TailscaleNetwork.isTailscaleIpv6("fd7a:115c:a1e0::"))
+        assertTrue(io.github.brunoalumn.skysplit.core.sync.TailscaleNetwork.isTailscaleIpv6("fd7a:115c:a1e0::1%utun0"))
+        assertTrue(io.github.brunoalumn.skysplit.core.sync.TailscaleNetwork.isTailscaleIpv6("fd7a:115c:a1e0:ffff:ffff:ffff:ffff:ffff"))
+        assertFalse(io.github.brunoalumn.skysplit.core.sync.TailscaleNetwork.isTailscaleIpv6("fd7a:115c:a1e1::"))
+    }
+
+    @Test
+    fun `server enforces overall slowloris header deadline, concurrency cap, bad verbs, malformed queries, and zero secret leaks`() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val snapshot = sampleSnapshot()
+        val server = HomeAssistantApiServer(
+            port = 0,
+            scope = scope,
+            snapshotProvider = { snapshot },
+            headerReadDeadlineMillis = 300L,
+            maxConcurrentConnections = 4,
+        )
+        try {
+            val port = server.start().getOrThrow()
+
+            // 1. Slowloris attack: drip 1 byte every 50 ms -> must abort well under 1.5s with 408 or closed socket
+            val slowStart = System.nanoTime()
+            val slowStatus = Socket("127.0.0.1", port).use { sock ->
+                sock.soTimeout = 2_000
+                val out = sock.getOutputStream()
+                val drip = "GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\nX-Slow: " + "a".repeat(200)
+                try {
+                    for (ch in drip) {
+                        out.write(ch.code)
+                        out.flush()
+                        Thread.sleep(50L)
+                    }
+                } catch (_: Exception) {
+                }
+                runCatching {
+                    val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                    reader.readLine()?.split(' ')?.getOrNull(1)?.toIntOrNull() ?: 0
+                }.getOrDefault(0)
+            }
+            val slowElapsedMs = (System.nanoTime() - slowStart) / 1_000_000L
+            assertTrue(slowElapsedMs < 1_500L, "Slowloris must be cut off by overall header deadline (took ${slowElapsedMs}ms)")
+            assertTrue(slowStatus == 408 || slowStatus == 0, "Expected 408 or disconnect on slowloris, got $slowStatus")
+
+            // 2. Truncated header EOF without \r\n\r\n -> 400 Bad Request
+            val eofStatus = Socket("127.0.0.1", port).use { sock ->
+                sock.soTimeout = 2_000
+                sock.getOutputStream().write("GET /api/v1/health HTTP/1.1\r\nHost: x".toByteArray(Charsets.UTF_8))
+                sock.getOutputStream().flush()
+                sock.shutdownOutput()
+                val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
+                reader.readLine()?.split(' ')?.getOrNull(1)?.toIntOrNull() ?: 0
+            }
+            assertEquals(400, eofStatus)
+
+            // 3. Bad HTTP verbs (HEAD, PUT, DELETE, lowercase get) -> 405 Method Not Allowed with Allow: GET
+            for (verb in listOf("HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "get")) {
+                val reply = sendRawHttp(port, "$verb /api/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                assertEquals(405, reply.statusCode, "Expected 405 for verb $verb")
+                assertEquals("GET", reply.headers["allow"])
+            }
+
+            // 4. Malformed request lines, bad HTTP versions, non-root targets, fragments, Content-Length on GET -> 400
+            val badRequests = listOf(
+                "GET /api/v1/health\r\nHost: localhost\r\n\r\n",
+                "GET /api/v1/health HTTP/9.9\r\nHost: localhost\r\n\r\n",
+                "GET http://evil.example/api/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "GET /api/v1/health#frag HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\n",
+                "GET /api/v1/../v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "GET /api/v1/weather?city=%ZZ HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "GET /api/v1/weather?city=Madrid%2 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "GET /api/v1/weather?city=%C0%AF HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "GET /api/v1/weather?city=Madrid%00 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "GET /api/v1/weather?city=../../etc/passwd HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "GET /api/v1/weather?city=..%2F..%2Fetc%2Fpasswd HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                "GET /api/v1/weather?city=foo\\bar HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            )
+            for (req in badRequests) {
+                val reply = sendRawHttp(port, req)
+                assertEquals(400, reply.statusCode, "Expected 400 for malformed request: ${req.replace("\r\n", "\\r\\n")}")
+            }
+
+            // 5. Oversized request line (> 2048 bytes) -> 431
+            val hugeTarget = "/api/v1/weather?city=" + "x".repeat(2_200)
+            val oversizedLineReply = sendRawHttp(port, "GET $hugeTarget HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            assertEquals(431, oversizedLineReply.statusCode)
+
+            // 6. Valid URL-encoded query with UTF-8 / slash / plus sign works cleanly
+            val validSlashReply = sendRawHttp(port, "GET /api/v1/weather?city=city-madrid HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            assertEquals(200, validSlashReply.statusCode)
+            val validUtf8NotFound = sendRawHttp(port, "GET /api/v1/weather?city=Z%C3%BCrich+City HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            assertEquals(404, validUtf8NotFound.statusCode)
+
+            // 7. Concurrent connection cap: hold 4 stalled sockets, burst 6 more -> excess rejected immediately,
+            //    and after slow sockets expire, normal requests succeed again (zero permit leak!)
+            val heldSockets = (0 until 4).map {
+                Socket("127.0.0.1", port).apply {
+                    getOutputStream().write("GET /api/v1/health ".toByteArray(Charsets.UTF_8))
+                    getOutputStream().flush()
+                }
+            }
+            try {
+                Thread.sleep(60L)
+                var rejectedBurst = 0
+                repeat(6) {
+                    val code = runCatching {
+                        sendRawHttp(port, "GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n").statusCode
+                    }.getOrDefault(0)
+                    if (code != 200) rejectedBurst++
+                }
+                assertTrue(rejectedBurst > 0, "Burst beyond maxConcurrentConnections must be rejected immediately")
+            } finally {
+                heldSockets.forEach { sock ->
+                    try {
+                        sock.close()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            // Wait past 300ms header deadline for slots to clear and verify recovery
+            Thread.sleep(450L)
+            val recovered = sendRawHttp(port, "GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            assertEquals(200, recovered.statusCode)
+            assertEquals("nosniff", recovered.headers["x-content-type-options"])
+        } finally {
+            server.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `server never leaks secrets on internal errors, handles NaN or Inf cleanly, and aligns WMO snowy-rainy`() {
+        val canaryAemet = "SECRET-AEMET-TOKEN-XYZ-987654"
+        val canaryPass = "secret-sync-passphrase-abc-123456"
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val throwingServer = HomeAssistantApiServer(
+            port = 0,
+            scope = scope,
+            snapshotProvider = {
+                throw IllegalStateException("Upstream boom with aemet=$canaryAemet passphrase=$canaryPass")
+            },
+        )
+        try {
+            val port = throwingServer.start().getOrThrow()
+            val reply = sendRawHttp(port, "GET /api/v1/weather HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            assertEquals(500, reply.statusCode)
+            assertEquals("{\"error\":\"internal_error\"}", reply.body)
+            assertFalse(canaryAemet in reply.body)
+            assertFalse(canaryPass in reply.body)
+        } finally {
+            throwingServer.stop()
+            scope.cancel()
+        }
+
+        // WMO freezing rain/drizzle parity with macOS & HA
+        assertEquals("snowy-rainy", HomeAssistantApiRouter.mapWmoToCondition(56, isDay = true))
+        assertEquals("snowy-rainy", HomeAssistantApiRouter.mapWmoToCondition(57, isDay = false))
+        assertEquals("snowy-rainy", HomeAssistantApiRouter.mapWmoToCondition(66, isDay = true))
+        assertEquals("snowy-rainy", HomeAssistantApiRouter.mapWmoToCondition(67, isDay = false))
+
+        // NaN / Infinity / -0.0 in weather values must become null / 0.0 (never emit 0.0 for NaN!)
+        val madrid = City(id = "nan-city", name = "Madrid", latitude = 40.42, longitude = -3.70, timeZoneId = "Europe/Madrid")
+        val nanSnapshot = HomeAssistantDataSnapshot(
+            appVersion = "2.1.0",
+            deviceName = "Pixel",
+            peerCount = 0,
+            accuracyMeshActive = false,
+            settings = AppSettings(),
+            activeCityId = madrid.id,
+            cities = listOf(
+                HomeAssistantCityData(
+                    city = madrid,
+                    airQuality = AirQualityForecast(
+                        cityId = madrid.id,
+                        fetchedAtMillis = nowMillis,
+                        points = listOf(
+                            AirQualityPoint(
+                                epochMillis = nowMillis,
+                                europeanAqi = 20,
+                                pm25 = Double.NaN,
+                                pm10 = Double.POSITIVE_INFINITY,
+                                ozone = -0.0,
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            nowMillis = nowMillis,
+        )
+        val resp = HomeAssistantApiRouter.route("GET", "/api/v1/weather", nanSnapshot)
+        assertEquals(200, resp.statusCode)
+        val aqObj = json.parseToJsonElement(resp.bodyJson).jsonObject["airQuality"]!!.jsonObject
+        assertEquals(null, aqObj["pm25"])
+        assertEquals(null, aqObj["pm10"])
+        assertFalse("-0.0" in resp.bodyJson)
+    }
 }
