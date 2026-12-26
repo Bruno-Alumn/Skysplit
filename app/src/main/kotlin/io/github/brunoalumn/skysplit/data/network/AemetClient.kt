@@ -208,11 +208,15 @@ class AemetClient(
         }
 
         // 1. Primary: lightweight AEMET geolocation HTML lookup
-        val geoId = runCatching {
+        val geoId = try {
             val geoUrl = AemetEndpoints.geolocationUrl(city.latitude, city.longitude)
             val html = executeGetText(geoUrl, apiKey = null)
             AemetParsers.parseGeolocationMunicipalityId(html)
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
         if (geoId != null) {
             negativeLookupCache.remove(cacheKey)
             appStore?.writeAemetMunicipalityId(cacheKey, geoId, nowMillis)
@@ -356,7 +360,9 @@ private class AemetEnvelopeException(
     val description: String?,
 ) : IOException("AEMET envelope error $estado")
 
-internal suspend fun Call.awaitBytesAndCharset(): Pair<ByteArray, Charset?> = suspendCancellableCoroutine { cont ->
+internal suspend fun Call.awaitBytesAndCharset(
+    maxBytes: Long = MAX_AEMET_RESPONSE_BYTES,
+): Pair<ByteArray, Charset?> = suspendCancellableCoroutine { cont ->
     cont.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
@@ -365,12 +371,6 @@ internal suspend fun Call.awaitBytesAndCharset(): Pair<ByteArray, Charset?> = su
 
         override fun onResponse(call: Call, response: Response) {
             response.use { res ->
-                val raw = try {
-                    res.body.bytes()
-                } catch (e: IOException) {
-                    if (cont.isActive) cont.resumeWithException(e)
-                    return
-                }
                 if (!res.isSuccessful) {
                     if (cont.isActive) {
                         cont.resumeWithException(
@@ -381,7 +381,15 @@ internal suspend fun Call.awaitBytesAndCharset(): Pair<ByteArray, Charset?> = su
                             ),
                         )
                     }
-                } else if (cont.isActive) {
+                    return
+                }
+                val raw = try {
+                    res.body.readBoundedBytes(maxBytes)
+                } catch (e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                    return
+                }
+                if (cont.isActive) {
                     val declaredCharset = res.body.contentType()?.charset()
                     cont.resume(raw to declaredCharset)
                 }
@@ -389,6 +397,8 @@ internal suspend fun Call.awaitBytesAndCharset(): Pair<ByteArray, Charset?> = su
         }
     })
 }
+
+private const val MAX_AEMET_RESPONSE_BYTES: Long = 8L * 1024L * 1024L
 
 object AemetEndpoints {
     const val GEOLOCATION_URL: String =

@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.math.abs
 
@@ -34,16 +35,20 @@ class LocationProvider(
     private val context: Context,
 ) {
     fun hasLocationPermission(): Boolean {
-        val fine = ContextCompat.checkSelfPermission(
+        return hasFineLocationPermission() || hasCoarseLocationPermission()
+    }
+
+    private fun hasFineLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_FINE_LOCATION,
         ) == PackageManager.PERMISSION_GRANTED
-        val coarse = ContextCompat.checkSelfPermission(
+
+    private fun hasCoarseLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_COARSE_LOCATION,
         ) == PackageManager.PERMISSION_GRANTED
-        return fine || coarse
-    }
 
     /**
      * Resolves the device's current city using the fast cached-fix path first, falling back to a
@@ -55,7 +60,7 @@ class LocationProvider(
 
         val location = findFreshLastKnownLocation(manager, nowMillis)
             ?: requestOneShotLocation(manager)
-            ?: findAnyLastKnownLocation(manager)
+            ?: findRecentLastKnownLocation(manager, nowMillis)
             ?: return null
 
         return reverseGeocode(location.latitude, location.longitude)
@@ -63,14 +68,22 @@ class LocationProvider(
 
     @SuppressLint("MissingPermission")
     private fun findFreshLastKnownLocation(manager: LocationManager, nowMillis: Long): Location? {
-        val candidates = ArrayList<Location>(3)
-        val providers = listOf(
-            LocationManager.NETWORK_PROVIDER,
-            LocationManager.PASSIVE_PROVIDER,
-            LocationManager.GPS_PROVIDER,
-        )
+        val candidates = ArrayList<Location>(4)
+        val providers = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            add(LocationManager.NETWORK_PROVIDER)
+            add(LocationManager.PASSIVE_PROVIDER)
+            if (hasFineLocationPermission()) {
+                add(LocationManager.GPS_PROVIDER)
+            }
+        }
         for (provider in providers) {
             val loc = runCatching { manager.getLastKnownLocation(provider) }.getOrNull() ?: continue
+            if (!isValidCoordinateFix(loc.latitude, loc.longitude, loc.time, if (loc.hasAccuracy()) loc.accuracy else null)) {
+                continue
+            }
             val ageMillis = nowMillis - loc.time
             val accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else Float.MAX_VALUE
             if (ageMillis in 0L..FAST_PATH_MAX_AGE_MILLIS && accuracyMeters <= FAST_PATH_MAX_ACCURACY_METERS) {
@@ -81,56 +94,97 @@ class LocationProvider(
     }
 
     @SuppressLint("MissingPermission")
-    private fun findAnyLastKnownLocation(manager: LocationManager): Location? {
-        val providers = listOf(
-            LocationManager.NETWORK_PROVIDER,
-            LocationManager.PASSIVE_PROVIDER,
-            LocationManager.GPS_PROVIDER,
-        )
+    private fun findRecentLastKnownLocation(manager: LocationManager, nowMillis: Long): Location? {
+        val providers = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            add(LocationManager.NETWORK_PROVIDER)
+            add(LocationManager.PASSIVE_PROVIDER)
+            if (hasFineLocationPermission()) {
+                add(LocationManager.GPS_PROVIDER)
+            }
+        }
         return providers.mapNotNull { provider ->
             runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
+        }.filter { loc ->
+            val age = nowMillis - loc.time
+            isValidCoordinateFix(loc.latitude, loc.longitude, loc.time, if (loc.hasAccuracy()) loc.accuracy else null) &&
+                age in 0L..FALLBACK_MAX_AGE_MILLIS
         }.maxByOrNull { it.time }
     }
 
     @SuppressLint("MissingPermission")
     private suspend fun requestOneShotLocation(manager: LocationManager): Location? {
         val orderedProviders = buildList {
-            if (runCatching { manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
-                add(LocationManager.NETWORK_PROVIDER)
-            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (runCatching { manager.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)) {
                     add(LocationManager.FUSED_PROVIDER)
                 }
             }
-            if (runCatching { manager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) {
+            if (runCatching { manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
+                add(LocationManager.NETWORK_PROVIDER)
+            }
+            if (hasFineLocationPermission() &&
+                runCatching { manager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)
+            ) {
                 add(LocationManager.GPS_PROVIDER)
             }
         }
-        val provider = orderedProviders.firstOrNull() ?: return null
+        if (orderedProviders.isEmpty()) return null
         val executor = ContextCompat.getMainExecutor(context)
 
+        // Bound the entire provider fallback chain within ONE_SHOT_TIMEOUT_MILLIS.
         return withTimeoutOrNull(ONE_SHOT_TIMEOUT_MILLIS) {
-            suspendCancellableCoroutine { cont ->
-                val signal = CancellationSignal()
-                cont.invokeOnCancellation { signal.cancel() }
-                try {
-                    LocationManagerCompat.getCurrentLocation(
-                        manager,
-                        provider,
-                        signal,
-                        executor,
-                    ) { location ->
-                        if (cont.isActive) {
-                            cont.resume(location)
-                        }
-                    }
-                } catch (_: SecurityException) {
-                    if (cont.isActive) cont.resume(null)
-                } catch (_: Exception) {
-                    if (cont.isActive) cont.resume(null)
+            val deadlineMillis = System.currentTimeMillis() + ONE_SHOT_TIMEOUT_MILLIS
+            for ((index, provider) in orderedProviders.withIndex()) {
+                val remaining = deadlineMillis - System.currentTimeMillis()
+                if (remaining <= 250L) break
+                val perProviderBudget = if (index < orderedProviders.lastIndex) {
+                    minOf(remaining, PER_PROVIDER_TIMEOUT_MILLIS)
+                } else {
+                    remaining
+                }
+                val fix = withTimeoutOrNull(perProviderBudget) {
+                    requestSingleProviderFix(manager, provider, executor)
+                }
+                if (fix != null &&
+                    isValidCoordinateFix(fix.latitude, fix.longitude, fix.time, if (fix.hasAccuracy()) fix.accuracy else null)
+                ) {
+                    return@withTimeoutOrNull fix
                 }
             }
+            null
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun requestSingleProviderFix(
+        manager: LocationManager,
+        provider: String,
+        executor: java.util.concurrent.Executor,
+    ): Location? = suspendCancellableCoroutine { cont ->
+        val signal = CancellationSignal()
+        val completed = AtomicBoolean(false)
+        cont.invokeOnCancellation {
+            completed.set(true)
+            signal.cancel()
+        }
+        try {
+            LocationManagerCompat.getCurrentLocation(
+                manager,
+                provider,
+                signal,
+                executor,
+            ) { location ->
+                if (completed.compareAndSet(false, true) && cont.isActive) {
+                    cont.resume(location)
+                }
+            }
+        } catch (_: SecurityException) {
+            if (completed.compareAndSet(false, true) && cont.isActive) cont.resume(null)
+        } catch (_: Exception) {
+            if (completed.compareAndSet(false, true) && cont.isActive) cont.resume(null)
         }
     }
 
@@ -171,6 +225,8 @@ class LocationProvider(
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             withTimeoutOrNull(GEOCODER_TIMEOUT_MILLIS) {
                 suspendCancellableCoroutine { cont ->
+                    val completed = AtomicBoolean(false)
+                    cont.invokeOnCancellation { completed.set(true) }
                     try {
                         geocoder.getFromLocation(
                             latitude,
@@ -178,16 +234,20 @@ class LocationProvider(
                             1,
                             object : Geocoder.GeocodeListener {
                                 override fun onGeocode(addresses: MutableList<Address>) {
-                                    if (cont.isActive) cont.resume(addresses.firstOrNull())
+                                    if (completed.compareAndSet(false, true) && cont.isActive) {
+                                        cont.resume(addresses.firstOrNull())
+                                    }
                                 }
 
                                 override fun onError(errorMessage: String?) {
-                                    if (cont.isActive) cont.resume(null)
+                                    if (completed.compareAndSet(false, true) && cont.isActive) {
+                                        cont.resume(null)
+                                    }
                                 }
                             },
                         )
                     } catch (_: Exception) {
-                        if (cont.isActive) cont.resume(null)
+                        if (completed.compareAndSet(false, true) && cont.isActive) cont.resume(null)
                     }
                 }
             }
@@ -205,8 +265,29 @@ class LocationProvider(
         const val CURRENT_LOCATION_ID: String = "current_location"
         const val FAST_PATH_MAX_AGE_MILLIS: Long = 15L * 60_000L
         const val FAST_PATH_MAX_ACCURACY_METERS: Float = 5_000f
+        const val FALLBACK_MAX_AGE_MILLIS: Long = 24L * 3_600_000L
         private const val ONE_SHOT_TIMEOUT_MILLIS: Long = 8_000L
+        private const val PER_PROVIDER_TIMEOUT_MILLIS: Long = 4_000L
         private const val GEOCODER_TIMEOUT_MILLIS: Long = 4_000L
+
+        /**
+         * Validates that a reported location fix has finite geographic coordinates, a real
+         * timestamp, and is not an uninitialized `(0.0, 0.0)` Null-Island default.
+         */
+        internal fun isValidCoordinateFix(
+            latitude: Double,
+            longitude: Double,
+            timeMillis: Long,
+            accuracyMeters: Float?,
+        ): Boolean {
+            if (!latitude.isFinite() || !longitude.isFinite()) return false
+            if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return false
+            if (timeMillis <= 0L) return false
+            if (abs(latitude) < 1e-6 && abs(longitude) < 1e-6 && (accuracyMeters == null || accuracyMeters <= 0f)) {
+                return false
+            }
+            return true
+        }
 
         internal fun formatFallbackCoords(latitude: Double, longitude: Double): String {
             val latDir = if (latitude >= 0.0) "N" else "S"

@@ -227,14 +227,17 @@ object RadarMath {
         }
     }
 
-    fun clampZoom(zoom: Double): Double = zoom.coerceIn(MIN_ZOOM.toDouble(), MAX_ZOOM.toDouble())
+    fun clampZoom(zoom: Double): Double =
+        if (!zoom.isFinite()) DEFAULT_ZOOM.toDouble() else zoom.coerceIn(MIN_ZOOM.toDouble(), MAX_ZOOM.toDouble())
 
-    fun clampZoom(zoom: Float): Float = zoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+    fun clampZoom(zoom: Float): Float =
+        if (!zoom.isFinite()) DEFAULT_ZOOM else zoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
 
     fun clampLatitude(latitude: Double): Double =
-        latitude.coerceIn(-MAX_MERCATOR_LAT, MAX_MERCATOR_LAT)
+        if (!latitude.isFinite()) 0.0 else latitude.coerceIn(-MAX_MERCATOR_LAT, MAX_MERCATOR_LAT)
 
     fun wrapLongitude(longitude: Double): Double {
+        if (!longitude.isFinite()) return 0.0
         var wrapped = ((longitude + 180.0) % 360.0 + 360.0) % 360.0 - 180.0
         if (wrapped == -180.0 && longitude > 0.0) {
             wrapped = 180.0
@@ -484,20 +487,24 @@ object RadarMath {
     }
 
     fun windDirectionCardinal(degrees: Double): String {
+        if (!degrees.isFinite()) return CARDINAL_DIRECTIONS[0]
         val normalized = ((degrees % 360.0) + 360.0) % 360.0
         val index = ((normalized + 22.5) / 45.0).toInt() % CARDINAL_DIRECTIONS.size
         return CARDINAL_DIRECTIONS[index]
     }
 
-    fun convertWindSpeed(speedMs: Double, unit: WindUnit): Double = when (unit) {
-        WindUnit.KMH -> speedMs * 3.6
-        WindUnit.MPH -> speedMs * 2.23693629
-        WindUnit.KNOTS -> speedMs * 1.94384449
-        WindUnit.MS -> speedMs
+    fun convertWindSpeed(speedMs: Double, unit: WindUnit): Double {
+        if (!speedMs.isFinite()) return 0.0
+        return when (unit) {
+            WindUnit.KMH -> speedMs * 3.6
+            WindUnit.MPH -> speedMs * 2.23693629
+            WindUnit.KNOTS -> speedMs * 1.94384449
+            WindUnit.MS -> speedMs
+        }
     }
 
     fun formatWindSpeed(speedMs: Double, unit: WindUnit): String {
-        val converted = convertWindSpeed(speedMs, unit)
+        val converted = convertWindSpeed(speedMs, unit).coerceAtLeast(0.0)
         val rounded = converted.roundToInt()
         return "$rounded ${unit.symbol}"
     }
@@ -506,7 +513,7 @@ object RadarMath {
      * Meteorological wind direction is where wind blows FROM; particles flow downwind (+180°).
      */
     fun downwindBearingDegrees(fromDegrees: Double): Double =
-        ((fromDegrees + 180.0) % 360.0 + 360.0) % 360.0
+        if (!fromDegrees.isFinite()) 0.0 else ((fromDegrees + 180.0) % 360.0 + 360.0) % 360.0
 
     private const val EARTH_CIRCUMFERENCE_METERS = 40_075_016.68557849
     private const val METERS_PER_KM = 1_000.0
@@ -618,13 +625,18 @@ object RadarMath {
     ): StormTrackEstimate? {
         val total = gridSize * gridSize
         if (gridSize < 8 || prevGrid.size < total || currGrid.size < total) return null
-        if (metersPerCell <= 0.0 || deltaSeconds < 120.0) return null
+        if (!metersPerCell.isFinite() || metersPerCell <= 0.0 || !deltaSeconds.isFinite() || deltaSeconds < 120.0) {
+            return null
+        }
 
         var prevActive = 0
         var currActive = 0
         for (i in 0 until total) {
-            if (prevGrid[i] > 0.05) prevActive++
-            if (currGrid[i] > 0.05) currActive++
+            val a = prevGrid[i]
+            val b = currGrid[i]
+            if (!a.isFinite() || !b.isFinite()) return null
+            if (a > 0.05) prevActive++
+            if (b > 0.05) currActive++
         }
         val prevFrac = prevActive.toDouble() / total
         val currFrac = currActive.toDouble() / total

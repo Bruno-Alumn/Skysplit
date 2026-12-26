@@ -13,12 +13,16 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material3.MaterialTheme
@@ -139,12 +143,26 @@ internal fun RadarMapCanvas(
     val latestGetCachedTile by rememberUpdatedState(getCachedTile)
     val latestOnRequestTiles by rememberUpdatedState(onRequestTiles)
 
-    // Reuse ImageBitmap wrappers by URL + Bitmap identity to avoid per-frame allocations.
+    // Bounded ImageBitmap wrapper cache (capped tightly and pruned to active viewport tiles)
+    // so Compose never retains evicted Bitmaps past TileCache's memory limit or background trim.
     val imageBitmapCache = remember {
-        object : LinkedHashMap<String, Pair<Bitmap, ImageBitmap>>(96, 0.75f, true) {
+        object : LinkedHashMap<String, Pair<Bitmap, ImageBitmap>>(48, 0.75f, true) {
             override fun removeEldestEntry(
                 eldest: MutableMap.MutableEntry<String, Pair<Bitmap, ImageBitmap>>?,
-            ): Boolean = size > 180
+            ): Boolean = size > MAX_IMAGE_BITMAP_WRAPPERS
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                imageBitmapCache.clear()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            imageBitmapCache.clear()
         }
     }
 
@@ -277,6 +295,21 @@ internal fun RadarMapCanvas(
         }
     }
 
+    LaunchedEffect(visibleUrls, outgoingRadarUrls) {
+        if (imageBitmapCache.isNotEmpty()) {
+            val retain = HashSet<String>(visibleUrls.size + outgoingRadarUrls.size)
+            retain.addAll(visibleUrls)
+            retain.addAll(outgoingRadarUrls)
+            val iter = imageBitmapCache.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.key !in retain || entry.value.first.isRecycled) {
+                    iter.remove()
+                }
+            }
+        }
+    }
+
     LaunchedEffect(visibleUrls, prefetchUrls) {
         if (visibleUrls.isNotEmpty() || prefetchUrls.isNotEmpty()) {
             latestOnRequestTiles(visibleUrls, prefetchUrls)
@@ -372,8 +405,11 @@ internal fun RadarMapCanvas(
         val osmFilter = if (colors.isDark) darkOsmColorFilter else lightOsmColorFilter
 
         fun resolveImageBitmap(url: String): ImageBitmap? {
-            val bitmap = latestGetCachedTile(url) ?: return null
-            if (bitmap.isRecycled) return null
+            val bitmap = latestGetCachedTile(url)
+            if (bitmap == null || bitmap.isRecycled) {
+                imageBitmapCache.remove(url)
+                return null
+            }
             val cached = imageBitmapCache[url]
             if (cached != null && cached.first === bitmap) {
                 return cached.second
@@ -653,6 +689,8 @@ private fun buildDarkOsmColorFilter(): ColorFilter {
     combined.timesAssign(invertHueRotate)
     return ColorFilter.colorMatrix(combined)
 }
+
+private const val MAX_IMAGE_BITMAP_WRAPPERS = 48
 
 /**
  * Gently muted light-mode OSM filter so paper minimalism lets RainViewer precipitation stand out.

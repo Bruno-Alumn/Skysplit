@@ -351,4 +351,21 @@ class RadarMathTest {
         assertEquals("rouen", placed.first().id)
         assertEquals("Rouen", placed.first().payload)
     }
+
+    @Test
+    fun `radar math guards NaN and Infinity cleanly without throwing or propagating NaN`() {
+        assertEquals(RadarMath.DEFAULT_ZOOM.toDouble(), RadarMath.clampZoom(Double.NaN))
+        assertEquals(RadarMath.DEFAULT_ZOOM, RadarMath.clampZoom(Float.POSITIVE_INFINITY))
+        assertEquals(0.0, RadarMath.clampLatitude(Double.NaN))
+        assertEquals(0.0, RadarMath.wrapLongitude(Double.NEGATIVE_INFINITY))
+        assertEquals("N", RadarMath.windDirectionCardinal(Double.NaN))
+        assertEquals(0.0, RadarMath.downwindBearingDegrees(Double.POSITIVE_INFINITY))
+        assertEquals(0.0, RadarMath.convertWindSpeed(Double.NaN, WindUnit.KMH))
+        assertEquals("0 km/h", RadarMath.formatWindSpeed(Double.NaN, WindUnit.KMH))
+
+        val poisoned = DoubleArray(24 * 24) { if (it == 0) Double.NaN else 1.0 }
+        val clean = DoubleArray(24 * 24) { 1.0 }
+        assertNull(RadarMath.estimateStormTrack(poisoned, clean, 24, 5_000.0, 1_200.0))
+        assertNull(RadarMath.estimateStormTrack(clean, clean, 24, Double.NaN, 1_200.0))
+    }
 }

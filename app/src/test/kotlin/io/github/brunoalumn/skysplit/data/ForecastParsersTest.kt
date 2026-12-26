@@ -1,13 +1,30 @@
 package io.github.brunoalumn.skysplit.data.network
 
+import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.IOException
+import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class ForecastParsersTest {
 
@@ -241,13 +258,231 @@ class ForecastParsersTest {
 
         val omUrl = ForecastEndpoints.forecastUrl(WeatherModel.ECMWF, 40.4167754, -3.7037902)
         assertTrue(omUrl.contains("models=ecmwf_ifs025"))
+        assertTrue(omUrl.contains("forecast_days=8"))
         assertTrue(omUrl.contains("wind_speed_unit=ms"))
         assertTrue(omUrl.contains("timeformat=unixtime"))
         assertTrue(omUrl.contains("timezone=GMT"))
 
+        val obsUrl = ForecastEndpoints.observationsUrl(40.4167754, -3.7037902)
+        assertTrue(obsUrl.contains("past_days=3"))
+
+        assertEquals("0.0000", ForecastEndpoints.formatCoord(Double.NaN))
+        assertEquals("0.0000", ForecastEndpoints.formatCoord(Double.POSITIVE_INFINITY))
+
         val parsedOffset = ForecastParsers.parseIso8601UtcMillis("2026-06-15T14:00:00+02:00")
+        val parsedShortOffset = ForecastParsers.parseIso8601UtcMillis("2026-06-15T14:00:00+02")
         val parsedUtc = ForecastParsers.parseIso8601UtcMillis("2026-06-15T12:00:00Z")
         assertNotNull(parsedOffset)
         assertEquals(parsedUtc, parsedOffset)
+        assertEquals(parsedUtc, parsedShortOffset)
+
+        // Reject invalid ISO-8601 timezone offsets and trailing garbage after Z
+        assertNull(ForecastParsers.parseIso8601UtcMillis("2026-06-15T12:00:00Zfoo"))
+        assertNull(ForecastParsers.parseIso8601UtcMillis("2026-06-15T12:00:00+25:00"))
+        assertNull(ForecastParsers.parseIso8601UtcMillis("2026-06-15T12:00:00+02:75"))
+    }
+
+    @Test
+    fun `parsers sanitize NaN, Infinity, malformed JSON, MET Norway trailing steps, and snake_case awareness_level`() {
+        val t0 = 1_766_534_400L
+        val openMeteoWithBadNumbers = """
+            {
+              "hourly": {
+                "time": [$t0, ${t0 + 3600}],
+                "temperature_2m": [NaN, 15.0],
+                "precipitation": [0.0, -2.5],
+                "wind_speed_10m": [Infinity, 4.0],
+                "wind_direction_10m": [-90.0, 450.0],
+                "relative_humidity_2m": [150.0, 60.0],
+                "pressure_msl": [0.0, 1013.2]
+              }
+            }
+        """.trimIndent()
+        val om = ForecastParsers.parseOpenMeteoForecast(openMeteoWithBadNumbers, WeatherModel.GFS, 1L)
+        assertNull(om.error)
+        assertEquals(2, om.points.size)
+        assertNull(om.points[0].temperatureC)
+        assertNull(om.points[0].windSpeedMs)
+        assertNull(om.points[0].precipitationMm)
+        assertEquals(270.0, om.points[0].windDirectionDeg)
+        assertEquals(100.0, om.points[0].humidityPct)
+        assertNull(om.points[0].pressureHpa)
+        assertEquals(90.0, om.points[1].windDirectionDeg)
+        assertEquals(1013.2, om.points[1].pressureHpa)
+
+        // Air quality with NaN/Infinity must not crash or silently produce AQI = 0
+        val aqJson = """
+            {
+              "hourly": {
+                "time": [$t0, ${t0 + 3600}],
+                "european_aqi": [NaN, 42.4],
+                "us_aqi": [Infinity, 55.0],
+                "pm2_5": [-1.0, 8.5]
+              }
+            }
+        """.trimIndent()
+        val aq = ForecastParsers.parseOpenMeteoAirQuality(aqJson, cityId = "c1", fetchedAtMillis = 10L)
+        assertNotNull(aq)
+        assertEquals(1, aq!!.points.size)
+        assertEquals(42, aq.points[0].europeanAqi)
+        assertEquals(55, aq.points[0].usAqi)
+
+        // Malformed observations returns emptyList() instead of throwing SerializationException
+        assertTrue(ForecastParsers.parseOpenMeteoObservations("{not-json").isEmpty())
+
+        // Malformed RainViewer manifest throws IOException cleanly and blocks path traversal
+        assertThrows(IOException::class.java) {
+            ForecastParsers.parseRainViewerManifest("{corrupt")
+        }
+        assertThrows(IOException::class.java) {
+            ForecastParsers.parseRainViewerManifest(
+                """{"host":"https://tilecache.rainviewer.com","radar":{"past":[{"time":1700000000,"path":"/v2/../etc/passwd"}]}}""",
+            )
+        }
+
+        // MET Norway step with neither next_1_hours nor next_6_hours uses stepHours=1 and falls back to next_12_hours symbol
+        val metNoTrailing = """
+            {
+              "properties": {
+                "timeseries": [
+                  {
+                    "time": "2026-06-15T12:00:00Z",
+                    "data": {
+                      "instant": { "details": { "air_temperature": 19.0, "wind_speed": 2.0 } },
+                      "next_12_hours": { "summary": { "symbol_code": "partlycloudy_day" } }
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val met = ForecastParsers.parseMetNorwayForecast(metNoTrailing, 1L)
+        assertNull(met.error)
+        assertEquals(1, met.points.size)
+        assertEquals(1, met.points[0].precipitationStepHours)
+        assertNull(met.points[0].precipitationStepTotalMm)
+        assertEquals(2, met.points[0].weatherCode)
+
+        // MET Norway MetAlerts snake_case awareness_level, non-actual status filtering & deduplication
+        val alertsJson = """
+            {
+              "features": [
+                {
+                  "id": "a1",
+                  "properties": {
+                    "status": "Actual",
+                    "eventAwarenessName": "Strong wind",
+                    "awareness_level": "3; orange; Severe",
+                    "expires": "2099-01-01T00:00:00Z"
+                  }
+                },
+                {
+                  "id": "a1",
+                  "properties": {
+                    "status": "Actual",
+                    "eventAwarenessName": "Strong wind",
+                    "awareness_level": "3; orange; Severe",
+                    "expires": "2099-01-01T00:00:00Z"
+                  }
+                },
+                {
+                  "id": "a2",
+                  "properties": {
+                    "status": "Exercise",
+                    "eventAwarenessName": "Drill",
+                    "severity": "Extreme",
+                    "expires": "2099-01-01T00:00:00Z"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val alerts = ForecastParsers.parseMetNorwayAlerts(alertsJson, nowMillis = 1_700_000_000_000L)
+        assertEquals(1, alerts.size)
+        assertEquals(WeatherAdvisorySeverity.SEVERE, alerts[0].severity)
+    }
+
+    @Test
+    fun `ForecastClient enforces body size cap, honors 429 Retry-After cooldown, classifies timeouts, and propagates CancellationException`() = runBlocking {
+        // 1. Oversized response body is rejected cleanly
+        val hugeBody = "x".repeat(128).toResponseBody("application/json".toMediaType())
+        assertThrows(IOException::class.java) {
+            hugeBody.readBoundedBytes(maxBytes = 64L)
+        }
+
+        // 2. HTTP 429 with Retry-After records cooldown and skips redundant requests until window elapses
+        val callCount = AtomicInteger(0)
+        val rateLimitedHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                callCount.incrementAndGet()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(429)
+                    .message("Too Many Requests")
+                    .header("Retry-After", "120")
+                    .body("".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val client = ForecastClient(httpClient = rateLimitedHttp)
+        val paris = City(id = "paris", name = "Paris", latitude = 48.8566, longitude = 2.3522, countryCode = "FR")
+        val t0 = 1_700_000_000_000L
+        val first = client.fetchModelForecast(paris, WeatherModel.GFS, nowMillis = t0)
+        assertEquals("Rate limited", first.error)
+        assertEquals(1, callCount.get())
+
+        val secondWithinCooldown = client.fetchModelForecast(paris, WeatherModel.GFS, nowMillis = t0 + 30_000L)
+        assertEquals("Rate limited", secondWithinCooldown.error)
+        assertEquals(1, callCount.get(), "Second call within Retry-After window must not hit network")
+
+        // 3. SocketTimeoutException maps cleanly to Request timed out, and invalid coordinates fail fast without I/O
+        val timeoutHttp = OkHttpClient.Builder()
+            .addInterceptor { throw SocketTimeoutException("read timed out") }
+            .build()
+        val timeoutClient = ForecastClient(httpClient = timeoutHttp)
+        val timedOut = timeoutClient.fetchModelForecast(paris, WeatherModel.ECMWF, nowMillis = t0)
+        assertEquals("Request timed out", timedOut.error)
+
+        val badCity = City(id = "bad", name = "Bad", latitude = Double.NaN, longitude = 0.0)
+        val invalidResult = timeoutClient.fetchModelForecast(badCity, WeatherModel.ECMWF, nowMillis = t0)
+        assertEquals("Invalid location coordinates", invalidResult.error)
+
+        // 4. CancellationException is NEVER swallowed by fetchModelForecast
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val slowHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                started.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("{}".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val slowClient = ForecastClient(httpClient = slowHttp)
+        val deferred = async(Dispatchers.IO) {
+            slowClient.fetchModelForecast(paris, WeatherModel.ICON, nowMillis = t0)
+        }
+        try {
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            deferred.cancel()
+            delay(20L)
+            assertTrue(deferred.isCancelled)
+            assertFalse(deferred.isActive)
+            var sawCancellation = false
+            try {
+                deferred.await()
+            } catch (_: CancellationException) {
+                sawCancellation = true
+            }
+            assertTrue(sawCancellation, "CancellationException must propagate instead of being swallowed")
+        } finally {
+            release.countDown()
+        }
     }
 }

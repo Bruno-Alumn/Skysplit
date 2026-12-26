@@ -12,6 +12,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -23,9 +24,14 @@ import io.github.brunoalumn.skysplit.MainActivity
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.Formatters
+import io.github.brunoalumn.skysplit.core.engine.HourlyObservation
 import io.github.brunoalumn.skysplit.core.engine.SevereWeatherEngine
+import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
+import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.data.network.AemetClient
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
 import io.github.brunoalumn.skysplit.data.store.AppStore
@@ -33,6 +39,60 @@ import io.github.brunoalumn.skysplit.widget.ConsensusWidgetProvider
 import kotlinx.coroutines.CancellationException
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+
+/**
+ * Pure, testable battery-efficiency policies for [SkysplitBackgroundWorker].
+ */
+internal object SkysplitBackgroundPolicy {
+    const val MAX_OBSERVATION_FETCHES_PER_RUN: Int = 4
+    const val NEARBY_OBSERVATION_REUSE_METERS: Double = 2_000.0
+
+    /**
+     * Returns whether background alert network fetching should run right now.
+     * Avoids waking the radio during quiet hours or when notifications are disabled.
+     */
+    fun shouldRunBackgroundAlertCheck(
+        settings: AppSettings,
+        hasActiveCity: Boolean,
+        canPostNotifications: Boolean,
+        nowMillis: Long,
+        timeZone: TimeZone,
+    ): Boolean {
+        if (!hasActiveCity || !settings.divergenceAlertsEnabled || !canPostNotifications) {
+            return false
+        }
+        val inQuietHours = settings.quietHoursEnabled &&
+            ConsensusEngine.isInQuietHours(
+                epochMillis = nowMillis,
+                startHour = settings.quietHoursStartHour,
+                endHour = settings.quietHoursEndHour,
+                timeZone = timeZone,
+            )
+        return !inQuietHours
+    }
+
+    /**
+     * Checks whether [city] is close enough to a previously fetched coordinate to reuse its
+     * hourly observations without making another network call.
+     */
+    fun findReusableObservations(
+        city: City,
+        fetchedByCity: List<Pair<City, List<HourlyObservation>>>,
+    ): List<HourlyObservation>? {
+        for ((sourceCity, observations) in fetchedByCity) {
+            val dist = Formatters.distanceMeters(
+                city.latitude,
+                city.longitude,
+                sourceCity.latitude,
+                sourceCity.longitude,
+            )
+            if (dist <= NEARBY_OBSERVATION_REUSE_METERS) {
+                return observations
+            }
+        }
+        return null
+    }
+}
 
 /**
  * Battery-respectful periodic background worker (every 6 hours, connected + battery not low):
@@ -65,15 +125,32 @@ class SkysplitBackgroundWorker(
             return Result.success()
         }
 
-        // 1. Verify matured accuracy snapshots only for cities that actually have matured entries.
+        // 1. Verify matured accuracy snapshots with bounded network calls per background run.
+        var observationFetches = 0
+        val fetchedObservations = ArrayList<Pair<City, List<HourlyObservation>>>(
+            SkysplitBackgroundPolicy.MAX_OBSERVATION_FETCHES_PER_RUN,
+        )
         for (city in trackedCities) {
+            if (isStopped) return Result.success()
             try {
                 val history = store.readAccuracyHistory(city.id)
                 val matured = AccuracyEngine.maturedPending(history, nowMillis)
                 if (matured.isNotEmpty()) {
-                    val observations = client.fetchObservations(city.latitude, city.longitude)
-                    val updated = AccuracyEngine.verify(history, observations, nowMillis)
-                    store.writeAccuracyHistory(updated)
+                    val reusable = SkysplitBackgroundPolicy.findReusableObservations(city, fetchedObservations)
+                    val observations = if (reusable != null) {
+                        reusable
+                    } else {
+                        if (observationFetches >= SkysplitBackgroundPolicy.MAX_OBSERVATION_FETCHES_PER_RUN) {
+                            continue
+                        }
+                        observationFetches++
+                        client.fetchObservations(city.latitude, city.longitude).also {
+                            fetchedObservations.add(city to it)
+                        }
+                    }
+                    store.updateAccuracyHistory(city.id) { current ->
+                        AccuracyEngine.verify(current, observations, nowMillis)
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -81,26 +158,56 @@ class SkysplitBackgroundWorker(
                 // Skip failing city silently; next periodic run will retry.
             }
         }
-        store.pruneOldAccuracyFiles(nowMillis)
 
-        // 2. Divergence alert check for active city.
-        if (persisted.settings.divergenceAlertsEnabled && activeCity != null) {
+        // Enforce bounded disk storage across forecast, AQ, warnings, and accuracy files.
+        val retainedCityIds = buildSet {
+            activeCity?.id?.let(::add)
+            persisted.currentLocationCity?.id?.let(::add)
+            persisted.savedCities.forEach { add(it.id) }
+        }
+        store.pruneCacheFiles(retainedCityIds = retainedCityIds, nowMillis = nowMillis)
+
+        // 2. Background alert check for active city (skipped during quiet hours or when notifications are off).
+        var updatedForecastCache = false
+        val canAlertNow = SkysplitBackgroundPolicy.shouldRunBackgroundAlertCheck(
+            settings = persisted.settings,
+            hasActiveCity = activeCity != null,
+            canPostNotifications = canPostNotifications(applicationContext),
+            nowMillis = nowMillis,
+            timeZone = TimeZone.getDefault(),
+        )
+        if (canAlertNow && activeCity != null && !isStopped) {
             try {
-                val forecasts = client.fetchForecasts(
-                    city = activeCity,
-                    models = persisted.settings.enabledModels,
+                // Reuse fresh on-disk forecast cache (< 15 min) to avoid redundant network wakeups.
+                val freshCache = store.readForecastCache(
+                    cityId = activeCity.id,
+                    maxAgeMillis = AppStore.FRESH_CACHE_AGE_MILLIS,
                     nowMillis = nowMillis,
-                    aemetApiKey = aemetApiKey,
                 )
+                val forecasts: Map<WeatherModel, ModelForecast> = if (freshCache != null && freshCache.forecasts.isNotEmpty()) {
+                    freshCache.forecasts.associateBy { it.model }
+                } else {
+                    client.fetchForecasts(
+                        city = activeCity,
+                        models = persisted.settings.enabledModels,
+                        nowMillis = nowMillis,
+                        aemetApiKey = aemetApiKey,
+                    ).also { fetched ->
+                        val hasValid = fetched.values.any { it.error == null && it.points.isNotEmpty() }
+                        if (hasValid) {
+                            store.writeForecastCache(activeCity.id, fetched.values, nowMillis)
+                            updatedForecastCache = true
+                        }
+                    }
+                }
                 val validForecasts = forecasts.values.filter { it.error == null && it.points.isNotEmpty() }
                 if (validForecasts.isNotEmpty()) {
-                    store.writeForecastCache(activeCity.id, forecasts.values, nowMillis)
-
-                    // Also capture fresh accuracy snapshots from the background fetch.
-                    val existingHistory = store.readAccuracyHistory(activeCity.id)
-                    val captured = AccuracyEngine.capture(existingHistory, forecasts, nowMillis)
-                    if (captured != existingHistory) {
-                        store.writeAccuracyHistory(captured)
+                    val captured = if (updatedForecastCache) {
+                        store.updateAccuracyHistory(activeCity.id) { current ->
+                            AccuracyEngine.capture(current, forecasts, nowMillis)
+                        }
+                    } else {
+                        store.readAccuracyHistory(activeCity.id)
                     }
 
                     val weights = if (persisted.settings.weightConsensusByAccuracy) {
@@ -116,26 +223,27 @@ class SkysplitBackgroundWorker(
                         outdoorPreset = persisted.settings.outdoorPreset,
                         nowMillis = nowMillis,
                         modelWeights = weights,
+                        customOutdoorThresholds = persisted.settings.customOutdoorThresholds,
                     )
 
-                    val inQuietHours = persisted.settings.quietHoursEnabled &&
-                        ConsensusEngine.isInQuietHours(
-                            epochMillis = nowMillis,
-                            startHour = persisted.settings.quietHoursStartHour,
-                            endHour = persisted.settings.quietHoursEndHour,
-                            timeZone = TimeZone.getDefault(),
-                        )
-                    if (!inQuietHours) {
-                        val resolvedClock = when (persisted.settings.clockFormat) {
-                            ClockFormat.H24 -> ClockFormat.H24
-                            ClockFormat.H12 -> ClockFormat.H12
-                            ClockFormat.SYSTEM -> if (android.text.format.DateFormat.is24HourFormat(applicationContext)) {
-                                ClockFormat.H24
-                            } else {
-                                ClockFormat.H12
-                            }
+                    val resolvedClock = when (persisted.settings.clockFormat) {
+                        ClockFormat.H24 -> ClockFormat.H24
+                        ClockFormat.H12 -> ClockFormat.H12
+                        ClockFormat.SYSTEM -> if (android.text.format.DateFormat.is24HourFormat(applicationContext)) {
+                            ClockFormat.H24
+                        } else {
+                            ClockFormat.H12
                         }
-                        val officialWarnings = if (persisted.settings.severeWeatherAlertsEnabled) {
+                    }
+                    val officialWarnings = if (persisted.settings.severeWeatherAlertsEnabled) {
+                        val freshWarnings = store.readOfficialWarningsCache(
+                            cityId = activeCity.id,
+                            maxAgeMillis = AppStore.OFFICIAL_WARNINGS_FRESH_AGE_MILLIS,
+                            nowMillis = nowMillis,
+                        )
+                        if (freshWarnings != null) {
+                            freshWarnings.warnings
+                        } else {
                             val fetchedWarnings = client.fetchOfficialWarnings(activeCity, nowMillis)
                             if (fetchedWarnings != null) {
                                 store.writeOfficialWarningsCache(fetchedWarnings)
@@ -143,82 +251,82 @@ class SkysplitBackgroundWorker(
                             } else {
                                 store.readOfficialWarningsCache(activeCity.id, nowMillis = nowMillis)?.warnings.orEmpty()
                             }
-                        } else {
-                            emptyList()
                         }
-                        val severeAlert = if (persisted.settings.severeWeatherAlertsEnabled) {
-                            val advisories = SevereWeatherEngine.evaluate(
-                                comparison = comparison,
-                                officialWarnings = officialWarnings,
-                                nowMillis = nowMillis,
-                                tempUnit = persisted.settings.tempUnit,
-                                windUnit = persisted.settings.windUnit,
-                                precipUnit = persisted.settings.precipUnit,
-                                clockFormat = resolvedClock,
-                            )
-                            SevereWeatherEngine.detectSevereWeatherAlert(
-                                cityName = activeCity.name,
-                                cityId = activeCity.id,
-                                advisories = advisories,
-                            )
-                        } else {
-                            null
-                        }
-                        val rainAlert = if (persisted.settings.rainStartingAlertsEnabled) {
-                            ConsensusEngine.detectRainStartingAlert(
-                                comparison = comparison,
-                                nowMillis = nowMillis,
-                                clockFormat = resolvedClock,
-                            )
-                        } else {
-                            null
-                        }
-                        val divergenceAlert = ConsensusEngine.detectDivergenceAlert(
+                    } else {
+                        emptyList()
+                    }
+                    val severeAlert = if (persisted.settings.severeWeatherAlertsEnabled) {
+                        val advisories = SevereWeatherEngine.evaluate(
                             comparison = comparison,
-                            strict = persisted.settings.divergenceStrictMode,
-                            rainThresholdMm = persisted.settings.alertRainThresholdMm,
-                            tempSpreadThresholdC = persisted.settings.alertTempSpreadC,
+                            officialWarnings = officialWarnings,
+                            nowMillis = nowMillis,
+                            tempUnit = persisted.settings.tempUnit,
+                            windUnit = persisted.settings.windUnit,
+                            precipUnit = persisted.settings.precipUnit,
+                            clockFormat = resolvedClock,
                         )
-
-                        data class AlertCandidate(
-                            val title: String,
-                            val body: String,
-                            val fingerprint: String,
-                            val cooldownMillis: Long,
+                        SevereWeatherEngine.detectSevereWeatherAlert(
+                            cityName = activeCity.name,
+                            cityId = activeCity.id,
+                            advisories = advisories,
                         )
+                    } else {
+                        null
+                    }
+                    val rainAlert = if (persisted.settings.rainStartingAlertsEnabled) {
+                        ConsensusEngine.detectRainStartingAlert(
+                            comparison = comparison,
+                            nowMillis = nowMillis,
+                            clockFormat = resolvedClock,
+                        )
+                    } else {
+                        null
+                    }
+                    val divergenceAlert = ConsensusEngine.detectDivergenceAlert(
+                        comparison = comparison,
+                        strict = persisted.settings.divergenceStrictMode,
+                        rainThresholdMm = persisted.settings.alertRainThresholdMm,
+                        tempSpreadThresholdC = persisted.settings.alertTempSpreadC,
+                    )
 
-                        val chosen: AlertCandidate? = when {
-                            severeAlert != null -> AlertCandidate(
-                                title = severeAlert.first,
-                                body = severeAlert.second,
-                                fingerprint = severeAlert.third,
-                                cooldownMillis = SEVERE_ALERT_COOLDOWN_MILLIS,
-                            )
-                            !rainAlert.isNullOrBlank() -> AlertCandidate(
-                                title = "${activeCity.name} · Rain starting soon",
-                                body = rainAlert,
-                                fingerprint = "${activeCity.id}|${activeCity.name} · Rain starting soon|$rainAlert",
-                                cooldownMillis = RAIN_ALERT_COOLDOWN_MILLIS,
-                            )
-                            !divergenceAlert.isNullOrBlank() -> AlertCandidate(
-                                title = "${activeCity.name} · Models diverge",
-                                body = divergenceAlert,
-                                fingerprint = "${activeCity.id}|${activeCity.name} · Models diverge|$divergenceAlert",
-                                cooldownMillis = DIVERGENCE_ALERT_COOLDOWN_MILLIS,
-                            )
-                            else -> null
-                        }
-                        if (chosen != null) {
-                            val recentlySent = persisted.lastAlertFingerprint == chosen.fingerprint &&
-                                (nowMillis - persisted.lastAlertMillis) in 0L until chosen.cooldownMillis
-                            if (!recentlySent) {
-                                postAlertNotification(chosen.title, chosen.body)
-                                store.updateSettings { state ->
-                                    state.copy(
-                                        lastAlertFingerprint = chosen.fingerprint,
-                                        lastAlertMillis = nowMillis,
-                                    )
-                                }
+                    data class AlertCandidate(
+                        val title: String,
+                        val body: String,
+                        val fingerprint: String,
+                        val cooldownMillis: Long,
+                    )
+
+                    val chosen: AlertCandidate? = when {
+                        severeAlert != null -> AlertCandidate(
+                            title = severeAlert.first,
+                            body = severeAlert.second,
+                            fingerprint = severeAlert.third,
+                            cooldownMillis = SEVERE_ALERT_COOLDOWN_MILLIS,
+                        )
+                        !rainAlert.isNullOrBlank() -> AlertCandidate(
+                            title = "${activeCity.name} · Rain starting soon",
+                            body = rainAlert,
+                            fingerprint = "${activeCity.id}|${activeCity.name} · Rain starting soon|$rainAlert",
+                            cooldownMillis = RAIN_ALERT_COOLDOWN_MILLIS,
+                        )
+                        !divergenceAlert.isNullOrBlank() -> AlertCandidate(
+                            title = "${activeCity.name} · Models diverge",
+                            body = divergenceAlert,
+                            fingerprint = "${activeCity.id}|${activeCity.name} · Models diverge|$divergenceAlert",
+                            cooldownMillis = DIVERGENCE_ALERT_COOLDOWN_MILLIS,
+                        )
+                        else -> null
+                    }
+                    if (chosen != null) {
+                        val recentlySent = persisted.lastAlertFingerprint == chosen.fingerprint &&
+                            (nowMillis - persisted.lastAlertMillis) in 0L until chosen.cooldownMillis
+                        if (!recentlySent) {
+                            postAlertNotification(chosen.title, chosen.body)
+                            store.updateSettings { state ->
+                                state.copy(
+                                    lastAlertFingerprint = chosen.fingerprint,
+                                    lastAlertMillis = nowMillis,
+                                )
                             }
                         }
                     }
@@ -230,7 +338,9 @@ class SkysplitBackgroundWorker(
             }
         }
 
-        ConsensusWidgetProvider.requestUpdate(applicationContext)
+        if (updatedForecastCache) {
+            ConsensusWidgetProvider.requestUpdate(applicationContext)
+        }
         return Result.success()
     }
 
@@ -339,6 +449,7 @@ object SkysplitWorkScheduler {
             TimeUnit.HOURS,
         )
             .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_MINUTES, TimeUnit.MINUTES)
             .build()
 
         workManager.enqueueUniquePeriodicWork(
@@ -347,4 +458,6 @@ object SkysplitWorkScheduler {
             request,
         )
     }
+
+    private const val BACKOFF_DELAY_MINUTES: Long = 30L
 }

@@ -32,9 +32,11 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.net.UnknownHostException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class AppStoreAndTileDiskTest {
 
@@ -261,5 +263,138 @@ class AppStoreAndTileDiskTest {
         val after = tileDisk.stats()
         assertEquals(0, after.tileCount)
         assertEquals(0L, after.totalBytes)
+    }
+
+    @Test
+    fun `AppStore prunes deleted and stale city caches, heals corrupt cache files, and preserves AEMET caches`() = runTest {
+        val store = AppStore(File(tempDir, "store_prune"))
+        val now = 1_700_000_000_000L
+        val modelForecast = ModelForecast(
+            model = WeatherModel.ECMWF,
+            fetchedAtMillis = now,
+            points = listOf(ForecastPoint(epochMillis = now, temperatureC = 19.0)),
+        )
+
+        store.writeForecastCache("keep_city", listOf(modelForecast), fetchedAtMillis = now)
+        store.writeForecastCache("deleted_city", listOf(modelForecast), fetchedAtMillis = now)
+        store.writeAccuracyHistory(AccuracyHistoryFile(cityId = "keep_city"))
+        store.writeAccuracyHistory(AccuracyHistoryFile(cityId = "deleted_city"))
+        store.writeAemetMunicipalityId("40.4168,-3.7038", "28079", nowMillis = now)
+
+        // Create an orphaned temp file older than 5 minutes
+        val orphanTmp = File(store.forecastCacheFile("keep_city").parentFile, "forecast_orphan.json.tmp.99")
+        orphanTmp.writeText("partial", Charsets.UTF_8)
+        assertTrue(orphanTmp.setLastModified(now - 10L * 60_000L))
+
+        val deletedCount = store.pruneCacheFiles(retainedCityIds = setOf("keep_city"), nowMillis = now)
+        assertTrue(deletedCount >= 3, "Should delete deleted_city forecast + accuracy + orphan tmp")
+        assertTrue(store.forecastCacheFile("keep_city").exists())
+        assertTrue(store.accuracyFile("keep_city").exists())
+        assertFalse(store.forecastCacheFile("deleted_city").exists())
+        assertFalse(store.accuracyFile("deleted_city").exists())
+        assertFalse(orphanTmp.exists())
+        // Shared AEMET municipality cache is preserved
+        assertTrue(store.aemetMunicipalityFileRef().exists())
+
+        // Corrupt forecast cache self-heals on read (deleted cleanly)
+        val corruptForecast = store.forecastCacheFile("keep_city")
+        corruptForecast.writeText("{corrupt_json", Charsets.UTF_8)
+        assertNull(store.readForecastCache("keep_city", nowMillis = now))
+        assertFalse(corruptForecast.exists())
+
+        // Corrupt accuracy file self-heals on read
+        val corruptAccuracy = store.accuracyFile("keep_city")
+        corruptAccuracy.writeText("not-json-at-all", Charsets.UTF_8)
+        val recovered = store.readAccuracyHistory("keep_city")
+        assertEquals("keep_city", recovered.cityId)
+        assertTrue(recovered.pending.isEmpty())
+        assertFalse(corruptAccuracy.exists())
+    }
+
+    @Test
+    fun `TileCache cleans up inFlight map on cancellation, guards decode bounds, and backs off offline storms`() {
+        // 1. Decode dimension & byte guard checks
+        assertTrue(TileCache.isAllowedDecodedDimensions(256, 256, isOsm = true))
+        assertTrue(TileCache.isAllowedDecodedDimensions(512, 512, isOsm = false))
+        assertFalse(TileCache.isAllowedDecodedDimensions(0, 256, isOsm = true))
+        assertFalse(TileCache.isAllowedDecodedDimensions(2048, 2048, isOsm = false))
+
+        // 2. Cancelling in-flight tile loads never leaks entries in inFlight map
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val slowHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                started.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(ByteArray(4).toResponseBody("image/png".toMediaType()))
+                    .build()
+            }
+            .build()
+        val cancelCache = TileCache(cacheDir = File(tempDir, "tile_cancel"), httpClient = slowHttp)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            cancelCache.requestTiles(
+                scope = scope,
+                visibleUrls = listOf("https://tile.openstreetmap.org/7/1/1.png"),
+                onTileLoaded = {},
+            )
+            assertTrue(started.await(3L, TimeUnit.SECONDS))
+            cancelCache.cancelPendingLoads()
+            // Wait briefly for completion hook to remove the cancelled Deferred
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (cancelCache.inFlightCount() > 0 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(15L)
+            }
+            assertEquals(0, cancelCache.inFlightCount(), "Cancelled tile download must never leak in inFlight map")
+        } finally {
+            release.countDown()
+            scope.cancel()
+        }
+
+        // 3. Offline circuit-breaker prevents spinning retries across dozens of new tile URLs
+        val offlineHits = AtomicInteger(0)
+        val offlineHttp = OkHttpClient.Builder()
+            .addInterceptor {
+                offlineHits.incrementAndGet()
+                throw UnknownHostException("offline")
+            }
+            .build()
+        val offlineCache = TileCache(cacheDir = File(tempDir, "tile_offline"), httpClient = offlineHttp)
+        val offlineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            // First batch trips offline backoff after 2 consecutive UnknownHostExceptions
+            val batch1 = (0 until 4).map { "https://tile.openstreetmap.org/7/20/$it.png" }
+            offlineCache.requestTiles(offlineScope, visibleUrls = batch1, onTileLoaded = {})
+            Thread.sleep(200L)
+            val hitsAfterBatch1 = offlineHits.get()
+            assertTrue(hitsAfterBatch1 >= 2)
+
+            // Second pan batch of brand-new URLs skips network completely while offline backoff is active
+            val batch2 = (0 until 10).map { "https://tile.openstreetmap.org/7/21/$it.png" }
+            offlineCache.requestTiles(offlineScope, visibleUrls = batch2, onTileLoaded = {})
+            Thread.sleep(200L)
+            assertEquals(
+                hitsAfterBatch1,
+                offlineHits.get(),
+                "Offline circuit-breaker must stop network storm on subsequent tile pans",
+            )
+
+            // Explicit resetBackoff allows retrying when connectivity returns
+            offlineCache.resetBackoff()
+            offlineCache.requestTiles(
+                offlineScope,
+                visibleUrls = listOf("https://tile.openstreetmap.org/7/22/0.png"),
+                onTileLoaded = {},
+            )
+            Thread.sleep(150L)
+            assertTrue(offlineHits.get() > hitsAfterBatch1)
+        } finally {
+            offlineScope.cancel()
+        }
     }
 }

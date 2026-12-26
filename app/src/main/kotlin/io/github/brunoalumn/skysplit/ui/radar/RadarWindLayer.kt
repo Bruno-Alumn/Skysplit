@@ -67,7 +67,13 @@ internal fun RadarWindLayer(
     windDirectionDeg: Double?,
     modifier: Modifier = Modifier,
 ) {
-    if (!enabled || windSpeedMs == null || windDirectionDeg == null || windSpeedMs <= 0.15) {
+    if (!enabled ||
+        windSpeedMs == null ||
+        windDirectionDeg == null ||
+        !windSpeedMs.isFinite() ||
+        !windDirectionDeg.isFinite() ||
+        windSpeedMs <= 0.15
+    ) {
         return
     }
 

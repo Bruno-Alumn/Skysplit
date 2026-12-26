@@ -39,10 +39,12 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,6 +74,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.kyant.backdrop.Backdrop
@@ -107,6 +110,7 @@ import io.github.brunoalumn.skysplit.ui.models.TargetLocationGlyph
 import io.github.brunoalumn.skysplit.ui.models.WindFlowGlyph
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -135,10 +139,12 @@ fun RadarTab(
     var cameraCenter by remember { mutableStateOf(cityGeo ?: DefaultFallbackGeo) }
     var cameraZoom by remember { mutableFloatStateOf(RadarMath.DEFAULT_ZOOM) }
     val zoomAnim = remember { Animatable(RadarMath.DEFAULT_ZOOM) }
+    var zoomAnimJob by remember { mutableStateOf<Job?>(null) }
 
     // Recenter when user selects a different city.
     LaunchedEffect(activeCity?.id, activeCity?.latitude, activeCity?.longitude) {
         if (cityGeo != null) {
+            zoomAnimJob?.cancel()
             cameraCenter = cityGeo
         }
     }
@@ -150,7 +156,27 @@ fun RadarTab(
         }
     }
 
-    // Battery-efficient playback loop: pauses automatically when lifecycle drops below RESUMED.
+    // Auto-pause playback if frames drop below 2, when lifecycle stops (hidden/backgrounded), or when RadarTab disposes.
+    val latestActions by rememberUpdatedState(actions)
+    LaunchedEffect(state.radarState.isPlaying, state.radarState.frames.size) {
+        if (state.radarState.isPlaying && state.radarState.frames.size < 2) {
+            latestActions.setRadarPlaying(false)
+        }
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                latestActions.setRadarPlaying(false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            latestActions.setRadarPlaying(false)
+        }
+    }
+
+    // Battery-efficient playback loop: runs strictly in RESUMED and stops cleanly on single frame.
     val latestRadarState by rememberUpdatedState(state.radarState)
     LaunchedEffect(
         lifecycleOwner,
@@ -171,8 +197,22 @@ fun RadarTab(
                     else -> 720L
                 }
                 delay(stepDelayMs)
-                val nextIndex = (latestRadarState.activeFrameIndex + 1) % count
-                actions.seekRadarFrame(nextIndex)
+                val latest = latestRadarState
+                val latestCount = latest.frames.size
+                if (!latest.isPlaying || latestCount < 2) break
+                val nextIndex = (latest.activeFrameIndex + 1) % latestCount
+                latestActions.seekRadarFrame(nextIndex)
+            }
+        }
+    }
+
+    // Lightweight 60-second RESUMED-only minute tick keeps relative radar timestamps & rain nowcast fresh.
+    var clockTickMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                clockTickMillis = System.currentTimeMillis()
+                delay(60_000L)
             }
         }
     }
@@ -190,11 +230,12 @@ fun RadarTab(
         state.radarState.activeFrameIndex,
         activeCity?.timeZoneId,
         use24Hour,
+        clockTickMillis,
     ) {
         RadarMath.formatRadarTimestamp(
             frames = state.radarState.frames,
             activeIndex = state.radarState.activeFrameIndex,
-            nowMillis = System.currentTimeMillis(),
+            nowMillis = clockTickMillis,
             timeZoneId = activeCity?.timeZoneId ?: "UTC",
             use24Hour = use24Hour,
         )
@@ -207,11 +248,12 @@ fun RadarTab(
         state.comparisonData?.hourly,
         state.radarState.radarNowcastStartMillis,
         state.radarState.radarNowcastPeakMmH,
+        clockTickMillis,
     ) {
         val hourly = state.comparisonData?.hourly.orEmpty()
         ConsensusEngine.rainApproachingNowcast(
             hourly = hourly,
-            nowMillis = System.currentTimeMillis(),
+            nowMillis = clockTickMillis,
             radarStartMillis = state.radarState.radarNowcastStartMillis,
             radarPeakRateMmH = state.radarState.radarNowcastPeakMmH,
         )
@@ -256,7 +298,8 @@ fun RadarTab(
         val startZoom = cameraZoom
         val targetZoom = RadarMath.clampZoom(startZoom + delta)
         if (targetZoom == startZoom) return
-        coroutineScope.launch {
+        zoomAnimJob?.cancel()
+        zoomAnimJob = coroutineScope.launch {
             zoomAnim.snapTo(startZoom)
             zoomAnim.animateTo(
                 targetValue = targetZoom,
@@ -277,6 +320,7 @@ fun RadarTab(
     }
 
     fun recenterOnCity() {
+        zoomAnimJob?.cancel()
         cityGeo?.let { target ->
             cameraCenter = target
             if (cameraZoom < 6f) {
@@ -314,6 +358,7 @@ fun RadarTab(
                         getCachedTile = actions::getCachedRadarTile,
                         onRequestTiles = actions::requestRadarTiles,
                         onTransform = { nextCenter, nextZoom ->
+                            zoomAnimJob?.cancel()
                             cameraCenter = nextCenter
                             cameraZoom = nextZoom
                         },
@@ -475,6 +520,7 @@ fun RadarTab(
                     getCachedTile = actions::getCachedRadarTile,
                     onRequestTiles = actions::requestRadarTiles,
                     onTransform = { nextCenter, nextZoom ->
+                        zoomAnimJob?.cancel()
                         cameraCenter = nextCenter
                         cameraZoom = nextZoom
                     },

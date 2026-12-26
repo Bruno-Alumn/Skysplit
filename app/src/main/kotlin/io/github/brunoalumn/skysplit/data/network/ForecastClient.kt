@@ -32,13 +32,18 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
 import kotlin.math.round
 
 /**
@@ -85,6 +90,8 @@ class ForecastClient(
     private val httpClient: OkHttpClient = SkysplitHttp.client,
     private val aemetClient: AemetClient = AemetClient(httpClient = httpClient),
 ) {
+    private val rateLimitedUntilByBucket = ConcurrentHashMap<String, Long>()
+
     /**
      * Fetches all [models] for [city] in parallel with isolated error handling so one
      * failing or rate-limited provider never breaks the remaining models.
@@ -129,6 +136,14 @@ class ForecastClient(
         nowMillis: Long = System.currentTimeMillis(),
         aemetApiKey: String = "",
     ): ModelForecast {
+        if (!isValidCoordinate(city.latitude, city.longitude)) {
+            return ModelForecast(
+                model = model,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = "Invalid location coordinates",
+            )
+        }
         if (model == WeatherModel.AEMET) {
             if (!AemetCoverage.isInSpain(city)) {
                 return ModelForecast(
@@ -140,9 +155,20 @@ class ForecastClient(
             }
             return aemetClient.fetchHourlyForecast(city, apiKey = aemetApiKey, nowMillis = nowMillis)
         }
+        val bucket = rateLimitBucket(model)
+        val cooldownUntil = rateLimitedUntilByBucket[bucket]
+        if (cooldownUntil != null && nowMillis < cooldownUntil) {
+            return ModelForecast(
+                model = model,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = "Rate limited",
+            )
+        }
         val url = ForecastEndpoints.forecastUrl(model, city.latitude, city.longitude)
         return try {
-            val body = executeGet(url)
+            val body = executeGet(url, acceptHeader = "application/json")
+            rateLimitedUntilByBucket.remove(bucket)
             when (model) {
                 WeatherModel.MET_NORWAY -> ForecastParsers.parseMetNorwayForecast(body, nowMillis)
                 else -> ForecastParsers.parseOpenMeteoForecast(body, model, nowMillis)
@@ -150,18 +176,35 @@ class ForecastClient(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: HttpStatusException) {
+            if (e.code == 429) {
+                recordRateLimit(bucket, e.retryAfterHeader, nowMillis)
+            }
             val message = when (e.code) {
                 429 -> "Rate limited"
                 in 400..499 -> "Not available for this location"
                 else -> "Server error (${e.code})"
             }
             ModelForecast(model = model, fetchedAtMillis = nowMillis, points = emptyList(), error = message)
+        } catch (_: SocketTimeoutException) {
+            ModelForecast(
+                model = model,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = "Request timed out",
+            )
+        } catch (_: IOException) {
+            ModelForecast(
+                model = model,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = "Network error",
+            )
         } catch (e: Exception) {
             ModelForecast(
                 model = model,
                 fetchedAtMillis = nowMillis,
                 points = emptyList(),
-                error = e.message?.takeIf { it.isNotBlank() } ?: "Network error",
+                error = e.message?.takeIf { it.isNotBlank() } ?: "Forecast unavailable",
             )
         }
     }
@@ -176,19 +219,20 @@ class ForecastClient(
         val trimmed = query.trim()
         if (trimmed.length < 2) return@withContext emptyList()
         val url = ForecastEndpoints.geocodingUrl(trimmed, language)
-        val body = executeGet(url)
+        val body = executeGet(url, acceptHeader = "application/json")
         ForecastParsers.parseOpenMeteoGeocoding(body)
     }
 
     /**
-     * Fetches past observed hourly actuals (`past_days=2&forecast_days=1`) for [AccuracyEngine.verify].
+     * Fetches past observed hourly actuals (`past_days=3&forecast_days=1`) for [AccuracyEngine.verify].
      */
     suspend fun fetchObservations(
         latitude: Double,
         longitude: Double,
     ): List<HourlyObservation> = withContext(Dispatchers.IO) {
+        if (!isValidCoordinate(latitude, longitude)) return@withContext emptyList()
         val url = ForecastEndpoints.observationsUrl(latitude, longitude)
-        val body = executeGet(url)
+        val body = executeGet(url, acceptHeader = "application/json")
         ForecastParsers.parseOpenMeteoObservations(body)
     }
 
@@ -196,7 +240,11 @@ class ForecastClient(
      * Fetches the RainViewer live radar manifest (`weather-maps.json`).
      */
     suspend fun fetchRadarManifest(): RadarManifest = withContext(Dispatchers.IO) {
-        val body = executeGet(ForecastEndpoints.RAINVIEWER_MANIFEST_URL)
+        val body = executeGet(
+            ForecastEndpoints.RAINVIEWER_MANIFEST_URL,
+            acceptHeader = "application/json",
+            maxBytes = MAX_MANIFEST_RESPONSE_BYTES,
+        )
         ForecastParsers.parseRainViewerManifest(body)
     }
 
@@ -208,12 +256,22 @@ class ForecastClient(
         city: City,
         nowMillis: Long = System.currentTimeMillis(),
     ): AirQualityForecast? = withContext(Dispatchers.IO) {
+        if (!isValidCoordinate(city.latitude, city.longitude)) return@withContext null
+        val bucket = "air-quality"
+        val cooldownUntil = rateLimitedUntilByBucket[bucket]
+        if (cooldownUntil != null && nowMillis < cooldownUntil) return@withContext null
         val url = ForecastEndpoints.airQualityUrl(city.latitude, city.longitude)
         try {
-            val body = executeGet(url)
+            val body = executeGet(url, acceptHeader = "application/json")
+            rateLimitedUntilByBucket.remove(bucket)
             ForecastParsers.parseOpenMeteoAirQuality(body, cityId = city.id, fetchedAtMillis = nowMillis)
         } catch (ce: CancellationException) {
             throw ce
+        } catch (e: HttpStatusException) {
+            if (e.code == 429) {
+                recordRateLimit(bucket, e.retryAfterHeader, nowMillis)
+            }
+            null
         } catch (_: Exception) {
             null
         }
@@ -228,9 +286,18 @@ class ForecastClient(
         city: City,
         nowMillis: Long = System.currentTimeMillis(),
     ): OfficialWarningsCache? = withContext(Dispatchers.IO) {
+        if (!isValidCoordinate(city.latitude, city.longitude)) return@withContext null
         val endpoint = ForecastEndpoints.officialWarningsEndpoint(city) ?: return@withContext null
+        val bucket = "warnings:${endpoint.provider.name}"
+        val cooldownUntil = rateLimitedUntilByBucket[bucket]
+        if (cooldownUntil != null && nowMillis < cooldownUntil) return@withContext null
+        val accept = when (endpoint.provider) {
+            OfficialWarningProvider.NWS -> "application/geo+json, application/json;q=0.9"
+            else -> "application/json"
+        }
         try {
-            val body = executeGet(endpoint.url)
+            val body = executeGet(endpoint.url, acceptHeader = accept)
+            rateLimitedUntilByBucket.remove(bucket)
             val warnings = when (endpoint.provider) {
                 OfficialWarningProvider.NWS -> ForecastParsers.parseNwsWarnings(body, nowMillis)
                 OfficialWarningProvider.MET_NORWAY -> ForecastParsers.parseMetNorwayAlerts(body, nowMillis)
@@ -243,17 +310,55 @@ class ForecastClient(
             )
         } catch (ce: CancellationException) {
             throw ce
+        } catch (e: HttpStatusException) {
+            if (e.code == 429) {
+                recordRateLimit(bucket, e.retryAfterHeader, nowMillis)
+            }
+            null
         } catch (_: Exception) {
             null
         }
     }
 
-    private suspend fun executeGet(url: String): String {
-        val request = Request.Builder()
+    private suspend fun executeGet(
+        url: String,
+        acceptHeader: String? = null,
+        maxBytes: Long = DEFAULT_MAX_RESPONSE_BYTES,
+    ): String {
+        val builder = Request.Builder()
             .url(url)
             .get()
-            .build()
-        return httpClient.newCall(request).awaitString()
+        if (!acceptHeader.isNullOrBlank()) {
+            builder.header("Accept", acceptHeader)
+        }
+        return httpClient.newCall(builder.build()).awaitString(maxBytes = maxBytes)
+    }
+
+    private fun rateLimitBucket(model: WeatherModel): String = when (model) {
+        WeatherModel.MET_NORWAY -> "met-norway"
+        else -> "open-meteo:${model.wireId}"
+    }
+
+    private fun recordRateLimit(bucket: String, retryAfterHeader: String?, nowMillis: Long) {
+        val delayMillis = AemetParsers.parseRetryAfterMillis(retryAfterHeader, nowMillis)
+            ?: DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS
+        val clamped = delayMillis.coerceIn(MIN_RATE_LIMIT_COOLDOWN_MILLIS, MAX_RATE_LIMIT_COOLDOWN_MILLIS)
+        val until = nowMillis + clamped
+        rateLimitedUntilByBucket.compute(bucket) { _, prev ->
+            if (prev != null && prev > until) prev else until
+        }
+    }
+
+    companion object {
+        internal const val DEFAULT_MAX_RESPONSE_BYTES: Long = 4L * 1024L * 1024L
+        internal const val MAX_MANIFEST_RESPONSE_BYTES: Long = 1L * 1024L * 1024L
+        internal const val DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS: Long = 60_000L
+        internal const val MIN_RATE_LIMIT_COOLDOWN_MILLIS: Long = 15_000L
+        internal const val MAX_RATE_LIMIT_COOLDOWN_MILLIS: Long = 10L * 60_000L
+
+        internal fun isValidCoordinate(latitude: Double, longitude: Double): Boolean =
+            latitude.isFinite() && longitude.isFinite() &&
+                latitude in -90.0..90.0 && longitude in -180.0..180.0
     }
 }
 
@@ -263,7 +368,32 @@ internal class HttpStatusException(
     val retryAfterHeader: String? = null,
 ) : IOException(message)
 
-internal suspend fun Call.awaitString(): String = suspendCancellableCoroutine { cont ->
+internal fun ResponseBody.readBoundedBytes(maxBytes: Long): ByteArray {
+    val declaredLength = contentLength()
+    if (declaredLength > maxBytes) {
+        throw IOException("Response exceeded $maxBytes bytes ($declaredLength)")
+    }
+    val initialCapacity = declaredLength.takeIf { it in 1L..65_536L }?.toInt() ?: 4096
+    val out = ByteArrayOutputStream(initialCapacity)
+    val buffer = ByteArray(8192)
+    var total = 0L
+    byteStream().use { input ->
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IOException("Response exceeded $maxBytes bytes")
+            }
+            out.write(buffer, 0, read)
+        }
+    }
+    return out.toByteArray()
+}
+
+internal suspend fun Call.awaitString(
+    maxBytes: Long = ForecastClient.DEFAULT_MAX_RESPONSE_BYTES,
+): String = suspendCancellableCoroutine { cont ->
     cont.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
@@ -272,19 +402,23 @@ internal suspend fun Call.awaitString(): String = suspendCancellableCoroutine { 
 
         override fun onResponse(call: Call, response: Response) {
             response.use { res ->
-                val text = try {
-                    res.body.string()
-                } catch (e: IOException) {
-                    if (cont.isActive) cont.resumeWithException(e)
-                    return
-                }
                 if (!res.isSuccessful) {
                     if (cont.isActive) {
                         cont.resumeWithException(
                             HttpStatusException(res.code, "HTTP ${res.code}", res.header("Retry-After")),
                         )
                     }
-                } else if (cont.isActive) {
+                    return
+                }
+                val text = try {
+                    val bytes = res.body.readBoundedBytes(maxBytes)
+                    val charset = res.body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                    String(bytes, charset)
+                } catch (e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                    return
+                }
+                if (cont.isActive) {
                     cont.resume(text)
                 }
             }
@@ -331,6 +465,7 @@ object ForecastEndpoints {
 
     /** Rounds coordinates to 4 decimal places (~11 m) as required by MET Norway TOS and for cache stability. */
     fun formatCoord(value: Double): String {
+        if (!value.isFinite()) return "0.0000"
         val rounded = round(value * 10_000.0) / 10_000.0
         val normalized = if (rounded == 0.0) 0.0 else rounded
         return String.format(Locale.US, "%.4f", normalized)
@@ -345,13 +480,14 @@ object ForecastEndpoints {
         }
     }
 
-    fun openMeteoUrl(modelId: String, latitude: Double, longitude: Double, forecastDays: Int = 7): String {
+    /** Requests 8 UTC days (matching macOS `DailyOutlook.daysAfterToday + 2`) so eastern timezones never lose Day 7. */
+    fun openMeteoUrl(modelId: String, latitude: Double, longitude: Double, forecastDays: Int = 8): String {
         return OPEN_METEO_FORECAST_URL.toHttpUrl().newBuilder()
             .addQueryParameter("latitude", formatCoord(latitude))
             .addQueryParameter("longitude", formatCoord(longitude))
             .addQueryParameter("hourly", OPEN_METEO_HOURLY_FIELDS)
             .addQueryParameter("models", modelId)
-            .addQueryParameter("forecast_days", forecastDays.toString())
+            .addQueryParameter("forecast_days", forecastDays.coerceIn(1, 16).toString())
             .addQueryParameter("wind_speed_unit", "ms")
             .addQueryParameter("timeformat", "unixtime")
             .addQueryParameter("timezone", "GMT")
@@ -367,12 +503,13 @@ object ForecastEndpoints {
             .toString()
     }
 
+    /** Fetches 3 past days (72h+) to match `AccuracyEngine.MAX_PENDING_AGE_MILLIS` (72h). */
     fun observationsUrl(latitude: Double, longitude: Double): String {
         return OPEN_METEO_FORECAST_URL.toHttpUrl().newBuilder()
             .addQueryParameter("latitude", formatCoord(latitude))
             .addQueryParameter("longitude", formatCoord(longitude))
             .addQueryParameter("hourly", OBSERVATION_HOURLY_FIELDS)
-            .addQueryParameter("past_days", "2")
+            .addQueryParameter("past_days", "3")
             .addQueryParameter("forecast_days", "1")
             .addQueryParameter("wind_speed_unit", "ms")
             .addQueryParameter("timeformat", "unixtime")
@@ -447,6 +584,7 @@ object ForecastParsers {
         ignoreUnknownKeys = true
         isLenient = true
         coerceInputValues = true
+        allowSpecialFloatingPointValues = true
     }
 
     // MARK: - Open-Meteo Forecast & Observations
@@ -510,17 +648,22 @@ object ForecastParsers {
             )
         }
 
-        val rawPoints = ArrayList<ForecastPoint>(hourly.time.size)
-        hourly.time.forEachIndexed { i, epochSeconds ->
+        val times = hourly.time
+        val rawPoints = ArrayList<ForecastPoint>(times.size)
+        times.forEachIndexed { i, epochSeconds ->
             val epochMillis = epochSeconds * 1000L
-            // Open-Meteo reports precipitation for the preceding hour; index + 1 is rain falling during [t, t + 1h).
-            val precip = hourly.precipitation.at(i + 1)
-            val prob = hourly.precipitationProbability.at(i + 1)
-            val tempC = hourly.temperature2m.at(i)
-            val humidityPct = hourly.relativeHumidity2m.at(i)
-            val dewPointC = hourly.dewPoint2m.at(i)
+            // Open-Meteo reports precipitation for the preceding hour; index + 1 is rain falling during [t, t + 1h)
+            // when the next timestamp is strictly 1 hour ahead.
+            val nextEpochSeconds = times.getOrNull(i + 1)
+            val hasNextHourSlot = nextEpochSeconds != null && (nextEpochSeconds - epochSeconds) == 3_600L
+            val precip = if (hasNextHourSlot) hourly.precipitation.atNonNegative(i + 1) else null
+            val prob = if (hasNextHourSlot) hourly.precipitationProbability.atPct(i + 1) else null
+            val tempC = hourly.temperature2m.atFinite(i)
+            val humidityPct = hourly.relativeHumidity2m.atPct(i)
+            val dewPointC = hourly.dewPoint2m.atFinite(i)
                 ?: if (tempC != null && humidityPct != null) {
                     io.github.brunoalumn.skysplit.core.engine.SolarCalculator.dewPointFromHumidity(tempC, humidityPct)
+                        ?.takeIf { it.isFinite() }
                 } else {
                     null
                 }
@@ -528,17 +671,18 @@ object ForecastParsers {
                 ForecastPoint(
                     epochMillis = epochMillis,
                     temperatureC = tempC,
-                    apparentTemperatureC = hourly.apparentTemperature.at(i),
+                    apparentTemperatureC = hourly.apparentTemperature.atFinite(i),
                     dewPointC = dewPointC,
-                    windSpeedMs = hourly.windSpeed10m.at(i),
-                    windGustsMs = hourly.windGusts10m.at(i),
-                    windDirectionDeg = hourly.windDirection10m.at(i),
+                    windSpeedMs = hourly.windSpeed10m.atNonNegative(i),
+                    windGustsMs = hourly.windGusts10m.atNonNegative(i),
+                    windDirectionDeg = hourly.windDirection10m.atBearing(i),
                     precipitationMm = precip,
                     precipitationProbabilityPct = prob,
-                    cloudCoverPct = hourly.cloudCover.at(i),
+                    cloudCoverPct = hourly.cloudCover.atPct(i),
                     humidityPct = humidityPct,
-                    pressureHpa = hourly.pressureMsl.at(i) ?: hourly.surfacePressure.at(i),
-                    uvIndex = hourly.uvIndex.at(i),
+                    pressureHpa = (hourly.pressureMsl.atFinite(i) ?: hourly.surfacePressure.atFinite(i))
+                        ?.takeIf { it in 800.0..1100.0 },
+                    uvIndex = hourly.uvIndex.atNonNegative(i),
                     weatherCode = hourly.weatherCode.atInt(i),
                 ),
             )
@@ -563,14 +707,21 @@ object ForecastParsers {
     }
 
     fun parseOpenMeteoObservations(jsonText: String): List<HourlyObservation> {
-        val dto = json.decodeFromString(OpenMeteoResponseDto.serializer(), jsonText)
+        val dto = try {
+            json.decodeFromString(OpenMeteoResponseDto.serializer(), jsonText)
+        } catch (_: Exception) {
+            return emptyList()
+        }
         if (dto.error == true) return emptyList()
         val hourly = dto.hourly ?: return emptyList()
-        val result = ArrayList<HourlyObservation>(hourly.time.size)
-        hourly.time.forEachIndexed { i, epochSeconds ->
-            val temp = hourly.temperature2m.at(i)
-            val wind = hourly.windSpeed10m.at(i)
-            val precip = hourly.precipitation.at(i + 1)
+        val times = hourly.time
+        val result = ArrayList<HourlyObservation>(times.size)
+        times.forEachIndexed { i, epochSeconds ->
+            val temp = hourly.temperature2m.atFinite(i)
+            val wind = hourly.windSpeed10m.atNonNegative(i)
+            val nextEpochSeconds = times.getOrNull(i + 1)
+            val hasNextHourSlot = nextEpochSeconds != null && (nextEpochSeconds - epochSeconds) == 3_600L
+            val precip = if (hasNextHourSlot) hourly.precipitation.atNonNegative(i + 1) else null
             if (temp != null || wind != null || precip != null) {
                 result.add(
                     HourlyObservation(
@@ -623,7 +774,7 @@ object ForecastParsers {
                 if (k == 0) {
                     firstAmount = amt
                     if (amt <= 0.0) uniformNonZero = false
-                } else if (amt != firstAmount) {
+                } else if (abs(amt - firstAmount) > 1e-6) {
                     uniformNonZero = false
                 }
                 sum += amt
@@ -669,6 +820,7 @@ object ForecastParsers {
         val instant: MetNorwayInstantDto? = null,
         @SerialName("next_1_hours") val next1Hours: MetNorwayPeriodDto? = null,
         @SerialName("next_6_hours") val next6Hours: MetNorwayPeriodDto? = null,
+        @SerialName("next_12_hours") val next12Hours: MetNorwayPeriodDto? = null,
     )
 
     @Serializable
@@ -690,9 +842,11 @@ object ForecastParsers {
     @Serializable
     private data class MetNorwayDetailsDto(
         @SerialName("air_temperature") val airTemperature: Double? = null,
+        @SerialName("dew_point_temperature") val dewPointTemperature: Double? = null,
         @SerialName("air_pressure_at_sea_level") val airPressureAtSeaLevel: Double? = null,
         @SerialName("cloud_area_fraction") val cloudAreaFraction: Double? = null,
         @SerialName("relative_humidity") val relativeHumidity: Double? = null,
+        @SerialName("ultraviolet_index_clear_sky") val uvIndexClearSky: Double? = null,
         @SerialName("wind_speed") val windSpeed: Double? = null,
         @SerialName("wind_speed_of_gust") val windSpeedOfGust: Double? = null,
         @SerialName("wind_from_direction") val windFromDirection: Double? = null,
@@ -730,32 +884,40 @@ object ForecastParsers {
             val instant = step.data?.instant?.details
             val next1 = step.data?.next1Hours
             val next6 = step.data?.next6Hours
+            val next12 = step.data?.next12Hours
             val period = next1 ?: next6
-            val stepHours = if (next1 != null) 1 else 6
-            val precip = period?.details?.precipitationAmount
-            val symbolCode = period?.summary?.symbolCode
-
-            val tempC = instant?.airTemperature
-            val humidityPct = instant?.relativeHumidity
-            val dewPointC = if (tempC != null && humidityPct != null) {
-                io.github.brunoalumn.skysplit.core.engine.SolarCalculator.dewPointFromHumidity(tempC, humidityPct)
-            } else {
-                null
+            val stepHours = when {
+                next1 != null -> 1
+                next6 != null -> 6
+                else -> 1
             }
+            val precip = period?.details?.precipitationAmount?.finiteNonNegative()
+            val symbolCode = period?.summary?.symbolCode ?: next12?.summary?.symbolCode
+
+            val tempC = instant?.airTemperature?.takeIf { it.isFinite() }
+            val humidityPct = instant?.relativeHumidity?.finitePct()
+            val dewPointC = instant?.dewPointTemperature?.takeIf { it.isFinite() }
+                ?: if (tempC != null && humidityPct != null) {
+                    io.github.brunoalumn.skysplit.core.engine.SolarCalculator.dewPointFromHumidity(tempC, humidityPct)
+                        ?.takeIf { it.isFinite() }
+                } else {
+                    null
+                }
 
             points.add(
                 ForecastPoint(
                     epochMillis = epochMillis,
                     temperatureC = tempC,
                     dewPointC = dewPointC,
-                    windSpeedMs = instant?.windSpeed,
-                    windGustsMs = instant?.windSpeedOfGust,
-                    windDirectionDeg = instant?.windFromDirection,
+                    windSpeedMs = instant?.windSpeed?.finiteNonNegative(),
+                    windGustsMs = instant?.windSpeedOfGust?.finiteNonNegative(),
+                    windDirectionDeg = instant?.windFromDirection?.finiteBearing(),
                     precipitationMm = precip,
-                    precipitationProbabilityPct = period?.details?.probabilityOfPrecipitation,
-                    cloudCoverPct = instant?.cloudAreaFraction,
+                    precipitationProbabilityPct = period?.details?.probabilityOfPrecipitation?.finitePct(),
+                    cloudCoverPct = instant?.cloudAreaFraction?.finitePct(),
                     humidityPct = humidityPct,
-                    pressureHpa = instant?.airPressureAtSeaLevel,
+                    pressureHpa = instant?.airPressureAtSeaLevel?.takeIf { it.isFinite() && it in 800.0..1100.0 },
+                    uvIndex = instant?.uvIndexClearSky?.finiteNonNegative(),
                     weatherCode = mapMetNorwaySymbolToWmo(symbolCode),
                     precipitationStepHours = stepHours,
                     precipitationStepTotalMm = if (stepHours > 1) precip else null,
@@ -818,13 +980,31 @@ object ForecastParsers {
         if (idx < text.length) {
             val tzChar = text[idx]
             when (tzChar) {
-                'Z', 'z' -> offsetMillis = 0L
+                'Z', 'z' -> {
+                    if (idx != text.lastIndex) return null
+                    offsetMillis = 0L
+                }
                 '+', '-' -> {
                     val sign = if (tzChar == '+') 1L else -1L
-                    val tzRest = text.substring(idx + 1).replace(":", "")
-                    if (tzRest.length != 4) return null
-                    val tzHour = tzRest.substring(0, 2).toIntOrNull() ?: return null
-                    val tzMin = tzRest.substring(2, 4).toIntOrNull() ?: return null
+                    val tzRest = text.substring(idx + 1)
+                    val tzHour: Int
+                    val tzMin: Int
+                    when {
+                        tzRest.length == 2 && tzRest.all(Char::isDigit) -> {
+                            tzHour = tzRest.toIntOrNull() ?: return null
+                            tzMin = 0
+                        }
+                        tzRest.length == 4 && tzRest.all(Char::isDigit) -> {
+                            tzHour = tzRest.substring(0, 2).toIntOrNull() ?: return null
+                            tzMin = tzRest.substring(2, 4).toIntOrNull() ?: return null
+                        }
+                        tzRest.length == 5 && tzRest[2] == ':' -> {
+                            tzHour = tzRest.substring(0, 2).toIntOrNull() ?: return null
+                            tzMin = tzRest.substring(3, 5).toIntOrNull() ?: return null
+                        }
+                        else -> return null
+                    }
+                    if (tzHour !in 0..23 || tzMin !in 0..59) return null
                     offsetMillis = sign * (tzHour * 60L + tzMin) * 60_000L
                 }
                 else -> return null
@@ -883,10 +1063,14 @@ object ForecastParsers {
             json.decodeFromString(GeocodingResponseDto.serializer(), jsonText)
         }.getOrNull() ?: return emptyList()
         if (dto.error == true) return emptyList()
-        val raw = dto.results.orEmpty().map { place ->
+        val raw = dto.results.orEmpty().mapNotNull { place ->
+            val name = place.name.trim()
+            if (name.isEmpty() || !ForecastClient.isValidCoordinate(place.latitude, place.longitude)) {
+                return@mapNotNull null
+            }
             City(
                 id = "om:${place.id}",
-                name = place.name.trim(),
+                name = name,
                 region = place.admin1.orEmpty().trim(),
                 country = place.country.orEmpty().trim(),
                 countryCode = place.countryCode.orEmpty().trim().uppercase(Locale.ROOT),
@@ -937,18 +1121,20 @@ object ForecastParsers {
 
         val points = ArrayList<AirQualityPoint>(hourly.time.size)
         hourly.time.forEachIndexed { i, epochSeconds ->
-            val eu = hourly.europeanAqi.at(i)?.let { kotlin.math.round(it).toInt() }
-            val us = hourly.usAqi.at(i)?.let { kotlin.math.round(it).toInt() }
-            val pm25 = hourly.pm25.at(i)
-            val pm10 = hourly.pm10.at(i)
-            val ozone = hourly.ozone.at(i)
-            val alder = hourly.alderPollen.at(i)
-            val birch = hourly.birchPollen.at(i)
-            val grass = hourly.grassPollen.at(i)
-            val mugwort = hourly.mugwortPollen.at(i)
-            val olive = hourly.olivePollen.at(i)
-            val ragweed = hourly.ragweedPollen.at(i)
-            if (eu != null || us != null || pm25 != null || ozone != null) {
+            val eu = hourly.europeanAqi.atNonNegative(i)?.let { round(it).toInt() }
+            val us = hourly.usAqi.atNonNegative(i)?.let { round(it).toInt() }
+            val pm25 = hourly.pm25.atNonNegative(i)
+            val pm10 = hourly.pm10.atNonNegative(i)
+            val ozone = hourly.ozone.atNonNegative(i)
+            val alder = hourly.alderPollen.atNonNegative(i)
+            val birch = hourly.birchPollen.atNonNegative(i)
+            val grass = hourly.grassPollen.atNonNegative(i)
+            val mugwort = hourly.mugwortPollen.atNonNegative(i)
+            val olive = hourly.olivePollen.atNonNegative(i)
+            val ragweed = hourly.ragweedPollen.atNonNegative(i)
+            if (eu != null || us != null || pm25 != null || pm10 != null || ozone != null ||
+                alder != null || birch != null || grass != null || mugwort != null || olive != null || ragweed != null
+            ) {
                 points.add(
                     AirQualityPoint(
                         epochMillis = epochSeconds * 1000L,
@@ -999,6 +1185,7 @@ object ForecastParsers {
         val instruction: String? = null,
         val severity: String? = null,
         val awarenessLevel: String? = null,
+        @SerialName("awareness_level") val awarenessLevelSnake: String? = null,
         val senderName: String? = null,
         val onset: String? = null,
         val effective: String? = null,
@@ -1036,7 +1223,7 @@ object ForecastParsers {
 
         return dto.features.orEmpty().mapNotNull { feature ->
             val p = feature.properties ?: return@mapNotNull null
-            if (p.status.equals("Test", ignoreCase = true) || p.status.equals("Draft", ignoreCase = true)) {
+            if (isNonActualAlertStatus(p.status)) {
                 return@mapNotNull null
             }
             val severity = mapCapSeverity(p.severity) ?: return@mapNotNull null
@@ -1064,7 +1251,7 @@ object ForecastParsers {
                 expiresMillis = expires,
                 isOfficial = true,
             )
-        }
+        }.distinctBy { it.id }
     }
 
     fun parseMetNorwayAlerts(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> {
@@ -1074,9 +1261,9 @@ object ForecastParsers {
 
         return dto.features.orEmpty().mapNotNull { feature ->
             val p = feature.properties ?: return@mapNotNull null
-            if (p.status.equals("Test", ignoreCase = true)) return@mapNotNull null
+            if (isNonActualAlertStatus(p.status)) return@mapNotNull null
             val severity = mapCapSeverity(p.severity)
-                ?: mapAwarenessLevel(p.awarenessLevel)
+                ?: mapAwarenessLevel(p.awarenessLevel ?: p.awarenessLevelSnake)
                 ?: return@mapNotNull null
             val title = p.eventAwarenessName?.trim()?.takeIf { it.isNotEmpty() }
                 ?: p.event?.trim()?.takeIf { it.isNotEmpty() }
@@ -1100,7 +1287,7 @@ object ForecastParsers {
                 expiresMillis = expires,
                 isOfficial = true,
             )
-        }
+        }.distinctBy { it.id }
     }
 
     fun parseBrightSkyAlerts(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> {
@@ -1109,7 +1296,7 @@ object ForecastParsers {
         }.getOrNull() ?: return emptyList()
 
         return dto.alerts.orEmpty().mapNotNull { alert ->
-            if (alert.status.equals("test", ignoreCase = true)) return@mapNotNull null
+            if (isNonActualAlertStatus(alert.status)) return@mapNotNull null
             val severity = mapCapSeverity(alert.severity) ?: return@mapNotNull null
             val title = alert.eventEn?.trim()?.takeIf { it.isNotEmpty() }
                 ?: alert.eventDe?.trim()?.takeIf { it.isNotEmpty() }
@@ -1136,7 +1323,12 @@ object ForecastParsers {
                 expiresMillis = expires,
                 isOfficial = true,
             )
-        }
+        }.distinctBy { it.id }
+    }
+
+    private fun isNonActualAlertStatus(status: String?): Boolean {
+        val normalized = status?.trim()?.lowercase(Locale.ROOT) ?: return false
+        return normalized == "test" || normalized == "draft" || normalized == "exercise" || normalized == "system"
     }
 
     private fun mapCapSeverity(raw: String?): WeatherAdvisorySeverity? = when (raw?.trim()?.lowercase(Locale.ROOT)) {
@@ -1177,19 +1369,26 @@ object ForecastParsers {
     )
 
     fun parseRainViewerManifest(jsonText: String): RadarManifest {
-        val dto = json.decodeFromString(RainViewerManifestDto.serializer(), jsonText)
+        val dto = try {
+            json.decodeFromString(RainViewerManifestDto.serializer(), jsonText)
+        } catch (e: Exception) {
+            throw IOException("Invalid RainViewer manifest", e)
+        }
         val host = dto.host?.trim().orEmpty()
         if (!host.startsWith("https://", ignoreCase = true)) {
             throw IOException("Invalid RainViewer host")
         }
         val past = dto.radar?.past.orEmpty()
-            .filter { it.path.startsWith("/") }
+            .filter { it.time > 0L && isSafeRainViewerPath(it.path) }
             .sortedBy { it.time }
             .distinctBy { it.time }
             .map { RadarFrame(epochSeconds = it.time, path = it.path, isForecast = false) }
         val latestPastTime = past.lastOrNull()?.epochSeconds
         val nowcast = dto.radar?.nowcast.orEmpty()
-            .filter { it.path.startsWith("/") && (latestPastTime == null || it.time > latestPastTime) }
+            .filter {
+                it.time > 0L && isSafeRainViewerPath(it.path) &&
+                    (latestPastTime == null || it.time > latestPastTime)
+            }
             .sortedBy { it.time }
             .distinctBy { it.time }
             .map { RadarFrame(epochSeconds = it.time, path = it.path, isForecast = true) }
@@ -1199,6 +1398,9 @@ object ForecastParsers {
         }
         return RadarManifest(host = host.trimEnd('/'), frames = frames)
     }
+
+    private fun isSafeRainViewerPath(path: String): Boolean =
+        path.startsWith("/") && !path.contains("..") && !path.any { it.isWhitespace() }
 
     // MARK: - Helpers
 
@@ -1212,10 +1414,29 @@ object ForecastParsers {
         return if (end == points.size) points else points.subList(0, end)
     }
 
-    private fun List<Double?>?.at(index: Int): Double? {
+    private fun Double.finiteNonNegative(): Double? =
+        if (isFinite() && this >= -1e-6) coerceAtLeast(0.0) else null
+
+    private fun Double.finitePct(): Double? =
+        if (isFinite()) coerceIn(0.0, 100.0) else null
+
+    private fun Double.finiteBearing(): Double? =
+        if (isFinite()) ((this % 360.0) + 360.0) % 360.0 else null
+
+    private fun List<Double?>?.atFinite(index: Int): Double? {
         if (this == null || index < 0 || index >= size) return null
-        return this[index]
+        val value = this[index] ?: return null
+        return if (value.isFinite()) value else null
     }
+
+    private fun List<Double?>?.atNonNegative(index: Int): Double? =
+        atFinite(index)?.finiteNonNegative()
+
+    private fun List<Double?>?.atPct(index: Int): Double? =
+        atFinite(index)?.finitePct()
+
+    private fun List<Double?>?.atBearing(index: Int): Double? =
+        atFinite(index)?.finiteBearing()
 
     private fun List<Int?>?.atInt(index: Int): Int? {
         if (this == null || index < 0 || index >= size) return null

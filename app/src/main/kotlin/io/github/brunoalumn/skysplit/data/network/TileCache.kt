@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,8 +37,13 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -94,6 +100,11 @@ class TileDiskStore(
     fun read(url: String, nowMillis: Long = System.currentTimeMillis()): ByteArray? = synchronized(ioLock) {
         val file = fileFor(url)
         if (!file.isFile) return null
+        val maxFileBytes = maxBytes.coerceAtMost(MAX_SINGLE_TILE_BYTES) + HEADER_BYTES
+        if (file.length() <= HEADER_BYTES || file.length() > maxFileBytes) {
+            file.delete()
+            return null
+        }
         return try {
             val payload = DataInputStream(FileInputStream(file)).use { input ->
                 val expiresAt = input.readLong()
@@ -118,10 +129,12 @@ class TileDiskStore(
 
     fun write(url: String, bytes: ByteArray, ttlMillis: Long, nowMillis: Long = System.currentTimeMillis()) {
         if (bytes.isEmpty()) return
+        val maxPayload = (maxBytes - HEADER_BYTES).coerceAtMost(MAX_SINGLE_TILE_BYTES)
+        if (bytes.size.toLong() > maxPayload) return
         synchronized(ioLock) {
             if (!directory.exists()) directory.mkdirs()
             val target = fileFor(url)
-            val tmp = File(directory, "${target.name}.tmp.${System.nanoTime()}")
+            val tmp = File(directory, "${target.name}.tmp.${tempFileSeq.incrementAndGet()}")
             try {
                 DataOutputStream(FileOutputStream(tmp)).use { output ->
                     output.writeLong(nowMillis + ttlMillis)
@@ -172,7 +185,19 @@ class TileDiskStore(
     }
 
     private fun pruneIfNeeded(nowMillis: Long) {
-        val files = directory.listFiles()?.filter { it.isFile && it.name.endsWith(TILE_EXT) } ?: return
+        val allFiles = directory.listFiles() ?: return
+        val orphanTmpCutoff = nowMillis - ORPHAN_TMP_AGE_MILLIS
+        val files = ArrayList<File>(allFiles.size)
+        for (file in allFiles) {
+            if (!file.isFile) continue
+            if (file.name.contains(".tmp.")) {
+                if (file.lastModified() in 1L until orphanTmpCutoff) {
+                    file.delete()
+                }
+            } else if (file.name.endsWith(TILE_EXT)) {
+                files.add(file)
+            }
+        }
         var total = files.sumOf { it.length() }
         if (total <= maxBytes) return
 
@@ -216,7 +241,11 @@ class TileDiskStore(
         const val DEFAULT_MAX_BYTES: Long = 20L * 1024L * 1024L
         const val OSM_TTL_MILLIS: Long = 7L * 24L * 3_600_000L
         const val RADAR_TTL_MILLIS: Long = 20L * 60_000L
+        const val MAX_SINGLE_TILE_BYTES: Long = 2L * 1024L * 1024L
+        private const val HEADER_BYTES: Long = 8L
+        private const val ORPHAN_TMP_AGE_MILLIS: Long = 5L * 60_000L
         private const val TILE_EXT = ".tile"
+        private val tempFileSeq = AtomicLong(0L)
 
         fun isOsmTile(url: String): Boolean = url.startsWith("https://tile.openstreetmap.org/")
     }
@@ -262,13 +291,24 @@ class TileCache internal constructor(
         createBitmap(1, 1)
     }
 
-    private val inFlightMutex = Mutex()
-    private val inFlight = HashMap<String, Deferred<Bitmap?>>()
+    private data class InFlightEntry(
+        val deferred: Deferred<Bitmap?>,
+        val waiters: AtomicInteger = AtomicInteger(0),
+    )
+
+    private val inFlightLock = Any()
+    private val inFlight = ConcurrentHashMap<String, InFlightEntry>()
     private val failures = ConcurrentHashMap<String, Long>()
     private val concurrencyLimit = Semaphore(MAX_CONCURRENT_REQUESTS)
     private val prefetchLimit = Semaphore(MAX_CONCURRENT_PREFETCH)
     private val activeVisibleLoads = MutableStateFlow(0)
+    private val visibleJob = AtomicReference<Job?>(null)
     private val prefetchJob = AtomicReference<Job?>(null)
+
+    // Global network/provider backoff guards prevent offline & 429 retry storms.
+    private val consecutiveNetworkFailures = AtomicInteger(0)
+    private val offlineBackoffUntilMillis = AtomicLong(0L)
+    private val rainViewerBackoffUntilMillis = AtomicLong(0L)
 
     // Sliding-window rate limiter for RainViewer (90 req / 60s keeps safely under their 100/min limit).
     private val rateLimitMutex = Mutex()
@@ -277,10 +317,30 @@ class TileCache internal constructor(
     /** Instant O(1) main-thread memory lookup. */
     fun getCached(url: String): Bitmap? = memory.get(url)
 
+    /** Number of currently tracked in-flight downloads (visible in tests for cancellation-leak verification). */
+    internal fun inFlightCount(): Int = inFlight.size
+
+    /** Clears transient offline/rate-limit backoffs when the user explicitly taps Retry. */
+    fun resetBackoff() {
+        consecutiveNetworkFailures.set(0)
+        offlineBackoffUntilMillis.set(0L)
+        rainViewerBackoffUntilMillis.set(0L)
+        failures.clear()
+    }
+
+    /**
+     * Cancels all pending visible and prefetch tile jobs immediately (e.g. when switching cities
+     * or leaving the Radar tab) without touching decoded bitmaps in cache.
+     */
+    fun cancelPendingLoads() {
+        prefetchJob.getAndSet(null)?.cancel()
+        visibleJob.getAndSet(null)?.cancel()
+    }
+
     /**
      * Fetches missing [visibleUrls] with strict priority ahead of [optionalUrls] (prefetch ring /
-     * next animation frame). Stale prefetch batches are cancelled on each request so prefetch
-     * tiles never starve visible viewport tiles.
+     * next animation frame). Stale visible and prefetch batches are cancelled cleanly while
+     * still-visible URLs remain attached to their deduplicated in-flight downloads.
      */
     fun requestTiles(
         scope: CoroutineScope,
@@ -300,20 +360,39 @@ class TileCache internal constructor(
             .distinct()
             .filterNot { it in visibleSet || shouldSkip(it, now) }
 
+        val previousVisibleJob = visibleJob.get()
         if (pendingVisible.isNotEmpty()) {
-            // Increment activeVisibleLoads synchronously before launching optional prefetch so
-            // optional coroutines cannot acquire permits ahead of visible tiles.
-            activeVisibleLoads.update { it + pendingVisible.size }
+            val batchParent = SupervisorJob(scope.coroutineContext[Job])
+            val batchScope = CoroutineScope(scope.coroutineContext + batchParent)
+            // Attach/increment refcounts for the new visible batch BEFORE cancelling the previous batch
+            // so tiles still in the viewport keep their in-flight downloads alive without restarting.
+            val entries = ArrayList<Pair<String, InFlightEntry>>(pendingVisible.size)
             for (url in pendingVisible) {
-                scope.launch(Dispatchers.IO) {
+                entries.add(url to acquireInFlight(scope, url))
+            }
+            activeVisibleLoads.update { it + entries.size }
+            for ((url, entry) in entries) {
+                val childJob = batchScope.launch(Dispatchers.IO) {
                     try {
-                        val loaded = loadTile(scope, url)
+                        val loaded = awaitAcquiredEntry(url, entry)
                         if (loaded != null) onTileLoaded()
-                    } finally {
-                        activeVisibleLoads.update { (it - 1).coerceAtLeast(0) }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        // Failures are recorded inside fetchAndDecode.
                     }
                 }
+                childJob.invokeOnCompletion {
+                    activeVisibleLoads.update { (it - 1).coerceAtLeast(0) }
+                }
             }
+            val replaced = visibleJob.getAndSet(batchParent)
+            replaced?.cancel()
+            if (previousVisibleJob != null && previousVisibleJob !== replaced) {
+                previousVisibleJob.cancel()
+            }
+        } else {
+            visibleJob.getAndSet(null)?.cancel()
         }
 
         if (pendingOptional.isNotEmpty()) {
@@ -341,9 +420,9 @@ class TileCache internal constructor(
     fun diskStats(): TileDiskStats = disk.stats()
 
     fun clearAll() {
-        prefetchJob.getAndSet(null)?.cancel()
+        cancelPendingLoads()
         memory.evictAll()
-        failures.clear()
+        resetBackoff()
         disk.clearAll()
     }
 
@@ -367,28 +446,53 @@ class TileCache internal constructor(
         return false
     }
 
-    private suspend fun loadTile(scope: CoroutineScope, url: String): Bitmap? {
-        memory.get(url)?.let { return it }
+    private fun acquireInFlight(scope: CoroutineScope, url: String): InFlightEntry {
+        synchronized(inFlightLock) {
+            val existing = inFlight[url]
+            if (existing != null && !existing.deferred.isCancelled) {
+                existing.waiters.incrementAndGet()
+                return existing
+            }
+            val created = InFlightEntry(
+                deferred = scope.async(Dispatchers.IO) { fetchAndDecode(url) },
+                waiters = AtomicInteger(1),
+            )
+            inFlight[url] = created
+            // Non-suspending completion hook guarantees removal even on abrupt cancellation (no Mutex leak).
+            created.deferred.invokeOnCompletion {
+                inFlight.remove(url, created)
+            }
+            return created
+        }
+    }
 
-        val deferred = inFlightMutex.withLock {
-            inFlight[url] ?: scope.async(Dispatchers.IO) {
-                try {
-                    fetchAndDecode(url)
-                } finally {
-                    inFlightMutex.withLock {
-                        inFlight.remove(url)
+    private suspend fun awaitAcquiredEntry(url: String, entry: InFlightEntry): Bitmap? {
+        try {
+            return entry.deferred.await()
+        } finally {
+            val remaining = entry.waiters.decrementAndGet()
+            if (remaining <= 0 && !entry.deferred.isCompleted) {
+                synchronized(inFlightLock) {
+                    if (entry.waiters.get() <= 0 && !entry.deferred.isCompleted) {
+                        inFlight.remove(url, entry)
+                        entry.deferred.cancel()
                     }
                 }
-            }.also { inFlight[url] = it }
+            }
         }
-        return deferred.await()
+    }
+
+    private suspend fun loadTile(scope: CoroutineScope, url: String): Bitmap? {
+        memory.get(url)?.let { return it }
+        val entry = acquireInFlight(scope, url)
+        return awaitAcquiredEntry(url, entry)
     }
 
     private suspend fun fetchAndDecode(url: String): Bitmap? {
         val isOsm = TileDiskStore.isOsmTile(url)
         val now = System.currentTimeMillis()
 
-        // 1. Disk cache lookup
+        // 1. Disk cache lookup (always works offline even while network backoff is active)
         val diskBytes = disk.read(url, now)
         if (diskBytes != null) {
             val decoded = decodeTileBitmap(diskBytes, isOsm)
@@ -400,14 +504,27 @@ class TileCache internal constructor(
             disk.remove(url)
         }
 
-        // 2. Network download (bounded concurrency + RainViewer rate limiting)
+        // 2. Skip network download while global offline or provider rate-limit backoff is active
+        if (now < offlineBackoffUntilMillis.get()) {
+            return null
+        }
+        if (!isOsm && now < rainViewerBackoffUntilMillis.get()) {
+            return null
+        }
+
+        // 3. Network download (bounded concurrency + RainViewer rate limiting)
         return concurrencyLimit.withPermit {
             memory.get(url)?.let { return@withPermit it }
+            val attemptNow = System.currentTimeMillis()
+            if (attemptNow < offlineBackoffUntilMillis.get()) return@withPermit null
+            if (!isOsm && attemptNow < rainViewerBackoffUntilMillis.get()) return@withPermit null
             if (!isOsm) {
                 awaitRainViewerSlot()
             }
             try {
                 val bytes = downloadBytes(url)
+                consecutiveNetworkFailures.set(0)
+                offlineBackoffUntilMillis.set(0L)
                 val decoded = decodeTileBitmap(bytes, isOsm)
                 if (decoded != null) {
                     val ttl = if (isOsm) TileDiskStore.OSM_TTL_MILLIS else TileDiskStore.RADAR_TTL_MILLIS
@@ -416,27 +533,68 @@ class TileCache internal constructor(
                     failures.remove(url)
                     decoded
                 } else {
-                    failures[url] = System.currentTimeMillis()
-                    pruneExpiredFailures()
+                    recordUrlFailure(url)
                     null
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (e: HttpStatusException) {
+                val failNow = System.currentTimeMillis()
+                if (!isOsm && (e.code == 429 || e.code == 503)) {
+                    val retryMs = (AemetParsers.parseRetryAfterMillis(e.retryAfterHeader, failNow)
+                        ?: RAINVIEWER_RATE_LIMIT_BACKOFF_MILLIS)
+                        .coerceIn(10_000L, 5L * 60_000L)
+                    bumpAtomicMax(rainViewerBackoffUntilMillis, failNow + retryMs)
+                }
+                recordUrlFailure(url, failNow)
+                null
+            } catch (e: IOException) {
+                val failNow = System.currentTimeMillis()
+                if (isLikelyOfflineException(e)) {
+                    val count = consecutiveNetworkFailures.incrementAndGet()
+                    if (count >= OFFLINE_FAILURE_THRESHOLD) {
+                        bumpAtomicMax(offlineBackoffUntilMillis, failNow + OFFLINE_BACKOFF_MILLIS)
+                    }
+                }
+                recordUrlFailure(url, failNow)
+                null
             } catch (_: Exception) {
-                failures[url] = System.currentTimeMillis()
-                pruneExpiredFailures()
+                recordUrlFailure(url)
                 null
             }
         }
     }
 
-    private fun pruneExpiredFailures() {
+    private fun isLikelyOfflineException(e: IOException): Boolean =
+        e is UnknownHostException || e is ConnectException || e is NoRouteToHostException
+
+    private fun bumpAtomicMax(target: AtomicLong, candidate: Long) {
+        while (true) {
+            val prev = target.get()
+            if (candidate <= prev) break
+            if (target.compareAndSet(prev, candidate)) break
+        }
+    }
+
+    private fun recordUrlFailure(url: String, nowMillis: Long = System.currentTimeMillis()) {
+        failures[url] = nowMillis
+        pruneExpiredFailures(nowMillis)
+    }
+
+    private fun pruneExpiredFailures(nowMillis: Long = System.currentTimeMillis()) {
         if (failures.size <= MAX_FAILURE_ENTRIES) return
-        val cutoff = System.currentTimeMillis() - FAILURE_BACKOFF_MILLIS
+        val cutoff = nowMillis - FAILURE_BACKOFF_MILLIS
         val iter = failures.entries.iterator()
         while (iter.hasNext()) {
             if (iter.next().value < cutoff) {
                 iter.remove()
+            }
+        }
+        // Hard-cap even if > MAX_FAILURE_ENTRIES unique URLs failed within the backoff window.
+        if (failures.size > MAX_FAILURE_ENTRIES) {
+            val oldest = failures.entries.sortedBy { it.value }.take(failures.size - MAX_FAILURE_ENTRIES)
+            for (entry in oldest) {
+                failures.remove(entry.key, entry.value)
             }
         }
     }
@@ -477,12 +635,18 @@ class TileCache internal constructor(
                 response.use { res ->
                     if (!res.isSuccessful) {
                         if (cont.isActive) {
-                            cont.resumeWithException(HttpStatusException(res.code, "Tile HTTP ${res.code}"))
+                            cont.resumeWithException(
+                                HttpStatusException(
+                                    code = res.code,
+                                    message = "Tile HTTP ${res.code}",
+                                    retryAfterHeader = res.header("Retry-After"),
+                                ),
+                            )
                         }
                         return
                     }
                     try {
-                        val bytes = res.body.bytes()
+                        val bytes = res.body.readBoundedBytes(TileDiskStore.MAX_SINGLE_TILE_BYTES)
                         if (cont.isActive) cont.resume(bytes)
                     } catch (e: IOException) {
                         if (cont.isActive) cont.resumeWithException(e)
@@ -493,11 +657,24 @@ class TileCache internal constructor(
     }
 
     private fun decodeTileBitmap(bytes: ByteArray, isOsm: Boolean): Bitmap? {
-        if (bytes.isEmpty()) return null
+        if (bytes.isEmpty() || bytes.size.toLong() > TileDiskStore.MAX_SINGLE_TILE_BYTES) return null
+        val boundsOptions = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOptions)
+        if (!isAllowedDecodedDimensions(boundsOptions.outWidth, boundsOptions.outHeight, isOsm)) {
+            return null
+        }
+
         val options = BitmapFactory.Options().apply {
             inPreferredConfig = if (isOsm) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
         }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+        val bitmap = try {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        } catch (_: OutOfMemoryError) {
+            memory.trimToSize(memory.maxSize() / 2)
+            null
+        } ?: return null
         if (!isOsm && isFullyTransparent(bitmap)) {
             bitmap.recycle()
             return emptySentinel
@@ -529,11 +706,24 @@ class TileCache internal constructor(
 
     companion object {
         const val DEFAULT_MEMORY_BYTES: Int = 16 * 1024 * 1024
+        internal const val MAX_TILE_DIMENSION_PX: Int = 1024
+        internal const val MAX_DECODED_TILE_BYTES: Long = 4L * 1024L * 1024L
         private const val MAX_CONCURRENT_REQUESTS: Int = 6
         private const val MAX_CONCURRENT_PREFETCH: Int = 2
         private const val FAILURE_BACKOFF_MILLIS: Long = 30_000L
+        private const val OFFLINE_FAILURE_THRESHOLD: Int = 2
+        private const val OFFLINE_BACKOFF_MILLIS: Long = 10_000L
+        private const val RAINVIEWER_RATE_LIMIT_BACKOFF_MILLIS: Long = 30_000L
         private const val MAX_FAILURE_ENTRIES: Int = 256
         private const val RAINVIEWER_MAX_PER_MIN: Int = 90
         private const val RATE_WINDOW_MILLIS: Long = 60_000L
+
+        internal fun isAllowedDecodedDimensions(width: Int, height: Int, isOsm: Boolean): Boolean {
+            if (width !in 1..MAX_TILE_DIMENSION_PX || height !in 1..MAX_TILE_DIMENSION_PX) {
+                return false
+            }
+            val bytesPerPixel = if (isOsm) 2L else 4L
+            return width.toLong() * height.toLong() * bytesPerPixel <= MAX_DECODED_TILE_BYTES
+        }
     }
 }

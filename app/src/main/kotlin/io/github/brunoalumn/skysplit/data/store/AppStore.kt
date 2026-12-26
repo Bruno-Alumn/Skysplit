@@ -21,6 +21,8 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Persisted application state stored in `filesDir/skysplit/settings.json`.
@@ -128,6 +130,7 @@ class AppStore(
     private val settingsMutex = Mutex()
     private val secretsMutex = Mutex()
     private val aemetCacheMutex = Mutex()
+    private val accuracyMutex = Mutex()
 
     private val settingsFile: File get() = File(baseDir, "settings.json")
     private val secretsFile: File get() = File(baseDir, "sync-secrets.json")
@@ -173,8 +176,15 @@ class AppStore(
         if (!file.isFile) return@withContext null
         val cached = runCatching {
             JSON.decodeFromString(CachedCityForecast.serializer(), file.readText(Charsets.UTF_8))
-        }.getOrNull() ?: return@withContext null
+        }.getOrElse {
+            file.delete()
+            return@withContext null
+        }
         val age = nowMillis - cached.fetchedAtMillis
+        if (age > STALE_CACHE_FILE_MAX_AGE_MILLIS) {
+            file.delete()
+            return@withContext null
+        }
         if (age < 0L || age > maxAgeMillis) return@withContext null
         cached
     }
@@ -208,8 +218,15 @@ class AppStore(
         if (!file.isFile) return@withContext null
         val cached = runCatching {
             JSON.decodeFromString(AirQualityForecast.serializer(), file.readText(Charsets.UTF_8))
-        }.getOrNull() ?: return@withContext null
+        }.getOrElse {
+            file.delete()
+            return@withContext null
+        }
         val age = nowMillis - cached.fetchedAtMillis
+        if (age > STALE_CACHE_FILE_MAX_AGE_MILLIS) {
+            file.delete()
+            return@withContext null
+        }
         if (age < 0L || age > maxAgeMillis) return@withContext null
         cached
     }
@@ -234,8 +251,15 @@ class AppStore(
         if (!file.isFile) return@withContext null
         val cached = runCatching {
             JSON.decodeFromString(OfficialWarningsCache.serializer(), file.readText(Charsets.UTF_8))
-        }.getOrNull() ?: return@withContext null
+        }.getOrElse {
+            file.delete()
+            return@withContext null
+        }
         val age = nowMillis - cached.fetchedAtMillis
+        if (age > STALE_CACHE_FILE_MAX_AGE_MILLIS) {
+            file.delete()
+            return@withContext null
+        }
         if (age < 0L || age > maxAgeMillis) return@withContext null
         cached
     }
@@ -252,33 +276,176 @@ class AppStore(
     // MARK: - Accuracy History
 
     suspend fun readAccuracyHistory(cityId: String): AccuracyHistoryFile = withContext(ioDispatcher) {
-        val file = accuracyFile(cityId)
-        if (!file.isFile) return@withContext AccuracyHistoryFile(cityId = cityId)
-        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
-            ?: return@withContext AccuracyHistoryFile(cityId = cityId)
-        val decoded = AccuracyEngine.decodeHistory(text, fallbackCityId = cityId)
-        if (decoded.cityId.isBlank()) decoded.copy(cityId = cityId) else decoded
+        accuracyMutex.withLock {
+            readAccuracyHistoryLocked(cityId)
+        }
     }
 
     suspend fun writeAccuracyHistory(history: AccuracyHistoryFile) = withContext(ioDispatcher) {
         if (history.cityId.isBlank()) return@withContext
-        val encoded = AccuracyEngine.encodeHistory(history)
-        atomicWriteText(accuracyFile(history.cityId), encoded, ownerOnly = false)
+        accuracyMutex.withLock {
+            val encoded = AccuracyEngine.encodeHistory(history)
+            atomicWriteText(accuracyFile(history.cityId), encoded, ownerOnly = false)
+        }
+    }
+
+    /**
+     * Atomically reads, transforms, and persists [cityId]'s accuracy history under [accuracyMutex]
+     * so concurrent capture and verification jobs never lose updates.
+     */
+    suspend fun updateAccuracyHistory(
+        cityId: String,
+        transform: (AccuracyHistoryFile) -> AccuracyHistoryFile,
+    ): AccuracyHistoryFile = withContext(ioDispatcher) {
+        if (cityId.isBlank()) return@withContext AccuracyHistoryFile(cityId = cityId)
+        accuracyMutex.withLock {
+            val current = readAccuracyHistoryLocked(cityId)
+            val updated = transform(current)
+            if (updated != current) {
+                val encoded = AccuracyEngine.encodeHistory(updated)
+                atomicWriteText(accuracyFile(cityId), encoded, ownerOnly = false)
+            }
+            updated
+        }
+    }
+
+    suspend fun deleteAccuracyHistory(cityId: String) = withContext(ioDispatcher) {
+        accuracyMutex.withLock {
+            accuracyFile(cityId).delete()
+        }
+    }
+
+    private fun readAccuracyHistoryLocked(cityId: String): AccuracyHistoryFile {
+        val file = accuracyFile(cityId)
+        if (!file.isFile) return AccuracyHistoryFile(cityId = cityId)
+        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+            ?: return AccuracyHistoryFile(cityId = cityId)
+        val decoded = runCatching {
+            AccuracyEngine.decodeHistory(text, fallbackCityId = cityId)
+        }.getOrElse {
+            file.delete()
+            return AccuracyHistoryFile(cityId = cityId)
+        }
+        // Self-heal if file contained non-blank corrupt JSON that fell back to an empty history.
+        if (text.isNotBlank() &&
+            decoded.pending.isEmpty() &&
+            decoded.buckets.isEmpty() &&
+            !text.trimStart().startsWith("{")
+        ) {
+            file.delete()
+        }
+        return if (decoded.cityId.isBlank()) decoded.copy(cityId = cityId) else decoded
     }
 
     suspend fun pruneOldAccuracyFiles(nowMillis: Long = System.currentTimeMillis()): Int = withContext(ioDispatcher) {
-        val dir = accuracyDir
-        if (!dir.isDirectory) return@withContext 0
-        val cutoff = nowMillis - ACCURACY_FILE_MAX_AGE_MILLIS
-        var deleted = 0
-        val files = dir.listFiles() ?: return@withContext 0
-        for (file in files) {
-            if (!file.isFile || !file.name.endsWith(".json")) continue
-            if (file.lastModified() in 1L until cutoff) {
-                if (file.delete()) deleted++
+        accuracyMutex.withLock {
+            val dir = accuracyDir
+            if (!dir.isDirectory) return@withLock 0
+            val cutoff = nowMillis - ACCURACY_FILE_MAX_AGE_MILLIS
+            var deleted = 0
+            val files = dir.listFiles() ?: return@withLock 0
+            for (file in files) {
+                if (!file.isFile || !file.name.endsWith(".json")) continue
+                if (file.lastModified() in 1L until cutoff) {
+                    if (file.delete()) deleted++
+                }
             }
+            deleted
         }
-        deleted
+    }
+
+    /**
+     * Enforces bounded disk storage across `cache/` and `accuracy/`:
+     * 1. Removes orphaned `.tmp.*` files left behind by interrupted atomic writes.
+     * 2. Removes city forecast, air quality, warnings, and accuracy files for deleted cities
+     *    (not in [retainedCityIds]) or older than 30 days ([STALE_CACHE_FILE_MAX_AGE_MILLIS]).
+     * 3. Preserves AEMET shared municipality/maestro caches (managed by their own 30-day TTL).
+     * 4. Caps total retained city cache + accuracy bytes to [maxTotalCacheBytes] via LRU eviction.
+     */
+    suspend fun pruneCacheFiles(
+        retainedCityIds: Set<String>,
+        nowMillis: Long = System.currentTimeMillis(),
+        maxTotalCacheBytes: Long = MAX_TOTAL_CACHE_BYTES,
+    ): Int = withContext(ioDispatcher) {
+        accuracyMutex.withLock {
+            var deleted = 0
+            val staleCutoff = nowMillis - STALE_CACHE_FILE_MAX_AGE_MILLIS
+            val tmpCutoff = nowMillis - ORPHAN_TMP_MAX_AGE_MILLIS
+
+            // 1. Clean orphaned atomic-write temp files across all persistence directories.
+            for (dir in listOf(baseDir, cacheDir, accuracyDir)) {
+                dir.listFiles()?.forEach { file ->
+                    if (file.isFile && file.name.contains(".tmp.") && file.lastModified() in 1L until tmpCutoff) {
+                        if (file.delete()) deleted++
+                    }
+                }
+            }
+
+            val retainedForecastNames = HashSet<String>(retainedCityIds.size)
+            val retainedAqNames = HashSet<String>(retainedCityIds.size)
+            val retainedWarnNames = HashSet<String>(retainedCityIds.size)
+            val retainedAccuracyNames = HashSet<String>(retainedCityIds.size)
+            for (cityId in retainedCityIds) {
+                if (cityId.isBlank()) continue
+                val key = safeKey(cityId)
+                retainedForecastNames.add("forecast_$key.json")
+                retainedAqNames.add("air_quality_$key.json")
+                retainedWarnNames.add("warnings_$key.json")
+                retainedAccuracyNames.add("accuracy_$key.json")
+            }
+
+            val retainedFiles = ArrayList<File>()
+
+            // 2. Prune per-city cache files (forecast, air quality, official warnings).
+            cacheDir.listFiles()?.forEach { file ->
+                if (!file.isFile || !file.name.endsWith(".json")) return@forEach
+                val name = file.name
+                val isCityCache = name.startsWith("forecast_") ||
+                    name.startsWith("air_quality_") ||
+                    name.startsWith("warnings_")
+                if (!isCityCache) return@forEach
+
+                val isRetained = name in retainedForecastNames ||
+                    name in retainedAqNames ||
+                    name in retainedWarnNames
+                val isStale = file.lastModified() in 1L until staleCutoff
+                if (!isRetained || isStale) {
+                    if (file.delete()) deleted++
+                } else {
+                    retainedFiles.add(file)
+                }
+            }
+
+            // 3. Prune per-city accuracy files for deleted cities or >30 days old.
+            accuracyDir.listFiles()?.forEach { file ->
+                if (!file.isFile || !file.name.endsWith(".json")) return@forEach
+                val name = file.name
+                if (!name.startsWith("accuracy_")) return@forEach
+                val isRetained = name in retainedAccuracyNames
+                val isStale = file.lastModified() in 1L until staleCutoff
+                if (!isRetained || isStale) {
+                    if (file.delete()) deleted++
+                } else {
+                    retainedFiles.add(file)
+                }
+            }
+
+            // 4. Enforce global disk byte budget (evicting oldest cache files first, preserving newest).
+            var totalBytes = retainedFiles.sumOf { it.length() }
+            if (totalBytes > maxTotalCacheBytes) {
+                retainedFiles.sortBy { it.lastModified() }
+                for (file in retainedFiles) {
+                    if (totalBytes <= maxTotalCacheBytes) break
+                    val len = file.length()
+                    if (file.delete()) {
+                        totalBytes -= len
+                        deleted++
+                    }
+                }
+            }
+
+            deleted
+        }
     }
 
     // MARK: - Sync Secrets (0600 owner-only permissions)
@@ -462,7 +629,7 @@ class AppStore(
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
         }
-        val temp = File(parent, "${target.name}.tmp.${System.nanoTime()}")
+        val temp = File(parent, "${target.name}.tmp.${tempFileCounter.incrementAndGet()}")
         try {
             FileOutputStream(temp).use { fos ->
                 fos.write(text.toByteArray(Charsets.UTF_8))
@@ -517,7 +684,7 @@ class AppStore(
         val digest = MessageDigest.getInstance("SHA-256").digest(trimmed.toByteArray(Charsets.UTF_8))
         val suffix = buildString(12) {
             for (i in 0 until 6) {
-                append(String.format("%02x", digest[i].toInt() and 0xFF))
+                append(String.format(Locale.US, "%02x", digest[i].toInt() and 0xFF))
             }
         }
         return if (clean.isEmpty()) suffix else "${clean}_$suffix"
@@ -529,7 +696,11 @@ class AppStore(
         const val AIR_QUALITY_FRESH_AGE_MILLIS: Long = 60L * 60_000L
         const val OFFICIAL_WARNINGS_FRESH_AGE_MILLIS: Long = 30L * 60_000L
         const val ACCURACY_FILE_MAX_AGE_MILLIS: Long = 30L * 86_400_000L
+        const val STALE_CACHE_FILE_MAX_AGE_MILLIS: Long = 30L * 86_400_000L
         const val AEMET_MUNICIPALITY_TTL_MILLIS: Long = 30L * 86_400_000L
+        const val MAX_TOTAL_CACHE_BYTES: Long = 24L * 1024L * 1024L
+        private const val ORPHAN_TMP_MAX_AGE_MILLIS: Long = 5L * 60_000L
+        private val tempFileCounter = AtomicLong(0L)
 
         internal fun isValidAemetMunicipalityId(id: String): Boolean =
             id.length == 5 && id.all { it in '0'..'9' }

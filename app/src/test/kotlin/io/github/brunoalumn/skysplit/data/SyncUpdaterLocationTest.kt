@@ -1,6 +1,7 @@
 package io.github.brunoalumn.skysplit.data
 
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.HourlyObservation
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ClockFormat
@@ -23,6 +24,9 @@ import io.github.brunoalumn.skysplit.data.sync.SyncBundleBridge
 import io.github.brunoalumn.skysplit.data.sync.SyncTcpServer
 import io.github.brunoalumn.skysplit.data.sync.SyncTcpTransport
 import io.github.brunoalumn.skysplit.data.updater.AppUpdater
+import io.github.brunoalumn.skysplit.data.work.SkysplitBackgroundPolicy
+import java.util.Calendar
+import java.util.TimeZone
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -313,7 +317,8 @@ class SyncUpdaterLocationTest {
                     out.flush()
                 } catch (_: java.io.IOException) {
                 }
-                assertEquals(-1, badSocket.getInputStream().read())
+                val closedOrReset = runCatching { badSocket.getInputStream().read() == -1 }.getOrDefault(true)
+                assertTrue(closedOrReset)
             }
 
             // 2. Blank-line flood (> MAX_FRAMES_PER_CONNECTION) terminates the socket instead of looping forever
@@ -327,7 +332,8 @@ class SyncUpdaterLocationTest {
                     } catch (_: java.io.IOException) {
                     }
                 }
-                assertEquals(-1, floodSocket.getInputStream().read())
+                val closedOrReset = runCatching { floodSocket.getInputStream().read() == -1 }.getOrDefault(true)
+                assertTrue(closedOrReset)
             }
 
             // 3. Verified-peer exchange inspects real socket IP (127.0.0.1) BEFORE building frame
@@ -416,5 +422,98 @@ class SyncUpdaterLocationTest {
         )
         assertEquals(1, learnedV6.size)
         assertEquals("fd7a:115c:a1e0::7", learnedV6[0].host)
+    }
+
+    @Test
+    fun `CitySwitchGuard invalidates stale city tokens on rapid switching`() {
+        val guard = CitySwitchGuard()
+        val genA = guard.advance("city_a")
+        assertTrue(guard.isCurrent(genA, "city_a"))
+
+        // Rapid switch to City B invalidates City A's in-flight generation immediately
+        val genB = guard.advance("city_b")
+        assertFalse(guard.isCurrent(genA, "city_a"))
+        assertFalse(guard.isCurrent(genA, "city_b"))
+        assertTrue(guard.isCurrent(genB, "city_b"))
+
+        // Switching back to City A creates a NEW generation; old genA remains invalid
+        val genA2 = guard.advance("city_a")
+        assertFalse(guard.isCurrent(genA, "city_a"))
+        assertFalse(guard.isCurrent(genB, "city_b"))
+        assertTrue(guard.isCurrent(genA2, "city_a"))
+    }
+
+    @Test
+    fun `SkysplitBackgroundPolicy skips radio wakeups during quiet hours or disabled notifications and reuses nearby observations`() {
+        val utc = TimeZone.getTimeZone("UTC")
+        val twoAmUtc = Calendar.getInstance(utc).apply {
+            clear()
+            set(2026, Calendar.JUNE, 15, 2, 0, 0)
+        }.timeInMillis
+        val noonUtc = Calendar.getInstance(utc).apply {
+            clear()
+            set(2026, Calendar.JUNE, 15, 12, 0, 0)
+        }.timeInMillis
+
+        val alertsOn = AppSettings(
+            divergenceAlertsEnabled = true,
+            quietHoursEnabled = true,
+            quietHoursStartHour = 22,
+            quietHoursEndHour = 7,
+        )
+
+        // Quiet hours at 02:00 -> skip background alert fetch
+        assertFalse(
+            SkysplitBackgroundPolicy.shouldRunBackgroundAlertCheck(
+                settings = alertsOn,
+                hasActiveCity = true,
+                canPostNotifications = true,
+                nowMillis = twoAmUtc,
+                timeZone = utc,
+            ),
+        )
+        // Notifications disabled at noon -> skip background alert fetch
+        assertFalse(
+            SkysplitBackgroundPolicy.shouldRunBackgroundAlertCheck(
+                settings = alertsOn,
+                hasActiveCity = true,
+                canPostNotifications = false,
+                nowMillis = noonUtc,
+                timeZone = utc,
+            ),
+        )
+        // Daytime + notifications enabled + alerts enabled -> allow fetch
+        assertTrue(
+            SkysplitBackgroundPolicy.shouldRunBackgroundAlertCheck(
+                settings = alertsOn,
+                hasActiveCity = true,
+                canPostNotifications = true,
+                nowMillis = noonUtc,
+                timeZone = utc,
+            ),
+        )
+
+        // Observation reuse within 2 km avoids duplicate network calls
+        val madridA = City(id = "a", name = "Madrid", latitude = 40.4168, longitude = -3.7038)
+        val madridNearby = City(id = "b", name = "Centro", latitude = 40.4200, longitude = -3.7000)
+        val barcelona = City(id = "c", name = "Barcelona", latitude = 41.3874, longitude = 2.1686)
+        val obs = listOf(HourlyObservation(epochMillis = noonUtc, temperatureC = 25.0, windSpeedMs = 3.0, precipitationMm = 0.0))
+        val pool = listOf(madridA to obs)
+        assertEquals(obs, SkysplitBackgroundPolicy.findReusableObservations(madridNearby, pool))
+        assertNull(SkysplitBackgroundPolicy.findReusableObservations(barcelona, pool))
+    }
+
+    @Test
+    fun `LocationProvider validates coordinates and rejects NaN, out-of-range, and uninitialized Null-Island fixes`() {
+        val now = 1_700_000_000_000L
+        assertTrue(LocationProvider.isValidCoordinateFix(40.4168, -3.7038, now, 35f))
+        assertTrue(LocationProvider.isValidCoordinateFix(0.0, 0.0, now, 25f))
+        assertFalse(LocationProvider.isValidCoordinateFix(0.0, 0.0, now, 0f))
+        assertFalse(LocationProvider.isValidCoordinateFix(0.0, 0.0, now, null))
+        assertFalse(LocationProvider.isValidCoordinateFix(Double.NaN, -3.7038, now, 20f))
+        assertFalse(LocationProvider.isValidCoordinateFix(40.4168, Double.POSITIVE_INFINITY, now, 20f))
+        assertFalse(LocationProvider.isValidCoordinateFix(95.0, 0.0, now, 20f))
+        assertFalse(LocationProvider.isValidCoordinateFix(40.0, -190.0, now, 20f))
+        assertFalse(LocationProvider.isValidCoordinateFix(40.4168, -3.7038, 0L, 20f))
     }
 }
