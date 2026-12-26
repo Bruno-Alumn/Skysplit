@@ -66,7 +66,7 @@ enum SyncReconciler {
         defaults: SyncUnitDefaults = SyncUnitDefaults(),
         now: Int64
     ) -> SyncBundle {
-        var bundle = record.bundle.withoutAPIKeys()
+        var bundle = record.bundle.withoutAPIKeys().withoutAccuracy()
 
         let cityFingerprint = fingerprint(of: local.cities)
         if let section = bundle.cities {
@@ -193,7 +193,7 @@ enum SyncReconciler {
             record.preferencesFingerprint = prefsFp
         }
 
-        record.bundle = bundle
+        record.bundle = bundle.withoutAccuracy()
         if let apiKeys {
             bundle.apiKeys = SyncAPIKeys(updatedAt: record.apiKeysUpdatedAt, keys: apiKeys)
         }

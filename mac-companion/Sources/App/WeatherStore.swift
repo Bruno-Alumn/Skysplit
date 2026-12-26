@@ -275,6 +275,14 @@ final class WeatherStore: ObservableObject {
     @Published private(set) var disabledModelIDs: Set<String>
     /// How right models were lately for the selected city. Nil until it was read from the disk.
     @Published private(set) var accuracy: AccuracyReport?
+    /// True when Tailscale Sync (and its Unified Accuracy Mesh) is active.
+    @Published private(set) var isAccuracyMeshEnabled = false
+    /// Most recent time accuracy history was merged from a tailnet peer.
+    @Published private(set) var accuracyMeshLastSyncedAt: Date?
+    /// Friendly name of the last peer that exchanged accuracy history over the mesh.
+    @Published private(set) var accuracyMeshPeerName: String?
+    /// Number of tracked cities included in the most recent accuracy mesh sync.
+    @Published private(set) var accuracyMeshCityCount = 0
     @Published private(set) var statuses: [String: ModelStatus] = [:]
     @Published private(set) var comparison: Comparison?
     /// Multi-day comparison backing Days Ahead and day-scoped chart/hourly inspection.
@@ -1428,6 +1436,111 @@ final class WeatherStore: ObservableObject {
         // The position of the Mac is its own.
         if let current = city, current.isCurrentLocation || cities.contains(where: { $0.id == current.id }) { return }
         if let first = cities.first { show(first) }
+    }
+
+    // MARK: - Unified Accuracy Mesh & Home Assistant Snapshot
+
+    /// Unique tracked cities (active city + located city + saved cities) eligible for Accuracy Mesh sync and HA API.
+    var accuracyTrackedCities: [City] {
+        var result: [City] = []
+        var seen: Set<String> = []
+        let candidates = [city, preferences.locatedCity].compactMap { $0 } + cities
+        for candidate in candidates where candidate.hasValidCoordinates {
+            let key = AccuracyStore.canonicalCoordKey(latitude: candidate.latitude, longitude: candidate.longitude)
+            if seen.insert(key).inserted {
+                result.append(candidate)
+            }
+        }
+        return result
+    }
+
+    func setAccuracyMeshEnabled(_ enabled: Bool) {
+        if isAccuracyMeshEnabled != enabled {
+            isAccuracyMeshEnabled = enabled
+        }
+    }
+
+    func seedDemoAccuracyMeshStatus(peerName: String, cityCount: Int, syncedAt: Date) {
+        isAccuracyMeshEnabled = true
+        accuracyMeshPeerName = peerName
+        accuracyMeshCityCount = max(cityCount, 0)
+        accuracyMeshLastSyncedAt = syncedAt
+    }
+
+    /// Exports pruned accuracy histories for tracked cities into a bounded wire `SyncAccuracy` payload.
+    func exportSyncAccuracy(now: Date = Date()) async -> SyncAccuracy? {
+        await tracker.exportSyncAccuracy(for: accuracyTrackedCities, now: now)
+    }
+
+    /// Merges peer accuracy histories via idempotent CRDT union, immediately refreshing the active city's
+    /// `accuracy` report and accuracy-weighted consensus when updated.
+    @discardableResult
+    func mergeSyncAccuracy(_ remote: SyncAccuracy, peerName: String?, now: Date = Date()) async -> Bool {
+        let tracked = accuracyTrackedCities
+        let outcome = await tracker.mergeSyncAccuracy(remote, for: tracked, now: now)
+        if outcome.matchedCount > 0 {
+            accuracyMeshLastSyncedAt = now
+            if let peerName, !peerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                accuracyMeshPeerName = peerName
+            }
+            accuracyMeshCityCount = outcome.matchedCount
+        }
+        if let activeCity = city {
+            let activeKey = AccuracyStore.canonicalCoordKey(latitude: activeCity.latitude, longitude: activeCity.longitude)
+            if outcome.changedCoordKeys.contains(activeKey) || accuracy == nil {
+                let freshReport = await tracker.report(
+                    latitude: activeCity.latitude,
+                    longitude: activeCity.longitude,
+                    now: now
+                )
+                if self.city?.id == activeCity.id {
+                    accuracy = freshReport
+                    if weightConsensusByAccuracy {
+                        rebuild(now: now)
+                    }
+                }
+            }
+        }
+        return !outcome.changedCoordKeys.isEmpty
+    }
+
+    /// Builds a pure-Core, secret-free snapshot for the read-only Home Assistant HTTP JSON API (port 47836).
+    func homeAssistantSnapshot(
+        deviceName: String,
+        peerCount: Int,
+        meshActive: Bool,
+        now: Date = Date()
+    ) async -> HomeAssistantSnapshot {
+        let tracked = accuracyTrackedCities
+        let rawReports = await tracker.reports(for: tracked, now: now)
+        let accuracyEntries = rawReports.map {
+            HomeAssistantSnapshot.CityAccuracyEntry(city: $0.city, coordKey: $0.coordKey, report: $0.report)
+        }
+        let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.13.0"
+        return HomeAssistantSnapshot(
+            appVersion: appVersion,
+            deviceName: deviceName,
+            peerCount: peerCount,
+            accuracyMeshActive: meshActive,
+            accuracyWeighted: weightConsensusByAccuracy,
+            activeCity: city,
+            cities: switchableCities,
+            comparison: comparison,
+            extendedComparison: extendedComparison,
+            days: days,
+            daylight: daylight,
+            rainNowcast: rainNowcast,
+            outdoorWindow: outdoorWindow,
+            outdoorPreset: outdoorPreset,
+            airQuality: showAirQuality ? airQuality : nil,
+            pressureHistory48h: pressureHistory48h,
+            advisories: severeAdvisories,
+            activeAccuracy: accuracy,
+            cityAccuracies: accuracyEntries,
+            cityGlances: cityGlances,
+            lastUpdated: lastUpdated,
+            now: now
+        )
     }
 
     // MARK: - Refreshing

@@ -9994,5 +9994,506 @@ enum RunTests {
             expectEqual(ChartLayout.tooltipWidth(containerWidth: 0), 0)
             expectEqual(ChartLayout.tooltipX(anchorX: .nan, plotMidX: 100, containerWidth: 200, tooltipWidth: 100), 0)
         }
+
+        // MARK: - Unified Tailscale Accuracy Mesh & Home Assistant Local API
+
+        test("AccuracyBucket verifiedHoursMask populates during verify, decodes legacy JSON without hm, and ORs on +") {
+            // 06:00 UTC and 18:00 UTC on noon's UTC day
+            let dayStart = Date(timeIntervalSince1970: Double(AccuracyEngine.day(of: noon)) * 86_400)
+            let h6 = dayStart.addingTimeInterval(6 * 3600)
+            let h18 = dayStart.addingTimeInterval(18 * 3600)
+            let snap6 = ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: h6, temperature: 16.0, windSpeed: 4.0, precipitation: 0.0)
+            let snap18 = ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: h18, temperature: 19.0, windSpeed: 3.0, precipitation: 0.0)
+            let obs = [
+                HourlyObservation(time: h6, temperature: 15.0, windSpeed: 4.0, precipitation: 0.0),
+                HourlyObservation(time: h18, temperature: 18.0, windSpeed: 3.0, precipitation: 0.0),
+            ]
+            let verified = AccuracyEngine.verify(
+                AccuracyHistory(pending: [snap6, snap18]),
+                observations: obs,
+                now: h18.addingTimeInterval(2 * 3600)
+            )
+            expectEqual(verified.buckets.count, 1)
+            expectEqual(verified.buckets[0].sampleCount, 2)
+            expectEqual(verified.buckets[0].verifiedHoursMask, (1 << 6) | (1 << 18))
+
+            // Legacy JSON without "hm" decodes with verifiedHoursMask == 0
+            let legacyJSON = Data("""
+            {"m":"ecmwf_ifs025","d":20809,"l":6,"n":3,"cn":3,"ce":2.4,"wn":3,"we":1.5,"rn":3,"rh":3,"vn":0,"vs":0,"cb":0.6,"wb":0.3,"rf":0,"cv":0,"cs":0,"rv":0,"rs":0,"wv":0,"ws":0}
+            """.utf8)
+            let decodedLegacy = try JSONDecoder().decode(AccuracyBucket.self, from: legacyJSON)
+            expectEqual(decodedLegacy.verifiedHoursMask, 0)
+            expectEqual(decodedLegacy.sampleCount, 3)
+
+            // Adding two buckets ORs their masks and masks to 24 bits
+            let bA = AccuracyBucket(modelID: "ecmwf_ifs025", day: 20809, leadHours: 6, sampleCount: 1, verifiedHoursMask: 1 << 3)
+            let bB = AccuracyBucket(modelID: "ecmwf_ifs025", day: 20809, leadHours: 6, sampleCount: 1, verifiedHoursMask: 1 << 9)
+            let summed = bA + bB
+            expectEqual(summed.verifiedHoursMask, (1 << 3) | (1 << 9))
+            expectEqual(summed.sampleCount, 2)
+        }
+
+        test("AccuracyEngine.merge CRDT: disjoint hm sums, overlapping/legacy max-richness, idempotency, commutativity, and pending handoff") {
+            let today = AccuracyEngine.day(of: noon)
+            let dayStart = Date(timeIntervalSince1970: Double(today) * 86_400)
+
+            // 1. Disjoint non-zero hm -> exact sum
+            let localDisjoint = AccuracyBucket(
+                modelID: "ecmwf_ifs025", day: today, leadHours: 6,
+                sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.4,
+                windCount: 2, windErrorSum: 2.0, rainCount: 2, rainHits: 2,
+                verifiedHoursMask: (1 << 2) | (1 << 4)
+            )
+            let remoteDisjoint = AccuracyBucket(
+                modelID: "ecmwf_ifs025", day: today, leadHours: 6,
+                sampleCount: 3, temperatureCount: 3, temperatureErrorSum: 2.1,
+                windCount: 3, windErrorSum: 1.5, rainCount: 3, rainHits: 2,
+                verifiedHoursMask: (1 << 8) | (1 << 10) | (1 << 12)
+            )
+            let mDisjointLR = AccuracyEngine.merge(
+                local: AccuracyHistory(buckets: [localDisjoint]),
+                remote: AccuracyHistory(buckets: [remoteDisjoint]),
+                now: noon
+            )
+            let mDisjointRL = AccuracyEngine.merge(
+                local: AccuracyHistory(buckets: [remoteDisjoint]),
+                remote: AccuracyHistory(buckets: [localDisjoint]),
+                now: noon
+            )
+            expectEqual(mDisjointLR, mDisjointRL)
+            expectEqual(mDisjointLR.buckets.count, 1)
+            expectEqual(mDisjointLR.buckets[0].sampleCount, 5)
+            expectClose(mDisjointLR.buckets[0].temperatureErrorSum, 3.5)
+            expectEqual(mDisjointLR.buckets[0].verifiedHoursMask, (1 << 2) | (1 << 4) | (1 << 8) | (1 << 10) | (1 << 12))
+
+            // 2. Strict idempotency: merging the merged result with either side again does NOT double-count!
+            let mAgain = AccuracyEngine.merge(local: mDisjointLR, remote: AccuracyHistory(buckets: [remoteDisjoint]), now: noon)
+            expectEqual(mAgain, mDisjointLR)
+            let mSelf = AccuracyEngine.merge(local: mDisjointLR, remote: mDisjointLR, now: noon)
+            expectEqual(mSelf, mDisjointLR)
+
+            // 3. Overlapping hm -> deterministic max-richness (zero double-counting!)
+            let overlapSmall = AccuracyBucket(
+                modelID: "gfs_seamless", day: today, leadHours: 12,
+                sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 2.0,
+                verifiedHoursMask: (1 << 6) | (1 << 8)
+            )
+            let overlapRich = AccuracyBucket(
+                modelID: "gfs_seamless", day: today, leadHours: 12,
+                sampleCount: 3, temperatureCount: 3, temperatureErrorSum: 2.7,
+                verifiedHoursMask: (1 << 6) | (1 << 8) | (1 << 10)
+            )
+            let mOverlapLR = AccuracyEngine.merge(
+                local: AccuracyHistory(buckets: [overlapSmall]),
+                remote: AccuracyHistory(buckets: [overlapRich]),
+                now: noon
+            )
+            let mOverlapRL = AccuracyEngine.merge(
+                local: AccuracyHistory(buckets: [overlapRich]),
+                remote: AccuracyHistory(buckets: [overlapSmall]),
+                now: noon
+            )
+            expectEqual(mOverlapLR, mOverlapRL)
+            expectEqual(mOverlapLR.buckets[0].sampleCount, 3)
+            expectEqual(mOverlapLR.buckets[0].verifiedHoursMask, (1 << 6) | (1 << 8) | (1 << 10))
+
+            // 4. Legacy hm == 0 paired with non-zero hm -> max-richness, zero double-counting
+            let legacyBucket = AccuracyBucket(
+                modelID: "icon_seamless", day: today, leadHours: 6,
+                sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.0,
+                verifiedHoursMask: 0
+            )
+            let modernBucket = AccuracyBucket(
+                modelID: "icon_seamless", day: today, leadHours: 6,
+                sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.0,
+                verifiedHoursMask: (1 << 5) | (1 << 7)
+            )
+            let mLegacy = AccuracyEngine.merge(
+                local: AccuracyHistory(buckets: [legacyBucket]),
+                remote: AccuracyHistory(buckets: [modernBucket]),
+                now: noon
+            )
+            expectEqual(mLegacy.buckets[0].sampleCount, 2)
+            expectEqual(mLegacy.buckets[0].verifiedHoursMask, (1 << 5) | (1 << 7))
+
+            // 5. Pending handoff + dropping pending snapshot already verified in merged bucket's hm
+            let h4 = dayStart.addingTimeInterval(4 * 3600) // bit 4 already in localDisjoint
+            let h15 = dayStart.addingTimeInterval(15 * 3600) // not yet verified
+            let alreadyVerifiedSnap = ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: h4, temperature: 14.0)
+            let handoffSnapSparse = ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: h15, temperature: 18.0)
+            let handoffSnapRich = ForecastSnapshot(modelID: "ecmwf_ifs025", leadHours: 6, targetTime: h15, temperature: 18.0, windSpeed: 4.5, precipitation: 0.0)
+
+            let mergedPending = AccuracyEngine.merge(
+                local: AccuracyHistory(pending: [alreadyVerifiedSnap, handoffSnapSparse], buckets: [localDisjoint]),
+                remote: AccuracyHistory(pending: [handoffSnapRich], buckets: [remoteDisjoint]),
+                now: noon
+            )
+            expectEqual(mergedPending.pending.count, 1)
+            expectEqual(mergedPending.pending[0].targetTime, h15)
+            expectEqual(mergedPending.pending[0].windSpeed, 4.5)
+        }
+
+        test("SyncAccuracy & SyncBundle Android<->macOS wire JSON roundtrip, coordKey normalization, CRDT merge, and <512KB frame cap") {
+            // Canonical coordKey edge cases
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: 40.4168, longitude: -3.7038), "40.42,-3.70")
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: -0.001, longitude: -0.002), "0.00,0.00")
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: 10.0, longitude: -179.999), "10.00,180.00")
+            expectEqual(AccuracyStore.canonicalCoordKey(latitude: 89.999, longitude: 123.45), "90.00,0.00")
+            expect(AccuracyStore.coordKeysMatch("40.42,-3.70", "40.44,-3.71"))
+            expect(AccuracyStore.coordKeysMatch("0.00,179.98", "0.00,-179.99")) // antimeridian wrap
+            expect(!AccuracyStore.coordKeysMatch("40.42,-3.70", "41.39,2.17"))
+
+            let today = AccuracyEngine.day(of: noon)
+            let nowMs = SyncCrypto.milliseconds(noon)
+            let targetMs = SyncCrypto.milliseconds(noon.addingTimeInterval(6 * 3600))
+            // Raw JSON matching Android's exact wire schema (canonical m, epoch ms t, hm bitmask, schemaVersion=1)
+            let androidBundleJSON = Data("""
+            {
+              "schemaVersion": 1,
+              "accuracy": {
+                "updatedAt": \(nowMs - 60_000),
+                "cities": [
+                  {
+                    "coordKey": "40.42,-3.70",
+                    "cityName": "Madrid",
+                    "buckets": [
+                      {"m":"ecmwf_ifs","d":\(today),"l":6,"n":2,"cn":2,"ce":1.2,"wn":2,"we":1.0,"rn":2,"rh":2,"vn":0,"vs":0,"cb":0.2,"wb":0.0,"rf":0,"cv":0,"cs":0,"rv":0,"rs":0,"wv":0,"ws":0,"hm":\(1 << 6 | 1 << 7)}
+                    ],
+                    "pending": [
+                      {"m":"ecmwf_ifs","l":6,"t":\(targetMs),"c":22.5,"w":3.2,"p":0.0}
+                    ]
+                  }
+                ]
+              }
+            }
+            """.utf8)
+            let decodedAndroid = try JSONDecoder().decode(SyncBundle.self, from: androidBundleJSON)
+            expectEqual(decodedAndroid.schemaVersion, 1)
+            expectEqual(decodedAndroid.accuracy?.cities.count, 1)
+            expectEqual(decodedAndroid.accuracy?.cities[0].buckets[0].modelID, "ecmwf_ifs")
+            expectEqual(decodedAndroid.accuracy?.cities[0].pending[0].targetTimeMillis, targetMs)
+
+            // Defensive seconds normalization on SyncAccuracySnapshot decode
+            let secSnapJSON = Data("""
+            {"m":"gfs_seamless","l":6,"t":\(Int64(noon.timeIntervalSince1970)),"c":15.0}
+            """.utf8)
+            let decodedSecSnap = try JSONDecoder().decode(SyncAccuracySnapshot.self, from: secSnapJSON)
+            expectEqual(decodedSecSnap.modelID, "gfs")
+            expectEqual(decodedSecSnap.targetTimeMillis, nowMs)
+
+            // Local macOS bundle with newer updatedAt & disjoint hours in Madrid -> CRDT union (NOT LWW replacement!)
+            let macCity = City(id: 3117735, name: "Madrid", region: "Madrid", country: "Spain", countryCode: "ES", latitude: 40.4168, longitude: -3.7038, timeZoneID: "Europe/Madrid")
+            let macHistory = AccuracyHistory(
+                buckets: [
+                    AccuracyBucket(
+                        modelID: "ecmwf_ifs025", day: today, leadHours: 6,
+                        sampleCount: 1, temperatureCount: 1, temperatureErrorSum: 0.8,
+                        windCount: 1, windErrorSum: 0.5, rainCount: 1, rainHits: 1,
+                        verifiedHoursMask: 1 << 10
+                    ),
+                ]
+            )
+            let macWireCity = SyncAccuracyCity.fromLocal(city: macCity, history: macHistory, now: noon)!
+            expectEqual(macWireCity.coordKey, "40.42,-3.70")
+            expectEqual(macWireCity.buckets[0].modelID, "ecmwf_ifs") // canonical on wire!
+            let macBundle = SyncBundle(
+                accuracy: SyncAccuracy(updatedAt: nowMs, cities: [macWireCity])
+            )
+
+            let merged = SyncBundle.merge(local: macBundle, remote: decodedAndroid, now: nowMs)
+            expectEqual(merged.schemaVersion, 1)
+            expectEqual(merged.accuracy?.cities.count, 1)
+            let mergedBucket = merged.accuracy?.cities[0].buckets[0]
+            expectEqual(mergedBucket?.modelID, "ecmwf_ifs")
+            expectEqual(mergedBucket?.sampleCount, 3) // 1 + 2 disjoint hours!
+            expectEqual(mergedBucket?.verifiedHoursMask, (1 << 6) | (1 << 7) | (1 << 10))
+            expectEqual(merged.accuracy?.cities[0].pending.count, 1)
+
+            // Converting wire city back to local macOS history maps canonical -> local modelID
+            let localConverted = merged.accuracy!.cities[0].toLocalHistory()
+            expectEqual(localConverted.buckets[0].modelID, "ecmwf_ifs025")
+            expectEqual(localConverted.pending[0].modelID, "ecmwf_ifs025")
+
+            // Stress test: 20 cities x 50 buckets x 20 pending -> capped strictly to <=16 cities, <=600 buckets, <=180 pending, sealed SKS1: frame < 512 KB
+            var stressCities: [SyncAccuracyCity] = []
+            for c in 0..<20 {
+                var bList: [AccuracyBucket] = []
+                for d in 0..<25 {
+                    bList.append(AccuracyBucket(modelID: "ecmwf_ifs", day: today - d, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1.5, verifiedHoursMask: 1 << 6))
+                    bList.append(AccuracyBucket(modelID: "gfs", day: today - d, leadHours: 12, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 2.0, verifiedHoursMask: 1 << 12))
+                }
+                var pList: [SyncAccuracySnapshot] = []
+                for h in 0..<15 {
+                    let tMs = SyncCrypto.milliseconds(noon.addingTimeInterval(Double(h) * 3600))
+                    pList.append(SyncAccuracySnapshot(modelID: "ecmwf_ifs", leadHours: 6, targetTimeMillis: tMs, temperature: 15.0, windSpeed: 3.0, precipitation: 0.0))
+                }
+                stressCities.append(SyncAccuracyCity(coordKey: String(format: "%.2f,%.2f", Double(c) * 2.0, Double(c) * 3.0), cityName: "City\(c)", buckets: bList, pending: pList))
+            }
+            let capped = SyncAccuracy(updatedAt: nowMs, cities: stressCities).capped(now: noon)
+            expect(capped.cities.count <= SyncAccuracy.maxCities, "cities <= 16")
+            expect(capped.totalBucketCount <= SyncAccuracy.maxTotalBuckets, "buckets <= 600")
+            expect(capped.totalPendingCount <= SyncAccuracy.maxTotalPending, "pending <= 180")
+            let key = try SyncCrypto.deriveKey(passphrase: "mesh-frame-cap-test")
+            let session = SyncSession(key: key, deviceName: "MacTest")
+            let sealed = try session.request(type: SyncEnvelope.exchange, bundle: SyncBundle(accuracy: capped), now: nowMs)
+            expect(sealed.frame.utf8.count < SyncCrypto.maxFrameBytes, "sealed frame \(sealed.frame.utf8.count) must stay < 512 KB")
+        }
+
+        await asyncTest("AccuracyTracker exports and merges SyncAccuracy across peers and updates modelWeights immediately") {
+            let madrid = City(id: 3117735, name: "Madrid", region: "Madrid", country: "Spain", countryCode: "ES", latitude: 40.4168, longitude: -3.7038, timeZoneID: "Europe/Madrid")
+            let trackerA = AccuracyTracker(store: AccuracyStore(directory: nil)) { _, _, _ in [] }
+            let trackerB = AccuracyTracker(store: AccuracyStore(directory: nil)) { _, _, _ in [] }
+            let today = AccuracyEngine.day(of: noon)
+
+            let remoteHistoryA = AccuracyHistory(buckets: [
+                AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 6, temperatureCount: 6, temperatureErrorSum: 2.4, windCount: 6, windErrorSum: 3.0, rainCount: 6, rainHits: 6, verifiedHoursMask: 0b0011_1111),
+                AccuracyBucket(modelID: "gfs_seamless", day: today, leadHours: 6, sampleCount: 6, temperatureCount: 6, temperatureErrorSum: 12.0, windCount: 6, windErrorSum: 9.0, rainCount: 6, rainHits: 3, verifiedHoursMask: 0b0011_1111),
+            ])
+            let remoteHistoryB = AccuracyHistory(buckets: [
+                AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 0.8, windCount: 2, windErrorSum: 1.0, rainCount: 2, rainHits: 2, verifiedHoursMask: 0b1100_0000),
+            ])
+            _ = await trackerA.mergeRemoteHistory(latitude: madrid.latitude, longitude: madrid.longitude, remote: remoteHistoryA, now: noon)
+            _ = await trackerB.mergeRemoteHistory(latitude: madrid.latitude, longitude: madrid.longitude, remote: remoteHistoryB, now: noon)
+
+            let exportedA = await trackerA.exportSyncAccuracy(for: [madrid], now: noon)
+            expect(exportedA != nil)
+            let outcome = await trackerB.mergeSyncAccuracy(exportedA!, for: [madrid], now: noon)
+            expectEqual(outcome.matchedCount, 1)
+            expect(outcome.changedCoordKeys.contains("40.42,-3.70"))
+
+            let mergedReport = await trackerB.report(latitude: madrid.latitude, longitude: madrid.longitude, now: noon)
+            let ecmwf = mergedReport.models.first(where: { $0.modelID == "ecmwf_ifs025" })
+            expectEqual(ecmwf?.sampleCount, 8) // 6 + 2 disjoint hours!
+            let weights = AccuracyEngine.modelWeights(from: mergedReport)
+            expect(weights.count == 2)
+            expect((weights["ecmwf_ifs025"] ?? 0) > (weights["gfs_seamless"] ?? 0))
+        }
+
+        test("HomeAssistantAPI routes, WMO->HA mapping, IP allowlist, method/size limits, and zero secret leakage") {
+            // 1. Client IP allowlist: loopback, Tailscale, private LAN allowed; public/malformed rejected
+            let allowedIPs = [
+                "127.0.0.1", "127.0.1.5", "::1", "[::1]", "::ffff:127.0.0.1",
+                "100.64.0.1", "100.88.14.2", "100.127.255.254", "::ffff:100.88.14.2",
+                "fd7a:115c:a1e0::1", "[fd7a:115c:a1e0::1]", "fd7a:115c:a1e0::1%utun4",
+                "10.0.0.5", "172.16.0.1", "172.31.255.254", "192.168.1.42",
+                "fc00::1", "fd12:3456:789a::1", "fe80::1%en0",
+            ]
+            for ip in allowedIPs {
+                expect(HomeAssistantAPI.isAllowedClientIP(ip), "expected allowed IP: \(ip)")
+            }
+            let deniedIPs: [String?] = [
+                nil, "", "localhost", "evil.ts.net", "0.0.0.0", "::",
+                "8.8.8.8", "1.1.1.1", "100.63.255.255", "100.128.0.1",
+                "172.15.255.255", "172.32.0.1", "192.167.1.1", "198.51.100.10",
+                "2001:4860:4860::8888", "::ffff:8.8.8.8", "2606:4700:4700::1111",
+            ]
+            for ip in deniedIPs {
+                expect(!HomeAssistantAPI.isAllowedClientIP(ip), "expected denied IP: \(ip ?? "nil")")
+            }
+
+            // 2. WMO -> Home Assistant condition mapping
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 0, isDay: true), "sunny")
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 0, isDay: false), "clear-night")
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 2, isDay: true), "partlycloudy")
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 3, isDay: true), "cloudy")
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 45, isDay: true), "fog")
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 61, isDay: true), "rainy")
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 65, isDay: true), "pouring")
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 66, isDay: true), "snowy-rainy")
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 73, isDay: true), "snowy")
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 95, isDay: true), "lightning-rainy")
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 99, isDay: true), "hail")
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: nil, isDay: false, cloudCoverPct: 10), "clear-night")
+
+            // 3. Build rich snapshot and exercise all 4 routes
+            let lisbon = City(id: 2267057, name: "Lisbon", region: "Lisbon", country: "Portugal", countryCode: "PT", latitude: 38.7223, longitude: -9.1393, timeZoneID: "Europe/Lisbon")
+            let madrid = City(id: 3117735, name: "Madrid", region: "Madrid", country: "Spain", countryCode: "ES", latitude: 40.4168, longitude: -3.7038, timeZoneID: "Europe/Madrid")
+            let grid = TimeGrid(start: noon, size: 48)
+            var points1: [ForecastPoint] = []
+            var points2: [ForecastPoint] = []
+            for i in 0..<48 {
+                let t = grid.time(at: i)
+                let offset = Double(i % 6) * 0.5
+                let isWet = i == 1
+                let code = isWet ? 61 : 2
+                points1.append(ForecastPoint(
+                    time: t,
+                    temperature: 18.0 + offset,
+                    apparentTemperature: 17.5,
+                    humidity: 62.0,
+                    surfacePressure: 1016.0,
+                    uvIndex: 4.5,
+                    windSpeed: 4.2,
+                    windGusts: 7.0,
+                    windDirection: 240.0,
+                    precipitation: isWet ? 0.8 : 0.0,
+                    precipitationProbability: 35.0,
+                    cloudCover: 30.0,
+                    weatherCode: code
+                ))
+                points2.append(ForecastPoint(
+                    time: t,
+                    temperature: 19.0 + offset,
+                    apparentTemperature: 18.5,
+                    humidity: 60.0,
+                    surfacePressure: 1015.0,
+                    uvIndex: 4.0,
+                    windSpeed: 4.6,
+                    windGusts: 7.4,
+                    windDirection: 245.0,
+                    precipitation: isWet ? 0.6 : 0.0,
+                    precipitationProbability: 30.0,
+                    cloudCover: 35.0,
+                    weatherCode: code
+                ))
+            }
+            let f1 = ModelForecast(modelID: "ecmwf_ifs025", fetchedAt: noon, points: points1)
+            let f2 = ModelForecast(modelID: "gfs_seamless", fetchedAt: noon, points: points2)
+            let comp = Comparison(forecasts: [f1, f2], grid: grid)
+            let days = DailyOutlook.days(in: comp, timeZone: lisbon.timeZone, now: noon)
+            let today = AccuracyEngine.day(of: noon)
+            let accReport = AccuracyEngine.report(AccuracyHistory(buckets: [
+                AccuracyBucket(modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 10, temperatureCount: 10, temperatureErrorSum: 5.0, windCount: 10, windErrorSum: 6.0, rainCount: 10, rainHits: 9, verifiedHoursMask: 0x3FF),
+                AccuracyBucket(modelID: "gfs_seamless", day: today, leadHours: 6, sampleCount: 10, temperatureCount: 10, temperatureErrorSum: 11.0, windCount: 10, windErrorSum: 10.0, rainCount: 10, rainHits: 7, verifiedHoursMask: 0x3FF),
+            ]), now: noon)
+
+            let snapshot = HomeAssistantSnapshot(
+                appVersion: "2.13.0",
+                deviceName: "Studio-Mac",
+                peerCount: 2,
+                accuracyMeshActive: true,
+                accuracyWeighted: true,
+                activeCity: lisbon,
+                cities: [lisbon, madrid],
+                comparison: comp,
+                extendedComparison: comp,
+                days: days,
+                daylight: Array(repeating: true, count: 48),
+                rainNowcast: RainNowcast(start: noon.addingTimeInterval(3600), minutesUntilStart: 45, peakRateMmH: 0.8, intensityTier: .light, rainyModels: 2, totalModels: 2, source: .models),
+                outdoorWindow: OutdoorWindow(hours: 2..<6, start: grid.time(at: 2), end: grid.time(at: 6), confidence: .high),
+                airQuality: AirQualityForecast(fetchedAt: noon, points: [AirQualityPoint(time: noon, europeanAQI: 22, usAQI: 38, pm25: 6.4, pm10: 11.2, ozone: 48.0)]),
+                activeAccuracy: accReport,
+                cityAccuracies: [HomeAssistantSnapshot.CityAccuracyEntry(city: lisbon, coordKey: "38.72,-9.14", report: accReport)],
+                lastUpdated: noon,
+                now: noon
+            )
+
+            // GET /api/v1/health
+            let healthResp = HomeAssistantAPI.handleRawRequest(Data("GET /api/v1/health HTTP/1.1\r\nHost: 100.101.102.103\r\n\r\n".utf8), remoteHost: "100.88.14.2", snapshot: snapshot)
+            expectEqual(healthResp.statusCode, 200)
+            let health = try JSONDecoder().decode(HAHealthResponse.self, from: healthResp.body)
+            expectEqual(health.schemaVersion, 1)
+            expectEqual(health.status, "ok")
+            expectEqual(health.service, "skysplit")
+            expectEqual(health.platform, "macos")
+            expectEqual(health.peerCount, 2)
+            expectEqual(health.accuracyMeshActive, true)
+            expectEqual(health.activeCity, "Lisbon")
+
+            // GET /api/v1/cities
+            let citiesResp = HomeAssistantAPI.handleRawRequest(Data("GET /api/v1/cities HTTP/1.1\r\n\r\n".utf8), remoteHost: "127.0.0.1", snapshot: snapshot)
+            expectEqual(citiesResp.statusCode, 200)
+            let cities = try JSONDecoder().decode(HACitiesResponse.self, from: citiesResp.body)
+            expectEqual(cities.activeCityId, "2267057")
+            expectEqual(cities.cities.count, 2)
+            expectEqual(cities.cities[0].coordKey, "38.72,-9.14")
+            expectEqual(cities.cities[0].isActive, true)
+
+            // GET /api/v1/weather (default + ?city=Lisbon + ?city=38.72,-9.14 + unknown 404)
+            let weatherResp = HomeAssistantAPI.handleRawRequest(Data("GET /api/v1/weather HTTP/1.1\r\n\r\n".utf8), remoteHost: "192.168.1.10", snapshot: snapshot)
+            expectEqual(weatherResp.statusCode, 200)
+            let weather = try JSONDecoder().decode(HAWeatherResponse.self, from: weatherResp.body)
+            expectEqual(weather.schemaVersion, 1)
+            expectEqual(weather.city.id, "2267057")
+            expectEqual(weather.current.activeModelCount, 2)
+            expectEqual(weather.current.models.map(\.id), ["ecmwf_ifs", "gfs"]) // canonical IDs!
+            expectEqual(weather.current.condition, "partlycloudy")
+            expectEqual(weather.accuracy?.leaderModelId, "ecmwf_ifs")
+            expectEqual(weather.hourly.count, 48)
+            expect(weather.daily.count >= 1)
+            expectEqual(weather.airQuality?.eaqi, 22)
+            expectEqual(weather.airQuality?.usAqi, 38)
+            expect(weather.solar?.daylightMinutes != nil)
+
+            let byNameResp = HomeAssistantAPI.handleRawRequest(Data("GET /api/v1/weather?city=madrid HTTP/1.1\r\n\r\n".utf8), remoteHost: "127.0.0.1", snapshot: snapshot)
+            expectEqual(byNameResp.statusCode, 200)
+            let byName = try JSONDecoder().decode(HAWeatherResponse.self, from: byNameResp.body)
+            expectEqual(byName.city.name, "Madrid")
+
+            let missingCityResp = HomeAssistantAPI.handleRawRequest(Data("GET /api/v1/weather?city=Atlantis HTTP/1.1\r\n\r\n".utf8), remoteHost: "127.0.0.1", snapshot: snapshot)
+            expectEqual(missingCityResp.statusCode, 404)
+            expect(String(decoding: missingCityResp.body, as: UTF8.self).contains("city_not_found"))
+
+            // GET /api/v1/accuracy
+            let accResp = HomeAssistantAPI.handleRawRequest(Data("GET /api/v1/accuracy?city=38.72,-9.14 HTTP/1.1\r\n\r\n".utf8), remoteHost: "fd7a:115c:a1e0::1", snapshot: snapshot)
+            expectEqual(accResp.statusCode, 200)
+            let accPayload = try JSONDecoder().decode(HAAccuracyResponse.self, from: accResp.body)
+            expectEqual(accPayload.cities.count, 1)
+            expectEqual(accPayload.cities[0].leaderModelId, "ecmwf_ifs")
+
+            // Security checks: public IP -> 403, POST -> 405, >8 KB -> 413, zero secret keys in any body
+            let forbidden = HomeAssistantAPI.handleRawRequest(Data("GET /api/v1/health HTTP/1.1\r\n\r\n".utf8), remoteHost: "8.8.8.8", snapshot: snapshot)
+            expectEqual(forbidden.statusCode, 403)
+            let methodNotAllowed = HomeAssistantAPI.handleRawRequest(Data("POST /api/v1/health HTTP/1.1\r\n\r\n".utf8), remoteHost: "127.0.0.1", snapshot: snapshot)
+            expectEqual(methodNotAllowed.statusCode, 405)
+            let oversized = HomeAssistantAPI.handleRawRequest(Data(("GET /api/v1/health HTTP/1.1\r\nX-Pad: " + String(repeating: "a", count: HomeAssistantAPI.maxRequestBytes + 32) + "\r\n\r\n").utf8), remoteHost: "127.0.0.1", snapshot: snapshot)
+            expectEqual(oversized.statusCode, 413)
+
+            let combinedJSON = [healthResp.body, citiesResp.body, weatherResp.body, accResp.body]
+                .map { String(decoding: $0, as: UTF8.self).lowercased() }
+                .joined(separator: "\n")
+            for forbiddenToken in ["apikey", "api_key", "passphrase", "aemetkey", "secret"] {
+                expect(!combinedJSON.contains(forbiddenToken), "unexpected secret token \(forbiddenToken) in HA JSON")
+            }
+        }
+
+        await asyncTest("HomeAssistantServer serves live loopback HTTP GET /api/v1/health and stops cleanly") {
+            let server = HomeAssistantServer()
+            let snapshot = HomeAssistantSnapshot(
+                appVersion: "2.13.0",
+                deviceName: "Loopback-Mac",
+                peerCount: 1,
+                accuracyMeshActive: true,
+                now: noon
+            )
+            final class OnceGate: @unchecked Sendable {
+                private let lock = NSLock()
+                private var fired = false
+                func claim() -> Bool {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    guard !fired else { return false }
+                    fired = true
+                    return true
+                }
+            }
+            let gate = OnceGate()
+            let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
+                server.start(port: 0, loopbackOnly: true, onState: { state in
+                    switch state {
+                    case let .ready(boundPort):
+                        if gate.claim() {
+                            continuation.resume(returning: boundPort)
+                        }
+                    case let .failed(reason):
+                        if gate.claim() {
+                            continuation.resume(throwing: SyncTransportError.unreachable(reason))
+                        }
+                    case .stopped:
+                        break
+                    }
+                }, provider: { snapshot })
+            }
+            defer { server.stop() }
+            expect(port > 0)
+
+            let url = URL(string: "http://127.0.0.1:\(port)/api/v1/health")!
+            let (data, response) = try await URLSession.shared.data(from: url)
+            let http = response as? HTTPURLResponse
+            expectEqual(http?.statusCode, 200)
+            let decoded = try JSONDecoder().decode(HAHealthResponse.self, from: data)
+            expectEqual(decoded.deviceName, "Loopback-Mac")
+            expectEqual(decoded.accuracyMeshActive, true)
+        }
     }
 }

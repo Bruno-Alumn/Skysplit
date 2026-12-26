@@ -23,7 +23,7 @@ final class FileSecretStore: SyncSecretStore, @unchecked Sendable {
     /// `~/Library/Application Support/SkysplitBar/sync-secrets.json`
     static var defaultFile: URL {
         let directory = AccuracyStore.defaultDirectory
-            ?? FileManager.default.homeDirectoryForCurrentUser
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
                 .appendingPathComponent("Library/Application Support/SkysplitBar")
         return directory.appendingPathComponent(fileName)
     }

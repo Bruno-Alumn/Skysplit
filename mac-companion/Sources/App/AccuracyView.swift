@@ -102,6 +102,9 @@ struct AccuracySection: View {
                     store: store,
                     rankedCount: ranking.filter { $0.rank != nil }.count
                 )
+                if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
+                    AccuracyMeshStatusCard(store: store)
+                }
                 let trend = report.trend(of: metric)
                 if trend.days.count >= 2, !trend.series.isEmpty {
                     AccuracyTrendCard(trend: trend, metric: metric)
@@ -125,9 +128,61 @@ struct AccuracySection: View {
     }
 
     private static let explanation = "At each update, what every model says for 6, 12 and 24 hours later is saved on "
-        + "your Mac. Once that hour is over, it is compared to what Open-Meteo has for it. As that partly comes from "
-        + "models too, small gaps don't mean much. The score out of 100 is half temperature, 30% rain and 20% wind, "
-        + "over the last \(AccuracyEngine.windowInDays) days."
+        + "your Mac and merged across your Tailscale devices without double-counting. Once that hour is over, it is "
+        + "compared to what Open-Meteo has for it. As that partly comes from models too, small gaps don't mean much. "
+        + "The score out of 100 is half temperature, 30% rain and 20% wind, over the last \(AccuracyEngine.windowInDays) days."
+}
+
+private struct AccuracyMeshStatusCard: View {
+    @ObservedObject var store: WeatherStore
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let tint = store.accuracyMeshLastSyncedAt != nil
+            ? Theme.color(for: .high, scheme: scheme)
+            : Theme.accent(scheme)
+        HStack(spacing: 8) {
+            Image(systemName: "network")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text("Tailscale Accuracy Mesh")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(detail)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Text(store.accuracyMeshLastSyncedAt != nil ? "Synced" : "Active")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(tint.opacity(scheme == .dark ? 0.18 : 0.11)))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .card(cornerRadius: 10)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var detail: String {
+        if let syncedAt = store.accuracyMeshLastSyncedAt {
+            let age = TailscaleSyncService.relativeAge(syncedAt, now: Date())
+            let cityPart = store.accuracyMeshCityCount > 0
+                ? " · \(store.accuracyMeshCityCount == 1 ? "1 city" : "\(store.accuracyMeshCityCount) cities")"
+                : ""
+            if let peer = store.accuracyMeshPeerName, !peer.isEmpty {
+                return "Merged with \(peer) \(age)\(cityPart)"
+            }
+            return "Last mesh merge \(age)\(cityPart)"
+        }
+        return "Merging verified hours automatically with your Tailscale devices"
+    }
 }
 
 // MARK: - Header

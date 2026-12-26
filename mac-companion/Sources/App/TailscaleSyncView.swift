@@ -6,7 +6,7 @@ import SwiftUI
 struct TailscaleSyncView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
-    static let size = CGSize(width: 500, height: 676)
+    static let size = CGSize(width: 500, height: 772)
 
     @ObservedObject var service: TailscaleSyncService
 
@@ -14,20 +14,22 @@ struct TailscaleSyncView: View {
     @State private var isPassphraseVisible = false
     @State private var isConfirmingNewPassphrase = false
     @State private var hasCopied = false
+    @State private var hasCopiedHAEndpoint = false
     @State private var keyDraft = ""
     @State private var isKeyVisible = false
     @State private var newPeer = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             header
             thisMac
+            homeAssistantCard
             passphraseCard
             keysCard
             devicesCard
         }
         .padding(16)
-        .frame(minWidth: Self.size.width, minHeight: 620, maxHeight: .infinity, alignment: .top)
+        .frame(minWidth: Self.size.width, minHeight: 700, maxHeight: .infinity, alignment: .top)
         // What is typed is only a draft until it is saved.
         .onReceive(service.$passphrase) { passphraseDraft = $0 }
         .onReceive(service.$aemetKey) { keyDraft = $0 }
@@ -35,6 +37,11 @@ struct TailscaleSyncView: View {
             guard hasCopied else { return }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             if !Task.isCancelled { hasCopied = false }
+        }
+        .task(id: hasCopiedHAEndpoint) {
+            guard hasCopiedHAEndpoint else { return }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if !Task.isCancelled { hasCopiedHAEndpoint = false }
         }
     }
 
@@ -59,7 +66,7 @@ struct TailscaleSyncView: View {
                 Text("Tailscale Sync")
                     .font(.system(size: 15, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
-                Text("Auto-syncs cities, models, units, and AEMET key across your tailnet.")
+                Text("Auto-syncs cities, models, accuracy history, units & keys across your tailnet.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
@@ -136,6 +143,114 @@ struct TailscaleSyncView: View {
         case .listening: return "Phones can sync with this Mac whenever it is awake"
         case let .failed(reason): return reason
         }
+    }
+
+    // MARK: - Home Assistant & Accuracy Mesh
+
+    private var homeAssistantCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text("Accuracy Mesh & Home Assistant")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                meshStatusPill
+                Spacer(minLength: 6)
+                homeAssistantStatus
+            }
+            if let endpoint = service.homeAssistantEndpointURL {
+                HStack(spacing: 6) {
+                    Text(endpoint)
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Theme.innerWash(colorScheme))
+                        )
+                    Button(hasCopiedHAEndpoint ? "Copied" : "Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(endpoint, forType: .string)
+                        hasCopiedHAEndpoint = true
+                    }
+                    .controlSize(.small)
+                    .help("Copy the Home Assistant API URL for Skysplit integration setup")
+                }
+            }
+            Text(homeAssistantCaption)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .card()
+    }
+
+    @ViewBuilder
+    private var meshStatusPill: some View {
+        let tint: Color = service.isEnabled
+            ? Theme.color(for: .high, scheme: colorScheme)
+            : .secondary
+        let text: String = {
+            guard service.isEnabled else { return "Mesh off" }
+            if service.accuracyMeshCityCount > 0 {
+                let count = service.accuracyMeshCityCount
+                return "Mesh · \(count == 1 ? "1 city" : "\(count) cities")"
+            }
+            return "Mesh on"
+        }()
+        Text(text)
+            .font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(tint.opacity(colorScheme == .dark ? 0.18 : 0.11)))
+    }
+
+    private var homeAssistantStatus: some View {
+        let (text, color): (String, Color) = {
+            switch service.homeAssistantListener {
+            case .off: return ("API off", .secondary)
+            case .starting: return ("Starting…", .secondary)
+            case .listening: return ("Port \(HomeAssistantAPI.defaultPort)", Theme.color(for: .high, scheme: colorScheme))
+            case .failed: return ("API error", Theme.warning(colorScheme))
+            }
+        }()
+        return HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
+            Text(text).font(.system(size: 11, weight: .medium))
+        }
+        .help(homeAssistantHelp)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Home Assistant API: \(text). \(homeAssistantHelp)")
+    }
+
+    private var homeAssistantHelp: String {
+        switch service.homeAssistantListener {
+        case .off: return "Turn Tailscale Sync on to expose the read-only Home Assistant JSON API"
+        case .starting: return "Opening read-only Home Assistant API on port \(HomeAssistantAPI.defaultPort)"
+        case .listening: return "Accepts read-only GET requests from loopback, Tailscale, and private LAN only (zero secrets)"
+        case let .failed(reason): return reason
+        }
+    }
+
+    private var homeAssistantCaption: String {
+        if !service.isEnabled {
+            return "Turn Tailscale Sync on to share verified accuracy across devices and expose the read-only Home Assistant JSON API on port \(HomeAssistantAPI.defaultPort)."
+        }
+        if case let .failed(reason) = service.homeAssistantListener {
+            return "Home Assistant API error: \(reason)"
+        }
+        if let lastMesh = service.lastAccuracyMeshSync {
+            let age = TailscaleSyncService.relativeAge(lastMesh, now: Date())
+            return "Read-only local/tailnet JSON API (zero secrets) · Accuracy mesh merged \(age)."
+        }
+        return "Read-only local/tailnet JSON API (zero secrets) · Accuracy history merges automatically with peers."
     }
 
     // MARK: - Passphrase
@@ -637,8 +752,8 @@ final class SyncWindowController: NSObject, NSWindowDelegate {
         window.delegate = self
         window.contentViewController = NSHostingController(rootView: TailscaleSyncView(service: service))
         window.setContentSize(TailscaleSyncView.size)
-        window.contentMinSize = CGSize(width: TailscaleSyncView.size.width, height: 620)
-        window.contentMaxSize = CGSize(width: TailscaleSyncView.size.width, height: 920)
+        window.contentMinSize = CGSize(width: TailscaleSyncView.size.width, height: 700)
+        window.contentMaxSize = CGSize(width: TailscaleSyncView.size.width, height: 960)
         window.center()
         return window
     }

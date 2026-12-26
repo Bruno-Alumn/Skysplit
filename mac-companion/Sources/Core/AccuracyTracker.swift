@@ -41,6 +41,90 @@ actor AccuracyTracker {
         place(AccuracyStore.key(latitude: latitude, longitude: longitude)).history
     }
 
+    /// Exports tracked cities' pruned accuracy histories into a bounded wire `SyncAccuracy` payload.
+    func exportSyncAccuracy(for cities: [City], now: Date = Date()) -> SyncAccuracy? {
+        var seenCoordKeys: Set<String> = []
+        var exported: [SyncAccuracyCity] = []
+        for city in cities where city.hasValidCoordinates {
+            let coordKey = AccuracyStore.canonicalCoordKey(latitude: city.latitude, longitude: city.longitude)
+            guard seenCoordKeys.insert(coordKey).inserted else { continue }
+            let diskKey = AccuracyStore.key(latitude: city.latitude, longitude: city.longitude)
+            let localHistory = place(diskKey).history
+            if let wireCity = SyncAccuracyCity.fromLocal(city: city, history: localHistory, now: now) {
+                exported.append(wireCity)
+            }
+            if exported.count >= SyncAccuracy.maxCities { break }
+        }
+        guard !exported.isEmpty else { return nil }
+        let payload = SyncAccuracy(updatedAt: SyncCrypto.milliseconds(now), cities: exported).capped(now: now)
+        return payload.isEmpty ? nil : payload
+    }
+
+    /// Merges an incoming peer's `AccuracyHistory` for a single coordinate using idempotent CRDT rules.
+    func mergeRemoteHistory(
+        latitude: Double,
+        longitude: Double,
+        remote: AccuracyHistory,
+        now: Date = Date()
+    ) -> (report: AccuracyReport, didChange: Bool) {
+        let key = AccuracyStore.key(latitude: latitude, longitude: longitude)
+        let before = place(key).history
+        let merged = AccuracyEngine.merge(local: before, remote: remote, now: now)
+        let didChange = merged != before
+        if didChange {
+            save(merged, for: key)
+        }
+        return (AccuracyEngine.report(merged, now: now), didChange)
+    }
+
+    /// Merges incoming `SyncAccuracy` city histories into matching local tracked cities via CRDT union.
+    func mergeSyncAccuracy(
+        _ remote: SyncAccuracy,
+        for cities: [City],
+        now: Date = Date()
+    ) -> (matchedCount: Int, changedCoordKeys: Set<String>) {
+        var matchedCount = 0
+        var changedCoordKeys: Set<String> = []
+        for wireCity in remote.cities where !wireCity.isEmpty {
+            let localMatches = cities.filter { city in
+                guard city.hasValidCoordinates else { return false }
+                let cityCoordKey = AccuracyStore.canonicalCoordKey(latitude: city.latitude, longitude: city.longitude)
+                return AccuracyStore.coordKeysMatch(cityCoordKey, wireCity.coordKey)
+            }
+            guard !localMatches.isEmpty else { continue }
+            matchedCount += 1
+            let remoteHistory = wireCity.toLocalHistory()
+            var seenDiskKeys: Set<String> = []
+            for city in localMatches {
+                let diskKey = AccuracyStore.key(latitude: city.latitude, longitude: city.longitude)
+                guard seenDiskKeys.insert(diskKey).inserted else { continue }
+                let outcome = mergeRemoteHistory(
+                    latitude: city.latitude,
+                    longitude: city.longitude,
+                    remote: remoteHistory,
+                    now: now
+                )
+                if outcome.didChange {
+                    changedCoordKeys.insert(AccuracyStore.canonicalCoordKey(latitude: city.latitude, longitude: city.longitude))
+                }
+            }
+        }
+        return (matchedCount, changedCoordKeys)
+    }
+
+    /// Computes accuracy reports keyed by canonical `coordKey` for every unique tracked city (used by Home Assistant API).
+    func reports(for cities: [City], now: Date = Date()) -> [(city: City, coordKey: String, report: AccuracyReport)] {
+        var seen: Set<String> = []
+        var result: [(city: City, coordKey: String, report: AccuracyReport)] = []
+        for city in cities where city.hasValidCoordinates {
+            let coordKey = AccuracyStore.canonicalCoordKey(latitude: city.latitude, longitude: city.longitude)
+            guard seen.insert(coordKey).inserted else { continue }
+            let rep = report(latitude: city.latitude, longitude: city.longitude, now: now)
+            result.append((city: city, coordKey: coordKey, report: rep))
+        }
+        return result
+    }
+
     /// Remembers what these forecasts say for the next hours, then verifies those for which the time has come.
     /// The latter does nothing most of the time.
     func update(

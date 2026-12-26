@@ -18,6 +18,7 @@ struct AccuracyStore: Sendable {
     }
 
     /// About 10 km. Accuracy of models is the same in the whole city.
+    /// Used for local on-disk macOS filenames (`accuracy_<lat>_<lon>.json`).
     static func key(latitude: Double, longitude: Double) -> String {
         // Avoids having both 0.0 and -0.0 and guards non-finite coordinates.
         func format(_ value: Double) -> String {
@@ -25,6 +26,62 @@ struct AccuracyStore: Sendable {
             return String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), (safe * 10).rounded() / 10 + 0)
         }
         return "\(format(latitude))_\(format(longitude))"
+    }
+
+    /// Cross-platform canonical wire coordinate key (`"%.2f,%.2f"`, POSIX/US locale) shared by Android, macOS,
+    /// iOS, and Home Assistant (`-0.00 -> 0.00`, `-180.00 -> 180.00`, polar lon `0.00`).
+    static func canonicalCoordKey(latitude: Double, longitude: Double) -> String {
+        var lat = latitude.isFinite ? min(max(latitude, -90.0), 90.0) : 0.0
+        var lon = longitude.isFinite ? longitude : 0.0
+        while lon > 180.0 { lon -= 360.0 }
+        while lon < -180.0 { lon += 360.0 }
+        if abs(lat) < 0.005 { lat = 0.0 }
+        if abs(lat) >= 89.995 {
+            lon = 0.0
+        } else if abs(lon) < 0.005 {
+            lon = 0.0
+        } else if abs(lon) >= 179.995 {
+            lon = 180.0
+        }
+        let roundedLat = (lat * 100.0).rounded() / 100.0 + 0.0
+        let roundedLon = (lon * 100.0).rounded() / 100.0 + 0.0
+        let latText = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), roundedLat)
+        let lonText = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), roundedLon)
+        return "\(latText),\(lonText)"
+    }
+
+    /// Parses a canonical (`"40.42,-3.70"`) or legacy (`"40.4_-3.7"`) coordinate key.
+    static func parseCoordKey(_ raw: String) -> (latitude: Double, longitude: Double)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sep: Character = trimmed.contains(",") ? "," : "_"
+        let parts = trimmed.split(separator: sep, omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let lat = Double(parts[0].trimmingCharacters(in: .whitespaces)),
+              let lon = Double(parts[1].trimmingCharacters(in: .whitespaces)),
+              lat.isFinite, lon.isFinite,
+              abs(lat) <= 90.0, abs(lon) <= 180.0 else {
+            return nil
+        }
+        return (lat, lon)
+    }
+
+    /// Matches two coordinate keys by exact canonical equality or antimeridian/polar-safe proximity (`<= 0.05°`).
+    static func coordKeysMatch(_ a: String, _ b: String, toleranceDegrees: Double = 0.05) -> Bool {
+        let normA = a.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normB = b.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normA.isEmpty, !normB.isEmpty else { return false }
+        if normA == normB { return true }
+        guard let pa = parseCoordKey(normA), let pb = parseCoordKey(normB) else { return false }
+        if canonicalCoordKey(latitude: pa.latitude, longitude: pa.longitude)
+            == canonicalCoordKey(latitude: pb.latitude, longitude: pb.longitude) {
+            return true
+        }
+        let dLat = abs(pa.latitude - pb.latitude)
+        guard dLat <= toleranceDegrees else { return false }
+        if abs(pa.latitude) >= 89.95 && abs(pb.latitude) >= 89.95 { return true }
+        let rawDLon = abs(pa.longitude - pb.longitude)
+        let dLon = min(rawDLon, 360.0 - rawDLon)
+        return dLon <= toleranceDegrees
     }
 
     func read(_ key: String) -> AccuracyHistory {
@@ -94,6 +151,7 @@ struct AccuracyStore: Sendable {
                   bucket.rainRelativeSum.isFinite,
                   bucket.windRelativeSum.isFinite else { continue }
             var copy = bucket
+            copy.verifiedHoursMask &= AccuracyBucket.validHoursMask
             copy.rainHits = min(max(copy.rainHits, 0), copy.rainCount)
             copy.rainFalseAlarms = min(max(copy.rainFalseAlarms, 0), max(copy.rainCount - copy.rainHits, 0))
             if abs(copy.temperatureBiasSum) > copy.temperatureErrorSum {

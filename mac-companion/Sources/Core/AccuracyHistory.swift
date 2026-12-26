@@ -152,6 +152,59 @@ struct AccuracyBucket: Codable, Equatable, Sendable {
     var rainRelativeSum = 0.0
     var windRelativeCount = 0
     var windRelativeSum = 0.0
+    /// 24-bit UTC hour-of-day bitmask (`1 << utcHour`, masked `& 0x00FF_FFFF`) tracking which hours were verified
+    /// into this daily bucket, enabling idempotent disjoint-hour CRDT merging across devices. `0` for legacy buckets.
+    var verifiedHoursMask = 0
+
+    static let validHoursMask = 0x00FF_FFFF
+
+    init(
+        modelID: String,
+        day: Int,
+        leadHours: Int,
+        sampleCount: Int = 0,
+        temperatureCount: Int = 0,
+        temperatureErrorSum: Double = 0.0,
+        windCount: Int = 0,
+        windErrorSum: Double = 0.0,
+        rainCount: Int = 0,
+        rainHits: Int = 0,
+        relativeCount: Int = 0,
+        relativeScoreSum: Double = 0.0,
+        temperatureBiasSum: Double = 0.0,
+        windBiasSum: Double = 0.0,
+        rainFalseAlarms: Int = 0,
+        temperatureRelativeCount: Int = 0,
+        temperatureRelativeSum: Double = 0.0,
+        rainRelativeCount: Int = 0,
+        rainRelativeSum: Double = 0.0,
+        windRelativeCount: Int = 0,
+        windRelativeSum: Double = 0.0,
+        verifiedHoursMask: Int = 0
+    ) {
+        self.modelID = modelID
+        self.day = day
+        self.leadHours = leadHours
+        self.sampleCount = sampleCount
+        self.temperatureCount = temperatureCount
+        self.temperatureErrorSum = temperatureErrorSum
+        self.windCount = windCount
+        self.windErrorSum = windErrorSum
+        self.rainCount = rainCount
+        self.rainHits = rainHits
+        self.relativeCount = relativeCount
+        self.relativeScoreSum = relativeScoreSum
+        self.temperatureBiasSum = temperatureBiasSum
+        self.windBiasSum = windBiasSum
+        self.rainFalseAlarms = rainFalseAlarms
+        self.temperatureRelativeCount = temperatureRelativeCount
+        self.temperatureRelativeSum = temperatureRelativeSum
+        self.rainRelativeCount = rainRelativeCount
+        self.rainRelativeSum = rainRelativeSum
+        self.windRelativeCount = windRelativeCount
+        self.windRelativeSum = windRelativeSum
+        self.verifiedHoursMask = verifiedHoursMask & Self.validHoursMask
+    }
 
     private enum CodingKeys: String, CodingKey {
         case modelID = "m"
@@ -175,6 +228,60 @@ struct AccuracyBucket: Codable, Equatable, Sendable {
         case rainRelativeSum = "rs"
         case windRelativeCount = "wv"
         case windRelativeSum = "ws"
+        case verifiedHoursMask = "hm"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        modelID = try container.decode(String.self, forKey: .modelID)
+        day = try container.decode(Int.self, forKey: .day)
+        leadHours = try container.decode(Int.self, forKey: .leadHours)
+        sampleCount = (try? container.decodeIfPresent(Int.self, forKey: .sampleCount)) ?? 0
+        temperatureCount = (try? container.decodeIfPresent(Int.self, forKey: .temperatureCount)) ?? 0
+        temperatureErrorSum = (try? container.decodeIfPresent(Double.self, forKey: .temperatureErrorSum)) ?? 0.0
+        windCount = (try? container.decodeIfPresent(Int.self, forKey: .windCount)) ?? 0
+        windErrorSum = (try? container.decodeIfPresent(Double.self, forKey: .windErrorSum)) ?? 0.0
+        rainCount = (try? container.decodeIfPresent(Int.self, forKey: .rainCount)) ?? 0
+        rainHits = (try? container.decodeIfPresent(Int.self, forKey: .rainHits)) ?? 0
+        relativeCount = (try? container.decodeIfPresent(Int.self, forKey: .relativeCount)) ?? 0
+        relativeScoreSum = (try? container.decodeIfPresent(Double.self, forKey: .relativeScoreSum)) ?? 0.0
+        temperatureBiasSum = (try? container.decodeIfPresent(Double.self, forKey: .temperatureBiasSum)) ?? 0.0
+        windBiasSum = (try? container.decodeIfPresent(Double.self, forKey: .windBiasSum)) ?? 0.0
+        rainFalseAlarms = (try? container.decodeIfPresent(Int.self, forKey: .rainFalseAlarms)) ?? 0
+        temperatureRelativeCount = (try? container.decodeIfPresent(Int.self, forKey: .temperatureRelativeCount)) ?? 0
+        temperatureRelativeSum = (try? container.decodeIfPresent(Double.self, forKey: .temperatureRelativeSum)) ?? 0.0
+        rainRelativeCount = (try? container.decodeIfPresent(Int.self, forKey: .rainRelativeCount)) ?? 0
+        rainRelativeSum = (try? container.decodeIfPresent(Double.self, forKey: .rainRelativeSum)) ?? 0.0
+        windRelativeCount = (try? container.decodeIfPresent(Int.self, forKey: .windRelativeCount)) ?? 0
+        windRelativeSum = (try? container.decodeIfPresent(Double.self, forKey: .windRelativeSum)) ?? 0.0
+        let rawMask = (try? container.decodeIfPresent(Int.self, forKey: .verifiedHoursMask)) ?? 0
+        verifiedHoursMask = rawMask & Self.validHoursMask
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(modelID, forKey: .modelID)
+        try container.encode(day, forKey: .day)
+        try container.encode(leadHours, forKey: .leadHours)
+        try container.encode(sampleCount, forKey: .sampleCount)
+        try container.encode(temperatureCount, forKey: .temperatureCount)
+        try container.encode(temperatureErrorSum, forKey: .temperatureErrorSum)
+        try container.encode(windCount, forKey: .windCount)
+        try container.encode(windErrorSum, forKey: .windErrorSum)
+        try container.encode(rainCount, forKey: .rainCount)
+        try container.encode(rainHits, forKey: .rainHits)
+        try container.encode(relativeCount, forKey: .relativeCount)
+        try container.encode(relativeScoreSum, forKey: .relativeScoreSum)
+        try container.encode(temperatureBiasSum, forKey: .temperatureBiasSum)
+        try container.encode(windBiasSum, forKey: .windBiasSum)
+        try container.encode(rainFalseAlarms, forKey: .rainFalseAlarms)
+        try container.encode(temperatureRelativeCount, forKey: .temperatureRelativeCount)
+        try container.encode(temperatureRelativeSum, forKey: .temperatureRelativeSum)
+        try container.encode(rainRelativeCount, forKey: .rainRelativeCount)
+        try container.encode(rainRelativeSum, forKey: .rainRelativeSum)
+        try container.encode(windRelativeCount, forKey: .windRelativeCount)
+        try container.encode(windRelativeSum, forKey: .windRelativeSum)
+        try container.encode(verifiedHoursMask & Self.validHoursMask, forKey: .verifiedHoursMask)
     }
 
     /// `modelID`, `day` and `leadHours` are the ones of the first bucket.
@@ -198,6 +305,7 @@ struct AccuracyBucket: Codable, Equatable, Sendable {
         sum.rainRelativeSum += rhs.rainRelativeSum
         sum.windRelativeCount += rhs.windRelativeCount
         sum.windRelativeSum += rhs.windRelativeSum
+        sum.verifiedHoursMask = (lhs.verifiedHoursMask | rhs.verifiedHoursMask) & Self.validHoursMask
         return sum
     }
 }

@@ -161,6 +161,11 @@ enum Snapshot {
                     if demo != nil {
                         let key = AccuracyStore.key(latitude: city.latitude, longitude: city.longitude)
                         accuracy.write(demoHistory(), for: key)
+                        store.seedDemoAccuracyMeshStatus(
+                            peerName: "oppo-find-n5",
+                            cityCount: 3,
+                            syncedAt: Date().addingTimeInterval(-140)
+                        )
                     }
                     store.select(city)
                 } else {

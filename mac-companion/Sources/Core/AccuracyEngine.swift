@@ -272,7 +272,9 @@ enum AccuracyEngine {
 
         var mergedBuckets: [AccuracyBucket] = []
         var bucketIndices: [BucketKey: Int] = [:]
-        for bucket in history.buckets {
+        for rawBucket in history.buckets {
+            var bucket = rawBucket
+            bucket.verifiedHoursMask &= AccuracyBucket.validHoursMask
             guard !bucket.modelID.isEmpty,
                   bucket.day >= firstDay, bucket.day <= today,
                   bucket.leadHours > 0,
@@ -295,6 +297,192 @@ enum AccuracyEngine {
         }
 
         return AccuracyHistory(pending: validPending, buckets: mergedBuckets)
+    }
+
+    // MARK: - Cross-Device CRDT Merge
+
+    /// Idempotent, commutative CRDT merge of local and remote `AccuracyHistory` snapshots.
+    ///
+    /// - Buckets keyed by `(modelID, day, leadHours)` within the 30-day window:
+    ///   - Exact sum (`a + b`, `hm = a.hm | b.hm`) when BOTH `hm` masks are non-zero and disjoint (`(a.hm & b.hm) == 0`).
+    ///   - Otherwise (overlapping UTC hours or either `hm == 0` legacy), deterministic max-richness — strictly zero double-counting.
+    /// - Pending snapshots keyed by `(modelID, leadHours, targetHour)` within 72h:
+    ///   - Union keeping the richer snapshot on collision, dropping any snapshot whose `(modelID, day, leadHours)` already has
+    ///     its UTC hour bit set in the merged bucket's `verifiedHoursMask`.
+    static func merge(local: AccuracyHistory, remote: AccuracyHistory, now: Date) -> AccuracyHistory {
+        let today = day(of: now)
+        let firstDay = today - windowInDays + 1
+        let oldest = now.addingTimeInterval(-maxPendingAge)
+        let newest = now.addingTimeInterval(Double((leadHours.max() ?? 0) + 1) * secondsPerHour)
+
+        func sanitizedBucket(_ raw: AccuracyBucket) -> AccuracyBucket? {
+            var copy = raw
+            copy.verifiedHoursMask &= AccuracyBucket.validHoursMask
+            guard !copy.modelID.isEmpty,
+                  copy.day >= firstDay, copy.day <= today,
+                  copy.leadHours > 0,
+                  isValidBucket(copy)
+            else { return nil }
+            return copy
+        }
+
+        func collapseBuckets(_ rawList: [AccuracyBucket], combineWithSumWhenLegacy: Bool) -> [BucketKey: AccuracyBucket] {
+            var map: [BucketKey: AccuracyBucket] = [:]
+            for raw in rawList {
+                guard let b = sanitizedBucket(raw) else { continue }
+                let key = BucketKey(b)
+                if let existing = map[key] {
+                    if combineWithSumWhenLegacy && existing.verifiedHoursMask == 0 && b.verifiedHoursMask == 0 {
+                        map[key] = existing + b
+                    } else {
+                        map[key] = mergeBucketPair(existing, b)
+                    }
+                } else {
+                    map[key] = b
+                }
+            }
+            return map
+        }
+
+        let localBuckets = collapseBuckets(local.buckets, combineWithSumWhenLegacy: true)
+        let remoteBuckets = collapseBuckets(remote.buckets, combineWithSumWhenLegacy: false)
+
+        var mergedBucketMap = localBuckets
+        for (key, remoteBucket) in remoteBuckets {
+            if let localBucket = mergedBucketMap[key] {
+                mergedBucketMap[key] = mergeBucketPair(localBucket, remoteBucket)
+            } else {
+                mergedBucketMap[key] = remoteBucket
+            }
+        }
+
+        var mergedBuckets = mergedBucketMap.values.sorted {
+            ($0.day, $0.leadHours, $0.modelID) < ($1.day, $1.leadHours, $1.modelID)
+        }
+        if mergedBuckets.count > maxBuckets {
+            mergedBuckets = Array(mergedBuckets.suffix(maxBuckets))
+        }
+
+        // Index merged bucket hour masks so pending snapshots already verified by a peer are dropped cleanly.
+        var verifiedMaskByKey: [BucketKey: Int] = [:]
+        verifiedMaskByKey.reserveCapacity(mergedBuckets.count)
+        for bucket in mergedBuckets where bucket.verifiedHoursMask != 0 {
+            verifiedMaskByKey[BucketKey(bucket)] = bucket.verifiedHoursMask
+        }
+
+        func sanitizedPending(_ raw: ForecastSnapshot) -> ForecastSnapshot? {
+            guard !raw.modelID.isEmpty,
+                  raw.leadHours > 0,
+                  raw.targetTime.timeIntervalSince1970.isFinite,
+                  raw.rainStart.timeIntervalSince1970.isFinite else { return nil }
+            let target = floorHour(raw.targetTime)
+            guard target >= oldest, target <= newest else { return nil }
+            let temp = raw.temperature.flatMap { isValidTemp($0) ? $0 : nil }
+            let wind = raw.windSpeed.flatMap { isValidWind($0) ? $0 : nil }
+            let precip = raw.precipitation.flatMap { isValidPrecip($0) ? $0 : nil }
+            guard temp != nil || wind != nil || precip != nil else { return nil }
+            let bucketKey = BucketKey(modelID: raw.modelID, day: day(of: target), leadHours: raw.leadHours)
+            if let mask = verifiedMaskByKey[bucketKey], (mask & hourMask(for: target)) != 0 {
+                return nil
+            }
+            return ForecastSnapshot(
+                modelID: raw.modelID,
+                leadHours: raw.leadHours,
+                targetTime: target,
+                temperature: temp,
+                windSpeed: wind,
+                precipitation: precip,
+                rainStart: floorHour(raw.rainStart),
+                rainHours: min(max(raw.rainHours, 1), maxSnapshotRainHours)
+            )
+        }
+
+        var mergedPendingMap: [PendingKey: ForecastSnapshot] = [:]
+        for raw in local.pending + remote.pending {
+            guard let snap = sanitizedPending(raw) else { continue }
+            let key = PendingKey(modelID: snap.modelID, leadHours: snap.leadHours, targetTime: snap.targetTime)
+            if let existing = mergedPendingMap[key] {
+                if isRicherSnapshot(snap, than: existing) {
+                    mergedPendingMap[key] = snap
+                }
+            } else {
+                mergedPendingMap[key] = snap
+            }
+        }
+
+        var mergedPending = mergedPendingMap.values.sorted {
+            ($0.targetTime, $0.leadHours, $0.modelID) < ($1.targetTime, $1.leadHours, $1.modelID)
+        }
+        if mergedPending.count > maxPendingSnapshots {
+            mergedPending = Array(mergedPending.suffix(maxPendingSnapshots))
+        }
+
+        return AccuracyHistory(pending: mergedPending, buckets: mergedBuckets)
+    }
+
+    /// Commutative, idempotent merge of two buckets sharing `(modelID, day, leadHours)`.
+    static func mergeBucketPair(_ a: AccuracyBucket, _ b: AccuracyBucket) -> AccuracyBucket {
+        let aMask = a.verifiedHoursMask & AccuracyBucket.validHoursMask
+        let bMask = b.verifiedHoursMask & AccuracyBucket.validHoursMask
+        if aMask != 0 && bMask != 0 && (aMask & bMask) == 0 {
+            var cleanA = a
+            var cleanB = b
+            cleanA.verifiedHoursMask = aMask
+            cleanB.verifiedHoursMask = bMask
+            return cleanA + cleanB
+        }
+        return isRicherBucket(b, than: a) ? b : a
+    }
+
+    /// Strict total-order richness comparator guaranteeing `mergeBucketPair(a, b) == mergeBucketPair(b, a)`
+    /// and zero double-counting on overlapping or legacy (`hm == 0`) buckets.
+    private static func isRicherBucket(_ candidate: AccuracyBucket, than current: AccuracyBucket) -> Bool {
+        if candidate.sampleCount != current.sampleCount {
+            return candidate.sampleCount > current.sampleCount
+        }
+        let candBits = (candidate.verifiedHoursMask & AccuracyBucket.validHoursMask).nonzeroBitCount
+        let currBits = (current.verifiedHoursMask & AccuracyBucket.validHoursMask).nonzeroBitCount
+        if candBits != currBits {
+            return candBits > currBits
+        }
+        let candMetrics = candidate.temperatureCount + candidate.windCount + candidate.rainCount
+        let currMetrics = current.temperatureCount + current.windCount + current.rainCount
+        if candMetrics != currMetrics {
+            return candMetrics > currMetrics
+        }
+        if candidate.relativeCount != current.relativeCount {
+            return candidate.relativeCount > current.relativeCount
+        }
+        let candTempErr = quantizedScore(candidate.temperatureErrorSum)
+        let currTempErr = quantizedScore(current.temperatureErrorSum)
+        if candTempErr != currTempErr {
+            return candTempErr < currTempErr
+        }
+        let candWindErr = quantizedScore(candidate.windErrorSum)
+        let currWindErr = quantizedScore(current.windErrorSum)
+        if candWindErr != currWindErr {
+            return candWindErr < currWindErr
+        }
+        if candidate.rainHits != current.rainHits {
+            return candidate.rainHits > current.rainHits
+        }
+        let candMask = candidate.verifiedHoursMask & AccuracyBucket.validHoursMask
+        let currMask = current.verifiedHoursMask & AccuracyBucket.validHoursMask
+        return candMask > currMask
+    }
+
+    private static func isRicherSnapshot(_ candidate: ForecastSnapshot, than current: ForecastSnapshot) -> Bool {
+        func fieldCount(_ s: ForecastSnapshot) -> Int {
+            (s.temperature != nil ? 1 : 0) + (s.windSpeed != nil ? 1 : 0) + (s.precipitation != nil ? 1 : 0)
+        }
+        let cCount = fieldCount(candidate)
+        let eCount = fieldCount(current)
+        if cCount != eCount { return cCount > eCount }
+        if candidate.rainHours != current.rainHours { return candidate.rainHours > current.rainHours }
+        if let ct = candidate.temperature, let et = current.temperature, ct != et { return ct < et }
+        if let cw = candidate.windSpeed, let ew = current.windSpeed, cw != ew { return cw < ew }
+        if let cp = candidate.precipitation, let ep = current.precipitation, cp != ep { return cp < ep }
+        return false
     }
 
     private static func isValidBucket(_ b: AccuracyBucket) -> Bool {
@@ -329,6 +517,12 @@ enum AccuracyEngine {
         let modelID: String
         let day: Int
         let leadHours: Int
+
+        init(modelID: String, day: Int, leadHours: Int) {
+            self.modelID = modelID
+            self.day = day
+            self.leadHours = leadHours
+        }
 
         init(_ bucket: AccuracyBucket) {
             modelID = bucket.modelID
@@ -431,7 +625,8 @@ enum AccuracyEngine {
                 rainRelativeCount: relativeScores[.rain] == nil ? 0 : 1,
                 rainRelativeSum: relativeScores[.rain] ?? 0,
                 windRelativeCount: relativeScores[.wind] == nil ? 0 : 1,
-                windRelativeSum: relativeScores[.wind] ?? 0
+                windRelativeSum: relativeScores[.wind] ?? 0,
+                verifiedHoursMask: AccuracyEngine.hourMask(for: snapshot.targetTime)
             )
         }
     }
@@ -837,5 +1032,19 @@ enum AccuracyEngine {
         guard raw.isFinite else { return 0 }
         let bounded = min(max(raw, -3_650_000), 3_650_000)
         return Int(bounded)
+    }
+
+    /// UTC hour-of-day (`0...23`) for `time`.
+    static func utcHour(of time: Date) -> Int {
+        let ts = time.timeIntervalSince1970
+        guard ts.isFinite else { return 0 }
+        let flooredHours = Int64((ts / secondsPerHour).rounded(.down))
+        let mod = Int(((flooredHours % 24) + 24) % 24)
+        return min(max(mod, 0), 23)
+    }
+
+    /// Single-bit 24-hour UTC bitmask (`1 << utcHour`) for `time`.
+    static func hourMask(for time: Date) -> Int {
+        1 << utcHour(of: time)
     }
 }

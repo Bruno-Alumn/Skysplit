@@ -78,6 +78,12 @@ final class TailscaleSyncService: ObservableObject {
     /// The 100.x.y.z (or fd7a:115c:a1e0::) address of this Mac. Nil when Tailscale is not connected.
     @Published private(set) var localAddress: String?
     @Published private(set) var listener = ListenerStatus.off
+    /// Status of the read-only Home Assistant local/tailnet HTTP JSON API server on port 47836.
+    @Published private(set) var homeAssistantListener = ListenerStatus.off
+    /// Timestamp of the last peer accuracy mesh exchange.
+    @Published private(set) var lastAccuracyMeshSync: Date?
+    /// Number of tracked cities synced in the last accuracy mesh exchange.
+    @Published private(set) var accuracyMeshCityCount = 0
     @Published private(set) var peers: [SyncPeer] = []
     @Published private(set) var activity: [String: PeerActivity] = [:]
     @Published private(set) var lastSynced: [String: Date]
@@ -95,6 +101,16 @@ final class TailscaleSyncService: ObservableObject {
     /// Local-time formatter honoring the user's 12h/24h clock preference.
     var localTimeLabels: TimeLabels { store.localTimeLabels }
 
+    /// Copyable Home Assistant local/tailnet endpoint (`http://<tailscale-ip>:47836`), or loopback when offline.
+    var homeAssistantEndpointURL: String? {
+        guard isEnabled else { return nil }
+        if let address = localAddress, !address.isEmpty {
+            let formattedHost = address.contains(":") ? "[\(address)]" : address
+            return "http://\(formattedHost):\(HomeAssistantAPI.defaultPort)"
+        }
+        return "http://127.0.0.1:\(HomeAssistantAPI.defaultPort)"
+    }
+
     private let store: WeatherStore
     private let preferences: Preferences
     private let secrets: SyncSecretStore
@@ -105,6 +121,7 @@ final class TailscaleSyncService: ObservableObject {
     private var apiKeys: [String: String] = [:]
     private var session: SyncSession?
     private let syncListener = SyncListener()
+    private let homeAssistantServer = HomeAssistantServer()
     private var browser: NWBrowser?
     private var launchBrowseTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
@@ -145,6 +162,7 @@ final class TailscaleSyncService: ObservableObject {
         syncsAPIKeys = preferences.syncsAPIKeys
         record = preferences.syncRecord
         lastSynced = preferences.syncLastSynced
+        store.setAccuracyMeshEnabled(isEnabled)
     }
 
     deinit {
@@ -156,6 +174,7 @@ final class TailscaleSyncService: ObservableObject {
         quickSyncTask?.cancel()
         browser?.cancel()
         syncListener.stop()
+        homeAssistantServer.stop()
     }
 
     func shutdown() {
@@ -233,6 +252,11 @@ final class TailscaleSyncService: ObservableObject {
             // Tailscale came online or rotated IP: rebind cleanly so incoming connections succeed immediately.
             startListener(forceRestart: true)
         }
+        if case .failed = homeAssistantListener {
+            startHomeAssistantServer(forceRestart: true)
+        } else if interfaceChanged && currentLocal != nil && currentLocal != lastListenerLocalAddress {
+            startHomeAssistantServer(forceRestart: true)
+        }
         let autoSyncDue = lastAutoSync.map { last in
             let elapsed = now.timeIntervalSince(last)
             return elapsed < 0 || elapsed >= Self.autoSyncInterval
@@ -248,6 +272,7 @@ final class TailscaleSyncService: ObservableObject {
         guard isLive, isEnabled, session != nil else { return }
         localAddress = TailscaleNetwork.localTailscaleIP()
         startListener(forceRestart: true)
+        startHomeAssistantServer(forceRestart: true)
         if isWindowOpen {
             stopBrowser()
             startBrowser()
@@ -259,6 +284,7 @@ final class TailscaleSyncService: ObservableObject {
         guard isOn != isEnabled else { return }
         isEnabled = isOn
         preferences.isSyncEnabled = isOn
+        store.setAccuracyMeshEnabled(isOn)
         if isOn {
             startTask?.cancel()
             startTask = Task { [weak self] in
@@ -281,8 +307,10 @@ final class TailscaleSyncService: ObservableObject {
 
     private func activate() {
         guard isEnabled, isLive else { return }
+        store.setAccuracyMeshEnabled(true)
         localAddress = TailscaleNetwork.localTailscaleIP()
         startListener(forceRestart: false)
+        startHomeAssistantServer(forceRestart: false)
         if isWindowOpen {
             startBrowser()
         }
@@ -305,6 +333,9 @@ final class TailscaleSyncService: ObservableObject {
         syncAllTask = nil
         syncListener.stop()
         listener = .off
+        homeAssistantServer.stop()
+        homeAssistantListener = .off
+        store.setAccuracyMeshEnabled(false)
         lastListenerLocalAddress = nil
         stopBrowser()
         services = []
@@ -400,7 +431,7 @@ final class TailscaleSyncService: ObservableObject {
 
     // MARK: - Bundles
 
-    /// What this Mac has to say, sections that changed here being stamped now.
+    /// What this Mac has to say, sections that changed here being stamped now (without accuracy history).
     ///
     /// - Parameter withKeys: see `allowsKeys`.
     private func outgoingBundle(now: Int64, withKeys: Bool) -> SyncBundle {
@@ -417,12 +448,25 @@ final class TailscaleSyncService: ObservableObject {
         return bundle
     }
 
-    /// Merges what another device says with what this Mac has, and makes the result the settings of the Mac.
-    ///
-    /// - Returns: the merged bundle, which is what both devices now have.
-    private func take(_ remote: SyncBundle, now: Int64, withKeys: Bool, peerLabel: String? = nil) -> SyncBundle {
+    /// Outgoing sync bundle enriched with the Unified Tailscale Accuracy Mesh (`SyncAccuracy`).
+    private func outgoingBundleWithAccuracy(now: Int64, withKeys: Bool) async -> SyncBundle {
+        var bundle = outgoingBundle(now: now, withKeys: withKeys)
+        let nowDate = Date(timeIntervalSince1970: Double(now) / 1000.0)
+        bundle.accuracy = await store.exportSyncAccuracy(now: nowDate)
+        return bundle
+    }
+
+    /// Merges what another device says with what this Mac has (including CRDT accuracy mesh union),
+    /// applies settings & merged accuracy to the store, and returns the merged bundle.
+    private func take(
+        _ remote: SyncBundle,
+        now: Int64,
+        withKeys: Bool,
+        peerLabel: String? = nil
+    ) async -> (bundle: SyncBundle, accuracyChanged: Bool) {
+        let localBundle = await outgoingBundleWithAccuracy(now: now, withKeys: withKeys)
         let merged = SyncBundle.merge(
-            local: outgoingBundle(now: now, withKeys: withKeys),
+            local: localBundle,
             remote: withKeys ? remote : remote.withoutAPIKeys(),
             now: now
         )
@@ -447,7 +491,19 @@ final class TailscaleSyncService: ObservableObject {
             }
             saveAPIKeys(keys)
         }
-        return merged
+
+        var accuracyChanged = false
+        if let mergedAccuracy = merged.accuracy, !mergedAccuracy.isEmpty {
+            let nowDate = Date(timeIntervalSince1970: Double(now) / 1000.0)
+            accuracyChanged = await store.mergeSyncAccuracy(
+                mergedAccuracy,
+                peerName: peerLabel,
+                now: nowDate
+            )
+            lastAccuracyMeshSync = nowDate
+            accuracyMeshCityCount = mergedAccuracy.cities.count
+        }
+        return (merged, accuracyChanged)
     }
 
     /// Strictly checks whether private API keys may be sent to or accepted from `verifiedPeerIP`.
@@ -523,29 +579,95 @@ final class TailscaleSyncService: ObservableObject {
         }
     }
 
+    private func startHomeAssistantServer(forceRestart: Bool = false) {
+        guard isEnabled, isLive else { return }
+        if !forceRestart {
+            guard homeAssistantListener != .listening, homeAssistantListener != .starting else { return }
+        }
+        homeAssistantListener = .starting
+        homeAssistantServer.start(
+            port: HomeAssistantAPI.defaultPort,
+            onState: { [weak self] state in
+                Task { @MainActor in self?.homeAssistantListenerDidChange(state) }
+            },
+            provider: { [weak self] in
+                guard let self else { return HomeAssistantSnapshot() }
+                return await self.buildHomeAssistantSnapshot()
+            }
+        )
+    }
+
+    private func homeAssistantListenerDidChange(_ state: HomeAssistantServer.State) {
+        guard isEnabled else {
+            homeAssistantListener = .off
+            return
+        }
+        switch state {
+        case .ready:
+            homeAssistantListener = .listening
+        case let .failed(reason):
+            homeAssistantListener = .failed(NetworkSecurity.redactSecrets(reason, knownSecrets: [passphrase, aemetKey]))
+        case .stopped:
+            homeAssistantListener = .off
+        }
+    }
+
+    private func buildHomeAssistantSnapshot() async -> HomeAssistantSnapshot {
+        let onlinePeers = peers.filter { $0.isOnline != false }.count
+        return await store.homeAssistantSnapshot(
+            deviceName: deviceName,
+            peerCount: onlinePeers,
+            meshActive: isEnabled && listener == .listening
+        )
+    }
+
     /// Answers a frame another device sent. Nil closes the connection without a word.
-    private func answer(_ frame: String, from remoteHost: String?) -> String? {
+    private func answer(_ frame: String, from remoteHost: String?) async -> String? {
         guard isEnabled, var session else { return nil }
         let now = SyncCrypto.milliseconds()
-        let withKeys = allowsKeys(forVerifiedPeerIP: remoteHost)
-        var sender: String?
-        let reply = session.answer(frame, now: now) { remote, name in
-            sender = name
-            let label = name.isEmpty ? (remoteHost ?? "Tailscale peer") : name
-            return take(remote, now: now, withKeys: withKeys, peerLabel: label)
-        }
-        // The session remembers which frames it has seen.
+        guard let request = try? session.receive(frame, now: now) else { return nil }
+        // Persist replay-guard admission immediately across await suspension.
         self.session = session
-        if reply != nil, let sender {
-            let date = Date()
-            lastIncoming = Incoming(name: sender.isEmpty ? (remoteHost ?? "A device") : sender, date: date)
-            // Automatically remember any incoming Tailscale peer (100.64.0.0/10 or fd7a:115c:a1e0::/48)
-            // when Tailscale is actually active on this Mac.
-            if localAddress != nil, let remoteHost, TailscaleNetwork.isTailscaleIP(remoteHost) {
-                rememberIncomingTailnetPeer(remoteHost)
-            }
-            if let peer = SyncPeerList.peer(at: remoteHost, in: peers) { noteSynced(peer, at: date) }
+
+        let replyEnvelope: SyncEnvelope
+        switch request.type {
+        case SyncEnvelope.ping:
+            replyEnvelope = SyncEnvelope(
+                id: SyncEnvelope.replyPrefix + request.id,
+                ts: now,
+                from: deviceName,
+                type: SyncEnvelope.pong
+            )
+        case SyncEnvelope.exchange:
+            let withKeys = allowsKeys(forVerifiedPeerIP: remoteHost)
+            let label = request.from.isEmpty ? (remoteHost ?? "Tailscale peer") : request.from
+            let outcome = await take(
+                request.bundle ?? SyncBundle(),
+                now: now,
+                withKeys: withKeys,
+                peerLabel: label
+            )
+            guard isEnabled else { return nil }
+            replyEnvelope = SyncEnvelope(
+                id: SyncEnvelope.replyPrefix + request.id,
+                ts: SyncCrypto.milliseconds(),
+                from: deviceName,
+                type: SyncEnvelope.acknowledgement,
+                bundle: outcome.bundle
+            )
+        default:
+            return nil
         }
+
+        guard let reply = try? session.seal(replyEnvelope) else { return nil }
+        let date = Date()
+        lastIncoming = Incoming(name: request.from.isEmpty ? (remoteHost ?? "A device") : request.from, date: date)
+        // Automatically remember any incoming Tailscale peer (100.64.0.0/10 or fd7a:115c:a1e0::/48)
+        // when Tailscale is actually active on this Mac.
+        if localAddress != nil, let remoteHost, TailscaleNetwork.isTailscaleIP(remoteHost) {
+            rememberIncomingTailnetPeer(remoteHost)
+        }
+        if let peer = SyncPeerList.peer(at: remoteHost, in: peers) { noteSynced(peer, at: date) }
         return reply
     }
 
@@ -572,6 +694,7 @@ final class TailscaleSyncService: ObservableObject {
         if isEnabled, session != nil, currentLocal != nil, currentLocal != previousLocal,
            currentLocal != lastListenerLocalAddress {
             startListener(forceRestart: true)
+            startHomeAssistantServer(forceRestart: true)
         }
         if let status = await Self.tailscaleStatus() {
             tailnet = TailscaleNetwork.peers(fromStatusJSON: status)
@@ -704,14 +827,18 @@ final class TailscaleSyncService: ObservableObject {
     /// Connects first and verifies the actual connected TCP peer IP before including API keys on blank passphrase.
     @discardableResult
     func sync(with peer: SyncPeer) async -> Bool {
-        guard isEnabled, let session else { return false }
-        guard !inFlightPeerIDs.contains(peer.id) else { return false }
+        await syncWithOutcome(peer).succeeded
+    }
+
+    private func syncWithOutcome(_ peer: SyncPeer) async -> (succeeded: Bool, accuracyChanged: Bool) {
+        guard isEnabled, let session else { return (false, false) }
+        guard !inFlightPeerIDs.contains(peer.id) else { return (false, false) }
         inFlightPeerIDs.insert(peer.id)
         defer { inFlightPeerIDs.remove(peer.id) }
         activity[peer.id] = .syncing
         do {
             let now = SyncCrypto.milliseconds()
-            let bundleWithKeys = outgoingBundle(now: now, withKeys: syncsAPIKeys)
+            let bundleWithKeys = await outgoingBundleWithAccuracy(now: now, withKeys: syncsAPIKeys)
             let bundleWithoutKeys = bundleWithKeys.withoutAPIKeys()
             let requestEnvelope = SyncEnvelope(
                 ts: now,
@@ -737,10 +864,10 @@ final class TailscaleSyncService: ObservableObject {
             let received = SyncCrypto.milliseconds()
             let reply = try session.reply(response.reply, to: requestEnvelope, now: received)
             // Sync may have been turned off while waiting.
-            guard isEnabled else { return false }
+            guard isEnabled else { return (false, false) }
             let acceptKeys = allowsKeys(forVerifiedPeerIP: response.connectedHost)
             let peerLabel = reply.from.isEmpty ? peer.name : reply.from
-            _ = take(
+            let outcome = await take(
                 reply.bundle ?? SyncBundle(),
                 now: received,
                 withKeys: acceptKeys,
@@ -749,10 +876,10 @@ final class TailscaleSyncService: ObservableObject {
             let date = Date()
             noteSynced(peer, at: date)
             activity[peer.id] = .synced(date)
-            return true
+            return (true, outcome.accuracyChanged)
         } catch {
             activity[peer.id] = .failed(Self.describe(error))
-            return false
+            return (false, false)
         }
     }
 
@@ -775,25 +902,32 @@ final class TailscaleSyncService: ObservableObject {
             await refreshPeers()
 
             let before = record
-            let reached = await syncAll(peers.filter { $0.isOnline != false })
-            if record != before, reached.count > 1 {
-                _ = await syncAll(reached)
+            let result = await syncAll(peers.filter { $0.isOnline != false })
+            if (record != before || result.anyAccuracyChanged), result.reached.count > 1 {
+                _ = await syncAll(result.reached)
             }
         } while isSyncQueued && pass < Self.maxQueuedSyncPasses && isEnabled
         isSyncQueued = false
     }
 
-    /// - Returns: the peers that answered.
-    private func syncAll(_ targets: [SyncPeer]) async -> [SyncPeer] {
-        await withTaskGroup(of: SyncPeer?.self) { group in
+    /// - Returns: the peers that answered and whether any peer contributed new accuracy history.
+    private func syncAll(_ targets: [SyncPeer]) async -> (reached: [SyncPeer], anyAccuracyChanged: Bool) {
+        await withTaskGroup(of: (SyncPeer, Bool)?.self) { group in
             for peer in targets {
-                group.addTask { await self.sync(with: peer) ? peer : nil }
+                group.addTask {
+                    let outcome = await self.syncWithOutcome(peer)
+                    return outcome.succeeded ? (peer, outcome.accuracyChanged) : nil
+                }
             }
             var reached: [SyncPeer] = []
-            for await peer in group {
-                if let peer { reached.append(peer) }
+            var anyAccuracyChanged = false
+            for await item in group {
+                if let (peer, accChanged) = item {
+                    reached.append(peer)
+                    if accChanged { anyAccuracyChanged = true }
+                }
             }
-            return reached
+            return (reached, anyAccuracyChanged)
         }
     }
 
@@ -916,6 +1050,9 @@ final class TailscaleSyncService: ObservableObject {
         if demo == .off {
             isEnabled = false
             listener = .off
+            homeAssistantListener = .off
+            lastAccuracyMeshSync = nil
+            accuracyMeshCityCount = 0
             passphrase = ""
             aemetKey = ""
             aemetKeySourcePeer = nil
@@ -929,11 +1066,18 @@ final class TailscaleSyncService: ObservableObject {
         }
         isEnabled = true
         listener = .listening
-        guard demo != .empty else { return }
+        homeAssistantListener = .listening
+        guard demo != .empty else {
+            lastAccuracyMeshSync = nil
+            accuracyMeshCityCount = 0
+            return
+        }
 
         passphrase = demo == .blank ? "" : "kq7hd-m3wpx-8ctne-v52bj-yfa9r"
         aemetKey = "eyJhbGciOiJIUzI1NiJ9.demo"
         aemetKeySourcePeer = demo == .blank ? "oppo-find-n5" : nil
+        lastAccuracyMeshSync = now.addingTimeInterval(-140)
+        accuracyMeshCityCount = 3
         tailnet = [
             TailscalePeer(name: "oppo-find-n5", address: "100.88.14.2", os: "android", isOnline: true),
             TailscalePeer(name: "brunos-s24-ultra", address: "100.76.201.9", os: "android", isOnline: true),
@@ -945,6 +1089,7 @@ final class TailscaleSyncService: ObservableObject {
         if demo == .trouble {
             localAddress = nil
             listener = .failed("Address already in use")
+            homeAssistantListener = .failed("Port 47836 already in use")
             failure = "The API key could not be saved. It is kept until Skysplit quits."
             tailnet.append(TailscalePeer(
                 name: "living-room-android-tablet-of-the-family", address: "100.100.200.201", os: "android", isOnline: true
