@@ -566,4 +566,104 @@ class AemetClientTest {
         assertEquals("38.8810,-7.1630", elvasKey)
         assertEquals("38.8794,-6.9707", badajozKey)
     }
+
+    @Test
+    fun `AemetParsers handles BOM directly, string estado, null sub-blocks, scalar wind fields, negative rejection, and datos error envelopes`() = runTest {
+        val bom = "\uFEFF"
+
+        // 1. Direct BOM + string-encoded estado in envelope
+        val env = AemetParsers.parseEnvelope(bom + """{"estado": "200", "datos": "https://opendata.aemet.es/opendata/sh/ok"}""")
+        assertNotNull(env)
+        assertEquals(200, env!!.estado)
+        assertEquals("https://opendata.aemet.es/opendata/sh/ok", env.datos)
+
+        // 2. Direct BOM + null entry in maestro municipios
+        val maestro = AemetParsers.parseMaestroMunicipios(
+            bom + """[null, {"id": "id28079", "latitud_dec": "40.4168", "longitud_dec": "-3.7038"}]""",
+        )
+        assertEquals(1, maestro.size)
+        assertEquals("28079", maestro[0].id)
+
+        // 3. Direct BOM + null items in dia/series + [null] / scalar direccion & velocidad + negative precip/humidity/prob rejected as null
+        val malformedHourly = bom + """
+            [
+              null,
+              {
+                "prediccion": {
+                  "dia": [
+                    null,
+                    {
+                      "fecha": "2026-06-15T00:00:00",
+                      "estadoCielo": [null, {"value": "11", "periodo": "12"}],
+                      "temperatura": [null, {"value": "22.5", "periodo": "12"}],
+                      "precipitacion": [{"value": "-3.5", "periodo": "12"}],
+                      "probPrecipitacion": [{"value": "-20", "periodo": "0713"}],
+                      "humedadRelativa": [{"value": "-15", "periodo": "12"}],
+                      "vientoAndRachaMax": [
+                        null,
+                        {"direccion": [null, "NO"], "velocidad": [null, "18"], "periodo": "12"},
+                        {"direccion": "E", "velocidad": "9", "periodo": "13"},
+                        {"value": "36", "periodo": "12"}
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+        """.trimIndent()
+        val parsed = AemetParsers.parseHourlyForecast(malformedHourly, TimeZone.getTimeZone("Europe/Madrid"), fetchedAtMillis = 100L)
+        assertNull(parsed.error, "Malformed AEMET nulls/scalars must not fail forecast: ${parsed.error}")
+        assertEquals(2, parsed.points.size)
+        val p12 = parsed.points[0]
+        assertEquals(22.5, p12.temperatureC)
+        assertNull(p12.precipitationMm, "Negative precipitation must be rejected as null")
+        assertNull(p12.precipitationProbabilityPct, "Negative precip probability must be rejected as null")
+        assertNull(p12.humidityPct, "Negative humidity must be rejected as null")
+        assertEquals(315.0, p12.windDirectionDeg) // [null, "NO"] -> NO (315°)
+        assertEquals(5.0, p12.windSpeedMs!!, 1e-6) // [null, "18"] -> 5.0 m/s
+        assertEquals(10.0, p12.windGustsMs!!, 1e-6) // 36 km/h -> 10.0 m/s
+        val p13 = parsed.points[1]
+        assertEquals(90.0, p13.windDirectionDeg) // scalar "E" -> 90°
+        assertEquals(2.5, p13.windSpeedMs!!, 1e-6) // scalar "9" -> 2.5 m/s
+
+        // 4. Direct parsePrecipitationMm rejects clearly negative values as null
+        assertNull(AemetParsers.parsePrecipitationMm("-3.5"))
+        assertEquals(0.0, AemetParsers.parsePrecipitationMm("Ip"))
+
+        // 5. Step-2 datos URL returning an AEMET JSON error envelope {"estado": 429} triggers rate-limit cooldown
+        val requests = CopyOnWriteArrayList<String>()
+        val datosUrl = "https://opendata.aemet.es/opendata/sh/rate_limited"
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                requests.add(url)
+                val body = when {
+                    url.startsWith(AemetEndpoints.GEOLOCATION_URL) ->
+                        "<a href='/es/eltiempo/prediccion/municipios/madrid-id28079'>Madrid</a>"
+                    url.endsWith("/horaria/28079") ->
+                        """{"estado":200,"datos":"$datosUrl"}"""
+                    url == datosUrl ->
+                        """{"estado":429,"descripcion":"Limite de peticiones excedido"}"""
+                    else -> """{}"""
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val client = AemetClient(httpClient = mockHttp, appStore = AppStore(File(tempDir, "datos_env_store")))
+        val madrid = City("es:mad", "Madrid", country = "Spain", countryCode = "ES", latitude = 40.4168, longitude = -3.7038)
+        val t0 = 20_000_000L
+        val first = client.fetchHourlyForecast(madrid, apiKey = "valid-key", nowMillis = t0)
+        assertEquals("AEMET rate limited", first.error)
+        val countAfter429 = requests.size
+        // Subsequent call within cooldown makes zero HTTP requests
+        val second = client.fetchHourlyForecast(madrid, apiKey = "valid-key", nowMillis = t0 + 10_000L)
+        assertEquals("AEMET rate limited", second.error)
+        assertEquals(countAfter429, requests.size)
+    }
 }

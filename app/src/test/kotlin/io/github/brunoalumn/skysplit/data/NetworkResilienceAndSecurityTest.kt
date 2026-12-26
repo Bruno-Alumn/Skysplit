@@ -18,6 +18,7 @@ import io.github.brunoalumn.skysplit.data.network.SecretRedactor
 import io.github.brunoalumn.skysplit.data.network.SkysplitHttp
 import io.github.brunoalumn.skysplit.data.network.TileCache
 import io.github.brunoalumn.skysplit.data.network.ValidatedHttp
+import io.github.brunoalumn.skysplit.data.network.readBoundedBytes
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.data.updater.AppUpdater
 import kotlinx.coroutines.CancellationException
@@ -656,5 +657,112 @@ class NetworkResilienceAndSecurityTest {
                 nowMillis = tenHoursLater,
             ),
         )
+    }
+
+    @Test
+    fun `ValidatedHttp strips UTF-8 BOM, readBoundedBytes closes oversized bodies, HttpRetryPolicy handles small maxDelay, and TileDiskStore preserves just-written tile on mtime tie`() = runTest {
+        // 1. ValidatedHttp.getString strips UTF-8 BOM (EF BB BF)
+        val bomBytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + """{"ok":true}""".toByteArray(Charsets.UTF_8)
+        val bomHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(bomBytes.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val decoded = ValidatedHttp.getString(
+            client = bomHttp,
+            url = "https://api.open-meteo.com/v1/forecast",
+            allowlist = HostAllowlist.OPEN_METEO_FORECAST,
+        )
+        assertEquals("""{"ok":true}""", decoded)
+
+        // 2. ResponseBody.readBoundedBytes closes the underlying source even when declared contentLength exceeds maxBytes
+        val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val trackingBody = object : okhttp3.ResponseBody() {
+            override fun contentType() = "application/json".toMediaType()
+            override fun contentLength(): Long = 1024L
+            override fun source(): okio.BufferedSource = okio.Buffer()
+            override fun close() {
+                closed.set(true)
+                super.close()
+            }
+        }
+        assertThrows(IOException::class.java) {
+            trackingBody.readBoundedBytes(maxBytes = 64L)
+        }
+        assertTrue(closed.get(), "readBoundedBytes must close ResponseBody even on early declaredLength rejection")
+
+        // 3. HttpRetryPolicy with maxDelayMillis < 25ms must not throw IllegalArgumentException
+        val tinyPolicy = HttpRetryPolicy(maxRetries = 1, baseDelayMillis = 5L, maxDelayMillis = 10L, jitterProvider = { 1.0 }, delayFn = {})
+        val backoff = tinyPolicy.computeBackoffMillis(0)
+        assertTrue(backoff in 1L..10L)
+
+        // 4. TileDiskStore.write must NOT evict the just-written tile when filesystem mtimes tie within the same second
+        val storeDir = File(tempDir, "tile_lru_tie")
+        val disk = io.github.brunoalumn.skysplit.data.network.TileDiskStore(directory = storeDir, maxBytes = 1024L)
+        val now = 1_780_000_000_000L
+        val payload = ByteArray(400) { 7 }
+        disk.write("https://tile.openstreetmap.org/1/0/0.png", payload, ttlMillis = 60_000L, nowMillis = now)
+        disk.write("https://tile.openstreetmap.org/1/0/1.png", payload, ttlMillis = 60_000L, nowMillis = now)
+        // Third write exceeds 1024 bytes with identical mtime -> must evict older entries, NEVER the newly written tile!
+        val newestUrl = "https://tile.openstreetmap.org/1/0/2.png"
+        disk.write(newestUrl, payload, ttlMillis = 60_000L, nowMillis = now)
+        assertNotNull(disk.read(newestUrl, nowMillis = now), "Just-written tile must never be evicted during its own write")
+        assertTrue(disk.totalBytes() <= 1024L)
+
+        // 5. TileCache RainViewer sliding-window rate limiter staggers queued slots beyond limit (no simultaneous wakeup burst)
+        val cache = TileCache(cacheDir = File(tempDir, "rv_rate_limit"), retryPolicy = fastNoDelayRetry)
+        // Fill window of 3 slots at t=1000, t=1100, t=1200 (window=10_000ms)
+        assertEquals(0L, cache.reserveRainViewerSlot(1_000L, maxPerWindow = 3, windowMillis = 10_000L).first)
+        assertEquals(0L, cache.reserveRainViewerSlot(1_100L, maxPerWindow = 3, windowMillis = 10_000L).first)
+        assertEquals(0L, cache.reserveRainViewerSlot(1_200L, maxPerWindow = 3, windowMillis = 10_000L).first)
+        // 4th, 5th, 6th callers at t=1300 must stagger onto 11_000, 11_100, 11_200 (NOT all 11_000!)
+        val slot4 = cache.reserveRainViewerSlot(1_300L, maxPerWindow = 3, windowMillis = 10_000L)
+        val slot5 = cache.reserveRainViewerSlot(1_300L, maxPerWindow = 3, windowMillis = 10_000L)
+        val slot6 = cache.reserveRainViewerSlot(1_300L, maxPerWindow = 3, windowMillis = 10_000L)
+        assertEquals(9_700L, slot4.first)
+        assertEquals(11_000L, slot4.second)
+        assertEquals(9_800L, slot5.first)
+        assertEquals(11_100L, slot5.second)
+        assertEquals(9_900L, slot6.first)
+        assertEquals(11_200L, slot6.second)
+
+        // 6. ValidatedHttp.executeValidatedStream closes redirect and error responses cleanly
+        val redirectBodyClosed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val redirectCloseHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val body = object : okhttp3.ResponseBody() {
+                    override fun contentType() = "text/plain".toMediaType()
+                    override fun contentLength(): Long = 0L
+                    override fun source(): okio.BufferedSource = okio.Buffer()
+                    override fun close() {
+                        redirectBodyClosed.set(true)
+                        super.close()
+                    }
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(302)
+                    .message("Found")
+                    .body(body)
+                    .build()
+            }
+            .build()
+        assertThrows(RedirectSecurityException::class.java) {
+            kotlinx.coroutines.runBlocking {
+                ValidatedHttp.executeValidatedStream(
+                    client = redirectCloseHttp,
+                    url = "https://github.com/Bruno-Alumn/Skysplit/releases/download/v2.1/app.apk",
+                    allowlist = HostAllowlist.GITHUB_RELEASE_DOWNLOAD,
+                ) { it.body.string() }
+            }
+        }
+        assertTrue(redirectBodyClosed.get(), "Redirect response body must be closed even when Location header is missing")
     }
 }

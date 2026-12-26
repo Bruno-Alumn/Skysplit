@@ -25,6 +25,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.ResponseBody
@@ -516,8 +519,8 @@ internal class HttpStatusException(
     val retryAfterHeader: String? = null,
 ) : IOException(message)
 
-internal fun ResponseBody.readBoundedBytes(maxBytes: Long): ByteArray {
-    val declaredLength = contentLength()
+internal fun ResponseBody.readBoundedBytes(maxBytes: Long): ByteArray = use { body ->
+    val declaredLength = body.contentLength()
     if (declaredLength > maxBytes) {
         throw IOException("Response exceeded $maxBytes bytes ($declaredLength)")
     }
@@ -525,7 +528,7 @@ internal fun ResponseBody.readBoundedBytes(maxBytes: Long): ByteArray {
     val out = ByteArrayOutputStream(initialCapacity)
     val buffer = ByteArray(8192)
     var total = 0L
-    byteStream().use { input ->
+    body.byteStream().use { input ->
         while (true) {
             val read = input.read(buffer)
             if (read < 0) break
@@ -536,7 +539,7 @@ internal fun ResponseBody.readBoundedBytes(maxBytes: Long): ByteArray {
             out.write(buffer, 0, read)
         }
     }
-    return out.toByteArray()
+    out.toByteArray()
 }
 
 enum class OfficialWarningProvider {
@@ -746,21 +749,21 @@ object ForecastParsers {
 
     @Serializable
     private data class OpenMeteoHourlyDto(
-        val time: List<Long> = emptyList(),
-        @SerialName("temperature_2m") val temperature2m: List<Double?>? = null,
-        @SerialName("apparent_temperature") val apparentTemperature: List<Double?>? = null,
-        @SerialName("dew_point_2m") val dewPoint2m: List<Double?>? = null,
-        @SerialName("precipitation") val precipitation: List<Double?>? = null,
-        @SerialName("precipitation_probability") val precipitationProbability: List<Double?>? = null,
-        @SerialName("wind_speed_10m") val windSpeed10m: List<Double?>? = null,
-        @SerialName("wind_gusts_10m") val windGusts10m: List<Double?>? = null,
-        @SerialName("wind_direction_10m") val windDirection10m: List<Double?>? = null,
-        @SerialName("cloud_cover") val cloudCover: List<Double?>? = null,
-        @SerialName("relative_humidity_2m") val relativeHumidity2m: List<Double?>? = null,
-        @SerialName("pressure_msl") val pressureMsl: List<Double?>? = null,
-        @SerialName("surface_pressure") val surfacePressure: List<Double?>? = null,
-        @SerialName("uv_index") val uvIndex: List<Double?>? = null,
-        @SerialName("weather_code") val weatherCode: List<Int?>? = null,
+        val time: List<JsonElement?>? = null,
+        @SerialName("temperature_2m") val temperature2m: List<JsonElement?>? = null,
+        @SerialName("apparent_temperature") val apparentTemperature: List<JsonElement?>? = null,
+        @SerialName("dew_point_2m") val dewPoint2m: List<JsonElement?>? = null,
+        @SerialName("precipitation") val precipitation: List<JsonElement?>? = null,
+        @SerialName("precipitation_probability") val precipitationProbability: List<JsonElement?>? = null,
+        @SerialName("wind_speed_10m") val windSpeed10m: List<JsonElement?>? = null,
+        @SerialName("wind_gusts_10m") val windGusts10m: List<JsonElement?>? = null,
+        @SerialName("wind_direction_10m") val windDirection10m: List<JsonElement?>? = null,
+        @SerialName("cloud_cover") val cloudCover: List<JsonElement?>? = null,
+        @SerialName("relative_humidity_2m") val relativeHumidity2m: List<JsonElement?>? = null,
+        @SerialName("pressure_msl") val pressureMsl: List<JsonElement?>? = null,
+        @SerialName("surface_pressure") val surfacePressure: List<JsonElement?>? = null,
+        @SerialName("uv_index") val uvIndex: List<JsonElement?>? = null,
+        @SerialName("weather_code") val weatherCode: List<JsonElement?>? = null,
     )
 
     fun parseOpenMeteoForecast(
@@ -769,8 +772,8 @@ object ForecastParsers {
         fetchedAtMillis: Long,
     ): ModelForecast {
         val dto = try {
-            json.decodeFromString(OpenMeteoResponseDto.serializer(), jsonText)
-        } catch (e: Exception) {
+            json.decodeFromString(OpenMeteoResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
+        } catch (_: Exception) {
             return ModelForecast(
                 model = model,
                 fetchedAtMillis = fetchedAtMillis,
@@ -787,7 +790,8 @@ object ForecastParsers {
             )
         }
         val hourly = dto.hourly
-        if (hourly == null || hourly.time.isEmpty()) {
+        val rawTimes = hourly?.time
+        if (hourly == null || rawTimes.isNullOrEmpty()) {
             return ModelForecast(
                 model = model,
                 fetchedAtMillis = fetchedAtMillis,
@@ -796,16 +800,29 @@ object ForecastParsers {
             )
         }
 
-        val times = hourly.time
-        val rawPoints = ArrayList<ForecastPoint>(times.size)
-        times.forEachIndexed { i, epochSeconds ->
+        val indexByEpochSec = LinkedHashMap<Long, Int>(rawTimes.size)
+        for (i in rawTimes.indices) {
+            val epochSec = parseJsonLong(rawTimes[i]) ?: continue
+            indexByEpochSec[epochSec] = i
+        }
+        if (indexByEpochSec.isEmpty()) {
+            return ModelForecast(
+                model = model,
+                fetchedAtMillis = fetchedAtMillis,
+                points = emptyList(),
+                error = "No forecast data",
+            )
+        }
+
+        val sortedEpochs = indexByEpochSec.keys.sorted()
+        val rawPoints = ArrayList<ForecastPoint>(sortedEpochs.size)
+        for (epochSeconds in sortedEpochs) {
+            val i = indexByEpochSec.getValue(epochSeconds)
             val epochMillis = epochSeconds * 1000L
-            // Open-Meteo reports precipitation for the preceding hour; index + 1 is rain falling during [t, t + 1h)
-            // when the next timestamp is strictly 1 hour ahead.
-            val nextEpochSeconds = times.getOrNull(i + 1)
-            val hasNextHourSlot = nextEpochSeconds != null && (nextEpochSeconds - epochSeconds) == 3_600L
-            val precip = if (hasNextHourSlot) hourly.precipitation.atNonNegative(i + 1) else null
-            val prob = if (hasNextHourSlot) hourly.precipitationProbability.atPct(i + 1) else null
+            // Open-Meteo reports precipitation for the preceding hour; timestamp t + 3600s is rain falling during [t, t + 1h).
+            val nextIdx = indexByEpochSec[epochSeconds + 3_600L]
+            val precip = if (nextIdx != null) hourly.precipitation.atNonNegative(nextIdx) else null
+            val prob = if (nextIdx != null) hourly.precipitationProbability.atPct(nextIdx) else null
             val tempC = hourly.temperature2m.atFinite(i)
             val humidityPct = hourly.relativeHumidity2m.atPct(i)
             val dewPointC = hourly.dewPoint2m.atFinite(i)
@@ -856,20 +873,28 @@ object ForecastParsers {
 
     fun parseOpenMeteoObservations(jsonText: String): List<HourlyObservation> {
         val dto = try {
-            json.decodeFromString(OpenMeteoResponseDto.serializer(), jsonText)
+            json.decodeFromString(OpenMeteoResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
         } catch (_: Exception) {
             return emptyList()
         }
         if (dto.error == true) return emptyList()
         val hourly = dto.hourly ?: return emptyList()
-        val times = hourly.time
-        val result = ArrayList<HourlyObservation>(times.size)
-        times.forEachIndexed { i, epochSeconds ->
+        val rawTimes = hourly.time ?: return emptyList()
+        val indexByEpochSec = LinkedHashMap<Long, Int>(rawTimes.size)
+        for (i in rawTimes.indices) {
+            val epochSec = parseJsonLong(rawTimes[i]) ?: continue
+            indexByEpochSec[epochSec] = i
+        }
+        if (indexByEpochSec.isEmpty()) return emptyList()
+
+        val sortedEpochs = indexByEpochSec.keys.sorted()
+        val result = ArrayList<HourlyObservation>(sortedEpochs.size)
+        for (epochSeconds in sortedEpochs) {
+            val i = indexByEpochSec.getValue(epochSeconds)
             val temp = hourly.temperature2m.atFinite(i)
             val wind = hourly.windSpeed10m.atNonNegative(i)
-            val nextEpochSeconds = times.getOrNull(i + 1)
-            val hasNextHourSlot = nextEpochSeconds != null && (nextEpochSeconds - epochSeconds) == 3_600L
-            val precip = if (hasNextHourSlot) hourly.precipitation.atNonNegative(i + 1) else null
+            val nextIdx = indexByEpochSec[epochSeconds + 3_600L]
+            val precip = if (nextIdx != null) hourly.precipitation.atNonNegative(nextIdx) else null
             if (temp != null || wind != null || precip != null) {
                 result.add(
                     HourlyObservation(
@@ -954,12 +979,12 @@ object ForecastParsers {
 
     @Serializable
     private data class MetNorwayPropertiesDto(
-        val timeseries: List<MetNorwayStepDto> = emptyList(),
+        val timeseries: List<MetNorwayStepDto?> = emptyList(),
     )
 
     @Serializable
     private data class MetNorwayStepDto(
-        val time: String = "",
+        val time: String? = null,
         val data: MetNorwayDataDto? = null,
     )
 
@@ -989,17 +1014,17 @@ object ForecastParsers {
 
     @Serializable
     private data class MetNorwayDetailsDto(
-        @SerialName("air_temperature") val airTemperature: Double? = null,
-        @SerialName("dew_point_temperature") val dewPointTemperature: Double? = null,
-        @SerialName("air_pressure_at_sea_level") val airPressureAtSeaLevel: Double? = null,
-        @SerialName("cloud_area_fraction") val cloudAreaFraction: Double? = null,
-        @SerialName("relative_humidity") val relativeHumidity: Double? = null,
-        @SerialName("ultraviolet_index_clear_sky") val uvIndexClearSky: Double? = null,
-        @SerialName("wind_speed") val windSpeed: Double? = null,
-        @SerialName("wind_speed_of_gust") val windSpeedOfGust: Double? = null,
-        @SerialName("wind_from_direction") val windFromDirection: Double? = null,
-        @SerialName("precipitation_amount") val precipitationAmount: Double? = null,
-        @SerialName("probability_of_precipitation") val probabilityOfPrecipitation: Double? = null,
+        @SerialName("air_temperature") val airTemperature: JsonElement? = null,
+        @SerialName("dew_point_temperature") val dewPointTemperature: JsonElement? = null,
+        @SerialName("air_pressure_at_sea_level") val airPressureAtSeaLevel: JsonElement? = null,
+        @SerialName("cloud_area_fraction") val cloudAreaFraction: JsonElement? = null,
+        @SerialName("relative_humidity") val relativeHumidity: JsonElement? = null,
+        @SerialName("ultraviolet_index_clear_sky") val uvIndexClearSky: JsonElement? = null,
+        @SerialName("wind_speed") val windSpeed: JsonElement? = null,
+        @SerialName("wind_speed_of_gust") val windSpeedOfGust: JsonElement? = null,
+        @SerialName("wind_from_direction") val windFromDirection: JsonElement? = null,
+        @SerialName("precipitation_amount") val precipitationAmount: JsonElement? = null,
+        @SerialName("probability_of_precipitation") val probabilityOfPrecipitation: JsonElement? = null,
     )
 
     fun parseMetNorwayForecast(
@@ -1007,8 +1032,8 @@ object ForecastParsers {
         fetchedAtMillis: Long,
     ): ModelForecast {
         val dto = try {
-            json.decodeFromString(MetNorwayResponseDto.serializer(), jsonText)
-        } catch (e: Exception) {
+            json.decodeFromString(MetNorwayResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
+        } catch (_: Exception) {
             return ModelForecast(
                 model = WeatherModel.MET_NORWAY,
                 fetchedAtMillis = fetchedAtMillis,
@@ -1026,9 +1051,11 @@ object ForecastParsers {
             )
         }
 
-        val points = ArrayList<ForecastPoint>(series.size)
+        val byEpoch = LinkedHashMap<Long, ForecastPoint>(series.size)
         for (step in series) {
-            val epochMillis = parseIso8601UtcMillis(step.time) ?: continue
+            if (step == null) continue
+            val timeText = step.time ?: continue
+            val epochMillis = parseIso8601UtcMillis(timeText) ?: continue
             val instant = step.data?.instant?.details
             val next1 = step.data?.next1Hours
             val next6 = step.data?.next6Hours
@@ -1039,12 +1066,12 @@ object ForecastParsers {
                 next6 != null -> 6
                 else -> 1
             }
-            val precip = period?.details?.precipitationAmount?.finiteNonNegative()
+            val precip = parseJsonDouble(period?.details?.precipitationAmount)?.finiteNonNegative()
             val symbolCode = period?.summary?.symbolCode ?: next12?.summary?.symbolCode
 
-            val tempC = instant?.airTemperature?.takeIf { it.isFinite() }
-            val humidityPct = instant?.relativeHumidity?.finitePct()
-            val dewPointC = instant?.dewPointTemperature?.takeIf { it.isFinite() }
+            val tempC = parseJsonDouble(instant?.airTemperature)
+            val humidityPct = parseJsonDouble(instant?.relativeHumidity)?.finitePct()
+            val dewPointC = parseJsonDouble(instant?.dewPointTemperature)
                 ?: if (tempC != null && humidityPct != null) {
                     io.github.brunoalumn.skysplit.core.engine.SolarCalculator.dewPointFromHumidity(tempC, humidityPct)
                         ?.takeIf { it.isFinite() }
@@ -1052,28 +1079,27 @@ object ForecastParsers {
                     null
                 }
 
-            points.add(
-                ForecastPoint(
-                    epochMillis = epochMillis,
-                    temperatureC = tempC,
-                    dewPointC = dewPointC,
-                    windSpeedMs = instant?.windSpeed?.finiteNonNegative(),
-                    windGustsMs = instant?.windSpeedOfGust?.finiteNonNegative(),
-                    windDirectionDeg = instant?.windFromDirection?.finiteBearing(),
-                    precipitationMm = precip,
-                    precipitationProbabilityPct = period?.details?.probabilityOfPrecipitation?.finitePct(),
-                    cloudCoverPct = instant?.cloudAreaFraction?.finitePct(),
-                    humidityPct = humidityPct,
-                    pressureHpa = instant?.airPressureAtSeaLevel?.takeIf { it.isFinite() && it in 800.0..1100.0 },
-                    uvIndex = instant?.uvIndexClearSky?.finiteNonNegative(),
-                    weatherCode = mapMetNorwaySymbolToWmo(symbolCode),
-                    precipitationStepHours = stepHours,
-                    precipitationStepTotalMm = if (stepHours > 1) precip else null,
-                ),
+            val point = ForecastPoint(
+                epochMillis = epochMillis,
+                temperatureC = tempC,
+                dewPointC = dewPointC,
+                windSpeedMs = parseJsonDouble(instant?.windSpeed)?.finiteNonNegative(),
+                windGustsMs = parseJsonDouble(instant?.windSpeedOfGust)?.finiteNonNegative(),
+                windDirectionDeg = parseJsonDouble(instant?.windFromDirection)?.finiteBearing(),
+                precipitationMm = precip,
+                precipitationProbabilityPct = parseJsonDouble(period?.details?.probabilityOfPrecipitation)?.finitePct(),
+                cloudCoverPct = parseJsonDouble(instant?.cloudAreaFraction)?.finitePct(),
+                humidityPct = humidityPct,
+                pressureHpa = parseJsonDouble(instant?.airPressureAtSeaLevel)?.takeIf { it in 800.0..1100.0 },
+                uvIndex = parseJsonDouble(instant?.uvIndexClearSky)?.finiteNonNegative(),
+                weatherCode = mapMetNorwaySymbolToWmo(symbolCode),
+                precipitationStepHours = stepHours,
+                precipitationStepTotalMm = if (stepHours > 1) precip else null,
             )
+            byEpoch[epochMillis] = point
         }
 
-        points.sortBy { it.epochMillis }
+        val points = byEpoch.values.sortedBy { it.epochMillis }
         val trimmed = trimTrailingEmptyPoints(points)
         if (trimmed.isEmpty()) {
             return ModelForecast(
@@ -1189,17 +1215,17 @@ object ForecastParsers {
 
     @Serializable
     private data class GeocodingResponseDto(
-        val results: List<GeocodingPlaceDto>? = null,
+        val results: List<GeocodingPlaceDto?>? = null,
         val error: Boolean? = null,
         val reason: String? = null,
     )
 
     @Serializable
     private data class GeocodingPlaceDto(
-        val id: Long,
-        val name: String,
-        val latitude: Double,
-        val longitude: Double,
+        val id: JsonElement? = null,
+        val name: String? = null,
+        val latitude: JsonElement? = null,
+        val longitude: JsonElement? = null,
         val country: String? = null,
         @SerialName("country_code") val countryCode: String? = null,
         val admin1: String? = null,
@@ -1208,21 +1234,26 @@ object ForecastParsers {
 
     fun parseOpenMeteoGeocoding(jsonText: String): List<City> {
         val dto = runCatching {
-            json.decodeFromString(GeocodingResponseDto.serializer(), jsonText)
+            json.decodeFromString(GeocodingResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
         }.getOrNull() ?: return emptyList()
         if (dto.error == true) return emptyList()
         val raw = dto.results.orEmpty().mapNotNull { place ->
-            val name = Normalizer.normalize(place.name.trim(), Normalizer.Form.NFC)
-            if (name.isEmpty() || !ForecastClient.isValidCoordinate(place.latitude, place.longitude)) {
+            if (place == null) return@mapNotNull null
+            val rawName = place.name?.trim().orEmpty()
+            val name = Normalizer.normalize(rawName, Normalizer.Form.NFC)
+            val lat = parseJsonDouble(place.latitude) ?: return@mapNotNull null
+            val lon = parseJsonDouble(place.longitude) ?: return@mapNotNull null
+            if (name.isEmpty() || !ForecastClient.isValidCoordinate(lat, lon)) {
                 return@mapNotNull null
             }
-            val safeLat = if (place.latitude == 0.0) 0.0 else place.latitude
-            val safeLon = if (place.longitude == 0.0) 0.0 else place.longitude
+            val safeLat = if (lat == 0.0) 0.0 else lat
+            val safeLon = if (lon == 0.0) 0.0 else lon
             val cleanTz = place.timezone?.trim()?.takeIf { tz ->
                 tz.isNotEmpty() && isKnownTimeZoneId(tz)
             } ?: "UTC"
-            val canonicalId = if (place.id > 0L) {
-                "om:${place.id}"
+            val placeId = parseJsonLong(place.id) ?: 0L
+            val canonicalId = if (placeId > 0L) {
+                "om:$placeId"
             } else {
                 String.format(Locale.US, "om:%.4f,%.4f", safeLat, safeLon)
             }
@@ -1242,8 +1273,15 @@ object ForecastParsers {
 
     private fun isKnownTimeZoneId(id: String): Boolean {
         if (id.equals("UTC", ignoreCase = true) || id.equals("GMT", ignoreCase = true)) return true
-        val resolved = TimeZone.getTimeZone(id)
-        return resolved.id.equals(id, ignoreCase = true) || id.startsWith("GMT+", ignoreCase = true) || id.startsWith("GMT-", ignoreCase = true)
+        val normalized = if (id.length > 3 && id.startsWith("UTC", ignoreCase = true) && (id[3] == '+' || id[3] == '-')) {
+            "GMT" + id.substring(3)
+        } else {
+            id
+        }
+        val resolved = TimeZone.getTimeZone(normalized)
+        return resolved.id.equals(normalized, ignoreCase = true) ||
+            normalized.startsWith("GMT+", ignoreCase = true) ||
+            normalized.startsWith("GMT-", ignoreCase = true)
     }
 
     // MARK: - Open-Meteo Air Quality & Pollen
@@ -1257,18 +1295,18 @@ object ForecastParsers {
 
     @Serializable
     private data class OpenMeteoAirQualityHourlyDto(
-        val time: List<Long> = emptyList(),
-        @SerialName("european_aqi") val europeanAqi: List<Double?>? = null,
-        @SerialName("us_aqi") val usAqi: List<Double?>? = null,
-        @SerialName("pm2_5") val pm25: List<Double?>? = null,
-        @SerialName("pm10") val pm10: List<Double?>? = null,
-        val ozone: List<Double?>? = null,
-        @SerialName("alder_pollen") val alderPollen: List<Double?>? = null,
-        @SerialName("birch_pollen") val birchPollen: List<Double?>? = null,
-        @SerialName("grass_pollen") val grassPollen: List<Double?>? = null,
-        @SerialName("mugwort_pollen") val mugwortPollen: List<Double?>? = null,
-        @SerialName("olive_pollen") val olivePollen: List<Double?>? = null,
-        @SerialName("ragweed_pollen") val ragweedPollen: List<Double?>? = null,
+        val time: List<JsonElement?>? = null,
+        @SerialName("european_aqi") val europeanAqi: List<JsonElement?>? = null,
+        @SerialName("us_aqi") val usAqi: List<JsonElement?>? = null,
+        @SerialName("pm2_5") val pm25: List<JsonElement?>? = null,
+        @SerialName("pm10") val pm10: List<JsonElement?>? = null,
+        val ozone: List<JsonElement?>? = null,
+        @SerialName("alder_pollen") val alderPollen: List<JsonElement?>? = null,
+        @SerialName("birch_pollen") val birchPollen: List<JsonElement?>? = null,
+        @SerialName("grass_pollen") val grassPollen: List<JsonElement?>? = null,
+        @SerialName("mugwort_pollen") val mugwortPollen: List<JsonElement?>? = null,
+        @SerialName("olive_pollen") val olivePollen: List<JsonElement?>? = null,
+        @SerialName("ragweed_pollen") val ragweedPollen: List<JsonElement?>? = null,
     )
 
     fun parseOpenMeteoAirQuality(
@@ -1277,14 +1315,24 @@ object ForecastParsers {
         fetchedAtMillis: Long,
     ): AirQualityForecast? {
         val dto = runCatching {
-            json.decodeFromString(OpenMeteoAirQualityResponseDto.serializer(), jsonText)
+            json.decodeFromString(OpenMeteoAirQualityResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
         }.getOrNull() ?: return null
         if (dto.error == true) return null
         val hourly = dto.hourly ?: return null
-        if (hourly.time.isEmpty()) return null
+        val rawTimes = hourly.time ?: return null
+        if (rawTimes.isEmpty()) return null
 
-        val points = ArrayList<AirQualityPoint>(hourly.time.size)
-        hourly.time.forEachIndexed { i, epochSeconds ->
+        val indexByEpochSec = LinkedHashMap<Long, Int>(rawTimes.size)
+        for (i in rawTimes.indices) {
+            val epochSec = parseJsonLong(rawTimes[i]) ?: continue
+            indexByEpochSec[epochSec] = i
+        }
+        if (indexByEpochSec.isEmpty()) return null
+
+        val sortedEpochs = indexByEpochSec.keys.sorted()
+        val points = ArrayList<AirQualityPoint>(sortedEpochs.size)
+        for (epochSeconds in sortedEpochs) {
+            val i = indexByEpochSec.getValue(epochSeconds)
             val eu = hourly.europeanAqi.atNonNegative(i)?.let { round(it).toInt() }
             val us = hourly.usAqi.atNonNegative(i)?.let { round(it).toInt() }
             val pm25 = hourly.pm25.atNonNegative(i)
@@ -1329,7 +1377,7 @@ object ForecastParsers {
 
     @Serializable
     private data class GeoJsonAlertsResponseDto(
-        val features: List<GeoJsonAlertFeatureDto>? = null,
+        val features: List<GeoJsonAlertFeatureDto?>? = null,
     )
 
     @Serializable
@@ -1360,12 +1408,12 @@ object ForecastParsers {
 
     @Serializable
     private data class BrightSkyAlertsResponseDto(
-        val alerts: List<BrightSkyAlertDto>? = null,
+        val alerts: List<BrightSkyAlertDto?>? = null,
     )
 
     @Serializable
     private data class BrightSkyAlertDto(
-        val id: Long? = null,
+        val id: JsonElement? = null,
         @SerialName("alert_id") val alertId: String? = null,
         val status: String? = null,
         val event: String? = null,
@@ -1382,11 +1430,11 @@ object ForecastParsers {
 
     fun parseNwsWarnings(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> {
         val dto = runCatching {
-            json.decodeFromString(GeoJsonAlertsResponseDto.serializer(), jsonText)
+            json.decodeFromString(GeoJsonAlertsResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
         }.getOrNull() ?: return emptyList()
 
         return dto.features.orEmpty().mapNotNull { feature ->
-            val p = feature.properties ?: return@mapNotNull null
+            val p = feature?.properties ?: return@mapNotNull null
             if (isNonActualAlertStatus(p.status)) {
                 return@mapNotNull null
             }
@@ -1397,6 +1445,7 @@ object ForecastParsers {
             val onset = (p.onset ?: p.effective)?.let(::parseIso8601UtcMillis)
             val expires = (p.ends ?: p.expires)?.let(::parseIso8601UtcMillis)
             if (expires != null && expires <= nowMillis) return@mapNotNull null
+            if (onset != null && expires != null && expires <= onset) return@mapNotNull null
             val summary = p.headline?.trim()?.takeIf { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
                 ?: p.senderName?.trim()?.takeIf { it.isNotEmpty() }
                 ?: "Official NWS advisory"
@@ -1420,11 +1469,11 @@ object ForecastParsers {
 
     fun parseMetNorwayAlerts(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> {
         val dto = runCatching {
-            json.decodeFromString(GeoJsonAlertsResponseDto.serializer(), jsonText)
+            json.decodeFromString(GeoJsonAlertsResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
         }.getOrNull() ?: return emptyList()
 
         return dto.features.orEmpty().mapNotNull { feature ->
-            val p = feature.properties ?: return@mapNotNull null
+            val p = feature?.properties ?: return@mapNotNull null
             if (isNonActualAlertStatus(p.status)) return@mapNotNull null
             val severity = mapCapSeverity(p.severity)
                 ?: mapAwarenessLevel(p.awarenessLevel ?: p.awarenessLevelSnake)
@@ -1435,6 +1484,7 @@ object ForecastParsers {
             val expires = (p.eventEndingTime ?: p.expires)?.let(::parseIso8601UtcMillis)
             if (expires != null && expires <= nowMillis) return@mapNotNull null
             val onset = p.onset?.let(::parseIso8601UtcMillis)
+            if (onset != null && expires != null && expires <= onset) return@mapNotNull null
             val summary = p.headline?.trim()?.takeIf { it.isNotEmpty() }
                 ?: p.description?.trim()?.lineSequence()?.firstOrNull()?.take(140)
                 ?: "Official MET Norway warning"
@@ -1456,10 +1506,11 @@ object ForecastParsers {
 
     fun parseBrightSkyAlerts(jsonText: String, nowMillis: Long = System.currentTimeMillis()): List<WeatherAdvisory> {
         val dto = runCatching {
-            json.decodeFromString(BrightSkyAlertsResponseDto.serializer(), jsonText)
+            json.decodeFromString(BrightSkyAlertsResponseDto.serializer(), jsonText.removePrefix("\uFEFF"))
         }.getOrNull() ?: return emptyList()
 
         return dto.alerts.orEmpty().mapNotNull { alert ->
+            if (alert == null) return@mapNotNull null
             if (isNonActualAlertStatus(alert.status)) return@mapNotNull null
             val severity = mapCapSeverity(alert.severity) ?: return@mapNotNull null
             val title = alert.eventEn?.trim()?.takeIf { it.isNotEmpty() }
@@ -1469,12 +1520,14 @@ object ForecastParsers {
             val onset = alert.onset?.let(::parseIso8601UtcMillis)
             val expires = alert.expires?.let(::parseIso8601UtcMillis)
             if (expires != null && expires <= nowMillis) return@mapNotNull null
+            if (onset != null && expires != null && expires <= onset) return@mapNotNull null
             val summary = alert.headlineEn?.trim()?.takeIf { it.isNotEmpty() }
                 ?: alert.headlineDe?.trim()?.takeIf { it.isNotEmpty() }
                 ?: "Official DWD warning"
             val desc = alert.descriptionEn?.trim()?.takeIf { it.isNotEmpty() }
                 ?: alert.descriptionDe?.trim()?.takeIf { it.isNotEmpty() }
-            val id = alert.alertId?.takeIf { it.isNotBlank() } ?: alert.id?.toString() ?: "$title:$onset"
+            val rawId = (alert.id as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            val id = alert.alertId?.takeIf { it.isNotBlank() } ?: rawId ?: "$title:$onset"
             WeatherAdvisory(
                 id = "dwd:$id",
                 kind = WeatherAdvisoryKind.OFFICIAL,
@@ -1522,19 +1575,19 @@ object ForecastParsers {
 
     @Serializable
     private data class RainViewerRadarDto(
-        val past: List<RainViewerFrameDto>? = null,
-        val nowcast: List<RainViewerFrameDto>? = null,
+        val past: List<RainViewerFrameDto?>? = null,
+        val nowcast: List<RainViewerFrameDto?>? = null,
     )
 
     @Serializable
     private data class RainViewerFrameDto(
-        val time: Long,
-        val path: String = "",
+        val time: JsonElement? = null,
+        val path: String? = null,
     )
 
     fun parseRainViewerManifest(jsonText: String): RadarManifest {
         val dto = try {
-            json.decodeFromString(RainViewerManifestDto.serializer(), jsonText)
+            json.decodeFromString(RainViewerManifestDto.serializer(), jsonText.removePrefix("\uFEFF"))
         } catch (e: Exception) {
             throw IOException("Invalid RainViewer manifest", e)
         }
@@ -1548,19 +1601,27 @@ object ForecastParsers {
             throw IOException("Invalid RainViewer host")
         }
         val past = dto.radar?.past.orEmpty()
-            .filter { it.time > 0L && isSafeRainViewerPath(it.path) }
-            .sortedBy { it.time }
-            .distinctBy { it.time }
-            .map { RadarFrame(epochSeconds = it.time, path = it.path, isForecast = false) }
+            .mapNotNull { frame ->
+                if (frame == null) return@mapNotNull null
+                val ts = parseJsonLong(frame.time) ?: return@mapNotNull null
+                val path = frame.path ?: return@mapNotNull null
+                if (ts <= 0L || !isSafeRainViewerPath(path)) return@mapNotNull null
+                RadarFrame(epochSeconds = ts, path = path, isForecast = false)
+            }
+            .sortedBy { it.epochSeconds }
+            .distinctBy { it.epochSeconds }
         val latestPastTime = past.lastOrNull()?.epochSeconds
         val nowcast = dto.radar?.nowcast.orEmpty()
-            .filter {
-                it.time > 0L && isSafeRainViewerPath(it.path) &&
-                    (latestPastTime == null || it.time > latestPastTime)
+            .mapNotNull { frame ->
+                if (frame == null) return@mapNotNull null
+                val ts = parseJsonLong(frame.time) ?: return@mapNotNull null
+                val path = frame.path ?: return@mapNotNull null
+                if (ts <= 0L || !isSafeRainViewerPath(path)) return@mapNotNull null
+                if (latestPastTime != null && ts <= latestPastTime) return@mapNotNull null
+                RadarFrame(epochSeconds = ts, path = path, isForecast = true)
             }
-            .sortedBy { it.time }
-            .distinctBy { it.time }
-            .map { RadarFrame(epochSeconds = it.time, path = it.path, isForecast = true) }
+            .sortedBy { it.epochSeconds }
+            .distinctBy { it.epochSeconds }
         val frames = past + nowcast
         if (frames.isEmpty()) {
             throw IOException("No radar frames available")
@@ -1569,7 +1630,14 @@ object ForecastParsers {
     }
 
     private fun isSafeRainViewerPath(path: String): Boolean =
-        path.startsWith("/") && !path.contains("..") && !path.any { it.isWhitespace() }
+        path.length > 1 &&
+            path.startsWith("/") &&
+            !path.startsWith("//") &&
+            !path.contains("..") &&
+            !path.contains('?') &&
+            !path.contains('#') &&
+            !path.contains('\\') &&
+            !path.any { it.isWhitespace() || Character.isISOControl(it) }
 
     // MARK: - Helpers
 
@@ -1583,32 +1651,54 @@ object ForecastParsers {
         return if (end == points.size) points else points.subList(0, end)
     }
 
+    private fun parseJsonDouble(element: JsonElement?): Double? {
+        val text = (element as? JsonPrimitive)?.contentOrNull?.trim() ?: return null
+        if (text.isEmpty()) return null
+        return text.toDoubleOrNull()?.takeIf { it.isFinite() }
+    }
+
+    private fun parseJsonLong(element: JsonElement?): Long? {
+        val text = (element as? JsonPrimitive)?.contentOrNull?.trim() ?: return null
+        if (text.isEmpty()) return null
+        text.toLongOrNull()?.let { return it }
+        val d = text.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+        val rounded = round(d)
+        if (abs(d - rounded) > 1e-6 || rounded < Long.MIN_VALUE.toDouble() || rounded > Long.MAX_VALUE.toDouble()) {
+            return null
+        }
+        return rounded.toLong()
+    }
+
+    private fun parseJsonInt(element: JsonElement?): Int? {
+        val longVal = parseJsonLong(element) ?: return null
+        return if (longVal in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) longVal.toInt() else null
+    }
+
     private fun Double.finiteNonNegative(): Double? =
         if (isFinite() && this >= -1e-6) coerceAtLeast(0.0) else null
 
     private fun Double.finitePct(): Double? =
-        if (isFinite()) coerceIn(0.0, 100.0) else null
+        if (isFinite() && this >= -1e-6) coerceIn(0.0, 100.0) else null
 
     private fun Double.finiteBearing(): Double? =
         if (isFinite()) ((this % 360.0) + 360.0) % 360.0 else null
 
-    private fun List<Double?>?.atFinite(index: Int): Double? {
+    private fun List<JsonElement?>?.atFinite(index: Int): Double? {
         if (this == null || index < 0 || index >= size) return null
-        val value = this[index] ?: return null
-        return if (value.isFinite()) value else null
+        return parseJsonDouble(this[index])
     }
 
-    private fun List<Double?>?.atNonNegative(index: Int): Double? =
+    private fun List<JsonElement?>?.atNonNegative(index: Int): Double? =
         atFinite(index)?.finiteNonNegative()
 
-    private fun List<Double?>?.atPct(index: Int): Double? =
+    private fun List<JsonElement?>?.atPct(index: Int): Double? =
         atFinite(index)?.finitePct()
 
-    private fun List<Double?>?.atBearing(index: Int): Double? =
+    private fun List<JsonElement?>?.atBearing(index: Int): Double? =
         atFinite(index)?.finiteBearing()
 
-    private fun List<Int?>?.atInt(index: Int): Int? {
+    private fun List<JsonElement?>?.atInt(index: Int): Int? {
         if (this == null || index < 0 || index >= size) return null
-        return this[index]
+        return parseJsonInt(this[index])
     }
 }

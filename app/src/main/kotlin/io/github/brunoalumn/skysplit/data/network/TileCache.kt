@@ -125,7 +125,7 @@ class TileDiskStore(
     }
 
     fun write(url: String, bytes: ByteArray, ttlMillis: Long, nowMillis: Long = System.currentTimeMillis()) {
-        if (bytes.isEmpty()) return
+        if (bytes.isEmpty() || ttlMillis <= 0L) return
         val maxPayload = (maxBytes - HEADER_BYTES).coerceAtMost(MAX_SINGLE_TILE_BYTES)
         if (bytes.size.toLong() > maxPayload) return
         synchronized(ioLock) {
@@ -146,7 +146,7 @@ class TileDiskStore(
                     }
                 }
                 target.setLastModified(nowMillis)
-                pruneIfNeeded(nowMillis)
+                pruneIfNeeded(nowMillis, preserveFile = target)
             } catch (_: Exception) {
                 tmp.delete()
             }
@@ -181,7 +181,7 @@ class TileDiskStore(
         }
     }
 
-    private fun pruneIfNeeded(nowMillis: Long) {
+    private fun pruneIfNeeded(nowMillis: Long, preserveFile: File? = null) {
         val allFiles = directory.listFiles() ?: return
         val orphanTmpCutoff = nowMillis - ORPHAN_TMP_AGE_MILLIS
         val files = ArrayList<File>(allFiles.size)
@@ -200,6 +200,7 @@ class TileDiskStore(
 
         val remaining = ArrayList<File>(files.size)
         for (file in files) {
+            if (preserveFile != null && file.name == preserveFile.name) continue
             val expired = runCatching {
                 DataInputStream(FileInputStream(file)).use { it.readLong() < nowMillis }
             }.getOrDefault(true)
@@ -455,7 +456,7 @@ class TileCache internal constructor(
 
     private fun shouldSkip(url: String, nowMillis: Long): Boolean {
         if (url.isBlank()) return true
-        if (memory.get(url) != null) return true
+        if (getCached(url) != null) return true
         val failedAt = failures[url]
         if (failedAt != null && nowMillis - failedAt < FAILURE_BACKOFF_MILLIS) return true
         return false
@@ -507,7 +508,7 @@ class TileCache internal constructor(
     }
 
     private suspend fun loadTile(scope: CoroutineScope, url: String): Bitmap? {
-        memory.get(url)?.let { return it }
+        getCached(url)?.let { return it }
         val entry = acquireInFlight(scope, url)
         return awaitAcquiredEntry(url, entry)
     }
@@ -541,7 +542,7 @@ class TileCache internal constructor(
 
         // 3. Network download (bounded concurrency + RainViewer rate limiting + strict host validation)
         return concurrencyLimit.withPermit {
-            memory.get(url)?.let { return@withPermit it }
+            getCached(url)?.let { return@withPermit it }
             val attemptNow = System.currentTimeMillis()
             if (attemptNow < offlineBackoffUntilMillis.get()) return@withPermit null
             if (isOsm && attemptNow < osmBackoffUntilMillis.get()) return@withPermit null
@@ -638,32 +639,40 @@ class TileCache internal constructor(
         }
     }
 
+    internal fun reserveRainViewerSlot(
+        nowMillis: Long,
+        maxPerWindow: Int = RAINVIEWER_MAX_PER_MIN,
+        windowMillis: Long = RATE_WINDOW_MILLIS,
+    ): Pair<Long, Long?> {
+        val safeMax = maxPerWindow.coerceAtLeast(1)
+        val safeWindow = windowMillis.coerceAtLeast(1L)
+        while (rainViewerTimestamps.isNotEmpty() && nowMillis - rainViewerTimestamps.first() >= safeWindow) {
+            rainViewerTimestamps.removeFirst()
+        }
+        return if (rainViewerTimestamps.size < safeMax) {
+            rainViewerTimestamps.addLast(nowMillis)
+            0L to null
+        } else {
+            // Stagger queued callers against the sliding window rather than assigning the same first() slot to all.
+            val anchorIdx = (rainViewerTimestamps.size - safeMax).coerceAtLeast(0)
+            val slotTime = maxOf(nowMillis, rainViewerTimestamps[anchorIdx] + safeWindow)
+            rainViewerTimestamps.addLast(slotTime)
+            (slotTime - nowMillis).coerceAtLeast(0L) to slotTime
+        }
+    }
+
     private suspend fun awaitRainViewerSlot() {
-        var reservedSlot: Long? = null
-        val waitMs = rateLimitMutex.withLock {
-            val now = System.currentTimeMillis()
-            while (rainViewerTimestamps.isNotEmpty() && now - rainViewerTimestamps.first() >= RATE_WINDOW_MILLIS) {
-                rainViewerTimestamps.removeFirst()
-            }
-            if (rainViewerTimestamps.size < RAINVIEWER_MAX_PER_MIN) {
-                rainViewerTimestamps.addLast(now)
-                0L
-            } else {
-                val slotTime = rainViewerTimestamps.first() + RATE_WINDOW_MILLIS
-                rainViewerTimestamps.addLast(slotTime)
-                reservedSlot = slotTime
-                (slotTime - now).coerceAtLeast(0L)
-            }
+        val (waitMs, reservedSlot) = rateLimitMutex.withLock {
+            reserveRainViewerSlot(System.currentTimeMillis())
         }
         if (waitMs > 0L) {
             try {
                 delay(waitMs)
             } catch (ce: CancellationException) {
-                val slotToRelease = reservedSlot
-                if (slotToRelease != null) {
+                if (reservedSlot != null) {
                     withContext(NonCancellable) {
                         rateLimitMutex.withLock {
-                            rainViewerTimestamps.remove(slotToRelease)
+                            rainViewerTimestamps.remove(reservedSlot)
                         }
                     }
                 }

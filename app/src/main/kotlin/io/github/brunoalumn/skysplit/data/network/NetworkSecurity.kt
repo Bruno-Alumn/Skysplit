@@ -276,10 +276,14 @@ object RetryAfterParser {
         defaultMillis: Long,
         minMillis: Long,
         maxMillis: Long,
-    ): Long = when (val parsed = parse(header, nowMillis)) {
-        is ParsedRetryAfter.Delay -> parsed.millis.coerceIn(minMillis, maxMillis)
-        ParsedRetryAfter.Immediate -> minMillis
-        ParsedRetryAfter.AbsentOrInvalid -> defaultMillis.coerceIn(minMillis, maxMillis)
+    ): Long {
+        val lo = minMillis.coerceAtLeast(0L)
+        val hi = maxMillis.coerceAtLeast(lo)
+        return when (val parsed = parse(header, nowMillis)) {
+            is ParsedRetryAfter.Delay -> parsed.millis.coerceIn(lo, hi)
+            ParsedRetryAfter.Immediate -> lo
+            ParsedRetryAfter.AbsentOrInvalid -> defaultMillis.coerceIn(lo, hi)
+        }
     }
 }
 
@@ -304,6 +308,7 @@ class HttpRetryPolicy(
     private val delayFn: suspend (Long) -> Unit = { delay(it) },
 ) {
     suspend fun <T> execute(block: suspend () -> T): T {
+        val safeMaxRetries = maxRetries.coerceAtLeast(0)
         var attempt = 0
         while (true) {
             try {
@@ -311,14 +316,14 @@ class HttpRetryPolicy(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: HttpStatusException) {
-                if (attempt >= maxRetries || !isRetryableStatus(e.code)) {
+                if (attempt >= safeMaxRetries || !isRetryableStatus(e.code)) {
                     throw e
                 }
                 val waitMillis = computeHttpRetryDelayMillis(e, attempt) ?: throw e
                 delayFn(waitMillis)
                 attempt++
             } catch (e: IOException) {
-                if (attempt >= maxRetries || !isRetryableIoException(e)) {
+                if (attempt >= safeMaxRetries || !isRetryableIoException(e)) {
                     throw e
                 }
                 delayFn(computeBackoffMillis(attempt))
@@ -343,10 +348,13 @@ class HttpRetryPolicy(
     }
 
     internal fun computeBackoffMillis(attempt: Int): Long {
+        val safeMax = maxDelayMillis.coerceAtLeast(1L)
+        val safeBase = baseDelayMillis.coerceAtLeast(0L)
         val shift = attempt.coerceIn(0, 10)
-        val raw = (baseDelayMillis * (1L shl shift)).coerceAtMost(maxDelayMillis)
+        val raw = (safeBase * (1L shl shift)).coerceAtMost(safeMax)
         val jitter = jitterProvider().takeIf { it.isFinite() && it > 0.0 } ?: 1.0
-        return (raw.toDouble() * jitter).roundToLong().coerceIn(25L, maxDelayMillis)
+        val safeMin = minOf(25L, safeMax)
+        return (raw.toDouble() * jitter).roundToLong().coerceIn(safeMin, safeMax)
     }
 
     companion object {
@@ -493,7 +501,7 @@ object ValidatedHttp {
             maxBytes = maxBytes,
             maxHops = maxHops,
         )
-        return String(bytes, charset ?: Charsets.UTF_8)
+        return String(bytes, charset ?: Charsets.UTF_8).removePrefix("\uFEFF")
     }
 
     /**
@@ -524,8 +532,7 @@ object ValidatedHttp {
             val response = safeClient.newCall(reqBuilder.build()).awaitResponse()
             val code = response.code
             if (isRedirectCode(code)) {
-                val location = response.header("Location")
-                response.close()
+                val location = response.use { it.header("Location") }
                 if (location.isNullOrBlank()) {
                     throw RedirectSecurityException("Redirect missing Location header")
                 }
@@ -622,7 +629,7 @@ object ValidatedHttp {
 
             override fun onResponse(call: Call, response: Response) {
                 if (cont.isActive) {
-                    cont.resume(response)
+                    cont.resume(response) { _, res, _ -> res.close() }
                 } else {
                     response.close()
                 }

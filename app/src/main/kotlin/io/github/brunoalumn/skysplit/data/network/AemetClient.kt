@@ -14,7 +14,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -141,6 +143,12 @@ class AemetClient(
                 apiKey = null,
                 allowlist = HostAllowlist.AEMET_OPENDATA,
             )
+            if (hourlyText.removePrefix("\uFEFF").trimStart().startsWith("{")) {
+                val dataEnvelope = AemetParsers.parseEnvelope(hourlyText)
+                if (dataEnvelope != null && dataEnvelope.estado != 0) {
+                    throw AemetEnvelopeException(dataEnvelope.estado, dataEnvelope.descripcion)
+                }
+            }
             val timeZone = TimeZone.getTimeZone(AemetCoverage.timeZoneIdFor(city.latitude, city.longitude))
             AemetParsers.parseHourlyForecast(hourlyText, timeZone = timeZone, fetchedAtMillis = nowMillis)
         } catch (ce: CancellationException) {
@@ -501,26 +509,50 @@ object AemetParsers {
         return GEO_ID_REGEX.find(html)?.groupValues?.getOrNull(1)
     }
 
+    @Serializable
+    private data class AemetApiEnvelopeDto(
+        val estado: JsonElement? = null,
+        val descripcion: String? = null,
+        val datos: String? = null,
+        val metadatos: String? = null,
+    )
+
     fun parseEnvelope(jsonText: String): AemetApiEnvelope? = runCatching {
-        json.decodeFromString(AemetApiEnvelope.serializer(), jsonText)
+        val clean = jsonText.removePrefix("\uFEFF")
+        val dto = json.decodeFromString(AemetApiEnvelopeDto.serializer(), clean)
+        val parsedEstado = parseLocalizedDouble(dto.estado)?.let { value ->
+            val intVal = value.toInt()
+            if (kotlin.math.abs(value - intVal.toDouble()) < 1e-6) intVal else 0
+        } ?: 0
+        AemetApiEnvelope(
+            estado = parsedEstado,
+            descripcion = dto.descripcion,
+            datos = dto.datos,
+            metadatos = dto.metadatos,
+        )
     }.getOrNull()
 
     @Serializable
     private data class MaestroEntryDto(
-        val id: String? = null,
+        val id: JsonElement? = null,
         val latitud_dec: JsonElement? = null,
         val longitud_dec: JsonElement? = null,
     )
 
     fun parseMaestroMunicipios(jsonText: String): List<AemetMaestroMunicipality> {
-        if (jsonText.isBlank()) return emptyList()
+        val clean = jsonText.removePrefix("\uFEFF")
+        if (clean.isBlank()) return emptyList()
         val entries = runCatching {
-            json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(MaestroEntryDto.serializer()), jsonText)
+            json.decodeFromString(
+                kotlinx.serialization.builtins.ListSerializer(MaestroEntryDto.serializer().nullable),
+                clean,
+            )
         }.getOrNull() ?: return emptyList()
 
         val result = ArrayList<AemetMaestroMunicipality>(entries.size)
         for (entry in entries) {
-            val rawId = entry.id ?: continue
+            if (entry == null) continue
+            val rawId = jsonElementText(entry.id) ?: continue
             val id = ID_DIGITS_REGEX.find(rawId)?.groupValues?.getOrNull(1) ?: continue
             val lat = parseLocalizedDouble(entry.latitud_dec) ?: continue
             val lon = parseLocalizedDouble(entry.longitud_dec) ?: continue
@@ -568,28 +600,28 @@ object AemetParsers {
 
     @Serializable
     private data class HourlyPredictionDto(
-        val dia: List<HourlyDayDto>? = null,
+        val dia: List<HourlyDayDto?>? = null,
     )
 
     @Serializable
     private data class HourlyDayDto(
         val fecha: String? = null,
-        val estadoCielo: List<ForecastDataDto>? = null,
-        val precipitacion: List<ForecastDataDto>? = null,
-        val probPrecipitacion: List<ForecastDataDto>? = null,
-        val nieve: List<ForecastDataDto>? = null,
-        val temperatura: List<ForecastDataDto>? = null,
-        val sensTermica: List<ForecastDataDto>? = null,
-        val humedadRelativa: List<ForecastDataDto>? = null,
-        val vientoAndRachaMax: List<ForecastDataDto>? = null,
+        val estadoCielo: List<ForecastDataDto?>? = null,
+        val precipitacion: List<ForecastDataDto?>? = null,
+        val probPrecipitacion: List<ForecastDataDto?>? = null,
+        val nieve: List<ForecastDataDto?>? = null,
+        val temperatura: List<ForecastDataDto?>? = null,
+        val sensTermica: List<ForecastDataDto?>? = null,
+        val humedadRelativa: List<ForecastDataDto?>? = null,
+        val vientoAndRachaMax: List<ForecastDataDto?>? = null,
     )
 
     @Serializable
     private data class ForecastDataDto(
         val periodo: String? = null,
         val value: JsonElement? = null,
-        val direccion: List<String>? = null,
-        val velocidad: List<JsonElement>? = null,
+        val direccion: JsonElement? = null,
+        val velocidad: JsonElement? = null,
     )
 
     fun parseHourlyForecast(
@@ -597,10 +629,11 @@ object AemetParsers {
         timeZone: TimeZone,
         fetchedAtMillis: Long,
     ): ModelForecast {
+        val clean = jsonText.removePrefix("\uFEFF")
         val list = try {
             json.decodeFromString(
-                kotlinx.serialization.builtins.ListSerializer(HourlyResultDto.serializer()),
-                jsonText,
+                kotlinx.serialization.builtins.ListSerializer(HourlyResultDto.serializer().nullable),
+                clean,
             )
         } catch (_: Exception) {
             return ModelForecast(
@@ -623,12 +656,15 @@ object AemetParsers {
         val allTimes = LinkedHashSet<Long>()
 
         for (result in list) {
+            if (result == null) continue
             for (day in result.prediccion?.dia.orEmpty()) {
+                if (day == null) continue
                 val dateYmd = day.fecha?.substringBefore('T')?.trim().orEmpty()
                 if (dateYmd.length != 10) continue
 
                 val skySeen = HashMap<Int, Int>()
                 day.estadoCielo?.forEach { entry ->
+                    if (entry == null) return@forEach
                     val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, skySeen) ?: return@forEach
                     val code = jsonElementText(entry.value)?.trim().orEmpty()
                     if (code.isNotEmpty()) {
@@ -639,6 +675,7 @@ object AemetParsers {
 
                 val tempSeen = HashMap<Int, Int>()
                 day.temperatura?.forEach { entry ->
+                    if (entry == null) return@forEach
                     val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, tempSeen) ?: return@forEach
                     val value = parseLocalizedDouble(entry.value) ?: return@forEach
                     tempMap[ts] = value
@@ -647,6 +684,7 @@ object AemetParsers {
 
                 val feelsSeen = HashMap<Int, Int>()
                 day.sensTermica?.forEach { entry ->
+                    if (entry == null) return@forEach
                     val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, feelsSeen) ?: return@forEach
                     val value = parseLocalizedDouble(entry.value) ?: return@forEach
                     feelsMap[ts] = value
@@ -655,6 +693,7 @@ object AemetParsers {
 
                 val precipSeen = HashMap<Int, Int>()
                 day.precipitacion?.forEach { entry ->
+                    if (entry == null) return@forEach
                     val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, precipSeen) ?: return@forEach
                     val value = parsePrecipitationMm(jsonElementText(entry.value)) ?: return@forEach
                     precipMap[ts] = value
@@ -663,6 +702,7 @@ object AemetParsers {
 
                 val snowSeen = HashMap<Int, Int>()
                 day.nieve?.forEach { entry ->
+                    if (entry == null) return@forEach
                     val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, snowSeen) ?: return@forEach
                     val value = parsePrecipitationMm(jsonElementText(entry.value)) ?: return@forEach
                     val existing = precipMap[ts]
@@ -673,7 +713,8 @@ object AemetParsers {
                 }
 
                 day.probPrecipitacion?.forEach { entry ->
-                    val value = parseLocalizedDouble(entry.value) ?: return@forEach
+                    if (entry == null) return@forEach
+                    val value = parseLocalizedDouble(entry.value)?.takeIf { it >= -1e-6 } ?: return@forEach
                     val clamped = value.coerceIn(0.0, 100.0)
                     val periodHours = expandPeriodHours(entry.periodo)
                     for (hour in periodHours) {
@@ -685,8 +726,9 @@ object AemetParsers {
 
                 val humiditySeen = HashMap<Int, Int>()
                 day.humedadRelativa?.forEach { entry ->
+                    if (entry == null) return@forEach
                     val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, humiditySeen) ?: return@forEach
-                    val value = parseLocalizedDouble(entry.value) ?: return@forEach
+                    val value = parseLocalizedDouble(entry.value)?.takeIf { it >= -1e-6 } ?: return@forEach
                     humidityMap[ts] = value.coerceIn(0.0, 100.0)
                     allTimes.add(ts)
                 }
@@ -696,20 +738,23 @@ object AemetParsers {
                 val windSeen = HashMap<Int, Int>()
                 val gustSeen = HashMap<Int, Int>()
                 day.vientoAndRachaMax?.forEach { entry ->
-                    val hasWindFields = !entry.direccion.isNullOrEmpty() || !entry.velocidad.isNullOrEmpty()
-                    val gustKmh = parseLocalizedDouble(entry.value)?.takeIf { it >= 0.0 }
+                    if (entry == null) return@forEach
+                    val dirText = firstNonBlankText(entry.direccion)
+                    val speedText = firstNonBlankText(entry.velocidad)
+                    val hasWindFields = dirText != null || speedText != null
+                    val gustKmh = parseLocalizedDouble(entry.value)?.takeIf { it >= -1e-6 }?.coerceAtLeast(0.0)
                     if (hasWindFields) {
                         val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, windSeen)
                         if (ts != null) {
                             var touched = false
-                            entry.direccion?.firstOrNull()?.let { dir ->
-                                parseSpanishWindDirectionDeg(dir)?.let { deg ->
+                            if (dirText != null) {
+                                parseSpanishWindDirectionDeg(dirText)?.let { deg ->
                                     windDirMap[ts] = deg
                                     touched = true
                                 }
                             }
-                            entry.velocidad?.firstOrNull()?.let { spdElem ->
-                                parseLocalizedDouble(spdElem)?.takeIf { it >= 0.0 }?.let { speedKmh ->
+                            if (speedText != null) {
+                                parseLocalizedDouble(speedText)?.takeIf { it >= -1e-6 }?.coerceAtLeast(0.0)?.let { speedKmh ->
                                     windSpeedMap[ts] = speedKmh * KMH_TO_MS
                                     touched = true
                                 }
@@ -799,6 +844,14 @@ object AemetParsers {
     private fun jsonElementText(element: JsonElement?): String? =
         (element as? JsonPrimitive)?.contentOrNull
 
+    private fun firstNonBlankText(element: JsonElement?): String? = when (element) {
+        is JsonPrimitive -> element.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        is JsonArray -> element.firstNotNullOfOrNull { item ->
+            (item as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+        }
+        else -> null
+    }
+
     private fun parseLocalizedDouble(element: JsonElement?): Double? =
         parseLocalizedDouble(jsonElementText(element))
 
@@ -810,13 +863,15 @@ object AemetParsers {
     }
 
     /**
-     * Parses AEMET precipitation strings: `"Ip"` (inapreciable / trace) -> `0.0`, numeric strings -> mm.
+     * Parses AEMET precipitation strings: `"Ip"` (inapreciable / trace) -> `0.0`, non-negative numbers -> mm,
+     * and clearly negative corrupt values (`< -1e-6`) -> `null`.
      */
     fun parsePrecipitationMm(raw: String?): Double? {
         val text = raw?.trim().orEmpty()
         if (text.isEmpty()) return null
         if (text.equals("Ip", ignoreCase = true)) return 0.0
-        return parseLocalizedDouble(text)?.coerceAtLeast(0.0)
+        val parsed = parseLocalizedDouble(text) ?: return null
+        return if (parsed >= -1e-6) parsed.coerceAtLeast(0.0) else null
     }
 
     /**

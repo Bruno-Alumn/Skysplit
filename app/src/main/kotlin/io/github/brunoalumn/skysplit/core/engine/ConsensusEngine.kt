@@ -302,16 +302,16 @@ object ConsensusEngine {
                 pt.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 }?.let {
                     precipBuf[precipN] = it; precipWBuf[precipN] = w; precipN++; if (ranked) precipRankedN++
                 }
-                pt.precipitationProbabilityPct?.takeIf { it.isFinite() }?.let {
+                pt.precipitationProbabilityPct?.takeIf { it.isFinite() && it >= -EPSILON }?.let {
                     probBuf[probN] = it.coerceIn(0.0, 100.0); probWBuf[probN] = w; probN++; if (ranked) probRankedN++
                 }
-                pt.cloudCoverPct?.takeIf { it.isFinite() }?.let {
+                pt.cloudCoverPct?.takeIf { it.isFinite() && it >= -EPSILON }?.let {
                     cloudBuf[cloudN] = it.coerceIn(0.0, 100.0); cloudWBuf[cloudN] = w; cloudN++; if (ranked) cloudRankedN++
                 }
-                pt.humidityPct?.takeIf { it.isFinite() }?.let {
+                pt.humidityPct?.takeIf { it.isFinite() && it >= -EPSILON }?.let {
                     humidityBuf[humidityN] = it.coerceIn(0.0, 100.0); humidityWBuf[humidityN] = w; humidityN++; if (ranked) humidityRankedN++
                 }
-                pt.pressureHpa?.takeIf { it.isFinite() }?.let {
+                pt.pressureHpa?.takeIf { it.isFinite() && it in 800.0..1100.0 }?.let {
                     pressureBuf[pressureN] = it; pressureWBuf[pressureN] = w; pressureN++; if (ranked) pressureRankedN++
                 }
                 pt.uvIndex?.takeIf { it.isFinite() && it >= 0.0 }?.let {

@@ -202,7 +202,7 @@ object AccuracyEngine {
     /** Deserializes an [AccuracyHistoryFile] from JSON, sanitizing corrupt fields and enforcing storage bounds. */
     fun decodeHistory(text: String, fallbackCityId: String = ""): AccuracyHistoryFile {
         return runCatching {
-            sanitizeHistory(json.decodeFromString(AccuracyHistoryFile.serializer(), text))
+            sanitizeHistory(json.decodeFromString(AccuracyHistoryFile.serializer(), text.removePrefix("\uFEFF")))
         }.getOrElse {
             AccuracyHistoryFile(cityId = fallbackCityId)
         }

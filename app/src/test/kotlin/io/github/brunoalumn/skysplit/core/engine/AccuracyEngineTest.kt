@@ -724,5 +724,11 @@ class AccuracyEngineTest {
         )
         val prunedBias = AccuracyEngine.prune(corruptBiasHistory, baseUtc)
         assertEquals(-4.0, prunedBias.buckets[0].temperatureBiasSum, 1e-6)
+
+        // 6. decodeHistory strips UTF-8 BOM cleanly without dropping verified history
+        val encoded = AccuracyEngine.encodeHistory(prunedBias)
+        val decodedBom = AccuracyEngine.decodeHistory("\uFEFF$encoded", fallbackCityId = "fallback")
+        assertEquals("bias", decodedBom.cityId)
+        assertEquals(1, decodedBom.buckets.size)
     }
 }

@@ -105,7 +105,7 @@ object ForecastAligner {
         if (size == 0) return emptyArray()
         if (points.isEmpty()) return arrayOfNulls(size)
 
-        val ordered = if (isSorted(points)) points else points.sortedBy { it.epochMillis }
+        val ordered = if (isStrictlyIncreasing(points)) points else sortAndDeduplicate(points)
         val pointCount = ordered.size
         val result = arrayOfNulls<ForecastPoint>(size)
         var cursor = -1
@@ -149,7 +149,9 @@ object ForecastAligner {
                 val periodEnd = effectivePrecipitationEnd(pt, nextPt)
                 if (pt.epochMillis >= hourEnd || periodEnd <= time) return
 
-                val prob = pt.precipitationProbabilityPct?.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0)
+                val prob = pt.precipitationProbabilityPct
+                    ?.takeIf { it.isFinite() && it >= -1e-6 }
+                    ?.coerceIn(0.0, 100.0)
                 if (prob != null && (maxProb == null || prob > maxProb!!)) {
                     maxProb = prob
                 }
@@ -276,11 +278,42 @@ object ForecastAligner {
         return if (shifted >= divisor || shifted == 0.0) 0.0 else shifted
     }
 
-    private fun isSorted(points: List<ForecastPoint>): Boolean {
+    private fun isStrictlyIncreasing(points: List<ForecastPoint>): Boolean {
         for (i in 1 until points.size) {
-            if (points[i].epochMillis < points[i - 1].epochMillis) return false
+            if (points[i].epochMillis <= points[i - 1].epochMillis) return false
         }
         return true
+    }
+
+    private fun sortAndDeduplicate(points: List<ForecastPoint>): List<ForecastPoint> {
+        val sorted = points.sortedBy { it.epochMillis }
+        val merged = ArrayList<ForecastPoint>(sorted.size)
+        for (pt in sorted) {
+            val prev = merged.lastOrNull()
+            if (prev != null && prev.epochMillis == pt.epochMillis) {
+                merged[merged.lastIndex] = ForecastPoint(
+                    epochMillis = pt.epochMillis,
+                    temperatureC = pt.temperatureC ?: prev.temperatureC,
+                    apparentTemperatureC = pt.apparentTemperatureC ?: prev.apparentTemperatureC,
+                    dewPointC = pt.dewPointC ?: prev.dewPointC,
+                    windSpeedMs = pt.windSpeedMs ?: prev.windSpeedMs,
+                    windGustsMs = pt.windGustsMs ?: prev.windGustsMs,
+                    windDirectionDeg = pt.windDirectionDeg ?: prev.windDirectionDeg,
+                    precipitationMm = pt.precipitationMm ?: prev.precipitationMm,
+                    precipitationProbabilityPct = pt.precipitationProbabilityPct ?: prev.precipitationProbabilityPct,
+                    cloudCoverPct = pt.cloudCoverPct ?: prev.cloudCoverPct,
+                    humidityPct = pt.humidityPct ?: prev.humidityPct,
+                    pressureHpa = pt.pressureHpa ?: prev.pressureHpa,
+                    uvIndex = pt.uvIndex ?: prev.uvIndex,
+                    weatherCode = pt.weatherCode ?: prev.weatherCode,
+                    precipitationStepHours = if (pt.precipitationMm != null) pt.precipitationStepHours else prev.precipitationStepHours,
+                    precipitationStepTotalMm = pt.precipitationStepTotalMm ?: prev.precipitationStepTotalMm,
+                )
+            } else {
+                merged.add(pt)
+            }
+        }
+        return merged
     }
 
     private fun interpolateScalar(

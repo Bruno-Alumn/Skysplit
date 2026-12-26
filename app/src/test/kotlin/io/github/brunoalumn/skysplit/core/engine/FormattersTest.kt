@@ -286,4 +286,40 @@ class FormattersTest {
         assertEquals("90.00,0.00", northPoleB.coordKey)
         assertEquals(0.0, Formatters.distanceMeters(90.0, 45.0, 90.0, -120.0), 1e-6)
     }
+
+    @Test
+    fun `half-away-from-zero rounding parity, signed-zero prevention, RTL BiDi pressure delta, and delta vs absolute temperature conversions`() {
+        // 1. Half-away-from-zero (HALF_UP) rounding parity with Swift Double.rounded()
+        assertEquals("0.1", Formatters.formatNumber(0.05, 1, Locale.US))
+        assertEquals("−0.1", Formatters.formatNumber(-0.05, 1, Locale.US))
+        assertEquals("0.0", Formatters.formatNumber(-0.04, 1, Locale.US))
+        assertEquals("3", Formatters.formatNumber(2.5, 0, Locale.US))
+        assertEquals("−3", Formatters.formatNumber(-2.5, 0, Locale.US))
+
+        // 2. formatPressureDelta never emits "+0.0" or "−0.0" at half-step boundaries
+        assertEquals("+0.1", Formatters.formatPressureDelta(0.05, PressureUnit.HPA, locale = Locale.US))
+        assertEquals("−0.1", Formatters.formatPressureDelta(-0.05, PressureUnit.HPA, locale = Locale.US))
+        assertEquals("0.0", Formatters.formatPressureDelta(0.04, PressureUnit.HPA, locale = Locale.US))
+        assertEquals("0.0", Formatters.formatPressureDelta(-0.04, PressureUnit.HPA, locale = Locale.US))
+        assertEquals("+0.01 inHg", Formatters.formatPressureDelta(0.005 / 0.029529983071445, PressureUnit.INHG, includeUnit = true, locale = Locale.US))
+        assertEquals("−0.01 inHg", Formatters.formatPressureDelta(-0.005 / 0.029529983071445, PressureUnit.INHG, includeUnit = true, locale = Locale.US))
+
+        // 3. formatPressureDelta wraps signed values in BiDi LTR isolate (LRI..PDI) for RTL locales
+        val arLocale = Locale.forLanguageTag("ar-EG")
+        val arNegDelta = Formatters.formatPressureDelta(-2.4, PressureUnit.HPA, locale = arLocale)
+        assertTrue(arNegDelta.startsWith("\u2066") && arNegDelta.endsWith("\u2069"), "RTL negative pressure delta missing LRI..PDI: $arNegDelta")
+        val arPosDelta = Formatters.formatPressureDelta(2.4, PressureUnit.HPA, locale = arLocale)
+        assertTrue(arPosDelta.startsWith("\u2066") && arPosDelta.endsWith("\u2069"), "RTL positive pressure delta missing LRI..PDI: $arPosDelta")
+
+        // 4. formatPrecipitation compactZero boundary at 0.05 mm never emits "0.0 mm"
+        assertEquals("0 mm", Formatters.formatPrecipitation(0.049, PrecipUnit.MM, compactZero = true, locale = Locale.US))
+        assertEquals("0.1 mm", Formatters.formatPrecipitation(0.05, PrecipUnit.MM, compactZero = true, locale = Locale.US))
+        assertEquals("0 in", Formatters.formatPrecipitation(0.004 * 25.4, PrecipUnit.INCHES, compactZero = true, locale = Locale.US))
+        assertEquals("0.01 in", Formatters.formatPrecipitation(0.005 * 25.4, PrecipUnit.INCHES, compactZero = true, locale = Locale.US))
+
+        // 5. Delta vs absolute temperature conversion parity (°F delta = ΔC * 9/5, NOT + 32)
+        assertEquals("32°F", Formatters.formatTemperature(0.0, TempUnit.FAHRENHEIT, includeUnitSymbol = true, locale = Locale.US))
+        assertEquals("±4.5°", Formatters.formatHalfSpread(5.0, TempUnit.FAHRENHEIT, locale = Locale.US))
+        assertEquals("9.0°", Formatters.formatDelta(5.0, io.github.brunoalumn.skysplit.core.model.MetricKind.TEMP, tempUnit = TempUnit.FAHRENHEIT, locale = Locale.US))
+    }
 }

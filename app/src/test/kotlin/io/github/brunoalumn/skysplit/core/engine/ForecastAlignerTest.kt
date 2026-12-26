@@ -173,11 +173,11 @@ class ForecastAlignerTest {
         assertNull(aligned[0]?.precipitationMm)
         assertEquals(100.0, aligned[0]?.precipitationProbabilityPct!!, 1e-6)
 
-        // Hour 1 & 2: finite values intact; negative probability clamped to 0
+        // Hour 1 & 2: finite values intact; corrupt negative probability rejected as null
         assertEquals(14.0, aligned[1]?.temperatureC!!, 1e-6)
         assertNull(aligned[1]?.precipitationMm)
         assertEquals(1.2, aligned[2]?.precipitationMm!!, 1e-6)
-        assertEquals(0.0, aligned[2]?.precipitationProbabilityPct!!, 1e-6)
+        assertNull(aligned[2]?.precipitationProbabilityPct)
     }
 
     @Test
@@ -316,5 +316,74 @@ class ForecastAlignerTest {
         val santiagoGrid = ForecastAligner.buildLocalDaysGrid(santiagoDayStart, daysAfterToday = 2, timeZone = santiago)
         val santiagoBlocks = ForecastAligner.localBlocks(santiagoGrid, stepHours = 24, timeZone = santiago)
         assertEquals(listOf(23, 24, 24), santiagoBlocks.map { it.count() })
+    }
+
+    @Test
+    fun `align merges duplicate timestamps cleanly and aligns Open-Meteo, MET Norway, and AEMET identically across DST transitions`() {
+        // Duplicate timestamp where first carries temp and second carries precip (or overrides temp)
+        val duplicatePoints = listOf(
+            ForecastPoint(epochMillis = noonUtc, temperatureC = 10.0, precipitationMm = null),
+            ForecastPoint(epochMillis = noonUtc, temperatureC = null, precipitationMm = 1.5),
+            ForecastPoint(epochMillis = noonUtc + 2 * hourMs, temperatureC = 14.0, precipitationMm = 0.0),
+        )
+        val grid = ForecastAligner.buildHourlyGrid(noonUtc, 3)
+        val aligned = ForecastAligner.align(duplicatePoints, grid)
+        assertEquals(10.0, aligned[0]?.temperatureC!!, 1e-6)
+        assertEquals(1.5, aligned[0]?.precipitationMm!!, 1e-6)
+        assertEquals(12.0, aligned[1]?.temperatureC!!, 1e-6) // interpolated cleanly across merged point!
+        assertEquals(14.0, aligned[2]?.temperatureC!!, 1e-6)
+
+        // Cross-provider DST fall-back alignment in Europe/Madrid (2026-10-25: 02:00 CEST -> 02:00 CET)
+        val madridTz = TimeZone.getTimeZone("Europe/Madrid")
+        val t00CestSec = 1_792_879_200L // 2026-10-24T22:00:00Z = 2026-10-25 00:00 CEST
+        val omJson = """
+            {
+              "hourly": {
+                "time": [$t00CestSec, ${t00CestSec + 3600}, ${t00CestSec + 7200}, ${t00CestSec + 10800}, ${t00CestSec + 14400}],
+                "temperature_2m": [15.0, 14.0, 13.0, 12.0, 11.0]
+              }
+            }
+        """.trimIndent()
+        val metJson = """
+            {
+              "properties": {
+                "timeseries": [
+                  {"time":"2026-10-24T22:00:00Z","data":{"instant":{"details":{"air_temperature":15.0}}}},
+                  {"time":"2026-10-24T23:00:00Z","data":{"instant":{"details":{"air_temperature":14.0}}}},
+                  {"time":"2026-10-25T00:00:00Z","data":{"instant":{"details":{"air_temperature":13.0}}}},
+                  {"time":"2026-10-25T01:00:00Z","data":{"instant":{"details":{"air_temperature":12.0}}}},
+                  {"time":"2026-10-25T02:00:00Z","data":{"instant":{"details":{"air_temperature":11.0}}}}
+                ]
+              }
+            }
+        """.trimIndent()
+        val aemetJson = """
+            [{
+              "prediccion": {
+                "dia": [{
+                  "fecha": "2026-10-25T00:00:00",
+                  "temperatura": [
+                    {"value":"15","periodo":"00"},
+                    {"value":"14","periodo":"01"},
+                    {"value":"13","periodo":"02"},
+                    {"value":"12","periodo":"02"},
+                    {"value":"11","periodo":"03"}
+                  ]
+                }]
+              }
+            }]
+        """.trimIndent()
+        val om = io.github.brunoalumn.skysplit.data.network.ForecastParsers.parseOpenMeteoForecast(omJson, WeatherModel.GFS, 1L)
+        val met = io.github.brunoalumn.skysplit.data.network.ForecastParsers.parseMetNorwayForecast(metJson, 1L)
+        val aemet = io.github.brunoalumn.skysplit.data.network.AemetParsers.parseHourlyForecast(aemetJson, madridTz, 1L)
+        val dstGrid = ForecastAligner.buildHourlyGrid(t00CestSec * 1000L, 5)
+        assertEquals(
+            ForecastAligner.align(om, dstGrid).map { it?.temperatureC },
+            ForecastAligner.align(met, dstGrid).map { it?.temperatureC },
+        )
+        assertEquals(
+            ForecastAligner.align(om, dstGrid).map { it?.temperatureC },
+            ForecastAligner.align(aemet, dstGrid).map { it?.temperatureC },
+        )
     }
 }

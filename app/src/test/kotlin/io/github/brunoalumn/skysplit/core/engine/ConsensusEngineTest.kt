@@ -1093,6 +1093,47 @@ class ConsensusEngineTest {
         assertEquals(24, madridComp.days[1].sparkline.size)
     }
 
+    @Test
+    fun `compute rejects negative humidity, cloud cover, precip probability, and out-of-range pressure instead of clamping to zero`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to ModelForecast(
+                model = WeatherModel.ECMWF,
+                fetchedAtMillis = summerMorningUtc,
+                points = listOf(
+                    ForecastPoint(
+                        epochMillis = summerMorningUtc,
+                        temperatureC = 20.0,
+                        windSpeedMs = -5.0,
+                        windGustsMs = -8.0,
+                        precipitationMm = -2.0,
+                        precipitationProbabilityPct = -15.0,
+                        cloudCoverPct = -25.0,
+                        humidityPct = -10.0,
+                        pressureHpa = 50.0,
+                        uvIndex = -3.0,
+                    ),
+                ),
+            ),
+        )
+        val comp = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = setOf(WeatherModel.ECMWF),
+            nowMillis = summerMorningUtc,
+        )
+        assertEquals(1, comp.hourly.size)
+        val h0 = comp.hourly[0]
+        assertEquals(20.0, h0.temperatureC?.median)
+        assertNull(h0.windSpeedMs)
+        assertNull(h0.windGustsMs)
+        assertNull(h0.precipitationMm)
+        assertNull(h0.precipitationProbabilityPct, "Corrupt negative precip prob must be rejected, not coerced to 0%")
+        assertNull(h0.cloudCoverPct, "Corrupt negative cloud cover must be rejected, not coerced to 0%")
+        assertNull(h0.humidityPct, "Corrupt negative humidity must be rejected, not coerced to 0%")
+        assertNull(h0.pressureHpa, "Out-of-range pressure 50 hPa must be rejected")
+        assertNull(h0.uvIndex)
+    }
+
     private fun utcMidnight(year: Int, month: Int, day: Int): Long {
         return java.util.Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
             clear()

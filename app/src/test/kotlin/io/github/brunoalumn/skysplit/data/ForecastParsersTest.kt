@@ -485,4 +485,229 @@ class ForecastParsersTest {
             release.countDown()
         }
     }
+
+    @Test
+    fun `parsers strip UTF-8 BOM, tolerate string-encoded and malformed array elements, deduplicate unsorted timestamps, and reject negative percentages`() {
+        val t0 = 1_766_534_400L // 2025-12-24T00:00:00Z
+        val bom = "\uFEFF"
+
+        // 1. Open-Meteo: BOM + unsorted/duplicate timestamps + string-encoded numbers + float WMO code + null time + negative humidity/cloud/prob + mismatched array lengths
+        val openMeteoMalformed = bom + """
+            {
+              "hourly": {
+                "time": [${t0 + 7200}, $t0, null, ${t0 + 3600}, "$t0", ${t0 + 10800}],
+                "temperature_2m": ["12.0", 9.0, 99.0, "11.0", "10.0"],
+                "precipitation": ["0.3", 0.0, 5.0, "0.3", 0.0, "0.3"],
+                "precipitation_probability": [-15.0, 10, 50, "60", 10, 60],
+                "wind_speed_10m": ["6.0", -2.0, 1.0, "5.0", "4.0"],
+                "wind_gusts_10m": [-1.0, 7.0, 1.0, "9.0", "8.0"],
+                "cloud_cover": [-20.0, 30, 50, "70", "50"],
+                "relative_humidity_2m": [-5.0, 40, 50, "80", "75"],
+                "uv_index": [-0.5, 1.0, 1.0, "2.5", "0.0"],
+                "weather_code": [61.0, 1, 2, "61", 3.0]
+              }
+            }
+        """.trimIndent()
+        val om = ForecastParsers.parseOpenMeteoForecast(openMeteoMalformed, WeatherModel.ECMWF, fetchedAtMillis = 100L)
+        assertNull(om.error, "BOM + malformed Open-Meteo cells must not fail whole forecast: ${om.error}")
+        assertEquals(3, om.points.size) // t0, t0+3600, t0+7200 (t0+10800 has no temp/wind so trimmed; duplicate t0 collapsed)
+        assertEquals(listOf(t0 * 1000L, (t0 + 3600L) * 1000L, (t0 + 7200L) * 1000L), om.points.map { it.epochMillis })
+        assertEquals(10.0, om.points[0].temperatureC) // latest duplicate t0 wins
+        assertEquals(4.0, om.points[0].windSpeedMs)
+        assertEquals(75.0, om.points[0].humidityPct)
+        assertEquals(3, om.points[0].weatherCode) // float-encoded 3.0 parsed cleanly
+        // Shifted precipitation/probability resolved by timestamp (t + 3600) even when input was unsorted & duplicated
+        assertEquals(0.3, om.points[0].precipitationMm)
+        assertEquals(60.0, om.points[0].precipitationProbabilityPct)
+        // 3h ECMWF step total restored cleanly despite duplicate & unsorted input
+        assertEquals(3, om.points[0].precipitationStepHours)
+        assertEquals(0.9, om.points[0].precipitationStepTotalMm)
+        // Negative humidity, cloud cover, precip prob, wind gusts, UV rejected as null
+        assertNull(om.points[2].humidityPct)
+        assertNull(om.points[2].cloudCoverPct)
+        assertNull(om.points[2].windGustsMs)
+        assertNull(om.points[2].uvIndex)
+        assertNull(om.points[1].precipitationProbabilityPct) // slot t0+7200 had -15.0 prob shifted onto t0+3600
+
+        // 2. Open-Meteo observations: BOM + unsorted & duplicate timestamps
+        val obsMalformed = bom + """
+            {
+              "hourly": {
+                "time": [${t0 + 3600}, $t0, "$t0"],
+                "temperature_2m": ["15.0", 13.0, "14.2"],
+                "wind_speed_10m": ["3.1", 1.0, "2.5"],
+                "precipitation": ["1.2", 0.0, 0.0]
+              }
+            }
+        """.trimIndent()
+        val obs = ForecastParsers.parseOpenMeteoObservations(obsMalformed)
+        assertEquals(2, obs.size)
+        assertEquals(t0 * 1000L, obs[0].epochMillis)
+        assertEquals(14.2, obs[0].temperatureC)
+        assertEquals(1.2, obs[0].precipitationMm)
+        assertEquals((t0 + 3600L) * 1000L, obs[1].epochMillis)
+
+        // 3. MET Norway: BOM + null step + duplicate timestamp + string-encoded number + negative humidity/cloud/prob
+        val metMalformed = bom + """
+            {
+              "properties": {
+                "timeseries": [
+                  null,
+                  {
+                    "time": "2026-06-15T12:00:00Z",
+                    "data": {
+                      "instant": {
+                        "details": {
+                          "air_temperature": "19.0",
+                          "cloud_area_fraction": -10.0,
+                          "relative_humidity": -5.0,
+                          "wind_speed": 3.0
+                        }
+                      },
+                      "next_1_hours": {
+                        "details": { "precipitation_amount": 0.2, "probability_of_precipitation": -20.0 }
+                      }
+                    }
+                  },
+                  {
+                    "time": "2026-06-15T12:00:00Z",
+                    "data": {
+                      "instant": {
+                        "details": {
+                          "air_temperature": "21.5",
+                          "cloud_area_fraction": -10.0,
+                          "relative_humidity": -5.0,
+                          "wind_speed": "4.2"
+                        }
+                      },
+                      "next_1_hours": {
+                        "details": { "precipitation_amount": "0.5", "probability_of_precipitation": -20.0 }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val met = ForecastParsers.parseMetNorwayForecast(metMalformed, fetchedAtMillis = 100L)
+        assertNull(met.error)
+        assertEquals(1, met.points.size) // duplicate collapsed
+        assertEquals(21.5, met.points[0].temperatureC)
+        assertEquals(4.2, met.points[0].windSpeedMs)
+        assertEquals(0.5, met.points[0].precipitationMm)
+        assertNull(met.points[0].cloudCoverPct)
+        assertNull(met.points[0].humidityPct)
+        assertNull(met.points[0].precipitationProbabilityPct)
+
+        // 4. Air Quality: BOM + unsorted/duplicate + null time + string numbers
+        val aqMalformed = bom + """
+            {
+              "hourly": {
+                "time": [${t0 + 3600}, null, $t0, "$t0"],
+                "european_aqi": ["30", 10, 15, "22.4"],
+                "pm2_5": ["9.5", 1.0, 2.0, "6.5"]
+              }
+            }
+        """.trimIndent()
+        val aq = ForecastParsers.parseOpenMeteoAirQuality(aqMalformed, cityId = "c1", fetchedAtMillis = 10L)
+        assertNotNull(aq)
+        assertEquals(2, aq!!.points.size)
+        assertEquals(t0 * 1000L, aq.points[0].epochMillis)
+        assertEquals(22, aq.points[0].europeanAqi)
+        assertEquals((t0 + 3600L) * 1000L, aq.points[1].epochMillis)
+        assertEquals(30, aq.points[1].europeanAqi)
+
+        // 5. Geocoding: BOM + one null & one malformed entry do not drop valid city
+        val geoMalformed = bom + """
+            {
+              "results": [
+                null,
+                { "id": 99 },
+                { "id": 1, "name": "Oslo", "latitude": 59.9139, "longitude": 10.7522, "country": "Norway", "country_code": "NO", "timezone": "Europe/Oslo" }
+              ]
+            }
+        """.trimIndent()
+        val cities = ForecastParsers.parseOpenMeteoGeocoding(geoMalformed)
+        assertEquals(1, cities.size)
+        assertEquals("Oslo", cities[0].name)
+
+        // 6. Official warnings: BOM + null entry + string BrightSky id + inverted window filtered
+        val nowMillis = ForecastParsers.parseIso8601UtcMillis("2026-12-25T10:00:00Z")!!
+        val nwsBom = bom + """
+            {
+              "features": [
+                null,
+                {
+                  "id": "nws-ok",
+                  "properties": {
+                    "status": "Actual",
+                    "event": "Gale Warning",
+                    "severity": "Severe",
+                    "onset": "2026-12-25T09:00:00Z",
+                    "expires": "2026-12-25T18:00:00Z"
+                  }
+                },
+                {
+                  "id": "nws-inverted",
+                  "properties": {
+                    "status": "Actual",
+                    "event": "Inverted Warning",
+                    "severity": "Extreme",
+                    "onset": "2026-12-25T19:00:00Z",
+                    "expires": "2026-12-25T18:00:00Z"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val nwsParsed = ForecastParsers.parseNwsWarnings(nwsBom, nowMillis)
+        assertEquals(1, nwsParsed.size)
+        assertEquals("Gale Warning", nwsParsed[0].title)
+
+        val dwdBom = bom + """
+            {
+              "alerts": [
+                null,
+                {
+                  "id": "string-id-42",
+                  "status": "actual",
+                  "event_en": "Storm",
+                  "severity": "severe",
+                  "onset": "2026-12-25T09:00:00Z",
+                  "expires": "2026-12-25T18:00:00Z"
+                }
+              ]
+            }
+        """.trimIndent()
+        val dwdParsed = ForecastParsers.parseBrightSkyAlerts(dwdBom, nowMillis)
+        assertEquals(1, dwdParsed.size)
+        assertEquals("dwd:string-id-42", dwdParsed[0].id)
+
+        // 7. RainViewer: BOM + malformed/null frames skipped + protocol-relative/query/fragment/backslash paths rejected
+        val rvMalformed = bom + """
+            {
+              "host": "https://tilecache.rainviewer.com",
+              "radar": {
+                "past": [
+                  null,
+                  { "path": "/v2/radar/missing_time" },
+                  { "time": 1700000000, "path": "//evil.com/spoof" },
+                  { "time": 1700000100, "path": "/v2/radar/1?api_key=x" },
+                  { "time": 1700000200, "path": "/v2/radar/1#frag" },
+                  { "time": 1700000300, "path": "/v2\\radar" },
+                  { "time": 1700000400, "path": "/" },
+                  { "time": "1700000600", "path": "/v2/radar/1700000600" }
+                ],
+                "nowcast": [
+                  { "time": null, "path": "/v2/radar/bad" },
+                  { "time": 1700001200, "path": "/v2/radar/nowcast_1" }
+                ]
+              }
+            }
+        """.trimIndent()
+        val manifest = ForecastParsers.parseRainViewerManifest(rvMalformed)
+        assertEquals(2, manifest.frames.size)
+        assertEquals("/v2/radar/1700000600", manifest.frames[0].path)
+        assertEquals("/v2/radar/nowcast_1", manifest.frames[1].path)
+    }
 }

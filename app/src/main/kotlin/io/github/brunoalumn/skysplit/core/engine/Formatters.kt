@@ -19,8 +19,8 @@ import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.pow
-import kotlin.math.round
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -167,9 +167,10 @@ object Formatters {
         val scale = 10.0.pow(safeDecimals)
         val scaled = value * scale
         if (!scaled.isFinite()) return "--"
-        val rounded = round(scaled) / scale
-        if (!rounded.isFinite()) return "--"
-        val normalized = if (rounded == 0.0) 0.0 else rounded
+        // Half-away-from-zero rounding (matches macOS Double.rounded()) so 0.05 -> 0.1 and 2.5 -> 3 consistently.
+        val roundedAbs = floor(abs(scaled) + 0.5) / scale
+        if (!roundedAbs.isFinite()) return "--"
+        val normalized = if (roundedAbs == 0.0) 0.0 else if (value < 0.0) -roundedAbs else roundedAbs
 
         val nf = NumberFormat.getNumberInstance(locale).apply {
             isGroupingUsed = false
@@ -331,12 +332,12 @@ object Formatters {
         val converted = unit.convertDelta(deltaHpa)
         if (!converted.isFinite()) return if (includeUnit) "-- ${unit.symbol}" else "--"
         val decimals = if (unit == PressureUnit.INHG) 2 else 1
-        val threshold = if (unit == PressureUnit.INHG) 0.005 else 0.05
         val absNumber = formatNumber(abs(converted), decimals, locale)
+        val isZero = absNumber.none { it.isNonZeroUnicodeDigit() }
         val signed = when {
-            converted >= threshold -> "+$absNumber"
-            converted <= -threshold -> "$MINUS_SIGN$absNumber"
-            else -> formatNumber(0.0, decimals, locale)
+            isZero -> absNumber
+            converted > 0.0 -> if (isRtlLocale(locale)) "$LTR_ISOLATE+$absNumber$POP_ISOLATE" else "+$absNumber"
+            else -> if (isRtlLocale(locale)) "$LTR_ISOLATE$MINUS_SIGN$absNumber$POP_ISOLATE" else "$MINUS_SIGN$absNumber"
         }
         return if (includeUnit) "$signed ${unit.symbol}" else signed
     }

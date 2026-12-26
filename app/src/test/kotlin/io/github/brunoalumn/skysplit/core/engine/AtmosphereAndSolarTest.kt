@@ -412,4 +412,59 @@ class AtmosphereAndSolarTest {
         assertTrue(comp.hourly[13].isDaylight)
         assertEquals(2.5, comp.hourly[13].uvIndex!!, 1e-9)
     }
+
+    @Test
+    fun `solar calculator handles extreme polar latitudes +-66_5 to +-89_9 across equinoxes, solstices, and high-latitude DST`() {
+        val utc = TimeZone.getTimeZone("UTC")
+
+        // Arctic/Antarctic Circle (±66.5°) at solstices and equinoxes
+        val arcticSummer = SolarCalculator.computeSolarDay(utcMillis(2026, 6, 21, 12, 0), 66.5, 0.0, utc)
+        assertTrue(arcticSummer.isPolarDay)
+        assertEquals(1440, arcticSummer.daylightDurationMinutes)
+
+        val arcticEquinox = SolarCalculator.computeSolarDay(utcMillis(2026, 3, 21, 12, 0), 66.5, 0.0, utc)
+        assertFalse(arcticEquinox.isPolarDay)
+        assertFalse(arcticEquinox.isPolarNight)
+        assertTrue(arcticEquinox.daylightDurationMinutes in 720..760)
+
+        val antarcticSummer = SolarCalculator.computeSolarDay(utcMillis(2026, 12, 21, 12, 0), -66.5, 0.0, utc)
+        assertTrue(antarcticSummer.isPolarDay)
+        assertEquals(1440, antarcticSummer.daylightDurationMinutes)
+
+        // ±89.9° near exact poles: summer polar day, winter polar night, and equinox single-crossing days
+        val north899Summer = SolarCalculator.computeSolarDay(utcMillis(2026, 6, 21, 12, 0), 89.9, 0.0, utc)
+        assertTrue(north899Summer.isPolarDay)
+        assertEquals(1440, north899Summer.daylightDurationMinutes)
+        assertNull(north899Summer.sunriseMillis)
+        assertNull(north899Summer.sunsetMillis)
+
+        val south899Winter = SolarCalculator.computeSolarDay(utcMillis(2026, 6, 21, 12, 0), -89.9, 0.0, utc)
+        assertTrue(south899Winter.isPolarNight)
+        assertEquals(0, south899Winter.daylightDurationMinutes)
+
+        // Around vernal equinox (Mar 18..22) at +89.9°N: finite, monotonic daylight minutes across the polar sunrise transition
+        var prevDaylight = -1
+        for (day in 16..24) {
+            val d = SolarCalculator.computeSolarDay(utcMillis(2026, 3, day, 12, 0), 89.9, 0.0, utc)
+            assertTrue(d.daylightDurationMinutes in 0..1440)
+            assertTrue(d.currentElevationDeg.isFinite() && d.maxElevationDeg.isFinite())
+            assertTrue(d.daylightDurationMinutes >= prevDaylight, "Daylight should not decrease across vernal equinox at 89.9N (day $day)")
+            prevDaylight = d.daylightDurationMinutes
+        }
+        assertEquals(1440, prevDaylight)
+
+        // High-latitude DST: Tromso (69.65°N, Europe/Oslo) spring-forward 2026-03-29 (23h) & fall-back 2026-10-25 (25h)
+        val osloTz = TimeZone.getTimeZone("Europe/Oslo")
+        val tromsoSpring = SolarCalculator.computeSolarDay(utcMillis(2026, 3, 29, 12, 0), 69.65, 18.96, osloTz)
+        assertEquals(23L * ForecastAligner.HOUR_MILLIS, tromsoSpring.dayEndMillis - tromsoSpring.dayStartMillis)
+        assertNotNull(tromsoSpring.sunriseMillis)
+        assertNotNull(tromsoSpring.sunsetMillis)
+        assertTrue(tromsoSpring.sunriseMillis!! < tromsoSpring.sunsetMillis!!)
+
+        val tromsoFall = SolarCalculator.computeSolarDay(utcMillis(2026, 10, 25, 12, 0), 69.65, 18.96, osloTz)
+        assertEquals(25L * ForecastAligner.HOUR_MILLIS, tromsoFall.dayEndMillis - tromsoFall.dayStartMillis)
+        assertNotNull(tromsoFall.sunriseMillis)
+        assertNotNull(tromsoFall.sunsetMillis)
+        assertTrue(tromsoFall.sunriseMillis!! < tromsoFall.sunsetMillis!!)
+    }
 }
