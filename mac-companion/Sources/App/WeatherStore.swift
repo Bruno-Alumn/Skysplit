@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import AppKit
 import Foundation
+import Network
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -273,6 +274,8 @@ final class WeatherStore: ObservableObject {
     /// Optional demo override for 48h pressure curve with storm-front markers used only by `--pressure-front-demo` snapshots.
     @Published var demoPressureHistory: PressureHistory48h?
     @Published private(set) var isRefreshing = false
+    /// True while macOS reports no satisfied network path (live app sessions only).
+    @Published private(set) var isOffline = false
     @Published private(set) var lastUpdated: Date?
     /// Transient confirmation banner after copying or saving a PNG forecast card.
     @Published private(set) var exportNotice: String?
@@ -315,6 +318,11 @@ final class WeatherStore: ObservableObject {
     private var forecasts: [String: ModelForecast] = [:]
     private var cityGeneration: UInt64 = 0
     private var refreshGeneration: UInt64 = 0
+    private var glancesGeneration: UInt64 = 0
+    private var networkMonitor: NWPathMonitor?
+    private let networkQueue = DispatchQueue(label: "io.github.brunoalumn.skysplit.weather.net", qos: .utility)
+    private var networkRecovery = NetworkRecoveryTracker(debounceDelay: 1.5, cooldown: 15.0)
+    private var networkRecoveryTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var aemetTask: Task<Void, Never>?
@@ -390,6 +398,9 @@ final class WeatherStore: ObservableObject {
     }
 
     deinit {
+        networkMonitor?.pathUpdateHandler = nil
+        networkMonitor?.cancel()
+        networkRecoveryTask?.cancel()
         startTask?.cancel()
         refreshTask?.cancel()
         aemetTask?.cancel()
@@ -407,6 +418,11 @@ final class WeatherStore: ObservableObject {
 
     /// Cancels all active tasks, invalidates URLSessions, and stops location/radar monitors on app termination.
     func shutdown() {
+        networkMonitor?.pathUpdateHandler = nil
+        networkMonitor?.cancel()
+        networkMonitor = nil
+        networkRecoveryTask?.cancel()
+        networkRecoveryTask = nil
         startTask?.cancel()
         refreshTask?.cancel()
         aemetTask?.cancel()
@@ -837,16 +853,73 @@ final class WeatherStore: ObservableObject {
     // MARK: - Cities
 
     func start() {
+        startNetworkMonitorIfNeeded()
         startTask?.cancel()
+        let launchCityGen = cityGeneration
         startTask = Task { [weak self] in
             guard let self else { return }
             await self.cache.removeAll(olderThan: 24 * 3600)
             self.lastCachePruneAt = Date()
             if self.city == nil { await self.suggestCity() }
-            if Task.isCancelled { return }
+            guard !Task.isCancelled, self.cityGeneration == launchCityGen else { return }
             self.refreshCityGlances()
             self.loadAccuracy()
             self.refresh()
+        }
+    }
+
+    /// Monitors network path reachability in live app sessions (skipped in offline snapshots where `location == nil`)
+    /// so transitioning offline -> online triggers a single debounced recovery refresh without storming on flaps.
+    private func startNetworkMonitorIfNeeded() {
+        guard location != nil, networkMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let isSatisfied = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                self?.handleNetworkPathUpdate(isSatisfied: isSatisfied)
+            }
+        }
+        networkMonitor = monitor
+        monitor.start(queue: networkQueue)
+    }
+
+    private func handleNetworkPathUpdate(isSatisfied: Bool, now: Date = Date()) {
+        let offline = !isSatisfied
+        if isOffline != offline {
+            isOffline = offline
+        }
+        switch networkRecovery.handlePathChange(isSatisfied: isSatisfied, now: now) {
+        case .none:
+            break
+        case .cancelPending:
+            networkRecoveryTask?.cancel()
+            networkRecoveryTask = nil
+        case let .scheduleRecovery(delay):
+            networkRecoveryTask?.cancel()
+            networkRecoveryTask = Task { [weak self] in
+                if delay > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.networkRecoveryTask = nil
+                guard !self.isSystemSuspended, self.city != nil else { return }
+                let hasFailedEnabled = self.visibleModels.filter(self.isEnabled).contains { model in
+                    if case .failed = self.status(of: model) { return true }
+                    return false
+                }
+                let needsRecovery = self.comparison == nil
+                    || self.isShowingStaleForecasts
+                    || hasFailedEnabled
+                    || self.failedAttempts > 0
+                    || (self.showAirQuality && self.airQuality == nil)
+                if self.networkRecovery.consumeScheduledRecovery(
+                    needsRecovery: needsRecovery,
+                    isAlreadyRefreshing: self.isRefreshing
+                ) {
+                    self.failedAttempts = 0
+                    self.refresh(force: false)
+                }
+            }
         }
     }
 
@@ -909,6 +982,7 @@ final class WeatherStore: ObservableObject {
         glancesTask?.cancel()
         diagnosticsTask?.cancel()
         suggestTask?.cancel()
+        startTask?.cancel()
         isRefreshing = false
         forecasts = [:]
         statuses = [:]
@@ -967,18 +1041,20 @@ final class WeatherStore: ObservableObject {
     }
 
     /// Populates `cityGlances` strictly from on-disk/memory `ForecastCache` (zero network requests).
-    func refreshCityGlances(now: Date = Date()) {
+    func refreshCityGlances(now: Date = Date(), forceOverwrite: Bool = false) {
         let candidates = switchableCities
         guard !candidates.isEmpty else { return }
         let enabledModels = WeatherModel.catalog.filter(isEnabled)
         guard !enabledModels.isEmpty else { return }
 
         glancesTask?.cancel()
+        glancesGeneration &+= 1
+        let gGen = glancesGeneration
         glancesTask = Task { [weak self] in
             guard let self else { return }
             var loaded: [Int: CityGlance] = [:]
             for candidate in candidates {
-                if Task.isCancelled { return }
+                if Task.isCancelled || self.glancesGeneration != gGen { return }
                 // Guarantee zero AEMET cache touches for cities outside Spain.
                 let candidateModels = enabledModels.filter { $0.source != .aemet || AEMET.isInSpain(city: candidate) }
                 let cached = await self.cache.cachedForecasts(for: candidate, models: candidateModels, now: now)
@@ -986,11 +1062,11 @@ final class WeatherStore: ObservableObject {
                     loaded[candidate.id] = glance
                 }
             }
-            if Task.isCancelled { return }
+            if Task.isCancelled || self.glancesGeneration != gGen { return }
             let validIDs = Set(self.switchableCities.map(\.id))
             self.cityGlances = self.cityGlances.filter { validIDs.contains($0.key) }
             for (id, glance) in loaded where validIDs.contains(id) {
-                if let existing = self.cityGlances[id], existing.fetchedAt > glance.fetchedAt {
+                if !forceOverwrite, let existing = self.cityGlances[id], existing.fetchedAt > glance.fetchedAt {
                     continue
                 }
                 self.cityGlances[id] = glance
@@ -1162,7 +1238,7 @@ final class WeatherStore: ObservableObject {
         }
         preferences.disabledModelIDs = disabledModelIDs
         rebuild()
-        refreshCityGlances()
+        refreshCityGlances(forceOverwrite: true)
     }
 
     /// Called whenever the local or tailnet-synced AEMET API key changes.
@@ -1317,12 +1393,13 @@ final class WeatherStore: ObservableObject {
             radarCityPins = syncedPins
         }
 
-        // At least one model stays on.
-        let allModels = Set(WeatherModel.catalog.map(\.id))
-        if settings.disabledModelIDs != disabledModelIDs, !allModels.isSubset(of: settings.disabledModelIDs) {
-            disabledModelIDs = settings.disabledModelIDs
+        // At least one global (non-AEMET) model stays on so non-Spanish cities never lock into zero models.
+        let sanitizedDisabled = WeatherModel.sanitizedDisabledModelIDs(settings.disabledModelIDs)
+        if sanitizedDisabled != disabledModelIDs {
+            disabledModelIDs = sanitizedDisabled
             preferences.disabledModelIDs = disabledModelIDs
             rebuild()
+            refreshCityGlances(forceOverwrite: true)
         }
 
         // And there is always a city to show.
@@ -1424,7 +1501,7 @@ final class WeatherStore: ObservableObject {
         aemetTask = Task { [weak self] in
             guard let self else { return }
             guard let outcome = await self.service.fetchAEMET(for: city, apiKey: apiKey, force: force) else { return }
-            guard !Task.isCancelled, self.cityGeneration == cGen, self.city?.id == city.id else { return }
+            guard !Task.isCancelled, self.cityGeneration == cGen, self.city?.id == city.id, self.aemetAPIKey == apiKey else { return }
             self.apply(outcome, to: .aemet)
             self.updateAccuracy()
             self.refreshCityGlances()

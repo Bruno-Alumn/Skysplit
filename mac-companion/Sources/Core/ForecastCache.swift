@@ -59,6 +59,7 @@ actor ForecastCache {
     ) -> AirQualityForecast? {
         if airQualityMemory[key] == nil, let stored = readAirQualityFromDisk(key) {
             airQualityMemory[key] = stored
+            trimMemory(&airQualityMemory, limit: Self.maxMemorySideCaches) { $0.fetchedAt }
         }
         guard let forecast = airQualityMemory[key] else { return nil }
         let age = now.timeIntervalSince(forecast.fetchedAt)
@@ -75,6 +76,7 @@ actor ForecastCache {
         trimMemory(&airQualityMemory, limit: Self.maxMemorySideCaches) { $0.fetchedAt }
         guard let file = file(for: key), let data = try? JSONEncoder().encode(forecast) else { return }
         try? data.write(to: file, options: .atomic)
+        trimDiskBudgetIfNeeded()
     }
 
     static func officialWarningsKey(latitude: Double, longitude: Double) -> String {
@@ -94,6 +96,7 @@ actor ForecastCache {
     ) -> OfficialWarningsCache? {
         if warningsMemory[key] == nil, let stored = readWarningsFromDisk(key) {
             warningsMemory[key] = stored
+            trimMemory(&warningsMemory, limit: Self.maxMemorySideCaches) { $0.fetchedAt }
         }
         guard let cached = warningsMemory[key] else { return nil }
         let age = now.timeIntervalSince(cached.fetchedAt)
@@ -110,6 +113,7 @@ actor ForecastCache {
         trimMemory(&warningsMemory, limit: Self.maxMemorySideCaches) { $0.fetchedAt }
         guard let file = file(for: key), let data = try? JSONEncoder().encode(cache) else { return }
         try? data.write(to: file, options: .atomic)
+        trimDiskBudgetIfNeeded()
     }
 
     /// - Parameter maxAge: how old the forecast can be. A forecast fetched in the future is evicted and not trusted.
@@ -135,6 +139,34 @@ actor ForecastCache {
         trimMemory(&memory, limit: Self.maxMemoryForecasts) { $0.fetchedAt }
         guard let file = file(for: key), let data = try? JSONEncoder().encode(forecast) else { return }
         try? data.write(to: file, options: .atomic)
+        trimDiskBudgetIfNeeded()
+    }
+
+    /// Lightweight write-time disk budget check so rapid multi-city browsing never exceeds
+    /// `maxDiskFiles` or `maxDiskBytes` between 6-hour full prunes.
+    private func trimDiskBudgetIfNeeded() {
+        guard let directory else { return }
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else {
+            return
+        }
+        var jsonFiles: [(url: URL, modified: Date, size: Int64)] = []
+        var totalBytes: Int64 = 0
+        for file in files where file.pathExtension == "json" {
+            guard let vals = try? file.resourceValues(forKeys: Set(keys)), vals.isRegularFile == true else { continue }
+            let size = Int64(vals.fileSize ?? 0)
+            totalBytes += size
+            jsonFiles.append((file, vals.contentModificationDate ?? .distantPast, size))
+        }
+        guard jsonFiles.count > Self.maxDiskFiles || totalBytes > Self.maxDiskBytes else { return }
+        jsonFiles.sort { $0.modified < $1.modified }
+        var remaining = jsonFiles.count
+        for entry in jsonFiles {
+            if remaining <= Self.maxDiskFiles && totalBytes <= Self.maxDiskBytes { break }
+            try? FileManager.default.removeItem(at: entry.url)
+            remaining -= 1
+            totalBytes -= entry.size
+        }
     }
 
     private func trimMemory<V>(_ cache: inout [String: V], limit: Int, date: (V) -> Date) {

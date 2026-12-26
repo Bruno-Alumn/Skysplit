@@ -41,6 +41,14 @@ struct PopoverView: View {
                     ScrollView(.vertical) {
                         VStack(spacing: 10) {
                             if let active = store.activeComparison, let summary = store.summary {
+                                if store.isShowingStaleForecasts && !store.isRefreshing {
+                                    OfflineStaleBanner(
+                                        lastUpdated: store.lastUpdated,
+                                        timeLabels: store.localTimeLabels,
+                                        isOffline: store.isOffline,
+                                        onRetry: { store.refresh(force: true) }
+                                    )
+                                }
                                 let advisories = store.severeAdvisories
                                 if !advisories.isEmpty {
                                     SevereAdvisoryStrip(
@@ -57,7 +65,7 @@ struct PopoverView: View {
                                 RainTimelineSection(store: store)
                                 MatrixSection(store: store, comparison: active)
                             } else {
-                                StatusCard(store: store)
+                                StatusCard(store: store, openSync: openSync)
                                 ModelChips(store: store, openSync: openSync)
                             }
                             FooterView(store: store)
@@ -591,7 +599,7 @@ private struct HeaderBar: View {
     }
 
     private func tempThresholdLabel(_ deltaC: Double) -> String {
-        let val = store.temperatureUnit == .fahrenheit ? deltaC * 1.8 : deltaC
+        let val = store.temperatureUnit.convertDelta(deltaC)
         return "\(Int(val.rounded()))°"
     }
 
@@ -619,6 +627,7 @@ private struct HeaderCityDots: View {
                 .font(.system(size: 9, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
+                .accessibilityLabel("City \(activeIndex + 1) of \(cities.count)")
         } else {
             HStack(spacing: 4) {
                 ForEach(Array(cities.enumerated()), id: \.element.id) { index, city in
@@ -648,9 +657,60 @@ private struct HeaderCityDots: View {
 
 // MARK: - Nothing to show
 
+/// Calm inline banner shown at the top of Models when displaying cached offline fallback forecasts.
+private struct OfflineStaleBanner: View {
+    let lastUpdated: Date?
+    let timeLabels: TimeLabels
+    let isOffline: Bool
+    let onRetry: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let message: String = {
+            if let lastUpdated {
+                return isOffline
+                    ? "Offline · Showing cached forecast from \(timeLabels.time(lastUpdated))"
+                    : "Showing cached forecast from \(timeLabels.time(lastUpdated))"
+            }
+            return isOffline ? "Offline · Showing cached forecast" : "Showing cached forecast"
+        }()
+        let spoken: String = {
+            if let lastUpdated {
+                return isOffline
+                    ? "Offline. Showing cached forecast updated at \(timeLabels.time(lastUpdated))."
+                    : "Showing cached forecast updated at \(timeLabels.time(lastUpdated))."
+            }
+            return isOffline ? "Offline. Showing cached forecast." : "Showing cached forecast."
+        }()
+        HStack(spacing: 7) {
+            Image(systemName: isOffline ? "wifi.slash" : "clock.arrow.circlepath")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.warning(scheme))
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.system(size: 11, weight: .medium))
+                .monospacedDigit()
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            Button("Try Again", action: onRetry)
+                .controlSize(.small)
+                .accessibilityHint("Retry fetching fresh weather forecasts")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(minHeight: 32)
+        .card()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(spoken)
+    }
+}
+
 /// Takes the place of the consensus while the first forecasts are on their way, or when none could be fetched.
 private struct StatusCard: View {
     @ObservedObject var store: WeatherStore
+    var openSync: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 10) {
@@ -670,11 +730,34 @@ private struct StatusCard: View {
                 }
                 .accessibilityElement(children: .combine)
                 Button("Try Again") { store.refresh(force: true) }
-            } else {
+            } else if store.isRefreshing {
                 ProgressView().controlSize(.small)
                 Text("Asking \(UnitFormatter.plural(store.visibleModels.count, "model"))…")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            } else {
+                Image(systemName: store.needsAEMETKeyForCurrentCity ? "key.fill" : "cloud.slash")
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                VStack(spacing: 6) {
+                    Text("No forecast available")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(store.needsAEMETKeyForCurrentCity
+                        ? "Configure an AEMET API key in Tailscale Sync or enable another weather model below."
+                        : "Enable a weather model below or retry fetching forecasts.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .accessibilityElement(children: .combine)
+                HStack(spacing: 8) {
+                    if store.needsAEMETKeyForCurrentCity {
+                        Button("Set Key…", action: openSync)
+                    }
+                    Button("Try Again") { store.refresh(force: true) }
+                }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 160)

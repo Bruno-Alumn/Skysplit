@@ -354,15 +354,16 @@ enum AccuracyExporter {
     }
 
     private static func fmt(_ value: Double?, _ decimals: Int) -> String {
-        guard let value, value.isFinite else { return "" }
-        return String(format: "%.\(decimals)f", locale: Locale(identifier: "en_US_POSIX"), value)
+        guard let value, let rounded = roundTo(value, decimals) else { return "" }
+        return String(format: "%.\(decimals)f", locale: Locale(identifier: "en_US_POSIX"), rounded)
     }
 
     private static func roundTo(_ value: Double, _ decimals: Int) -> Double? {
         guard value.isFinite else { return nil }
         let scale = pow(10.0, Double(decimals))
         let rounded = (value * scale).rounded() / scale
-        return rounded.isFinite ? rounded : nil
+        guard rounded.isFinite else { return nil }
+        return rounded == 0 ? 0.0 : rounded
     }
 
     private static let formatterLock = NSLock()

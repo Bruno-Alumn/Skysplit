@@ -127,7 +127,24 @@ struct CitySearchView: View {
                 }
             }
 
-            if !store.cities.isEmpty, case .idle = phase {
+            if case let .results(items) = phase, !items.isEmpty {
+                Rectangle()
+                    .fill(Theme.border(scheme, contrast: effectiveContrast))
+                    .frame(height: effectiveContrast == .increased ? 1 : 0.5)
+                HStack(spacing: 10) {
+                    Text("↑↓ Navigate")
+                    Text("↩ Select")
+                    if store.city != nil {
+                        Text("Esc Close")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, Theme.margin)
+                .frame(height: 26)
+                .accessibilityHidden(true)
+            } else if !store.cities.isEmpty, case .idle = phase {
                 Rectangle()
                     .fill(Theme.border(scheme, contrast: effectiveContrast))
                     .frame(height: effectiveContrast == .increased ? 1 : 0.5)

@@ -472,27 +472,38 @@ enum SevereWeatherParser {
                 let status: String?
                 let event: String?
                 let eventAwarenessName: String?
+                let eventAwarenessNameSnake: String?
                 let headline: String?
                 let description: String?
                 let instruction: String?
                 let severity: String?
                 let awarenessLevel: String?
+                let awarenessLevelSnake: String?
                 let senderName: String?
                 let onset: String?
                 let effective: String?
                 let expires: String?
                 let ends: String?
                 let eventEndingTime: String?
+                let eventEndingTimeSnake: String?
+
+                enum CodingKeys: String, CodingKey {
+                    case id, status, event, eventAwarenessName, headline, description, instruction
+                    case severity, awarenessLevel, senderName, onset, effective, expires, ends, eventEndingTime
+                    case eventAwarenessNameSnake = "event_awareness_name"
+                    case awarenessLevelSnake = "awareness_level"
+                    case eventEndingTimeSnake = "event_ending_time"
+                }
             }
             let id: String?
             let properties: Properties?
         }
-        let features: [Feature]?
+        let features: LossyArray<Feature>?
     }
 
     private struct BrightSkyResponse: Decodable {
         struct Alert: Decodable {
-            let id: Int64?
+            let id: LossyInt?
             let alertId: String?
             let status: String?
             let event: String?
@@ -517,7 +528,15 @@ enum SevereWeatherParser {
                 case descriptionDe = "description_de"
             }
         }
-        let alerts: [Alert]?
+        let alerts: LossyArray<Alert>?
+    }
+
+    private static let nonActualCAPStatuses: Set<String> = ["test", "draft", "exercise", "system"]
+
+    private static func isSuppressedStatus(_ status: String?) -> Bool {
+        guard let normalized = status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !normalized.isEmpty else { return false }
+        return nonActualCAPStatuses.contains(normalized)
     }
 
     static func parse(provider: OfficialWarningProvider, data: Data, now: Date = Date()) -> [WeatherAdvisory] {
@@ -529,10 +548,11 @@ enum SevereWeatherParser {
     }
 
     static func parseNWS(_ data: Data, now: Date = Date()) -> [WeatherAdvisory] {
-        guard let decoded = try? JSONDecoder().decode(GeoJSONResponse.self, from: data) else { return [] }
-        return (decoded.features ?? []).compactMap { feature in
+        let clean = NetworkSecurity.stripUTF8BOM(data)
+        guard let decoded = try? JSONDecoder().decode(GeoJSONResponse.self, from: clean) else { return [] }
+        return (decoded.features?.elements ?? []).compactMap { feature in
             guard let p = feature.properties else { return nil }
-            if let status = p.status?.lowercased(), status == "test" || status == "draft" { return nil }
+            if isSuppressedStatus(p.status) { return nil }
             guard let severity = mapCAPSeverity(p.severity) else { return nil }
             let title = nonEmpty(p.event) ?? nonEmpty(p.headline)
             guard let title else { return nil }
@@ -562,13 +582,17 @@ enum SevereWeatherParser {
     }
 
     static func parseMetNorway(_ data: Data, now: Date = Date()) -> [WeatherAdvisory] {
-        guard let decoded = try? JSONDecoder().decode(GeoJSONResponse.self, from: data) else { return [] }
-        return (decoded.features ?? []).compactMap { feature in
+        let clean = NetworkSecurity.stripUTF8BOM(data)
+        guard let decoded = try? JSONDecoder().decode(GeoJSONResponse.self, from: clean) else { return [] }
+        return (decoded.features?.elements ?? []).compactMap { feature in
             guard let p = feature.properties else { return nil }
-            if p.status?.lowercased() == "test" { return nil }
-            guard let severity = mapCAPSeverity(p.severity) ?? mapAwarenessLevel(p.awarenessLevel) else { return nil }
-            guard let title = nonEmpty(p.eventAwarenessName) ?? nonEmpty(p.event) else { return nil }
-            let expires = (p.eventEndingTime ?? p.expires).flatMap(parseISO8601)
+            if isSuppressedStatus(p.status) { return nil }
+            guard let severity = mapCAPSeverity(p.severity)
+                ?? mapAwarenessLevel(p.awarenessLevel ?? p.awarenessLevelSnake) else { return nil }
+            guard let title = nonEmpty(p.eventAwarenessName)
+                ?? nonEmpty(p.eventAwarenessNameSnake)
+                ?? nonEmpty(p.event) else { return nil }
+            let expires = (p.eventEndingTime ?? p.eventEndingTimeSnake ?? p.expires).flatMap(parseISO8601)
             if let expires, expires <= now { return nil }
             let onset = p.onset.flatMap(parseISO8601)
             let summary = nonEmpty(p.headline)
@@ -592,9 +616,10 @@ enum SevereWeatherParser {
     }
 
     static func parseBrightSky(_ data: Data, now: Date = Date()) -> [WeatherAdvisory] {
-        guard let decoded = try? JSONDecoder().decode(BrightSkyResponse.self, from: data) else { return [] }
-        return (decoded.alerts ?? []).compactMap { alert in
-            if alert.status?.lowercased() == "test" { return nil }
+        let clean = NetworkSecurity.stripUTF8BOM(data)
+        guard let decoded = try? JSONDecoder().decode(BrightSkyResponse.self, from: clean) else { return [] }
+        return (decoded.alerts?.elements ?? []).compactMap { alert in
+            if isSuppressedStatus(alert.status) { return nil }
             guard let severity = mapCAPSeverity(alert.severity) else { return nil }
             guard let title = nonEmpty(alert.eventEn) ?? nonEmpty(alert.eventDe) ?? nonEmpty(alert.event) else { return nil }
             let onset = alert.onset.flatMap(parseISO8601)
@@ -602,7 +627,7 @@ enum SevereWeatherParser {
             if let expires, expires <= now { return nil }
             let summary = nonEmpty(alert.headlineEn) ?? nonEmpty(alert.headlineDe) ?? "Official DWD warning"
             let desc = nonEmpty(alert.descriptionEn) ?? nonEmpty(alert.descriptionDe)
-            let rawID = nonEmpty(alert.alertId) ?? alert.id.map(String.init) ?? "\(title):\(onset?.timeIntervalSince1970 ?? 0)"
+            let rawID = nonEmpty(alert.alertId) ?? alert.id?.value.map(String.init) ?? "\(title):\(onset?.timeIntervalSince1970 ?? 0)"
             return WeatherAdvisory(
                 id: "dwd:\(rawID)",
                 kind: .official,

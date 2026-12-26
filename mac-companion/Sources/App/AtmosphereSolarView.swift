@@ -10,6 +10,7 @@ struct AtmosphereSolarSection: View {
     let comparison: Comparison
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -262,7 +263,9 @@ struct AtmosphereSolarSection: View {
                 .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Dew point \(value), \(subtitle)")
+        .accessibilityLabel(
+            AccessibilityFormatting.dewPointLabel(dewPoint: dewPoint, humidity: humidity, formatter: store.formatter)
+        )
     }
 
     private func pressureCell(
@@ -352,15 +355,26 @@ struct AtmosphereSolarSection: View {
                 .buttonStyle(.plain)
                 .help(isChartExpanded ? "Hide 48-hour pressure curve" : "Show 48-hour barometric pressure curve")
                 .accessibilityLabel(
-                    "Pressure \(value), \(subtitle)."
-                        + (hasRapidDrop ? " Rapid pressure drop storm front detected." : "")
+                    AccessibilityFormatting.pressureLabel(
+                        pressure: pressure,
+                        trend: trend,
+                        hasRapidDrop: hasRapidDrop,
+                        formatter: store.formatter
+                    )
                 )
                 .accessibilityValue(isChartExpanded ? "48-hour chart expanded" : "48-hour chart collapsed")
                 .accessibilityHint(isChartExpanded ? "Click to hide 48-hour barometric pressure chart" : "Click to show 48-hour barometric pressure chart")
             } else {
                 content
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Pressure \(value), \(subtitle)")
+                    .accessibilityLabel(
+                        AccessibilityFormatting.pressureLabel(
+                            pressure: pressure,
+                            trend: trend,
+                            hasRapidDrop: false,
+                            formatter: store.formatter
+                        )
+                    )
             }
         }
     }
@@ -397,7 +411,14 @@ struct AtmosphereSolarSection: View {
                 .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("UV index \(value), \(subtitle)")
+        .accessibilityLabel(
+            AccessibilityFormatting.uvLabel(
+                uv: uv,
+                peakUV: peakUV,
+                peakUVTime: peakUVTime,
+                isEstimated: isEstimated
+            )
+        )
     }
 
     private func airQualityBlock(point: AirQualityPoint) -> some View {
@@ -434,7 +455,7 @@ struct AtmosphereSolarSection: View {
             } else {
                 parts.append("Air quality")
             }
-            if !detailLine.isEmpty { parts.append(detailLine) }
+            if !details.isEmpty { parts.append(details.joined(separator: ", ")) }
             return parts.joined(separator: ". ")
         }()
 
@@ -639,6 +660,7 @@ private struct SolarDaylightArcView: View {
     let labels: TimeLabels
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.layoutDirection) private var layoutDirection
 
     private var sunColor: Color {
         scheme == .dark ? Color(hex: 0xF5BE41) : Color(hex: 0xD98B00)
@@ -658,9 +680,9 @@ private struct SolarDaylightArcView: View {
 
     var body: some View {
         let sunriseText = solarDay.sunrise.map(labels.time)
-            ?? (solarDay.isPolarDay ? TimeLabels.clockHourLabel(0, uses24Hours: labels.uses24Hours) : "–")
+            ?? (solarDay.isPolarDay ? "All day" : "–")
         let sunsetText = solarDay.sunset.map(labels.time)
-            ?? (solarDay.isPolarDay ? (labels.uses24Hours ? "24:00" : "12 AM") : "–")
+            ?? (solarDay.isPolarDay ? "All day" : "–")
         let daylightTitle: String = {
             if solarDay.isPolarDay { return "Midnight sun" }
             if solarDay.isPolarNight { return "Polar night" }
@@ -809,7 +831,9 @@ private struct SolarDaylightArcView: View {
         let belowSpan = max(Solar.daylightHorizonDegrees - minElev, 8)
 
         func xFor(_ frac: Double) -> CGFloat {
-            padX + plotW * CGFloat(min(max(frac, 0), 1))
+            let clamped = CGFloat(min(max(frac, 0), 1))
+            let oriented = layoutDirection == .rightToLeft ? (1 - clamped) : clamped
+            return padX + plotW * oriented
         }
         func yFor(_ elev: Double) -> CGFloat {
             if elev >= Solar.daylightHorizonDegrees {
@@ -906,7 +930,7 @@ private struct SolarDaylightArcView: View {
             guard let range else { return }
             let x1 = xFor(range.start.timeIntervalSince(solarDay.dayStart) / daySpan)
             let x2 = xFor(range.end.timeIntervalSince(solarDay.dayStart) / daySpan)
-            guard x2 - x1 >= 1.2 else { return }
+            guard abs(x2 - x1) >= 1.2 else { return }
             var band = Path()
             band.move(to: CGPoint(x: x1, y: horizonY + yOffset))
             band.addLine(to: CGPoint(x: x2, y: horizonY + yOffset))

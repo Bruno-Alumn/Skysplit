@@ -464,7 +464,7 @@ enum ConsensusEngine {
         for metric in Metric.allCases {
             envelopes[metric] = envelope(of: available.compactMap { $0[metric] })
         }
-        let humidityMedian = median(available.compactMap { $0.humidity.flatMap { $0.isFinite ? min(max($0, 0), 100) : nil } })
+        let humidityMedian = median(available.compactMap { $0.humidity.flatMap { $0.isFinite && $0 >= -epsilon ? min(max($0, 0), 100) : nil } })
         let dewPointMedian = median(available.compactMap(\.dewPoint)) ?? {
             if let temp = envelopes[.temperature]?.median, let humidityMedian {
                 return Solar.dewPoint(temperature: temp, humidity: humidityMedian)
@@ -478,15 +478,15 @@ enum ConsensusEngine {
             dewPoint: dewPointMedian,
             humidity: humidityMedian,
             surfacePressure: median(available.compactMap(\.surfacePressure)),
-            uvIndex: median(available.compactMap { $0.uvIndex.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }),
-            windGusts: envelope(of: available.compactMap { $0.windGusts.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }),
+            uvIndex: median(available.compactMap { $0.uvIndex.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } }),
+            windGusts: envelope(of: available.compactMap { $0.windGusts.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } }),
             windDirection: averageDirection(
                 available.compactMap { sample in
                     sample.windDirection.map { (direction: $0, speed: max(sample.windSpeed ?? 0, 0)) }
                 }
             ),
             precipitationProbability: median(available.compactMap {
-                $0.precipitationProbability.flatMap { $0.isFinite ? min(max($0, 0), 100) : nil }
+                $0.precipitationProbability.flatMap { $0.isFinite && $0 >= -epsilon ? min(max($0, 0), 100) : nil }
             }),
             rainAgreement: rain,
             confidence: confidence(temperature: envelopes[.temperature], rain: rain)
@@ -540,7 +540,7 @@ enum ConsensusEngine {
         for metric in Metric.allCases {
             envelopes[metric] = envFor { $0[metric] }
         }
-        let humidityWeighted = scalarFor { $0.humidity.flatMap { $0.isFinite ? min(max($0, 0), 100) : nil } }
+        let humidityWeighted = scalarFor { $0.humidity.flatMap { $0.isFinite && $0 >= -epsilon ? min(max($0, 0), 100) : nil } }
         let dewPointWeighted = scalarFor(\.dewPoint) ?? {
             if let temp = envelopes[.temperature]?.median, let humidityWeighted {
                 return Solar.dewPoint(temperature: temp, humidity: humidityWeighted)
@@ -555,8 +555,8 @@ enum ConsensusEngine {
             dewPoint: dewPointWeighted,
             humidity: humidityWeighted,
             surfacePressure: scalarFor(\.surfacePressure),
-            uvIndex: scalarFor { $0.uvIndex.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } },
-            windGusts: envFor { $0.windGusts.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } },
+            uvIndex: scalarFor { $0.uvIndex.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } },
+            windGusts: envFor { $0.windGusts.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } },
             windDirection: averageDirection(
                 paired.compactMap { item in
                     item.sample.windDirection.map { dir in
@@ -566,7 +566,7 @@ enum ConsensusEngine {
                 }
             ),
             precipitationProbability: scalarFor {
-                $0.precipitationProbability.flatMap { $0.isFinite ? min(max($0, 0), 100) : nil }
+                $0.precipitationProbability.flatMap { $0.isFinite && $0 >= -epsilon ? min(max($0, 0), 100) : nil }
             },
             rainAgreement: rain,
             confidence: confidence(temperature: envelopes[.temperature], rain: rain)

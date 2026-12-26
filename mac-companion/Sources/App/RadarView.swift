@@ -21,7 +21,8 @@ struct RadarSection: View {
             RadarLegend(
                 timeline: radar.timeline,
                 precipitationUnit: store.precipitationUnit,
-                hasMissingTiles: radar.hasMissingTiles
+                hasMissingTiles: radar.hasMissingTiles,
+                onRetry: { radar.retry() }
             )
         }
         .padding(Theme.margin)
@@ -217,10 +218,12 @@ private struct RadarMap: View {
                 Image(systemName: "icloud.slash")
                     .font(.system(size: 22, weight: .light))
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 Text("Couldn't load the radar.\nCheck your connection.")
                     .font(.callout)
                     .multilineTextAlignment(.center)
                 Button("Try Again") { radar.retry() }
+                    .accessibilityHint("Retry loading the precipitation radar")
             } else {
                 ProgressView().controlSize(.small)
                 Text("Loading the radar…")
@@ -228,6 +231,7 @@ private struct RadarMap: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .accessibilityElement(children: .contain)
         .padding(14)
         .background(
             MapGlass.fill(scheme, reduceTransparency: effectiveReduceTransparency),
@@ -1177,6 +1181,7 @@ private struct RadarLegend: View {
     let timeline: RadarTimeline?
     let precipitationUnit: PrecipitationUnit
     let hasMissingTiles: Bool
+    var onRetry: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -1238,8 +1243,16 @@ private struct RadarLegend: View {
 
             HStack {
                 if hasMissingTiles {
-                    Label("Some tiles unavailable", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(Theme.warning(scheme))
+                    HStack(spacing: 6) {
+                        Label("Some tiles unavailable", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(Theme.warning(scheme))
+                        if let onRetry {
+                            Button("Retry", action: onRetry)
+                                .buttonStyle(.link)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .accessibilityLabel("Retry loading missing radar tiles")
+                        }
+                    }
                 } else if let timeline, timeline.hasForecast {
                     Text("Past 2 h · +\(timeline.forecastHorizonMinutes) min forecast")
                         .foregroundStyle(Theme.warning(scheme))

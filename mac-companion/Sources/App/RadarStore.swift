@@ -260,6 +260,8 @@ final class RadarStore: ObservableObject {
     private let loader: RadarTileLoader
     private var pathMonitor: NWPathMonitor?
     private let pathQueue = DispatchQueue(label: "io.github.brunoalumn.skysplit.radar.net", qos: .utility)
+    private var networkRecovery = NetworkRecoveryTracker(debounceDelay: 1.0, cooldown: 10.0)
+    private var networkRecoveryTask: Task<Void, Never>?
     private var tiles: [String: RadarTile] = [:]
     private var failures: [String: Date] = [:]
     /// Tiles being downloaded, and those waiting for their turn, the most needed first.
@@ -282,6 +284,7 @@ final class RadarStore: ObservableObject {
     deinit {
         pathMonitor?.pathUpdateHandler = nil
         pathMonitor?.cancel()
+        networkRecoveryTask?.cancel()
         playTask?.cancel()
         settleTask?.cancel()
         cameraTask?.cancel()
@@ -324,8 +327,10 @@ final class RadarStore: ObservableObject {
 
     private func startPathMonitor() {
         pathMonitor?.cancel()
+        networkRecovery.reset()
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
+            let isSatisfied = path.status == .satisfied
             let isWifiOrWired = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
             let allowed = RadarPreloadPolicy.allowsAdjacentPreload(
                 isWifiOrWired: isWifiOrWired,
@@ -337,6 +342,34 @@ final class RadarStore: ObservableObject {
                 if self.allowsAdjacentPreload != allowed {
                     self.allowsAdjacentPreload = allowed
                     self.scheduleLoading()
+                }
+                switch self.networkRecovery.handlePathChange(isSatisfied: isSatisfied) {
+                case .none:
+                    break
+                case .cancelPending:
+                    self.networkRecoveryTask?.cancel()
+                    self.networkRecoveryTask = nil
+                case let .scheduleRecovery(delay):
+                    self.networkRecoveryTask?.cancel()
+                    self.networkRecoveryTask = Task { [weak self] in
+                        if delay > 0 {
+                            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                        }
+                        guard let self, !Task.isCancelled, self.isActive else { return }
+                        self.networkRecoveryTask = nil
+                        let needsRecovery = self.timeline == nil || self.hasFailed || self.hasMissingTiles
+                        if self.networkRecovery.consumeScheduledRecovery(
+                            needsRecovery: needsRecovery,
+                            isAlreadyRefreshing: self.isLoadingTimeline
+                        ) {
+                            self.failures = [:]
+                            if self.timeline == nil || self.hasFailed {
+                                self.retry()
+                            } else {
+                                self.scheduleLoading()
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -357,6 +390,9 @@ final class RadarStore: ObservableObject {
         pathMonitor?.pathUpdateHandler = nil
         pathMonitor?.cancel()
         pathMonitor = nil
+        networkRecoveryTask?.cancel()
+        networkRecoveryTask = nil
+        networkRecovery.reset()
         playTask?.cancel()
         playTask = nil
         settleTask?.cancel()
@@ -378,6 +414,7 @@ final class RadarStore: ObservableObject {
 
     func retry() {
         guard isActive else { return }
+        failures = [:]
         retryTask?.cancel()
         retryTask = Task { [weak self] in
             await self?.refreshTimeline(force: true)
@@ -411,6 +448,7 @@ final class RadarStore: ObservableObject {
         defer { isLoadingTimeline = false }
         do {
             let fresh = try await loader.timeline()
+            guard !Task.isCancelled, isActive else { return }
             timelineFetchedAt = Date()
             hasFailed = false
             if fresh != timeline {

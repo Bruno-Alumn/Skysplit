@@ -52,7 +52,20 @@ struct WeatherModel: Identifiable, Hashable, Sendable {
     /// Every model that is fetched, in display order. Same order and ids as Skysplit for Android.
     static let catalog: [WeatherModel] = [ecmwf, gfs, icon, meteoFrance, metNorway, gem, aemet]
 
+    /// Global models applicable worldwide (all non-regional models).
+    static let globalModels: [WeatherModel] = catalog.filter { $0.source != .aemet }
+
     static func named(_ id: String) -> WeatherModel? {
         catalog.first { $0.id == id }
+    }
+
+    /// Returns `disabled` unchanged if at least one global (non-AEMET) model remains enabled,
+    /// otherwise keeps the first global model enabled so non-Spanish cities never lock into zero models.
+    static func sanitizedDisabledModelIDs(_ disabled: Set<String>) -> Set<String> {
+        let globalIDs = Set(globalModels.map(\.id))
+        guard globalIDs.isSubset(of: disabled) else { return disabled }
+        var repaired = disabled
+        repaired.remove(ecmwf.id)
+        return repaired
     }
 }

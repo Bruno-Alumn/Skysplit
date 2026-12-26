@@ -267,21 +267,21 @@ enum ForecastParser {
 
     private struct OpenMeteoResponse: Decodable {
         struct Hourly: Decodable {
-            let time: [Double]
-            let temperature: [Double?]?
-            let apparentTemperature: [Double?]?
-            let dewPoint: [Double?]?
-            let precipitation: [Double?]?
-            let precipitationProbability: [Double?]?
-            let cloudCover: [Double?]?
-            let humidity: [Double?]?
-            let windSpeed: [Double?]?
-            let windDirection: [Double?]?
-            let windGusts: [Double?]?
-            let pressureMsl: [Double?]?
-            let surfacePressure: [Double?]?
-            let uvIndex: [Double?]?
-            let weatherCode: [Int?]?
+            let time: [LossyDouble]?
+            let temperature: [LossyDouble]?
+            let apparentTemperature: [LossyDouble]?
+            let dewPoint: [LossyDouble]?
+            let precipitation: [LossyDouble]?
+            let precipitationProbability: [LossyDouble]?
+            let cloudCover: [LossyDouble]?
+            let humidity: [LossyDouble]?
+            let windSpeed: [LossyDouble]?
+            let windDirection: [LossyDouble]?
+            let windGusts: [LossyDouble]?
+            let pressureMsl: [LossyDouble]?
+            let surfacePressure: [LossyDouble]?
+            let uvIndex: [LossyDouble]?
+            let weatherCode: [LossyInt]?
 
             enum CodingKeys: String, CodingKey {
                 case time
@@ -327,88 +327,142 @@ enum ForecastParser {
         return isoPlain.date(from: trimmed) ?? isoFractional.date(from: trimmed)
     }
 
+    private static let negativeZeroTolerance = 1e-6
+
     private static func finite(_ value: Double?) -> Double? {
         guard let value, value.isFinite else { return nil }
         return value
     }
 
+    /// Rejects physically impossible negatives (`< -1e-6`) as `nil` while clamping `-0.0` / rounding noise `[-1e-6, 0)` to `0.0`.
     private static func nonNegative(_ value: Double?) -> Double? {
-        guard let value, value.isFinite else { return nil }
+        guard let value, value.isFinite, value >= -negativeZeroTolerance else { return nil }
         return max(value, 0)
     }
 
+    /// Rejects negative percentages (`< -1e-6`) as `nil`, clamps `[-1e-6, 0)` to `0.0`, and caps `> 100` to `100.0`.
     private static func percentage(_ value: Double?) -> Double? {
-        guard let value, value.isFinite else { return nil }
+        guard let value, value.isFinite, value >= -negativeZeroTolerance else { return nil }
         return min(max(value, 0), 100)
+    }
+
+    /// Physical sea-level barometric pressure bounds (`800...1100` hPa).
+    private static func validPressure(_ value: Double?) -> Double? {
+        guard let value, value.isFinite, (800.0...1100.0).contains(value) else { return nil }
+        return value
     }
 
     /// Open-Meteo gives the precipitation of the preceding hour, whereas we want it for the hour that starts.
     ///
     /// - Parameter stepHours: step of the model. Open-Meteo always turns it into an hourly forecast.
     static func openMeteo(_ data: Data, stepHours: Int = 1) throws -> [ForecastPoint] {
-        let response = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
+        let clean = NetworkSecurity.stripUTF8BOM(data)
+        let response = try JSONDecoder().decode(OpenMeteoResponse.self, from: clean)
         if response.error == true {
             throw ForecastParseError.rejected(NetworkSecurity.redactSecrets(response.reason ?? "Unknown error"))
         }
-        guard let hourly = response.hourly else { throw ForecastParseError.noForecast }
-
-        func value(_ values: [Double?]?, _ index: Int) -> Double? {
-            guard let values, values.indices.contains(index) else { return nil }
-            return finite(values[index])
+        guard let hourly = response.hourly, let times = hourly.time, !times.isEmpty else {
+            throw ForecastParseError.noForecast
         }
 
-        func intValue(_ values: [Int?]?, _ index: Int) -> Int? {
+        func value(_ values: [LossyDouble]?, _ index: Int) -> Double? {
             guard let values, values.indices.contains(index) else { return nil }
-            return values[index]
+            return finite(values[index].value)
         }
 
-        let points: [ForecastPoint] = hourly.time.enumerated().compactMap { index, time in
-            guard time.isFinite else { return nil }
+        func intValue(_ values: [LossyInt]?, _ index: Int) -> Int? {
+            guard let values, values.indices.contains(index) else { return nil }
+            return values[index].value
+        }
+
+        struct RawRow {
+            let epoch: Int64
+            let index: Int
+        }
+
+        // Deduplicate by epoch seconds (keeping last valid occurrence at each timestamp) and sort ascending.
+        var rowByEpoch: [Int64: RawRow] = [:]
+        var precipByEpoch: [Int64: Double] = [:]
+        var probByEpoch: [Int64: Double] = [:]
+        for (index, rawTime) in times.enumerated() {
+            guard let ts = rawTime.value, ts.isFinite else { continue }
+            let epoch = Int64(ts.rounded())
+            rowByEpoch[epoch] = RawRow(epoch: epoch, index: index)
+            if let p = nonNegative(value(hourly.precipitation, index)) {
+                precipByEpoch[epoch] = p
+            }
+            if let prob = percentage(value(hourly.precipitationProbability, index)) {
+                probByEpoch[epoch] = prob
+            }
+        }
+
+        let sortedRows = rowByEpoch.values.sorted { $0.epoch < $1.epoch }
+        let points: [ForecastPoint] = sortedRows.map { row in
+            let index = row.index
             let temp = value(hourly.temperature, index)
             let hum = percentage(value(hourly.humidity, index))
             let dp = value(hourly.dewPoint, index) ?? {
                 if let temp, let hum { return Solar.dewPoint(temperature: temp, humidity: hum) }
                 return nil
             }()
+            // Open-Meteo precipitation/probability at `t + 3600` covers the hour starting at `t`.
+            let nextHourEpoch = row.epoch + 3_600
+            let shiftedPrecip = precipByEpoch[nextHourEpoch]
+            let shiftedProb = probByEpoch[nextHourEpoch]
             return ForecastPoint(
-                time: Date(timeIntervalSince1970: time),
+                time: Date(timeIntervalSince1970: Double(row.epoch)),
                 temperature: temp,
                 apparentTemperature: value(hourly.apparentTemperature, index),
                 dewPoint: dp,
                 humidity: hum,
-                surfacePressure: value(hourly.pressureMsl, index) ?? value(hourly.surfacePressure, index),
+                surfacePressure: validPressure(value(hourly.pressureMsl, index)) ?? validPressure(value(hourly.surfacePressure, index)),
                 uvIndex: nonNegative(value(hourly.uvIndex, index)),
                 windSpeed: nonNegative(value(hourly.windSpeed, index)),
                 windGusts: nonNegative(value(hourly.windGusts, index)),
                 windDirection: value(hourly.windDirection, index).map { positiveRemainder($0, 360) },
-                precipitation: nonNegative(value(hourly.precipitation, index + 1)),
-                precipitationProbability: percentage(value(hourly.precipitationProbability, index + 1)),
+                precipitation: shiftedPrecip,
+                precipitationProbability: shiftedProb,
                 cloudCover: percentage(value(hourly.cloudCover, index)),
                 weatherCode: intValue(hourly.weatherCode, index)
             )
         }
-        return try withoutEmptyEnd(points.sorted { $0.time < $1.time }.withPrecipitationSteps(stepHours: stepHours))
+        return try withoutEmptyEnd(points.withPrecipitationSteps(stepHours: stepHours))
     }
 
     /// What the weather was, hour by hour. The rain of an hour is the one of the next entry, so the last one has none.
     static func observations(_ data: Data) throws -> [HourlyObservation] {
-        let response = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
+        let clean = NetworkSecurity.stripUTF8BOM(data)
+        let response = try JSONDecoder().decode(OpenMeteoResponse.self, from: clean)
         if response.error == true {
             throw ForecastParseError.rejected(NetworkSecurity.redactSecrets(response.reason ?? "Unknown error"))
         }
-        guard let hourly = response.hourly else { throw ForecastParseError.noForecast }
-
-        func value(_ values: [Double?]?, _ index: Int) -> Double? {
-            guard let values, values.indices.contains(index) else { return nil }
-            return finite(values[index])
+        guard let hourly = response.hourly, let times = hourly.time, !times.isEmpty else {
+            throw ForecastParseError.noForecast
         }
-        return hourly.time.enumerated().compactMap { index, time in
-            guard time.isFinite else { return nil }
+
+        func value(_ values: [LossyDouble]?, _ index: Int) -> Double? {
+            guard let values, values.indices.contains(index) else { return nil }
+            return finite(values[index].value)
+        }
+
+        var indexByEpoch: [Int64: Int] = [:]
+        var precipByEpoch: [Int64: Double] = [:]
+        for (index, rawTime) in times.enumerated() {
+            guard let ts = rawTime.value, ts.isFinite else { continue }
+            let epoch = Int64(ts.rounded())
+            indexByEpoch[epoch] = index
+            if let p = nonNegative(value(hourly.precipitation, index)) {
+                precipByEpoch[epoch] = p
+            }
+        }
+
+        return indexByEpoch.keys.sorted().compactMap { epoch in
+            guard let index = indexByEpoch[epoch] else { return nil }
             let observation = HourlyObservation(
-                time: Date(timeIntervalSince1970: time),
+                time: Date(timeIntervalSince1970: Double(epoch)),
                 temperature: value(hourly.temperature, index),
                 windSpeed: nonNegative(value(hourly.windSpeed, index)),
-                precipitation: nonNegative(value(hourly.precipitation, index + 1))
+                precipitation: precipByEpoch[epoch + 3_600]
             )
             let isEmpty = observation.temperature == nil && observation.windSpeed == nil
                 && observation.precipitation == nil
@@ -420,11 +474,11 @@ enum ForecastParser {
 
     private struct MetNorwayResponse: Decodable {
         struct Properties: Decodable {
-            let timeseries: [Step]?
+            let timeseries: LossyArray<Step>?
         }
 
         struct Step: Decodable {
-            let time: String
+            let time: String?
             let data: StepData?
         }
 
@@ -452,15 +506,15 @@ enum ForecastParser {
         }
 
         struct Details: Decodable {
-            let temperature: Double?
-            let pressure: Double?
-            let humidity: Double?
-            let cloudCover: Double?
-            let windSpeed: Double?
-            let windGusts: Double?
-            let windDirection: Double?
-            let precipitation: Double?
-            let precipitationProbability: Double?
+            let temperature: LossyDouble?
+            let pressure: LossyDouble?
+            let humidity: LossyDouble?
+            let cloudCover: LossyDouble?
+            let windSpeed: LossyDouble?
+            let windGusts: LossyDouble?
+            let windDirection: LossyDouble?
+            let precipitation: LossyDouble?
+            let precipitationProbability: LossyDouble?
 
             enum CodingKeys: String, CodingKey {
                 case temperature = "air_temperature"
@@ -480,39 +534,69 @@ enum ForecastParser {
 
     /// MET Norway has a step of 1 hour for the first days, and then of 6 hours.
     static func metNorway(_ data: Data) throws -> [ForecastPoint] {
-        let response = try JSONDecoder().decode(MetNorwayResponse.self, from: data)
-        let points: [ForecastPoint] = (response.properties?.timeseries ?? []).compactMap { step in
-            guard let time = parseISO8601(step.time) else { return nil }
+        let clean = NetworkSecurity.stripUTF8BOM(data)
+        let response = try JSONDecoder().decode(MetNorwayResponse.self, from: clean)
+        var byEpoch: [Int64: ForecastPoint] = [:]
+        for step in response.properties?.timeseries?.elements ?? [] {
+            guard let timeStr = step.time, let time = parseISO8601(timeStr) else { continue }
             let instant = step.data?.instant?.details
             let next1 = step.data?.next1Hours
             let next6 = step.data?.next6Hours
             let nextHour = next1?.details
             let nextHours = nextHour ?? next6?.details
             let symbolCode = next1?.summary?.symbolCode ?? next6?.summary?.symbolCode
-            let temp = finite(instant?.temperature)
-            let hum = percentage(instant?.humidity)
+            let temp = finite(instant?.temperature?.value)
+            let hum = percentage(instant?.humidity?.value)
             let dp: Double? = if let temp, let hum {
                 Solar.dewPoint(temperature: temp, humidity: hum)
             } else {
                 nil
             }
-            return ForecastPoint(
+            let pt = ForecastPoint(
                 time: time,
                 temperature: temp,
                 dewPoint: dp,
                 humidity: hum,
-                surfacePressure: finite(instant?.pressure),
-                windSpeed: nonNegative(instant?.windSpeed),
-                windGusts: nonNegative(instant?.windGusts),
-                windDirection: finite(instant?.windDirection).map { positiveRemainder($0, 360) },
-                precipitation: nonNegative(nextHours?.precipitation),
+                surfacePressure: validPressure(instant?.pressure?.value),
+                windSpeed: nonNegative(instant?.windSpeed?.value),
+                windGusts: nonNegative(instant?.windGusts?.value),
+                windDirection: finite(instant?.windDirection?.value).map { positiveRemainder($0, 360) },
+                precipitation: nonNegative(nextHours?.precipitation?.value),
                 precipitationHours: nextHour != nil ? 1 : 6,
-                precipitationProbability: percentage(nextHours?.precipitationProbability),
-                cloudCover: percentage(instant?.cloudCover),
+                precipitationProbability: percentage(nextHours?.precipitationProbability?.value),
+                cloudCover: percentage(instant?.cloudCover?.value),
                 weatherCode: mapMetNorwaySymbolToWMO(symbolCode)
             )
+            let epoch = Int64(time.timeIntervalSince1970.rounded())
+            if let existing = byEpoch[epoch] {
+                byEpoch[epoch] = mergePoints(existing: existing, incoming: pt)
+            } else {
+                byEpoch[epoch] = pt
+            }
         }
-        return try withoutEmptyEnd(points.sorted { $0.time < $1.time })
+        let sorted = byEpoch.keys.sorted().compactMap { byEpoch[$0] }
+        return try withoutEmptyEnd(sorted)
+    }
+
+    private static func mergePoints(existing: ForecastPoint, incoming: ForecastPoint) -> ForecastPoint {
+        ForecastPoint(
+            time: incoming.time,
+            temperature: incoming.temperature ?? existing.temperature,
+            apparentTemperature: incoming.apparentTemperature ?? existing.apparentTemperature,
+            dewPoint: incoming.dewPoint ?? existing.dewPoint,
+            humidity: incoming.humidity ?? existing.humidity,
+            surfacePressure: incoming.surfacePressure ?? existing.surfacePressure,
+            uvIndex: incoming.uvIndex ?? existing.uvIndex,
+            windSpeed: incoming.windSpeed ?? existing.windSpeed,
+            windGusts: incoming.windGusts ?? existing.windGusts,
+            windDirection: incoming.windDirection ?? existing.windDirection,
+            precipitation: incoming.precipitation ?? existing.precipitation,
+            precipitationHours: incoming.precipitation != nil ? incoming.precipitationHours : existing.precipitationHours,
+            precipitationProbability: incoming.precipitationProbability ?? existing.precipitationProbability,
+            cloudCover: incoming.cloudCover ?? existing.cloudCover,
+            weatherCode: incoming.weatherCode ?? existing.weatherCode,
+            precipitationStep: incoming.precipitationStep ?? existing.precipitationStep
+        )
     }
 
     private static func mapMetNorwaySymbolToWMO(_ symbolCode: String?) -> Int? {
@@ -550,18 +634,18 @@ enum ForecastParser {
 
     private struct OpenMeteoAirQualityResponse: Decodable {
         struct Hourly: Decodable {
-            let time: [Double]
-            let europeanAQI: [Double?]?
-            let usAQI: [Double?]?
-            let pm25: [Double?]?
-            let pm10: [Double?]?
-            let ozone: [Double?]?
-            let alderPollen: [Double?]?
-            let birchPollen: [Double?]?
-            let grassPollen: [Double?]?
-            let mugwortPollen: [Double?]?
-            let olivePollen: [Double?]?
-            let ragweedPollen: [Double?]?
+            let time: [LossyDouble]?
+            let europeanAQI: [LossyDouble]?
+            let usAQI: [LossyDouble]?
+            let pm25: [LossyDouble]?
+            let pm10: [LossyDouble]?
+            let ozone: [LossyDouble]?
+            let alderPollen: [LossyDouble]?
+            let birchPollen: [LossyDouble]?
+            let grassPollen: [LossyDouble]?
+            let mugwortPollen: [LossyDouble]?
+            let olivePollen: [LossyDouble]?
+            let ragweedPollen: [LossyDouble]?
 
             enum CodingKeys: String, CodingKey {
                 case time
@@ -585,46 +669,77 @@ enum ForecastParser {
     }
 
     static func airQuality(_ data: Data, fetchedAt: Date = Date()) throws -> AirQualityForecast {
-        let response = try JSONDecoder().decode(OpenMeteoAirQualityResponse.self, from: data)
+        let clean = NetworkSecurity.stripUTF8BOM(data)
+        let response = try JSONDecoder().decode(OpenMeteoAirQualityResponse.self, from: clean)
         if response.error == true {
             throw ForecastParseError.rejected(NetworkSecurity.redactSecrets(response.reason ?? "Unknown error"))
         }
-        guard let hourly = response.hourly, !hourly.time.isEmpty else { throw ForecastParseError.noForecast }
-
-        func value(_ values: [Double?]?, _ index: Int) -> Double? {
-            guard let values, values.indices.contains(index) else { return nil }
-            return nonNegative(values[index])
+        guard let hourly = response.hourly, let times = hourly.time, !times.isEmpty else {
+            throw ForecastParseError.noForecast
         }
 
-        func aqiInt(_ values: [Double?]?, _ index: Int) -> Int? {
+        func value(_ values: [LossyDouble]?, _ index: Int) -> Double? {
+            guard let values, values.indices.contains(index) else { return nil }
+            return nonNegative(values[index].value)
+        }
+
+        func aqiInt(_ values: [LossyDouble]?, _ index: Int) -> Int? {
             guard let raw = value(values, index) else { return nil }
             return Int(min(raw, 1_000).rounded())
         }
 
-        let points: [AirQualityPoint] = hourly.time.enumerated().compactMap { index, ts in
-            guard ts.isFinite else { return nil }
+        var byEpoch: [Int64: AirQualityPoint] = [:]
+        for (index, rawTS) in times.enumerated() {
+            guard let ts = rawTS.value, ts.isFinite else { continue }
             let eu = aqiInt(hourly.europeanAQI, index)
             let us = aqiInt(hourly.usAQI, index)
             let pm25 = value(hourly.pm25, index)
             let pm10 = value(hourly.pm10, index)
             let ozone = value(hourly.ozone, index)
-            if eu == nil && us == nil && pm25 == nil && ozone == nil { return nil }
-            return AirQualityPoint(
-                time: Date(timeIntervalSince1970: ts),
+            let alder = value(hourly.alderPollen, index)
+            let birch = value(hourly.birchPollen, index)
+            let grass = value(hourly.grassPollen, index)
+            let mugwort = value(hourly.mugwortPollen, index)
+            let olive = value(hourly.olivePollen, index)
+            let ragweed = value(hourly.ragweedPollen, index)
+            let hasAny = eu != nil || us != nil || pm25 != nil || pm10 != nil || ozone != nil
+                || alder != nil || birch != nil || grass != nil || mugwort != nil || olive != nil || ragweed != nil
+            guard hasAny else { continue }
+            let epoch = Int64(ts.rounded())
+            let incoming = AirQualityPoint(
+                time: Date(timeIntervalSince1970: Double(epoch)),
                 europeanAQI: eu,
                 usAQI: us,
                 pm25: pm25,
                 pm10: pm10,
                 ozone: ozone,
-                alderPollen: value(hourly.alderPollen, index),
-                birchPollen: value(hourly.birchPollen, index),
-                grassPollen: value(hourly.grassPollen, index),
-                mugwortPollen: value(hourly.mugwortPollen, index),
-                olivePollen: value(hourly.olivePollen, index),
-                ragweedPollen: value(hourly.ragweedPollen, index)
+                alderPollen: alder,
+                birchPollen: birch,
+                grassPollen: grass,
+                mugwortPollen: mugwort,
+                olivePollen: olive,
+                ragweedPollen: ragweed
             )
+            if let existing = byEpoch[epoch] {
+                byEpoch[epoch] = AirQualityPoint(
+                    time: incoming.time,
+                    europeanAQI: incoming.europeanAQI ?? existing.europeanAQI,
+                    usAQI: incoming.usAQI ?? existing.usAQI,
+                    pm25: incoming.pm25 ?? existing.pm25,
+                    pm10: incoming.pm10 ?? existing.pm10,
+                    ozone: incoming.ozone ?? existing.ozone,
+                    alderPollen: incoming.alderPollen ?? existing.alderPollen,
+                    birchPollen: incoming.birchPollen ?? existing.birchPollen,
+                    grassPollen: incoming.grassPollen ?? existing.grassPollen,
+                    mugwortPollen: incoming.mugwortPollen ?? existing.mugwortPollen,
+                    olivePollen: incoming.olivePollen ?? existing.olivePollen,
+                    ragweedPollen: incoming.ragweedPollen ?? existing.ragweedPollen
+                )
+            } else {
+                byEpoch[epoch] = incoming
+            }
         }
-        .sorted { $0.time < $1.time }
+        let points = byEpoch.keys.sorted().compactMap { byEpoch[$0] }
         guard !points.isEmpty else { throw ForecastParseError.noForecast }
         return AirQualityForecast(fetchedAt: fetchedAt, points: points)
     }
@@ -633,10 +748,10 @@ enum ForecastParser {
 
     private struct GeocodingResponse: Decodable {
         struct Place: Decodable {
-            let id: Int
-            let name: String
-            let latitude: Double
-            let longitude: Double
+            let id: LossyInt?
+            let name: String?
+            let latitude: LossyDouble?
+            let longitude: LossyDouble?
             let country: String?
             let countryCode: String?
             let admin1: String?
@@ -649,13 +764,14 @@ enum ForecastParser {
         }
 
         /// Missing when nothing matches.
-        let results: [Place]?
+        let results: LossyArray<Place>?
         let error: Bool?
         let reason: String?
     }
 
     static func geocoding(_ data: Data) throws -> [City] {
-        let response = try JSONDecoder().decode(GeocodingResponse.self, from: data)
+        let clean = NetworkSecurity.stripUTF8BOM(data)
+        let response = try JSONDecoder().decode(GeocodingResponse.self, from: clean)
         if response.error == true {
             throw ForecastParseError.rejected(NetworkSecurity.redactSecrets(response.reason ?? "Unknown error"))
         }
@@ -663,17 +779,20 @@ enum ForecastParser {
             let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return trimmed.isEmpty ? nil : trimmed.precomposedStringWithCanonicalMapping
         }
-        return (response.results ?? []).compactMap { place in
-            guard let name = cleaned(place.name) else { return nil }
-            guard place.latitude.isFinite, place.longitude.isFinite,
-                  (-90...90).contains(place.latitude), (-180...180).contains(place.longitude) else {
+        return (response.results?.elements ?? []).compactMap { place in
+            guard let id = place.id?.value,
+                  let name = cleaned(place.name),
+                  let rawLat = place.latitude?.value,
+                  let rawLon = place.longitude?.value,
+                  rawLat.isFinite, rawLon.isFinite,
+                  (-90...90).contains(rawLat), (-180...180).contains(rawLon) else {
                 return nil
             }
-            let lat = place.latitude == 0 ? 0.0 : place.latitude
-            let lon = place.longitude == 0 ? 0.0 : place.longitude
+            let lat = rawLat == 0 ? 0.0 : rawLat
+            let lon = rawLon == 0 ? 0.0 : rawLon
             let tz = cleaned(place.timezone).flatMap { TimeZone(identifier: $0) != nil ? $0 : nil }
             return City(
-                id: place.id,
+                id: id,
                 name: name,
                 region: cleaned(place.admin1),
                 country: cleaned(place.country),

@@ -238,6 +238,194 @@ enum NetworkSecurity {
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
     }
+
+    /// Strips a leading UTF-8 BOM (`0xEF 0xBB 0xBF`) if present so `JSONDecoder` never fails on BOM-prefixed responses.
+    static func stripUTF8BOM(_ data: Data) -> Data {
+        if data.count >= 3,
+           data[data.startIndex] == 0xEF,
+           data[data.index(data.startIndex, offsetBy: 1)] == 0xBB,
+           data[data.index(data.startIndex, offsetBy: 2)] == 0xBF {
+            return Data(data.dropFirst(3))
+        }
+        return data
+    }
+}
+
+/// Decodes an individual JSON array element lossily so a single `null` or corrupt object never fails the whole array.
+struct LossyElement<T: Decodable>: Decodable {
+    let value: T?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            value = nil
+        } else {
+            value = try? container.decode(T.self)
+        }
+    }
+}
+
+/// Decodes a JSON array lossily, skipping `null` or malformed items while preserving every valid element.
+struct LossyArray<T: Decodable>: Decodable {
+    let elements: [T]
+
+    init(from decoder: Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        var items: [T] = []
+        while !container.isAtEnd {
+            if let wrapped = try? container.decode(LossyElement<T>.self) {
+                if let val = wrapped.value {
+                    items.append(val)
+                }
+            } else {
+                _ = try? container.decode(EmptyJSONDiscard.self)
+            }
+        }
+        elements = items
+    }
+}
+
+private struct EmptyJSONDiscard: Decodable {}
+
+/// Lossy numeric decoder accepting JSON numbers (`Double`, `Int`) and numeric strings (`"12.5"`, `"12,5"`),
+/// returning `nil` for `null`, non-numeric strings, or non-finite values instead of failing the parent object.
+struct LossyDouble: Decodable {
+    let value: Double?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            value = nil
+        } else if let num = try? container.decode(Double.self), num.isFinite {
+            value = num
+        } else if let str = try? container.decode(String.self) {
+            let trimmed = str.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespacesAndNewlines)
+            if let num = Double(trimmed), num.isFinite {
+                value = num
+            } else {
+                value = nil
+            }
+        } else {
+            value = nil
+        }
+    }
+}
+
+/// Lossy integer decoder accepting JSON integers, whole-number floats (`3.0`), and numeric strings (`"61"`, `"200"`).
+struct LossyInt: Decodable {
+    let value: Int?
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            value = nil
+        } else if let num = try? container.decode(Int.self) {
+            value = num
+        } else if let dbl = try? container.decode(Double.self),
+                  dbl.isFinite,
+                  dbl >= Double(Int.min), dbl <= Double(Int.max),
+                  abs(dbl - dbl.rounded()) < 1e-6 {
+            value = Int(dbl.rounded())
+        } else if let str = try? container.decode(String.self) {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let num = Int(trimmed) {
+                value = num
+            } else if let dbl = Double(trimmed),
+                      dbl.isFinite,
+                      dbl >= Double(Int.min), dbl <= Double(Int.max),
+                      abs(dbl - dbl.rounded()) < 1e-6 {
+                value = Int(dbl.rounded())
+            } else {
+                value = nil
+            }
+        } else {
+            value = nil
+        }
+    }
+}
+
+/// Pure, deterministic offline-to-online recovery state machine shared by `WeatherStore` and `RadarStore`.
+/// Gates auto-recovery strictly on genuine offline -> online transitions with trailing-edge debounce
+/// and post-recovery cooldown so Wi-Fi/Tailscale interface flaps never trigger refresh storms.
+struct NetworkRecoveryTracker: Equatable, Sendable {
+    enum Connectivity: Equatable, Sendable {
+        case unknown
+        case offline
+        case online
+    }
+
+    enum Action: Equatable, Sendable {
+        case none
+        case cancelPending
+        case scheduleRecovery(delay: TimeInterval)
+    }
+
+    let debounceDelay: TimeInterval
+    let cooldown: TimeInterval
+    private(set) var connectivity: Connectivity = .unknown
+    private(set) var hasPendingRecovery = false
+    private(set) var lastRecoveryAt: Date?
+
+    init(debounceDelay: TimeInterval = 1.5, cooldown: TimeInterval = 15.0) {
+        self.debounceDelay = max(debounceDelay, 0)
+        self.cooldown = max(cooldown, 0)
+    }
+
+    /// Processes a path reachability update (`isSatisfied`) and returns whether to schedule or cancel recovery.
+    mutating func handlePathChange(isSatisfied: Bool, now: Date = Date()) -> Action {
+        let previous = connectivity
+        if !isSatisfied {
+            connectivity = .offline
+            if hasPendingRecovery {
+                hasPendingRecovery = false
+                return .cancelPending
+            }
+            return .none
+        }
+
+        connectivity = .online
+        guard previous == .offline else {
+            return .none
+        }
+        if let last = lastRecoveryAt {
+            let elapsed = now.timeIntervalSince(last)
+            if elapsed >= 0 && elapsed < cooldown {
+                return .none
+            }
+            if elapsed < 0 {
+                // Backward system clock jump: reset stale cooldown safely.
+                lastRecoveryAt = nil
+            }
+        }
+        hasPendingRecovery = true
+        return .scheduleRecovery(delay: debounceDelay)
+    }
+
+    /// Evaluates whether the scheduled debounced recovery should actually fire a network refresh now.
+    /// Does NOT burn cooldown when `needsRecovery` is false or `isAlreadyRefreshing` is true.
+    mutating func consumeScheduledRecovery(
+        needsRecovery: Bool,
+        isAlreadyRefreshing: Bool,
+        now: Date = Date()
+    ) -> Bool {
+        guard hasPendingRecovery else { return false }
+        hasPendingRecovery = false
+        guard connectivity == .online, needsRecovery, !isAlreadyRefreshing else { return false }
+        if let last = lastRecoveryAt {
+            let elapsed = now.timeIntervalSince(last)
+            if elapsed >= 0 && elapsed < cooldown {
+                return false
+            }
+        }
+        lastRecoveryAt = now
+        return true
+    }
+
+    mutating func reset() {
+        connectivity = .unknown
+        hasPendingRecovery = false
+        lastRecoveryAt = nil
+    }
 }
 
 /// `URLSessionTaskDelegate` enforcing HTTPS, bounded hops, host allowlists, and sensitive-header stripping on redirects.

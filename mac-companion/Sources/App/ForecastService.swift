@@ -44,6 +44,11 @@ private actor HostRateLimiter {
     }
 
     func recordRateLimit(host: String, retryAfter: TimeInterval?, now: Date = Date()) {
+        // Prune expired entries so the map stays small over long sessions.
+        cooldowns = cooldowns.filter { _, until in
+            let remaining = until.timeIntervalSince(now)
+            return remaining > 0 && remaining <= 600
+        }
         let hits = min(consecutiveHits[host, default: 0] + 1, 6)
         consecutiveHits[host] = hits
         let fallback = min(60.0 * pow(2.0, Double(hits - 1)), 600.0)
@@ -208,6 +213,9 @@ final class ForecastService: Sendable {
             // Never attach `api_key` header on `datos` temporary-token URLs (prevents key exposure).
             let hourlyData = try await aemetData(from: datosURL, apiKey: nil)
             if Task.isCancelled { return nil }
+            if let envelopeError = AEMET.checkErrorEnvelope(hourlyData) {
+                throw envelopeError
+            }
             let tz = AEMET.timeZone(
                 forLatitude: city.latitude,
                 longitude: city.longitude,
@@ -376,7 +384,7 @@ final class ForecastService: Sendable {
     func fetchAirQuality(for city: City, force: Bool) async -> AirQualityForecast? {
         if Task.isCancelled { return nil }
         let key = ForecastCache.airQualityKey(latitude: city.latitude, longitude: city.longitude)
-        let maxAge = force ? ForecastCache.freshFor : ForecastCache.airQualityFreshFor
+        let maxAge = force ? Self.forcedRefreshMinAge : ForecastCache.airQualityFreshFor
         if let cached = await cache.airQuality(for: key, maxAge: maxAge) {
             return cached
         }
@@ -401,7 +409,7 @@ final class ForecastService: Sendable {
         if Task.isCancelled { return nil }
         guard let endpoint = ForecastAPI.officialWarningsEndpoint(for: city) else { return nil }
         let key = ForecastCache.officialWarningsKey(latitude: city.latitude, longitude: city.longitude)
-        let maxAge = force ? ForecastCache.freshFor : ForecastCache.officialWarningsFreshFor
+        let maxAge = force ? Self.forcedRefreshMinAge : ForecastCache.officialWarningsFreshFor
         if let cached = await cache.officialWarnings(for: key, maxAge: maxAge) {
             return cached
         }

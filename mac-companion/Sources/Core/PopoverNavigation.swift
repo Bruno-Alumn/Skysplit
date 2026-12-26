@@ -180,4 +180,101 @@ enum AccessibilityFormatting {
         }
         return parts.joined(separator: ", ")
     }
+
+    /// Natural spoken phrasing for the Hero rain outlook pill (avoids raw `"4/6"`, `"12 h"`).
+    static func rainBadgeLabel(
+        outlook: RainAgreement,
+        isRainExpected: Bool,
+        rainStart: Date?,
+        now: Date?,
+        timeLabels: TimeLabels,
+        hours: Int = ConsensusSummary.rainOutlookHours
+    ) -> String {
+        if !isRainExpected {
+            let dry = outlook.totalModels - outlook.rainyModels
+            if outlook.totalModels == 1 {
+                return "1 model dry for \(hours) hours"
+            }
+            return "\(dry) of \(outlook.totalModels) models dry for \(hours) hours"
+        }
+        let lead = UnitFormatter.modelsSeeRain(outlook.rainyModels, of: outlook.totalModels)
+        guard let rainStart, let now else { return lead }
+        if rainStart <= now {
+            return "\(lead) now"
+        }
+        return "\(lead) starting at \(timeLabels.time(rainStart))"
+    }
+
+    /// Natural spoken phrasing for an insight pill (expands `"·"`, `"vs"`, and `"48 h"` / `"h"`).
+    static func insightPillLabel(title: String, value: String, detail: String) -> String {
+        func clean(_ raw: String) -> String {
+            var s = raw
+                .replacingOccurrences(of: " · ", with: ", ")
+                .replacingOccurrences(of: "·", with: ", ")
+                .replacingOccurrences(of: " vs ", with: " versus ")
+                .replacingOccurrences(of: "48 h", with: "48 hours")
+                .replacingOccurrences(of: "2 h", with: "2 hours")
+            if let range = s.range(of: #"(\d+)\s+h\b"#, options: .regularExpression) {
+                let match = String(s[range])
+                let digits = match.prefix { $0.isNumber }
+                let unit = digits == "1" ? "hour" : "hours"
+                s.replaceSubrange(range, with: "\(digits) \(unit)")
+            }
+            return s
+        }
+        return "\(title): \(clean(value)), \(clean(detail))"
+    }
+
+    /// Natural spoken phrasing for the dew point & relative humidity atmosphere cell.
+    static func dewPointLabel(dewPoint: Double?, humidity: Double?, formatter: UnitFormatter) -> String {
+        let value = dewPoint.map { "\(formatter.temperature($0)) \(formatter.temperature.spokenName)" } ?? "unavailable"
+        var parts = ["Dew point \(value)"]
+        if let dewPoint {
+            parts.append(UnitFormatter.dewPointComfort(dewPoint))
+        }
+        if let humidity, humidity.isFinite {
+            parts.append("\(Int(humidity.rounded())) percent relative humidity")
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    /// Natural spoken phrasing for the sea-level barometric pressure atmosphere cell.
+    static func pressureLabel(
+        pressure: Double?,
+        trend: PressureTrend?,
+        hasRapidDrop: Bool,
+        formatter: UnitFormatter
+    ) -> String {
+        let value = pressure.map { "\(formatter.pressure($0, includeUnit: false)) \(formatter.pressure.spokenName)" } ?? "unavailable"
+        var parts = ["Sea-level pressure \(value)"]
+        if let trend {
+            let delta = formatter.pressureDelta(trend.deltaHpa, includeUnit: false)
+            parts.append("\(trend.direction.label), \(delta) \(formatter.pressure.spokenName) over 3 hours")
+        }
+        if hasRapidDrop {
+            parts.append("Rapid pressure drop storm front detected")
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    /// Natural spoken phrasing for the UV index atmosphere cell (avoids `"Est."`, `"·"`).
+    static func uvLabel(
+        uv: Double,
+        peakUV: Double?,
+        peakUVTime: String?,
+        isEstimated: Bool
+    ) -> String {
+        var parts = ["UV index \(UnitFormatter.uvValue(uv)), \(UnitFormatter.uvCategory(uv))"]
+        if let peakUV, peakUV >= 0.5 {
+            if let peakUVTime {
+                parts.append("peak \(UnitFormatter.uvValue(peakUV)) around \(peakUVTime)")
+            } else {
+                parts.append("peak \(UnitFormatter.uvValue(peakUV))")
+            }
+        }
+        if isEstimated {
+            parts.append("estimated from solar elevation and cloud cover")
+        }
+        return parts.joined(separator: ", ")
+    }
 }

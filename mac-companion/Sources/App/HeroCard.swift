@@ -32,7 +32,8 @@ struct HeroCard: View {
                            let temp = summary.temperature,
                            let unweighted = temp.unweightedMedian {
                             let delta = temp.median - unweighted
-                            let label: String = abs(delta) >= 0.05
+                            let displayDelta = store.formatter.temperature.convertDelta(delta)
+                            let label: String = abs(displayDelta) >= 0.05
                                 ? "Median \(store.formatter.temperature(unweighted, decimals: 1)) (\(store.formatter.signedDelta(delta, metric: .temperature)))"
                                 : "Matches median"
                             Text(label)
@@ -171,6 +172,8 @@ struct HeroCard: View {
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(expected ? tint : .secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 3.5)
@@ -190,7 +193,16 @@ struct HeroCard: View {
                 )
             )
             .help("Models seeing at least \(store.formatter.precipitation(0.1)) in the next \(ConsensusSummary.rainOutlookHours) hours")
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(
+                AccessibilityFormatting.rainBadgeLabel(
+                    outlook: outlook,
+                    isRainExpected: expected,
+                    rainStart: summary.rainStart,
+                    now: store.comparison?.grid.start,
+                    timeLabels: store.timeLabels
+                )
+            )
         }
     }
 
@@ -283,6 +295,8 @@ private struct AgreementPill: View {
                 .font(.system(size: 11.5, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 4)
@@ -382,7 +396,7 @@ private struct InsightPill: View {
         // Not disabled, which would fade words that still have something to say.
         .allowsHitTesting(hour != nil)
         .onHover { isHovered = $0 && hour != nil }
-        .accessibilityLabel("\(title): \(value), \(detail)")
+        .accessibilityLabel(AccessibilityFormatting.insightPillLabel(title: title, value: value, detail: detail))
         .accessibilityHint(hour != nil ? (isSelected ? "Click to unpin this hour" : "Click to inspect this hour on the chart") : "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
@@ -420,6 +434,7 @@ private struct RainApproachingChip: View {
                 Image(systemName: "drop.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(rainTint)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Rain approaching \(countdown)")
                         .font(.system(size: 11.5, weight: .semibold))
@@ -434,8 +449,9 @@ private struct RainApproachingChip: View {
                 HStack(spacing: 2) {
                     Text("Radar")
                         .font(.system(size: 11, weight: .semibold))
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.forward")
                         .font(.system(size: 9, weight: .bold))
+                        .accessibilityHidden(true)
                 }
                 .foregroundStyle(rainTint)
             }
@@ -648,10 +664,11 @@ private struct CustomOutdoorThresholdsPanel: View {
                 .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 40, alignment: .leading)
-            HStack(spacing: 4) {
-                content()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    content()
+                }
             }
-            Spacer(minLength: 0)
         }
     }
 

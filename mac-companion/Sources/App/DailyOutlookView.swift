@@ -167,6 +167,7 @@ private struct DayRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(isToday ? "Today" : labels.weekday(day.start))
                 .fontWeight(isExpanded || isChartFocused ? .semibold : .medium)
+                .minimumScaleFactor(0.8)
             if isCut {
                 Text("to \(labels.time(day.end))")
                     .font(.system(size: 9.5))
@@ -283,6 +284,7 @@ private struct DayExpandedEnvelopePanel: View {
                     Circle()
                         .fill(Theme.color(for: conf, scheme: scheme))
                         .frame(width: 6.5, height: 6.5)
+                        .accessibilityHidden(true)
                 }
                 let headerText: String = {
                     var parts = [fullTitle]
@@ -551,6 +553,7 @@ private struct DailyEnvelopeSparklineCanvas: View {
                     context.draw(text, at: CGPoint(x: x, y: tickY), anchor: anchor)
                 }
             }
+            .environment(\.layoutDirection, .leftToRight)
             .frame(height: 70)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(spoken)

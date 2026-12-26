@@ -77,7 +77,17 @@ struct AccuracySection: View {
                 }
 
                 let ranking = report.ranking(of: metric)
-                if report.isLearning(metric) {
+                if store.accuracy == nil && store.city != nil {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading accuracy history…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .card(cornerRadius: 12)
+                } else if report.isLearning(metric) {
                     LearningCard(report: report, metric: metric, labels: store.timeLabels)
                 } else {
                     LeaderCard(
@@ -469,7 +479,8 @@ private struct WeightedConsensusCard: View {
             let weightedStr = store.formatter.temperature(temp.median, decimals: 1)
             let medianStr = store.formatter.temperature(unweighted, decimals: 1)
             let delta = temp.median - unweighted
-            if abs(delta) >= 0.05 {
+            let displayDelta = store.formatter.temperature.convertDelta(delta)
+            if abs(displayDelta) >= 0.05 {
                 let deltaStr = store.formatter.signedDelta(delta, metric: .temperature)
                 return "Active · Now \(weightedStr) weighted vs \(medianStr) median (\(deltaStr))"
             }

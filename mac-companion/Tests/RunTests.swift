@@ -562,6 +562,8 @@ enum RunTests {
         await pass6HardeningTests()
         print("Pass 7 Hardening: Alert Freshness & Escalation, Radar/Chart Edge Cases, Sync Compaction & VoiceOver")
         await pass7HardeningTests()
+        print("Pass 8 Hardening: Parser Resilience, Polar/DST/Units Parity, Offline Recovery, Cache Bounds & VoiceOver")
+        await pass8HardeningTests()
 
         print("")
         if failures.isEmpty {
@@ -9037,6 +9039,487 @@ enum RunTests {
             expect(advSummary.contains("Tornado Warning"))
             expect(advSummary.contains("until Tue 14:00"))
             expect(advSummary.contains("plus 1 more advisory"))
+        }
+    }
+
+    // MARK: Pass 8 Hardening: Parser Resilience, Polar/DST/Units Parity, Offline Recovery, Cache Bounds & VoiceOver
+
+    static func pass8HardeningTests() async {
+        func withBOM(_ json: String) -> Data {
+            var data = Data([0xEF, 0xBB, 0xBF])
+            data.append(Data(json.utf8))
+            return data
+        }
+
+        test("UTF-8 BOM stripping works across Open-Meteo, observations, MET Norway, AQ, geocoding, RainViewer, and official warnings") {
+            let t0 = Int(noon.timeIntervalSince1970)
+            let omBOM = withBOM("""
+            {"hourly":{"time":[\(t0),\(t0 + 3600)],"temperature_2m":[14.0,15.0],"precipitation":[0.0,0.4],"wind_speed_10m":[3.0,4.0],"cloud_cover":[20,30]}}
+            """)
+            let omPoints = try ForecastParser.openMeteo(omBOM)
+            expectEqual(omPoints.count, 2)
+            expectClose(omPoints[0].precipitation, 0.4)
+
+            let obsPoints = try ForecastParser.observations(omBOM)
+            expectEqual(obsPoints.count, 2)
+            expectClose(obsPoints[0].precipitation, 0.4)
+
+            let metBOM = withBOM("""
+            {"properties":{"timeseries":[{"time":"2026-12-22T12:00:00Z","data":{"instant":{"details":{"air_temperature":11.5,"wind_speed":2.5}}}}]}}
+            """)
+            let metPoints = try ForecastParser.metNorway(metBOM)
+            expectEqual(metPoints.count, 1)
+            expectClose(metPoints[0].temperature, 11.5)
+
+            let aqBOM = withBOM("""
+            {"hourly":{"time":[\(t0)],"european_aqi":[22],"pm2_5":[6.5]}}
+            """)
+            let aq = try ForecastParser.airQuality(aqBOM, fetchedAt: noon)
+            expectEqual(aq.points.count, 1)
+            expectEqual(aq.points[0].europeanAQI, 22)
+
+            let geoBOM = withBOM("""
+            {"results":[{"id":1,"name":"Lisbon","latitude":38.72,"longitude":-9.14,"country":"Portugal","country_code":"PT"}]}
+            """)
+            let cities = try ForecastParser.geocoding(geoBOM)
+            expectEqual(cities.count, 1)
+            expectEqual(cities[0].name, "Lisbon")
+
+            let rvBOM = withBOM("""
+            {"host":"https://tilecache.rainviewer.com","radar":{"past":[{"time":\(t0),"path":"/v2/radar/1"}]}}
+            """)
+            let rv = try RainViewerParser.timeline(from: rvBOM)
+            expectEqual(rv.frames.count, 1)
+
+            let expiresStr = "2026-12-22T18:00:00Z"
+            let nwsBOM = withBOM("""
+            {"features":[{"id":"nws-1","properties":{"status":"Actual","event":"Wind Advisory","severity":"Severe","expires":"\(expiresStr)"}}]}
+            """)
+            expectEqual(SevereWeatherParser.parseNWS(nwsBOM, now: noon).count, 1)
+
+            let metAlertBOM = withBOM("""
+            {"features":[{"id":"no-1","properties":{"status":"Actual","event_awareness_name":"Gale","awareness_level":"3; orange; Severe","event_ending_time":"\(expiresStr)"}}]}
+            """)
+            let metAlerts = SevereWeatherParser.parseMetNorway(metAlertBOM, now: noon)
+            expectEqual(metAlerts.count, 1)
+            expectEqual(metAlerts.first?.severity, .severe)
+            expectEqual(metAlerts.first?.title, "Gale")
+
+            let dwdBOM = withBOM("""
+            {"alerts":[{"id":9,"status":"actual","event_en":"Wind","severity":"severe","expires":"\(expiresStr)"}]}
+            """)
+            expectEqual(SevereWeatherParser.parseBrightSky(dwdBOM, now: noon).count, 1)
+        }
+
+        test("Malformed/partial payloads skip corrupt elements, reject corrupt negatives as nil, bound pressure, and deduplicate timestamps") {
+            let t0 = Int(noon.timeIntervalSince1970)
+            // 1. Open-Meteo: null/string entries in numeric arrays, float weather_code, negative physical values, out-of-range pressure,
+            //    unsorted & duplicate timestamps, and non-adjacent +3h gap (precipitation must only shift across exact +3600s)
+            let messyOM = """
+            {"hourly":{
+              "time":[\(t0 + 10800), null, "\(t0 + 3600)", \(t0), \(t0)],
+              "temperature_2m":[18.0, 99.0, "15.5", 12.0, 12.0],
+              "relative_humidity_2m":[-15.0, 50.0, 108.0, -1e-7, 65.0],
+              "pressure_msl":[500.0, 1010.0, 1250.0, 1013.2, 1013.2],
+              "uv_index":[-2.0, 1.0, "3.5", -1e-8, 0.0],
+              "wind_speed_10m":[-4.0, 2.0, "5.0", 3.0, 3.0],
+              "wind_gusts_10m":[-8.0, 4.0, 9.0, 6.0, 6.0],
+              "precipitation":[5.0, 1.0, 1.8, -3.5, 0.0],
+              "precipitation_probability":[-20.0, 10.0, 85.0, 20.0, 20.0],
+              "cloud_cover":[-10.0, 50.0, 115.0, 40.0, 40.0],
+              "weather_code":[3.0, "bad", "61", 2, 2]
+            }}
+            """
+            let omPoints = try ForecastParser.openMeteo(Data(messyOM.utf8))
+            expectEqual(omPoints.count, 3) // deduplicated t0, t0+3600, t0+10800 (null dropped)
+            expectEqual(omPoints[0].time, noon)
+            expectClose(omPoints[0].temperature, 12.0)
+            expectClose(omPoints[0].surfacePressure, 1013.2)
+            expectClose(omPoints[0].precipitation, 1.8) // shifted strictly from t0+3600!
+            expectClose(omPoints[0].precipitationProbability, 85.0)
+            expectEqual(omPoints[0].weatherCode, 2)
+
+            expectEqual(omPoints[1].time, hour(1))
+            expectClose(omPoints[1].temperature, 15.5)
+            expectEqual(omPoints[1].humidity, 100.0) // >100 clamped to 100
+            expectEqual(omPoints[1].cloudCover, 100.0)
+            expectEqual(omPoints[1].surfacePressure, nil) // 1250 hPa rejected
+            expectClose(omPoints[1].uvIndex, 3.5)
+            expectClose(omPoints[1].windSpeed, 5.0)
+            expectEqual(omPoints[1].precipitation, nil) // next point is +3h (not +1h), must NOT steal t0+10800's 5.0 mm!
+            expectEqual(omPoints[1].weatherCode, 61)
+
+            expectEqual(omPoints[2].time, hour(3))
+            expectEqual(omPoints[2].humidity, nil) // -15% rejected as nil!
+            expectEqual(omPoints[2].surfacePressure, nil) // 500 hPa rejected
+            expectEqual(omPoints[2].uvIndex, nil) // -2 rejected
+            expectEqual(omPoints[2].windSpeed, nil) // -4 rejected
+            expectEqual(omPoints[2].windGusts, nil) // -8 rejected
+            expectEqual(omPoints[2].cloudCover, nil) // -10% rejected
+            expectEqual(omPoints[2].weatherCode, 3)
+
+            // 2. Open-Meteo observations: unsorted + duplicates + negative values
+            let messyObs = """
+            {"hourly":{
+              "time":[\(t0 + 3600), \(t0), \(t0)],
+              "temperature_2m":[16.0, 14.0, 14.0],
+              "wind_speed_10m":[-3.0, 4.0, 4.0],
+              "precipitation":[2.2, -1.0, -1.0]
+            }}
+            """
+            let obs = try ForecastParser.observations(Data(messyObs.utf8))
+            expectEqual(obs.count, 2)
+            expectEqual(obs[0].time, noon)
+            expectClose(obs[0].precipitation, 2.2)
+            expectEqual(obs[1].windSpeed, nil) // -3.0 rejected as nil
+
+            // 3. MET Norway: null step, corrupt entry, negative humidity/wind/precip, out-of-range pressure, duplicate timestamp
+            let messyMet = """
+            {"properties":{"timeseries":[
+              null,
+              {"time":null,"data":{}},
+              {"time":"2026-12-22T12:00:00Z","data":{"instant":{"details":{"air_temperature":10.0,"relative_humidity":-5.0,"air_pressure_at_sea_level":400.0,"wind_speed":-2.0,"cloud_area_fraction":-8.0}},"next_1_hours":{"details":{"precipitation_amount":-1.5,"probability_of_precipitation":-10.0}}}},
+              {"time":"2026-12-22T12:00:00Z","data":{"instant":{"details":{"air_temperature":10.5,"air_pressure_at_sea_level":1015.0,"wind_speed":3.0}}}}
+            ]}}
+            """
+            let metPoints = try ForecastParser.metNorway(Data(messyMet.utf8))
+            expectEqual(metPoints.count, 1)
+            expectClose(metPoints[0].temperature, 10.5)
+            expectClose(metPoints[0].surfacePressure, 1015.0)
+            expectClose(metPoints[0].windSpeed, 3.0)
+            expectEqual(metPoints[0].humidity, nil)
+            expectEqual(metPoints[0].precipitation, nil)
+            expectEqual(metPoints[0].cloudCover, nil)
+
+            // 4. Air Quality: pm10-only / pollen-only point retained, negative values rejected, duplicate timestamps deduped
+            let messyAQ = """
+            {"hourly":{
+              "time":[\(t0 + 3600), \(t0), null, \(t0)],
+              "european_aqi":[null, -5.0, 10, null],
+              "pm10":[18.0, null, 20, null],
+              "grass_pollen":[null, 25.0, null, 25.0]
+            }}
+            """
+            let aq = try ForecastParser.airQuality(Data(messyAQ.utf8), fetchedAt: noon)
+            expectEqual(aq.points.count, 2)
+            expectEqual(aq.points[0].time, noon)
+            expectEqual(aq.points[0].europeanAQI, nil) // -5 rejected
+            expectClose(aq.points[0].grassPollen, 25.0) // pollen-only point kept!
+            expectEqual(aq.points[1].time, hour(1))
+            expectClose(aq.points[1].pm10, 18.0) // pm10-only point kept!
+
+            // 5. Geocoding: one corrupt place doesn't fail valid places
+            let messyGeo = """
+            {"results":[
+              null,
+              {"id":"bad","name":null,"latitude":"nope"},
+              {"id":2267057,"name":"Lisbon","latitude":38.72,"longitude":-9.14,"country":"Portugal","country_code":"PT"}
+            ]}
+            """
+            let places = try ForecastParser.geocoding(Data(messyGeo.utf8))
+            expectEqual(places.count, 1)
+            expectEqual(places[0].name, "Lisbon")
+
+            // 6. RainViewer: one malformed frame skipped, unsafe paths ("//", "/", "\\") rejected
+            let messyRV = """
+            {"host":"https://tilecache.rainviewer.com","radar":{
+              "past":[null, {"time":null,"path":"/v2/radar/bad"}, {"time":\(t0),"path":"//evil.com/x"}, {"time":\(t0 + 600),"path":"/v2/radar/ok"}],
+              "nowcast":[{"time":\(t0 + 1200),"path":"/v2/radar/bad\\\\slash"}, {"time":\(t0 + 1200),"path":"/v2/radar/fc"}]
+            }}
+            """
+            let rv = try RainViewerParser.timeline(from: Data(messyRV.utf8))
+            expectEqual(rv.frames.map(\.path), ["/v2/radar/ok", "/v2/radar/fc"])
+            expect(!RadarTimeline.isSafeFramePath("//evil.com/path"))
+            expect(!RadarTimeline.isSafeFramePath("/"))
+            expect(!RadarTimeline.isSafeFramePath("/v2/radar\\bad"))
+
+            // 7. AEMET: null entries in dia/sub-blocks, string estado, negative values rejected, nieve takes max over 0.0 precip
+            let messyAEMET = """
+            [{"prediccion":{"dia":[
+              null,
+              {"fecha":null},
+              {"fecha":"2026-01-15T00:00:00",
+                "temperatura":[null, {"value":"1","periodo":"19"}],
+                "humedadRelativa":[{"value":"-12","periodo":"19"}],
+                "precipitacion":[{"value":"0","periodo":"19"},{"value":"-4.0","periodo":"20"}],
+                "nieve":[{"value":"2.5","periodo":"19"}],
+                "probPrecipitacion":[{"value":"-25","periodo":"1920"}],
+                "vientoAndRachaMax":[null, {"direccion":[null],"velocidad":["-10"],"periodo":"19"}, {"value":"-20","periodo":"19"}]
+              }
+            ]}}]
+            """
+            let aemetPts = try AEMET.parseHourlyForecast(Data(messyAEMET.utf8), timeZone: TimeZone(identifier: "Europe/Madrid")!)
+            expectEqual(aemetPts.count, 1)
+            expectClose(aemetPts[0].temperature, 1.0)
+            expectEqual(aemetPts[0].humidity, nil)
+            expectClose(aemetPts[0].precipitation, 2.5) // max(0.0, 2.5) from nieve!
+            expectEqual(aemetPts[0].precipitationProbability, nil)
+            expectEqual(aemetPts[0].windSpeed, nil)
+            expectEqual(aemetPts[0].windGusts, nil)
+
+            let stringEstadoEnvelope = """
+            {"estado":"200","datos":"https://opendata.aemet.es/opendata/sh/abc"}
+            """
+            let parsedEnv = try AEMET.parseEnvelope(Data(stringEstadoEnvelope.utf8))
+            expectEqual(parsedEnv.absoluteString, "https://opendata.aemet.es/opendata/sh/abc")
+
+            let messyMaestro = """
+            [null, {"id":"id28079","latitud_dec":"not-a-number","longitud_dec":"-3.7"}, {"id":"id28079","latitud_dec":"40.4168","longitud_dec":"-3.7038"}]
+            """
+            expectEqual(AEMET.parseMaestroMunicipios(Data(messyMaestro.utf8)).count, 1)
+
+            // 8. Official warnings filter test/draft/exercise/system across all providers
+            let expiresStr = "2026-12-22T18:00:00Z"
+            let metAlertsStatus = """
+            {"features":[
+              null,
+              {"id":"1","properties":{"status":"Exercise","event":"Drill","severity":"Extreme","expires":"\(expiresStr)"}},
+              {"id":"2","properties":{"status":"System","event":"Sys","severity":"Severe","expires":"\(expiresStr)"}},
+              {"id":"3","properties":{"status":"Actual","event":"Storm","severity":"Severe","expires":"\(expiresStr)"}}
+            ]}
+            """
+            expectEqual(SevereWeatherParser.parseMetNorway(Data(metAlertsStatus.utf8), now: noon).map(\.title), ["Storm"])
+            let dwdStatus = """
+            {"alerts":[
+              null,
+              {"id":1,"status":"draft","event_en":"Draft","severity":"severe","expires":"\(expiresStr)"},
+              {"id":2,"status":"exercise","event_en":"Drill","severity":"extreme","expires":"\(expiresStr)"},
+              {"id":3,"status":"actual","event_en":"Real","severity":"moderate","expires":"\(expiresStr)"}
+            ]}
+            """
+            expectEqual(SevereWeatherParser.parseBrightSky(Data(dwdStatus.utf8), now: noon).map(\.title), ["Real"])
+        }
+
+        test("Unit rounding parity, non-negative magnitude deltas, -0.0 cleanup, and polar/DST alignment") {
+            let metric = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+            let imperial = UnitFormatter(temperature: .fahrenheit, wind: .mph, precipitation: .inches, pressure: .inHg)
+
+            // detailed(.rain) matches precipitation() precision (>= 9.95 mm -> 0 dec, >= 9.995 in -> 1 dec) and clamps negative
+            expectEqual(metric.detailed(12.4, metric: .rain), "12 mm")
+            expectEqual(metric.detailed(9.96, metric: .rain), "10 mm")
+            expectEqual(metric.detailed(9.94, metric: .rain), "9.9 mm")
+            expectEqual(metric.detailed(-2.0, metric: .rain), "0.0 mm")
+            expectEqual(imperial.detailed(254.0, metric: .rain), "10.0 in")
+            expectEqual(imperial.detailed(2.54, metric: .rain), "0.10 in")
+            expectEqual(imperial.detailed(-5.0, metric: .rain), "0.00 in")
+
+            // delta() and halfSpread() always emit non-negative magnitude
+            expectEqual(metric.delta(-4.2, metric: .temperature), "4.2°")
+            expectEqual(imperial.delta(-5.0, metric: .temperature), "9.0°")
+            expectEqual(metric.halfSpread(Envelope(median: 10, min: 12, max: 10, count: 2)), "±0.0°")
+
+            // AccuracyExporter never emits -0.000 in CSV or -0.0 in JSON
+            let tinyNegBias = AccuracyBucket(
+                modelID: WeatherModel.ecmwf.id,
+                day: AccuracyEngine.day(of: noon),
+                leadHours: 6,
+                sampleCount: 10,
+                temperatureCount: 10,
+                temperatureErrorSum: 0.001,
+                temperatureBiasSum: -0.001
+            )
+            let hist = AccuracyHistory(pending: [], buckets: [tinyNegBias])
+            let csv = AccuracyExporter.exportCSV(city: nil, report: AccuracyEngine.report(hist), history: hist)
+            expect(!csv.contains("-0.000"), "CSV must never contain -0.000")
+            let json = AccuracyExporter.exportJSON(city: nil, report: AccuracyEngine.report(hist), history: hist, exportedAt: noon)
+            expect(!json.contains("-0.0"), "JSON must never contain -0.0")
+
+            // Extreme polar latitudes (±66.56°..±89.9°) across solstices & equinoxes stay finite and physically consistent
+            let dates: [DateComponents] = [
+                DateComponents(year: 2026, month: 3, day: 20, hour: 12),
+                DateComponents(year: 2026, month: 6, day: 21, hour: 12),
+                DateComponents(year: 2026, month: 9, day: 22, hour: 12),
+                DateComponents(year: 2026, month: 12, day: 21, hour: 12),
+            ]
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = utc
+            for lat in [66.56, 78.22, 89.9, -66.56, -78.22, -89.9] {
+                for dc in dates {
+                    let ref = cal.date(from: dc)!
+                    let d = Solar.day(at: ref, latitude: lat, longitude: 15.0, timeZone: utc)
+                    expect(d.currentElevation.isFinite && d.maxElevation.isFinite)
+                    expect(d.daylightMinutes >= 0 && d.daylightMinutes <= 1440)
+                    expect(d.remainingDaylightMinutes >= 0 && d.remainingDaylightMinutes <= d.daylightMinutes)
+                    expect(!(d.isPolarDay && d.isPolarNight))
+                }
+            }
+            // +89.9° June solstice is polar day; December solstice is polar night; opposite at -89.9°
+            let juneRef = cal.date(from: DateComponents(year: 2026, month: 6, day: 21, hour: 12))!
+            expect(Solar.day(at: juneRef, latitude: 89.9, longitude: 0, timeZone: utc).isPolarDay)
+            expect(Solar.day(at: juneRef, latitude: -89.9, longitude: 0, timeZone: utc).isPolarNight)
+            let decRef = cal.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 12))!
+            expect(Solar.day(at: decRef, latitude: 89.9, longitude: 0, timeZone: utc).isPolarNight)
+            expect(Solar.day(at: decRef, latitude: -89.9, longitude: 0, timeZone: utc).isPolarDay)
+
+            // ForecastAligner deduplicates identical timestamps by merging complementary non-nil fields
+            let dupForecast = ModelForecast(
+                modelID: WeatherModel.ecmwf.id,
+                fetchedAt: noon,
+                points: [
+                    ForecastPoint(time: noon, temperature: nil, windSpeed: 5.0, precipitation: 1.0, cloudCover: 60),
+                    ForecastPoint(time: noon, temperature: 14.0, windSpeed: nil, precipitation: nil, cloudCover: nil),
+                    ForecastPoint(time: hour(1), temperature: 15.0, windSpeed: 6.0, precipitation: 0.0, cloudCover: 40),
+                ]
+            )
+            let aligned = ForecastAligner.align(dupForecast, to: TimeGrid(start: noon, size: 2))
+            expectClose(aligned[0]?.temperature, 14.0)
+            expectClose(aligned[0]?.windSpeed, 5.0)
+            expectClose(aligned[0]?.precipitation, 1.0)
+            expectClose(aligned[1]?.temperature, 15.0)
+        }
+
+        await asyncTest("ForecastCache enforces disk file cap proactively on writes without waiting for 6h prune") {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("skysplit-p8-cache-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let cache = ForecastCache(directory: dir)
+            let base = noon.addingTimeInterval(-3600)
+            for i in 0..<(ForecastCache.maxDiskFiles + 35) {
+                let f = ModelForecast(
+                    modelID: "m\(i)",
+                    fetchedAt: base.addingTimeInterval(Double(i)),
+                    points: [ForecastPoint(time: noon, temperature: 15.0)]
+                )
+                await cache.store(f, for: "m\(i)_10.0000_10.0000")
+            }
+            let stats = await cache.diskStats()
+            expect(stats.fileCount <= ForecastCache.maxDiskFiles, "expected <= \(ForecastCache.maxDiskFiles) disk files, got \(stats.fileCount)")
+        }
+
+        test("NetworkRecoveryTracker gates on genuine offline->online transitions, debounces flaps, respects cooldown, and handles clock jumps") {
+            var tracker = NetworkRecoveryTracker(debounceDelay: 1.5, cooldown: 15.0)
+            // Initial online path never fires spurious startup recovery
+            expectEqual(tracker.handlePathChange(isSatisfied: true, now: noon), .none)
+            // Steady online -> online (Wi-Fi/Tailscale route change) never storms
+            expectEqual(tracker.handlePathChange(isSatisfied: true, now: noon.addingTimeInterval(2)), .none)
+
+            // Transition online -> offline -> online schedules debounced recovery
+            expectEqual(tracker.handlePathChange(isSatisfied: false, now: noon.addingTimeInterval(5)), .none)
+            expectEqual(tracker.handlePathChange(isSatisfied: true, now: noon.addingTimeInterval(8)), .scheduleRecovery(delay: 1.5))
+
+            // Flap back offline during debounce cancels pending recovery cleanly
+            expectEqual(tracker.handlePathChange(isSatisfied: false, now: noon.addingTimeInterval(8.5)), .cancelPending)
+            expectEqual(tracker.consumeScheduledRecovery(needsRecovery: true, isAlreadyRefreshing: false, now: noon.addingTimeInterval(9.5)), false)
+
+            // Stabilizes online -> schedules recovery; does NOT burn cooldown when already refreshing
+            expectEqual(tracker.handlePathChange(isSatisfied: true, now: noon.addingTimeInterval(10)), .scheduleRecovery(delay: 1.5))
+            expectEqual(tracker.consumeScheduledRecovery(needsRecovery: true, isAlreadyRefreshing: true, now: noon.addingTimeInterval(11.5)), false)
+            expectEqual(tracker.lastRecoveryAt, nil)
+
+            // Next offline -> online fires recovery cleanly and starts 15s cooldown
+            expectEqual(tracker.handlePathChange(isSatisfied: false, now: noon.addingTimeInterval(12)), .none)
+            expectEqual(tracker.handlePathChange(isSatisfied: true, now: noon.addingTimeInterval(13)), .scheduleRecovery(delay: 1.5))
+            expectEqual(tracker.consumeScheduledRecovery(needsRecovery: true, isAlreadyRefreshing: false, now: noon.addingTimeInterval(14.5)), true)
+
+            // Flap inside 15s cooldown is suppressed
+            expectEqual(tracker.handlePathChange(isSatisfied: false, now: noon.addingTimeInterval(18)), .none)
+            expectEqual(tracker.handlePathChange(isSatisfied: true, now: noon.addingTimeInterval(20)), .none)
+
+            // After 15s cooldown expires (or on backward clock jump), recovery works again
+            expectEqual(tracker.handlePathChange(isSatisfied: false, now: noon.addingTimeInterval(31)), .none)
+            expectEqual(tracker.handlePathChange(isSatisfied: true, now: noon.addingTimeInterval(32)), .scheduleRecovery(delay: 1.5))
+            expectEqual(tracker.consumeScheduledRecovery(needsRecovery: true, isAlreadyRefreshing: false, now: noon.addingTimeInterval(33.5)), true)
+
+            // Backward clock jump resets stale cooldown safely
+            expectEqual(tracker.handlePathChange(isSatisfied: false, now: noon.addingTimeInterval(-60)), .none)
+            expectEqual(tracker.handlePathChange(isSatisfied: true, now: noon.addingTimeInterval(-55)), .scheduleRecovery(delay: 1.5))
+        }
+
+        await asyncTest("AEMET datos error envelopes, AEMETMunicipalityCache bounds, WeatherModel sync safety, and VoiceOver spoken formatting") {
+            // 1. AEMET datos-step JSON error envelope (429 & 401) detected cleanly
+            let rateLimitDatos = Data("{\"estado\":429,\"descripcion\":\"Limit exceeded\"}".utf8)
+            expectEqual(AEMET.checkErrorEnvelope(rateLimitDatos), .rateLimited(retryAfter: nil))
+            let unauthDatos = Data("{\"estado\":\"401\",\"descripcion\":\"API key invalid\"}".utf8)
+            expectEqual(AEMET.checkErrorEnvelope(unauthDatos), .unauthorized)
+            let validArray = Data("[{\"prediccion\":{\"dia\":[]}}]".utf8)
+            expectEqual(AEMET.checkErrorEnvelope(validArray), nil)
+
+            // 2. AEMETMunicipalityCache bounds entries & negative lookups
+            let muniCache = AEMETMunicipalityCache(file: nil)
+            for i in 0..<(AEMETMunicipalityCache.maxEntries + 20) {
+                let lat = 36.0 + Double(i) * 0.01
+                await muniCache.store(municipalityID: String(format: "%05d", 28000 + i), forLatitude: lat, longitude: -3.7, now: noon.addingTimeInterval(Double(i)))
+            }
+            // Oldest entry evicted while newest remains cached
+            expectEqual(await muniCache.municipalityID(forLatitude: 36.0, longitude: -3.7, now: noon.addingTimeInterval(400)), nil)
+            let newestLat = 36.0 + Double(AEMETMunicipalityCache.maxEntries + 19) * 0.01
+            expect(await muniCache.municipalityID(forLatitude: newestLat, longitude: -3.7, now: noon.addingTimeInterval(400)) != nil)
+
+            // 3. WeatherModel.sanitizedDisabledModelIDs prevents Sync from disabling all global models (e.g. leaving only AEMET on London)
+            let onlyAemetEnabled = Set(WeatherModel.globalModels.map(\.id))
+            let sanitized = WeatherModel.sanitizedDisabledModelIDs(onlyAemetEnabled)
+            expect(!sanitized.contains(WeatherModel.ecmwf.id))
+            let normalDisabled: Set<String> = [WeatherModel.gfs.id]
+            expectEqual(WeatherModel.sanitizedDisabledModelIDs(normalDisabled), normalDisabled)
+
+            // 4. ConsensusEngine rejects negative humidity/UV/gusts/precipProbability
+            let badSample = HourlySample(
+                temperature: 15.0,
+                humidity: -20.0,
+                uvIndex: -3.0,
+                windSpeed: 4.0,
+                windGusts: -10.0,
+                precipitation: 0.0,
+                precipitationProbability: -50.0,
+                cloudCover: 20.0
+            )
+            let c = ConsensusEngine.consensus(of: [badSample])
+            expectEqual(c.humidity, nil)
+            expectEqual(c.uvIndex, nil)
+            expectEqual(c.windGusts, nil)
+            expectEqual(c.precipitationProbability, nil)
+
+            // 5. VoiceOver AccessibilityFormatting spoken descriptions avoid raw abbreviations & punctuation
+            let fmt = UnitFormatter(temperature: .fahrenheit, wind: .mph, precipitation: .inches, pressure: .inHg)
+            let labels = TimeLabels(timeZone: utc, uses24Hours: false)
+            let rainSpoken = AccessibilityFormatting.rainBadgeLabel(
+                outlook: RainAgreement(rainyModels: 4, totalModels: 6),
+                isRainExpected: true,
+                rainStart: hour(2),
+                now: noon,
+                timeLabels: labels
+            )
+            expect(rainSpoken.contains("4 of 6 models see rain"))
+            expect(rainSpoken.contains("starting at 2 PM"))
+            expect(!rainSpoken.contains("/"))
+
+            let drySpoken = AccessibilityFormatting.rainBadgeLabel(
+                outlook: RainAgreement(rainyModels: 1, totalModels: 6),
+                isRainExpected: false,
+                rainStart: nil,
+                now: noon,
+                timeLabels: labels
+            )
+            expectEqual(drySpoken, "5 of 6 models dry for 12 hours")
+
+            let pillSpoken = AccessibilityFormatting.insightPillLabel(
+                title: "Biggest split",
+                value: "Tue 2 PM · 5.4°",
+                detail: "GFS 70° vs ICON 64°"
+            )
+            expect(pillSpoken.contains("versus"))
+            expect(!pillSpoken.contains("·"))
+            expect(!pillSpoken.contains(" vs "))
+
+            let dewSpoken = AccessibilityFormatting.dewPointLabel(dewPoint: 12.0, humidity: 64.2, formatter: fmt)
+            expect(dewSpoken.contains("degrees Fahrenheit"))
+            expect(dewSpoken.contains("64 percent relative humidity"))
+            expect(!dewSpoken.contains("RH"))
+
+            let pressureSpoken = AccessibilityFormatting.pressureLabel(
+                pressure: 1013.25,
+                trend: PressureTrend(direction: .falling, deltaHpa: -4.2),
+                hasRapidDrop: true,
+                formatter: fmt
+            )
+            expect(pressureSpoken.contains("inches of mercury"))
+            expect(pressureSpoken.contains("over 3 hours"))
+            expect(pressureSpoken.contains("storm front"))
+            expect(!pressureSpoken.contains("/ 3h"))
+
+            let uvSpoken = AccessibilityFormatting.uvLabel(uv: 6.4, peakUV: 7.2, peakUVTime: "1 PM", isEstimated: true)
+            expect(uvSpoken.contains("estimated from solar elevation"))
+            expect(!uvSpoken.contains("Est."))
+            expect(!uvSpoken.contains("·"))
         }
     }
 }

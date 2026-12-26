@@ -10,7 +10,8 @@ enum ForecastAligner {
     static func align(_ forecast: ModelForecast, to grid: TimeGrid) -> [HourlySample?] {
         let rawPoints = forecast.points
         guard !rawPoints.isEmpty, grid.size > 0 else { return Array(repeating: nil, count: grid.size) }
-        let points = isSorted(rawPoints) ? rawPoints : rawPoints.sorted { $0.time < $1.time }
+        let sorted = isSorted(rawPoints) ? rawPoints : rawPoints.sorted { $0.time < $1.time }
+        let points = deduplicated(sorted)
 
         // Index of the last point starting at or before the current hour.
         var cursor = -1
@@ -26,18 +27,18 @@ enum ForecastAligner {
                 temperature: interpolate(time, previous, next, \.temperature),
                 apparentTemperature: interpolate(time, previous, next, \.apparentTemperature),
                 dewPoint: interpolate(time, previous, next, \.dewPoint),
-                humidity: interpolate(time, previous, next, \.humidity),
+                humidity: interpolate(time, previous, next, \.humidity).flatMap { $0 >= -1e-6 ? min(max($0, 0), 100) : nil },
                 surfacePressure: interpolate(time, previous, next, \.surfacePressure),
-                uvIndex: interpolate(time, previous, next, \.uvIndex),
-                windSpeed: interpolate(time, previous, next, \.windSpeed),
-                windGusts: interpolate(time, previous, next, \.windGusts),
+                uvIndex: interpolate(time, previous, next, \.uvIndex).flatMap { $0 >= -1e-6 ? max($0, 0) : nil },
+                windSpeed: interpolate(time, previous, next, \.windSpeed).flatMap { $0 >= -1e-6 ? max($0, 0) : nil },
+                windGusts: interpolate(time, previous, next, \.windGusts).flatMap { $0 >= -1e-6 ? max($0, 0) : nil },
                 windDirection: interpolateDirection(time, previous, next),
                 precipitation: precip,
                 precipitationProbability: overlapping.compactMap { entry in
-                    guard let prob = entry.point.precipitationProbability, prob.isFinite else { return nil }
+                    guard let prob = entry.point.precipitationProbability, prob.isFinite, prob >= -1e-6 else { return nil }
                     return min(max(prob, 0), 100)
                 }.max(),
-                cloudCover: interpolate(time, previous, next, \.cloudCover),
+                cloudCover: interpolate(time, previous, next, \.cloudCover).flatMap { $0 >= -1e-6 ? min(max($0, 0), 100) : nil },
                 weatherCode: resolveWeatherCode(time, previous, next),
                 precipitationStep: precip != nil
                     ? overlapping.compactMap { longStep($0.point) }.max { $0.total < $1.total }
@@ -53,6 +54,45 @@ enum ForecastAligner {
             return false
         }
         return true
+    }
+
+    /// Merges adjacent points sharing an identical timestamp so complementary non-nil fields are preserved
+    /// and `overlappingPoints` never double-counts duplicate periods.
+    private static func deduplicated(_ sorted: [ForecastPoint]) -> [ForecastPoint] {
+        guard sorted.count > 1 else { return sorted }
+        var hasDuplicate = false
+        for i in 1..<sorted.count where sorted[i].time == sorted[i - 1].time {
+            hasDuplicate = true
+            break
+        }
+        guard hasDuplicate else { return sorted }
+        var result: [ForecastPoint] = []
+        result.reserveCapacity(sorted.count)
+        for point in sorted {
+            if let last = result.last, last.time == point.time {
+                result[result.count - 1] = ForecastPoint(
+                    time: point.time,
+                    temperature: point.temperature ?? last.temperature,
+                    apparentTemperature: point.apparentTemperature ?? last.apparentTemperature,
+                    dewPoint: point.dewPoint ?? last.dewPoint,
+                    humidity: point.humidity ?? last.humidity,
+                    surfacePressure: point.surfacePressure ?? last.surfacePressure,
+                    uvIndex: point.uvIndex ?? last.uvIndex,
+                    windSpeed: point.windSpeed ?? last.windSpeed,
+                    windGusts: point.windGusts ?? last.windGusts,
+                    windDirection: point.windDirection ?? last.windDirection,
+                    precipitation: point.precipitation ?? last.precipitation,
+                    precipitationHours: point.precipitation != nil ? point.precipitationHours : last.precipitationHours,
+                    precipitationProbability: point.precipitationProbability ?? last.precipitationProbability,
+                    cloudCover: point.cloudCover ?? last.cloudCover,
+                    weatherCode: point.weatherCode ?? last.weatherCode,
+                    precipitationStep: point.precipitationStep ?? last.precipitationStep
+                )
+            } else {
+                result.append(point)
+            }
+        }
+        return result
     }
 
     private static func interpolate(

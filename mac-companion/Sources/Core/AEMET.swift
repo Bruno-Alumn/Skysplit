@@ -219,12 +219,7 @@ enum AEMET {
     /// AEMET OpenData often sends ISO-8859-15 / Latin-1 JSON containing accented Spanish names,
     /// and occasionally includes a UTF-8 BOM. Normalizes to clean UTF-8 for `JSONDecoder`.
     static func utf8Data(from data: Data) -> Data {
-        var bytes = data
-        if bytes.count >= 3 && bytes[bytes.startIndex] == 0xEF
-            && bytes[bytes.index(bytes.startIndex, offsetBy: 1)] == 0xBB
-            && bytes[bytes.index(bytes.startIndex, offsetBy: 2)] == 0xBF {
-            bytes = Data(bytes.dropFirst(3))
-        }
+        let bytes = NetworkSecurity.stripUTF8BOM(data)
         if String(data: bytes, encoding: .utf8) != nil { return bytes }
         if let latin1 = String(data: bytes, encoding: .isoLatin1) {
             return Data(latin1.utf8)
@@ -268,8 +263,8 @@ enum AEMET {
 
     private struct MaestroMunicipio: Decodable {
         let id: String?
-        let latitudDec: FlexibleDouble?
-        let longitudDec: FlexibleDouble?
+        let latitudDec: LossyDouble?
+        let longitudDec: LossyDouble?
 
         enum CodingKeys: String, CodingKey {
             case id
@@ -278,31 +273,13 @@ enum AEMET {
         }
     }
 
-    private struct FlexibleDouble: Decodable {
-        let value: Double
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.singleValueContainer()
-            if let num = try? container.decode(Double.self) {
-                value = num
-            } else if let str = try? container.decode(String.self),
-                      let num = Double(str.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)) {
-                value = num
-            } else {
-                throw DecodingError.typeMismatch(
-                    Double.self,
-                    DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Expected Double or numeric String")
-                )
-            }
-        }
-    }
-
     /// Parses AEMET `/api/maestro/municipios` JSON into compact validated municipality coordinates.
     static func parseMaestroMunicipios(_ data: Data) -> [MaestroMunicipality] {
         let normalized = utf8Data(from: data)
-        guard let municipios = try? JSONDecoder().decode([MaestroMunicipio].self, from: normalized) else {
+        guard let decoded = try? JSONDecoder().decode(LossyArray<MaestroMunicipio>.self, from: normalized) else {
             return []
         }
+        let municipios = decoded.elements
         var parsed: [MaestroMunicipality] = []
         parsed.reserveCapacity(municipios.count)
         for item in municipios {
@@ -372,9 +349,28 @@ enum AEMET {
     // MARK: - OpenData Envelope Parser
 
     private struct Envelope: Decodable {
-        let estado: Int?
+        let estado: LossyInt?
         let descripcion: String?
         let datos: String?
+    }
+
+    /// Checks whether a `datos`-step JSON object is actually an AEMET error envelope (`estado != 200`, e.g. 429/401).
+    static func checkErrorEnvelope(_ data: Data) -> AEMETError? {
+        let normalized = utf8Data(from: data)
+        guard let first = normalized.first(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }),
+              first == UInt8(ascii: "{"),
+              let envelope = try? JSONDecoder().decode(Envelope.self, from: normalized),
+              let estado = envelope.estado?.value,
+              estado != 200 else {
+            return nil
+        }
+        switch estado {
+        case 401, 403: return .unauthorized
+        case 429: return .rateLimited(retryAfter: nil)
+        default:
+            let sanitized = NetworkSecurity.redactSecrets(envelope.descripcion ?? "HTTP \(estado)")
+            return .rejected(sanitized)
+        }
     }
 
     /// Parses the AEMET OpenData first-step envelope `{ "estado": 200, "datos": "https://opendata.aemet.es/..." }`.
@@ -383,7 +379,7 @@ enum AEMET {
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: normalized) else {
             throw AEMETError.invalidEnvelope
         }
-        if let estado = envelope.estado, estado != 200 {
+        if let estado = envelope.estado?.value, estado != 200 {
             switch estado {
             case 401, 403: throw AEMETError.unauthorized
             case 429: throw AEMETError.rateLimited(retryAfter: nil)
@@ -408,19 +404,19 @@ enum AEMET {
     }
 
     private struct HourlyPrediction: Decodable {
-        let dia: [HourlyDay]?
+        let dia: LossyArray<HourlyDay>?
     }
 
     private struct HourlyDay: Decodable {
-        let fecha: String
-        let estadoCielo: [ForecastEntry]?
-        let precipitacion: [ForecastEntry]?
-        let nieve: [ForecastEntry]?
-        let probPrecipitacion: [ForecastEntry]?
-        let temperatura: [ForecastEntry]?
-        let sensTermica: [ForecastEntry]?
-        let humedadRelativa: [ForecastEntry]?
-        let vientoAndRachaMax: [ForecastEntry]?
+        let fecha: String?
+        let estadoCielo: LossyArray<ForecastEntry>?
+        let precipitacion: LossyArray<ForecastEntry>?
+        let nieve: LossyArray<ForecastEntry>?
+        let probPrecipitacion: LossyArray<ForecastEntry>?
+        let temperatura: LossyArray<ForecastEntry>?
+        let sensTermica: LossyArray<ForecastEntry>?
+        let humedadRelativa: LossyArray<ForecastEntry>?
+        let vientoAndRachaMax: LossyArray<ForecastEntry>?
     }
 
     private struct ForecastEntry: Decodable {
@@ -438,25 +434,23 @@ enum AEMET {
             periodo = try? container.decodeIfPresent(String.self, forKey: .periodo)
             if let str = try? container.decodeIfPresent(String.self, forKey: .value) {
                 value = str
-            } else if let num = try? container.decodeIfPresent(Double.self, forKey: .value) {
+            } else if let num = try? container.decodeIfPresent(Double.self, forKey: .value), num.isFinite {
                 value = String(num)
             } else {
                 value = nil
             }
-            if let dirs = try? container.decodeIfPresent([String].self, forKey: .direccion) {
-                direccion = dirs
+            if let dirs = try? container.decodeIfPresent(LossyArray<String>.self, forKey: .direccion) {
+                direccion = dirs.elements
             } else if let single = try? container.decodeIfPresent(String.self, forKey: .direccion) {
                 direccion = [single]
             } else {
                 direccion = nil
             }
-            if let spds = try? container.decodeIfPresent([String].self, forKey: .velocidad) {
-                velocidad = spds
-            } else if let nums = try? container.decodeIfPresent([Double].self, forKey: .velocidad) {
-                velocidad = nums.map { String($0) }
+            if let spds = try? container.decodeIfPresent(LossyArray<LossyDouble>.self, forKey: .velocidad) {
+                velocidad = spds.elements.compactMap { $0.value.map { String($0) } }
             } else if let single = try? container.decodeIfPresent(String.self, forKey: .velocidad) {
                 velocidad = [single]
-            } else if let singleNum = try? container.decodeIfPresent(Double.self, forKey: .velocidad) {
+            } else if let singleNum = try? container.decodeIfPresent(Double.self, forKey: .velocidad), singleNum.isFinite {
                 velocidad = [String(singleNum)]
             } else {
                 velocidad = nil
@@ -524,7 +518,10 @@ enum AEMET {
     /// Parses AEMET OpenData hourly municipality JSON (`prediccion.dia[]`) into strictly monotonic UTC `ForecastPoint`s.
     static func parseHourlyForecast(_ data: Data, timeZone: TimeZone) throws -> [ForecastPoint] {
         let normalized = utf8Data(from: data)
-        let results = try JSONDecoder().decode([HourlyResult].self, from: normalized)
+        if let envelopeError = checkErrorEnvelope(normalized) {
+            throw envelopeError
+        }
+        let results = try JSONDecoder().decode(LossyArray<HourlyResult>.self, from: normalized).elements
 
         struct DayKey: Hashable {
             let year: Int
@@ -605,11 +602,11 @@ enum AEMET {
         }
 
         for result in results {
-            for day in result.prediccion?.dia ?? [] {
-                guard let dayKey = parseDayKey(day.fecha) else { continue }
+            for day in result.prediccion?.dia?.elements ?? [] {
+                guard let fecha = day.fecha, let dayKey = parseDayKey(fecha) else { continue }
 
                 var tempSeen: [Int: Int] = [:]
-                for entry in day.temperatura ?? [] {
+                for entry in day.temperatura?.elements ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
                           let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &tempSeen),
                           let val = parseDouble(entry.value) else { continue }
@@ -617,7 +614,7 @@ enum AEMET {
                 }
 
                 var feelsSeen: [Int: Int] = [:]
-                for entry in day.sensTermica ?? [] {
+                for entry in day.sensTermica?.elements ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
                           let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &feelsSeen),
                           let val = parseDouble(entry.value) else { continue }
@@ -625,37 +622,36 @@ enum AEMET {
                 }
 
                 var humiditySeen: [Int: Int] = [:]
-                for entry in day.humedadRelativa ?? [] {
+                for entry in day.humedadRelativa?.elements ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
                           let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &humiditySeen),
-                          let val = parseDouble(entry.value) else { continue }
-                    buckets[date, default: HourBucket()].humidity = min(max(val, 0), 100)
+                          let val = parsePercentage(entry.value) else { continue }
+                    buckets[date, default: HourBucket()].humidity = val
                 }
 
                 var precipSeen: [Int: Int] = [:]
-                for entry in day.precipitacion ?? [] {
+                for entry in day.precipitacion?.elements ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
                           let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &precipSeen),
                           let val = parsePrecipitation(entry.value) else { continue }
-                    buckets[date, default: HourBucket()].precipitation = max(val, 0)
+                    buckets[date, default: HourBucket()].precipitation = val
                 }
 
                 var snowSeen: [Int: Int] = [:]
-                for entry in day.nieve ?? [] {
+                for entry in day.nieve?.elements ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
                           let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &snowSeen),
                           let val = parsePrecipitation(entry.value) else { continue }
-                    if buckets[date]?.precipitation == nil {
-                        buckets[date, default: HourBucket()].precipitation = max(val, 0)
-                    }
+                    let existing = buckets[date]?.precipitation
+                    buckets[date, default: HourBucket()].precipitation = existing.map { max($0, val) } ?? val
                 }
 
                 var windSeen: [Int: Int] = [:]
                 var gustSeen: [Int: Int] = [:]
-                for entry in day.vientoAndRachaMax ?? [] {
+                for entry in day.vientoAndRachaMax?.elements ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo) else { continue }
                     let hasWind = entry.direccion != nil || entry.velocidad != nil
-                    let hasGust = parseDouble(entry.value) != nil
+                    let parsedGust = parseNonNegative(entry.value)
 
                     if hasWind {
                         guard let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &windSeen) else { continue }
@@ -663,23 +659,22 @@ enum AEMET {
                         if let dirCode = entry.direccion?.first, let degrees = windDirectionDegrees(dirCode) {
                             bucket.windDirection = degrees
                         }
-                        if let speedStr = entry.velocidad?.first, let speedKmh = parseDouble(speedStr) {
-                            bucket.windSpeed = max(speedKmh, 0) / 3.6
+                        if let speedStr = entry.velocidad?.first, let speedKmh = parseNonNegative(speedStr) {
+                            bucket.windSpeed = speedKmh / 3.6
                         }
-                        if hasGust, let gustKmh = parseDouble(entry.value) {
-                            bucket.windGusts = max(gustKmh, 0) / 3.6
+                        if let gustKmh = parsedGust {
+                            bucket.windGusts = gustKmh / 3.6
                             gustSeen[h] = max(gustSeen[h, default: 0], windSeen[h, default: 0])
                         }
                         buckets[date] = bucket
-                    } else if hasGust {
-                        guard let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &gustSeen),
-                              let gustKmh = parseDouble(entry.value) else { continue }
-                        buckets[date, default: HourBucket()].windGusts = max(gustKmh, 0) / 3.6
+                    } else if let gustKmh = parsedGust {
+                        guard let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &gustSeen) else { continue }
+                        buckets[date, default: HourBucket()].windGusts = gustKmh / 3.6
                     }
                 }
 
                 var skySeen: [Int: Int] = [:]
-                for entry in day.estadoCielo ?? [] {
+                for entry in day.estadoCielo?.elements ?? [] {
                     guard let h = hourFromPeriodo(entry.periodo),
                           let date = nextDate(dayKey: dayKey, hourOffset: h, seenCounts: &skySeen),
                           let code = entry.value,
@@ -690,9 +685,8 @@ enum AEMET {
                     buckets[date] = bucket
                 }
 
-                for entry in day.probPrecipitacion ?? [] {
-                    guard let rawProb = parseDouble(entry.value) else { continue }
-                    let prob = min(max(rawProb, 0), 100)
+                for entry in day.probPrecipitacion?.elements ?? [] {
+                    guard let prob = parsePercentage(entry.value) else { continue }
                     for h in hoursFromRangePeriodo(entry.periodo) {
                         for date in datesFor(dayKey: dayKey, hourOffset: h) {
                             probPrecipByDate[date] = prob
@@ -741,7 +735,9 @@ enum AEMET {
 
     // MARK: - Field conversions
 
-    /// Parses AEMET precipitation strings, treating `"Ip"` (inapreciable / trace) as `0.0`.
+    private static let negativeZeroTolerance = 1e-6
+
+    /// Parses AEMET precipitation strings, treating `"Ip"` (inapreciable / trace) as `0.0` and rejecting `< -1e-6` as `nil`.
     static func parsePrecipitation(_ raw: String?) -> Double? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
@@ -749,8 +745,17 @@ enum AEMET {
         if trimmed.caseInsensitiveCompare("Ip") == .orderedSame {
             return 0.0
         }
-        guard let val = parseDouble(trimmed) else { return nil }
+        return parseNonNegative(trimmed)
+    }
+
+    private static func parseNonNegative(_ raw: String?) -> Double? {
+        guard let val = parseDouble(raw), val >= -negativeZeroTolerance else { return nil }
         return max(val, 0)
+    }
+
+    private static func parsePercentage(_ raw: String?) -> Double? {
+        guard let val = parseDouble(raw), val >= -negativeZeroTolerance else { return nil }
+        return min(max(val, 0), 100)
     }
 
     private static func parseDouble(_ raw: String?) -> Double? {
@@ -845,6 +850,8 @@ enum AEMET {
 actor AEMETMunicipalityCache {
     static let timeToLive: TimeInterval = 30 * 24 * 3600
     static let negativeLookupTTL: TimeInterval = 30 * 60
+    static let maxEntries = 256
+    static let maxNegativeEntries = 128
     static let fileName = "aemet_municipalities.json"
 
     static var defaultFile: URL? {
@@ -902,6 +909,10 @@ actor AEMETMunicipalityCache {
         }
         let k = Self.key(latitude: latitude, longitude: longitude)
         entries[k] = Entry(id: municipalityID, cachedAt: now)
+        while entries.count > Self.maxEntries,
+              let oldestKey = entries.min(by: { $0.value.cachedAt < $1.value.cachedAt })?.key {
+            entries.removeValue(forKey: oldestKey)
+        }
         negativeLookups[k] = nil
         persist()
     }
@@ -924,6 +935,10 @@ actor AEMETMunicipalityCache {
             return age >= 0 && age < Self.negativeLookupTTL
         }
         negativeLookups[Self.key(latitude: latitude, longitude: longitude)] = now
+        while negativeLookups.count > Self.maxNegativeEntries,
+              let oldestKey = negativeLookups.min(by: { $0.value < $1.value })?.key {
+            negativeLookups.removeValue(forKey: oldestKey)
+        }
     }
 
     func cachedMaestroList(now: Date = Date()) -> [AEMET.MaestroMunicipality]? {

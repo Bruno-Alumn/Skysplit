@@ -213,7 +213,7 @@ struct UnitFormatter: Equatable, Sendable {
     /// "±0.8°": half the gap between the coldest and the warmest model.
     func halfSpread(_ envelope: Envelope) -> String {
         guard envelope.spread.isFinite else { return "±–" }
-        return "±" + Self.fixed(temperature.convertDelta(envelope.spread) / 2, 1) + "°"
+        return "±" + Self.fixed(temperature.convertDelta(max(envelope.spread, 0)) / 2, 1) + "°"
     }
 
     /// Bare number for the matrix, where the unit is given once for all cells.
@@ -241,12 +241,9 @@ struct UnitFormatter: Equatable, Sendable {
         guard value.isFinite else { return "–" }
         switch metric {
         case .temperature: return temperature(value, decimals: 1)
-        case .wind: return Self.fixed(wind.convert(value), 0) + " " + wind.symbol
-        case .rain:
-            let converted = precipitation.convert(value)
-            let decimals = precipitation == .inches ? 2 : 1
-            return Self.fixed(converted, decimals) + " " + precipitation.symbol
-        case .clouds: return Self.fixed(value, 0) + "%"
+        case .wind: return Self.fixed(wind.convert(max(value, 0)), 0) + " " + wind.symbol
+        case .rain: return precipitation(value)
+        case .clouds: return Self.fixed(min(max(value, 0), 100), 0) + "%"
         }
     }
 
@@ -289,9 +286,10 @@ struct UnitFormatter: Equatable, Sendable {
     /// A gap between two models, such as "4.2°", "12 km/h", or "0.15 in".
     func delta(_ value: Double, metric: Metric) -> String {
         guard value.isFinite else { return "–" }
+        let magnitude = abs(value)
         switch metric {
-        case .temperature: return Self.fixed(temperature.convertDelta(value), 1) + "°"
-        default: return detailed(value, metric: metric)
+        case .temperature: return Self.fixed(temperature.convertDelta(magnitude), 1) + "°"
+        default: return detailed(magnitude, metric: metric)
         }
     }
 
@@ -412,8 +410,9 @@ struct UnitFormatter: Equatable, Sendable {
         let scale = pow(10, Double(clampedDecimals))
         let rounded = (value * scale).rounded() / scale
         guard rounded.isFinite else { return "–" }
-        let text = String(format: "%.\(clampedDecimals)f", abs(rounded))
-        return rounded < 0 ? "−" + text : text
+        let clean = rounded == 0 ? 0.0 : rounded
+        let text = String(format: "%.\(clampedDecimals)f", locale: Locale(identifier: "en_US_POSIX"), abs(clean))
+        return clean < 0 ? "−" + text : text
     }
 
     /// Singular/plural count phrasing (`"1 model"` vs `"6 models"`, `"1 advisory"` vs `"2 advisories"`).

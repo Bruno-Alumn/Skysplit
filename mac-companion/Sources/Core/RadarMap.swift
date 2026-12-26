@@ -246,8 +246,11 @@ struct RadarTimeline: Equatable, Sendable {
 
     static func isSafeFramePath(_ path: String) -> Bool {
         guard path.hasPrefix("/"),
+              path.count > 1,
+              !path.hasPrefix("//"),
               path.count <= 256,
               !path.contains(".."),
+              !path.contains("\\"),
               !path.contains("?"),
               !path.contains("#"),
               !path.unicodeScalars.contains(where: {
@@ -472,14 +475,14 @@ enum RainViewerParser {
 
     private struct Response: Decodable {
         struct Radar: Decodable {
-            let past: [Frame]?
-            let nowcast: [Frame]?
+            let past: LossyArray<Frame>?
+            let nowcast: LossyArray<Frame>?
         }
 
         struct Frame: Decodable {
             /// Epoch in seconds.
-            let time: Double
-            let path: String
+            let time: LossyDouble?
+            let path: String?
         }
 
         let host: String?
@@ -488,19 +491,24 @@ enum RainViewerParser {
 
     /// Parses observed past scans and optional nowcast/forecast frames, keeping past frames strictly before forecast.
     static func timeline(from data: Data) throws -> RadarTimeline {
-        let response = try JSONDecoder().decode(Response.self, from: data)
+        let clean = NetworkSecurity.stripUTF8BOM(data)
+        let response = try JSONDecoder().decode(Response.self, from: clean)
         guard let host = response.host,
               let hostURL = URL(string: host),
               NetworkSecurity.isAllowedURL(hostURL, policy: .radar) else {
             throw RadarParseError.invalidHost
         }
         let cleanHost = host.hasSuffix("/") ? String(host.dropLast()) : host
-        let rawPast: [RadarFrame] = (response.radar?.past ?? [])
-            .filter { $0.time.isFinite && $0.time > 0 && RadarTimeline.isSafeFramePath($0.path) }
-            .map { RadarFrame(time: Date(timeIntervalSince1970: $0.time), path: $0.path, isForecast: false) }
-        let rawNowcast: [RadarFrame] = (response.radar?.nowcast ?? [])
-            .filter { $0.time.isFinite && $0.time > 0 && RadarTimeline.isSafeFramePath($0.path) }
-            .map { RadarFrame(time: Date(timeIntervalSince1970: $0.time), path: $0.path, isForecast: true) }
+        let rawPast: [RadarFrame] = (response.radar?.past?.elements ?? []).compactMap { frame in
+            guard let t = frame.time?.value, t.isFinite, t > 0,
+                  let path = frame.path, RadarTimeline.isSafeFramePath(path) else { return nil }
+            return RadarFrame(time: Date(timeIntervalSince1970: t), path: path, isForecast: false)
+        }
+        let rawNowcast: [RadarFrame] = (response.radar?.nowcast?.elements ?? []).compactMap { frame in
+            guard let t = frame.time?.value, t.isFinite, t > 0,
+                  let path = frame.path, RadarTimeline.isSafeFramePath(path) else { return nil }
+            return RadarFrame(time: Date(timeIntervalSince1970: t), path: path, isForecast: true)
+        }
         let timeline = RadarTimeline(host: cleanHost, frames: rawPast + rawNowcast)
         if timeline.frames.isEmpty { throw RadarParseError.noFrames }
         return timeline

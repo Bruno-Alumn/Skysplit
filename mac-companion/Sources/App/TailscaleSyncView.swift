@@ -260,6 +260,7 @@ struct TailscaleSyncView: View {
             HStack(spacing: 4) {
                 Image(systemName: service.aemetKeySourcePeer != nil ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill")
                     .font(.system(size: 8.5, weight: .semibold))
+                    .accessibilityHidden(true)
                 Text(label)
                     .font(.system(size: 9.5, weight: .semibold))
                     .lineLimit(1)
