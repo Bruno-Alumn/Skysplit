@@ -197,8 +197,8 @@ data class SyncBundle(
             val updatedAt = (obj["updatedAt"] as? JsonPrimitive)?.longOrNull ?: return null
             return SyncUnits(
                 updatedAt = updatedAt,
-                temperature = obj.stringOrNull("temperature") ?: "C",
-                speed = obj.stringOrNull("speed") ?: "km/h",
+                temperature = obj.stringOrNull("temperature").orEmpty(),
+                speed = obj.stringOrNull("speed").orEmpty(),
                 precipitation = obj.stringOrNull("precipitation"),
                 clock24h = obj.booleanOrNull("clock24h"),
                 pressure = obj.stringOrNull("pressure"),
@@ -313,7 +313,7 @@ data class SyncBundle(
                 remote = remote.units,
                 updatedAt = { it.updatedAt },
                 withUpdatedAt = { section, ts -> section.copy(updatedAt = ts) },
-                isEmpty = { false },
+                isEmpty = { !it.hasAnyRecognizedUnit() },
                 nowMillis = nowMillis,
             )
             if (adoptedUnits) adopted.add(SyncSection.UNITS)
@@ -392,7 +392,7 @@ data class SyncBundle(
             }
 
             if (local == null) {
-                if (remote == null) return null to false
+                if (remote == null || isEmpty(remote)) return null to false
                 val remoteRaw = updatedAt(remote)
                 val safeRemote = withUpdatedAt(remote, clampedTimestamp(remoteRaw))
                 return safeRemote to true
@@ -407,10 +407,12 @@ data class SyncBundle(
             val safeLocal = if (localTime != updatedAt(local)) withUpdatedAt(local, localTime) else local
 
             val remoteRaw = updatedAt(remote)
+            val remoteIsFarFuture = maxAllowedTime != null && remoteRaw > maxAllowedTime
             val remoteEffectiveTime = effectiveRemoteTimestamp(remoteRaw)
             val remoteClampedTime = clampedTimestamp(remoteRaw)
 
             val takeRemote = when {
+                remoteIsFarFuture -> (localTime <= 0L || isEmpty(safeLocal)) && !isEmpty(remote)
                 remoteEffectiveTime > localTime -> !isEmpty(remote) || isEmpty(safeLocal)
                 remoteEffectiveTime == localTime -> isEmpty(safeLocal) && !isEmpty(remote)
                 else -> false
@@ -560,12 +562,18 @@ data class SyncCompareModels(
 @Serializable
 data class SyncUnits(
     val updatedAt: Long,
-    val temperature: String = "C",
-    val speed: String = "km/h",
+    val temperature: String = "",
+    val speed: String = "",
     val precipitation: String? = null,
     val clock24h: Boolean? = null,
     val pressure: String? = null,
 ) {
+    fun hasAnyRecognizedUnit(): Boolean =
+        toTempUnit() != null ||
+            toWindUnit() != null ||
+            toPrecipUnit() != null ||
+            toPressureUnit() != null ||
+            clock24h != null
     fun toTempUnit(): TempUnit? = when (temperature.trim().uppercase(Locale.ROOT)) {
         "C", "°C", "CELSIUS" -> TempUnit.CELSIUS
         "F", "°F", "FAHRENHEIT" -> TempUnit.FAHRENHEIT
@@ -652,6 +660,12 @@ data class SyncPreferences(
 
     fun toOutdoorPreset(): OutdoorPreset = OutdoorPreset.fromWireId(outdoorPreset)
 
+    /** Strict resolver returning null for unknown future preset wire IDs so local preset is preserved. */
+    fun toOutdoorPresetStrict(): OutdoorPreset? {
+        val normalized = outdoorPreset.trim().uppercase(Locale.ROOT)
+        return OutdoorPreset.entries.firstOrNull { it.wireId == normalized }
+    }
+
     val effectiveShowAirQuality: Boolean
         get() = showAirQuality ?: true
 
@@ -668,11 +682,14 @@ data class SyncPreferences(
         val safeCloud = customOutdoorMaxCloudPct?.takeIf { it.isFinite() }
         val safeMin = customOutdoorMinTempC?.takeIf { it.isFinite() }
         val safeMax = customOutdoorMaxTempC?.takeIf { it.isFinite() }
+        val safeDaylight = customOutdoorDaylightMode?.trim()?.uppercase(Locale.ROOT)?.let { code ->
+            OutdoorDaylightMode.entries.firstOrNull { it.wireCode == code }
+        }
         if (safeWind == null &&
             safeCloud == null &&
             safeMin == null &&
             safeMax == null &&
-            customOutdoorDaylightMode == null
+            safeDaylight == null
         ) {
             return fallback
         }
@@ -681,7 +698,7 @@ data class SyncPreferences(
             maxCloudPct = safeCloud ?: fallback.maxCloudPct,
             minTempC = safeMin ?: fallback.minTempC,
             maxTempC = safeMax ?: fallback.maxTempC,
-            daylightMode = customOutdoorDaylightMode?.let { OutdoorDaylightMode.fromWireCode(it) } ?: fallback.daylightMode,
+            daylightMode = safeDaylight ?: fallback.daylightMode,
         ).normalized()
     }
 
@@ -769,15 +786,23 @@ data class SyncSectionState(
     companion object {
         fun resolve(previous: SyncSectionState?, fingerprint: String, isDefault: Boolean, nowMillis: Long): SyncSectionState {
             val safeNow = nowMillis.coerceAtLeast(0L)
+            val maxReasonable = if (safeNow > Long.MAX_VALUE - SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS) {
+                Long.MAX_VALUE
+            } else {
+                safeNow + SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS
+            }
             return when {
                 previous == null -> SyncSectionState(fingerprint, if (isDefault) 0L else safeNow)
-                previous.fingerprint == fingerprint -> previous
-                else -> {
-                    val maxReasonable = if (safeNow > Long.MAX_VALUE - SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS) {
-                        Long.MAX_VALUE
-                    } else {
-                        safeNow + SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS
+                previous.fingerprint == fingerprint -> {
+                    // Self-heal negative or far-future poisoned local timestamps even when unchanged.
+                    val healedTs = when {
+                        previous.updatedAt < 0L -> 0L
+                        safeNow > 0L && previous.updatedAt > maxReasonable -> safeNow
+                        else -> previous.updatedAt
                     }
+                    if (healedTs == previous.updatedAt) previous else previous.copy(updatedAt = healedTs)
+                }
+                else -> {
                     val nextTimestamp = when {
                         previous.updatedAt < 0L -> safeNow
                         safeNow > 0L && previous.updatedAt > maxReasonable -> safeNow

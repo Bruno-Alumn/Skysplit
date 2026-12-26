@@ -390,9 +390,19 @@ object SyncBundleBridge {
         val apiKeysSection = if (includeApiKeys) {
             val cleanKey = SyncApiKeys.sanitize(aemetApiKey).orEmpty()
             val map = if (cleanKey.isNotEmpty()) mapOf(SyncApiKeys.KEY_AEMET to cleanKey) else emptyMap()
+            val safeNow = nowMillis.coerceAtLeast(0L)
+            val maxReasonable = if (safeNow > Long.MAX_VALUE - SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS) {
+                Long.MAX_VALUE
+            } else {
+                safeNow + SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS
+            }
             val resolvedUpdatedAt = when {
-                aemetKeyUpdatedAt > 0L -> aemetKeyUpdatedAt
-                map.isNotEmpty() -> nowMillis
+                aemetKeyUpdatedAt > 0L -> {
+                    if (safeNow > 0L && aemetKeyUpdatedAt > maxReasonable) safeNow else aemetKeyUpdatedAt
+                }
+                // Deterministic legacy epoch (1L) instead of fabricating `nowMillis` on every sync,
+                // so an unstamped migrated key shares to empty peers (1L > 0L) without clobbering newer peer keys.
+                map.isNotEmpty() -> LEGACY_UNSTAMPED_KEY_EPOCH_MILLIS
                 else -> 0L
             }
             SyncApiKeys(updatedAt = resolvedUpdatedAt, keys = map)
@@ -479,7 +489,7 @@ object SyncBundleBridge {
             val safeSpread = p.alertTempSpreadC.takeIf { it.isFinite() }?.coerceIn(1.5, 15.0)
                 ?: nextSettings.alertTempSpreadC
             nextSettings = nextSettings.copy(
-                outdoorPreset = p.toOutdoorPreset(),
+                outdoorPreset = p.toOutdoorPresetStrict() ?: nextSettings.outdoorPreset,
                 customOutdoorThresholds = p.toCustomOutdoorThresholds(nextSettings.customOutdoorThresholds),
                 radarWindOverlay = p.radarWindOverlay,
                 radarCityPins = p.radarCityPins ?: nextSettings.radarCityPins,
@@ -522,6 +532,7 @@ object SyncBundleBridge {
         "${prefs.outdoorPreset}|${prefs.radarWindOverlay}|${prefs.radarSpeed}|${prefs.divergenceAlerts}|${prefs.divergenceStrict}|${prefs.rainStartingAlerts}|${prefs.effectiveSevereWeatherAlerts}|${prefs.alertRainThresholdMm}|${prefs.alertTempSpreadC}|${prefs.quietHoursEnabled}|${prefs.quietHoursStartHour}|${prefs.quietHoursEndHour}|${prefs.weightConsensusByAccuracy}|${prefs.effectiveShowAirQuality}|${prefs.aqiScale.orEmpty()}|${prefs.customOutdoorMaxWindKmh}|${prefs.customOutdoorMaxCloudPct}|${prefs.customOutdoorMinTempC}|${prefs.customOutdoorMaxTempC}|${prefs.customOutdoorDaylightMode.orEmpty()}|${prefs.effectiveRadarCityPins}"
 
     private const val MAX_PEER_HOST_LENGTH = 255
+    internal const val LEGACY_UNSTAMPED_KEY_EPOCH_MILLIS = 1L
 
     fun normalizePeerHost(raw: String): String {
         var host = raw.trim()
@@ -592,7 +603,7 @@ object SyncBundleBridge {
         state: PersistedAppState,
         resolvedClock24h: Boolean,
     ): Boolean {
-        val (bundle, nextSections) = buildOutgoing(
+        val (_, nextSections) = buildOutgoing(
             state = state,
             resolvedClock24h = resolvedClock24h,
             nowMillis = 1L,
@@ -600,8 +611,7 @@ object SyncBundleBridge {
         )
         // If no sections were tracked yet, any non-default section counts as pending.
         if (state.syncSections.isEmpty()) {
-            return bundle.cities?.items?.isNotEmpty() == true ||
-                state.settings.enabledModels != WeatherModel.defaultEnabled
+            return nextSections.values.any { it.updatedAt > 0L }
         }
         for ((key, next) in nextSections) {
             val prev = state.syncSections[key] ?: return true
@@ -1279,7 +1289,7 @@ class TailscaleSyncManager(
                     val now = System.currentTimeMillis()
                     val (outgoingBundle, allowKeys) = mergeMutex.withLock {
                         val persisted = appStore.readSettings()
-                        val secrets = appStore.readSyncSecrets()
+                        val secrets = stabilizeAemetKeyTimestampLocked(appStore.readSyncSecrets(), now)
                         val resolved24h = resolveClock24h(persisted.settings.clockFormat)
                         val permitted = TailscaleNetwork.allowsApiKeySharing(
                             syncApiKeys = _syncState.value.syncApiKeys,
@@ -1432,7 +1442,7 @@ class TailscaleSyncManager(
 
         mergeMutex.withLock {
             var adoptedApiKeys: SyncApiKeys? = null
-            val secrets = appStore.readSyncSecrets()
+            val secrets = stabilizeAemetKeyTimestampLocked(appStore.readSyncSecrets(), nowMillis)
 
             appStore.updateSettings { current ->
                 val resolved24h = resolveClock24h(current.settings.clockFormat)
@@ -1484,7 +1494,7 @@ class TailscaleSyncManager(
 
         mergeMutex.withLock {
             var adoptedApiKeys: SyncApiKeys? = null
-            val secrets = appStore.readSyncSecrets()
+            val secrets = stabilizeAemetKeyTimestampLocked(appStore.readSyncSecrets(), nowMillis)
 
             appStore.updateSettings { current ->
                 val resolved24h = resolveClock24h(current.settings.clockFormat)
@@ -1522,6 +1532,23 @@ class TailscaleSyncManager(
             appliedState?.let(onRemoteStateApplied)
         }
         return resultBundle
+    }
+
+    private suspend fun stabilizeAemetKeyTimestampLocked(secrets: SyncSecrets, nowMillis: Long): SyncSecrets {
+        if (secrets.aemetApiKey.isBlank()) return secrets
+        val safeNow = nowMillis.coerceAtLeast(0L)
+        val maxReasonable = if (safeNow > Long.MAX_VALUE - SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS) {
+            Long.MAX_VALUE
+        } else {
+            safeNow + SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS
+        }
+        val stabilizedTs = when {
+            secrets.aemetKeyUpdatedAt <= 0L -> SyncBundleBridge.LEGACY_UNSTAMPED_KEY_EPOCH_MILLIS
+            safeNow > 0L && secrets.aemetKeyUpdatedAt > maxReasonable -> safeNow
+            else -> secrets.aemetKeyUpdatedAt
+        }
+        if (stabilizedTs == secrets.aemetKeyUpdatedAt) return secrets
+        return appStore.updateSyncSecrets { it.copy(aemetKeyUpdatedAt = stabilizedTs) }
     }
 
     private suspend fun applyAdoptedApiKeysLocked(section: SyncApiKeys, peerLabel: String, nowMillis: Long): String? {

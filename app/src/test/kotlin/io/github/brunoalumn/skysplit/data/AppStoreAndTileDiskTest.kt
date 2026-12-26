@@ -591,4 +591,57 @@ class AppStoreAndTileDiskTest {
         assertFalse(store.officialWarningsCacheFile("madrid").exists())
         assertTrue(store.accuracyFile("madrid").exists())
     }
+
+    @Test
+    fun `AppStore bounds syncSections to valid keys, caps AEMET municipality cache, sanitizes error and alert strings, and recovers from non-object JSON`() = runTest {
+        val baseDir = File(tempDir, "store_compaction")
+        val store = AppStore(baseDir)
+        val now = 1_797_940_800_000L
+
+        // 1. syncSections strips unknown/bogus keys, caps fingerprint length, and sanitizes peer lastError + lastAlertFingerprint
+        val bloatedSections = buildMap {
+            put("units", SyncSectionState("F|mph|in|false|inhg", now))
+            put("cities", SyncSectionState("x".repeat(AppStore.MAX_SYNC_FINGERPRINT_LENGTH + 500), now))
+            for (i in 0 until 50) {
+                put("bogus_section_$i", SyncSectionState("junk", now))
+            }
+        }
+        store.writeSettings(
+            PersistedAppState(
+                syncPeers = listOf(SyncPeer(host = "100.88.14.2", deviceName = "Mac", lastError = "e".repeat(500))),
+                syncSections = bloatedSections,
+                lastAlertFingerprint = "severe|es:mad|w1\r\n" + "z".repeat(400),
+                lastAlertMillis = now,
+            ),
+        )
+        val loaded = store.readSettings()
+        assertEquals(setOf("units", "cities"), loaded.syncSections.keys)
+        assertEquals(AppStore.MAX_SYNC_FINGERPRINT_LENGTH, loaded.syncSections["cities"]!!.fingerprint.length)
+        assertEquals(200, loaded.syncPeers.single().lastError?.length)
+        assertTrue(loaded.lastAlertFingerprint!!.length <= AppStore.MAX_ALERT_FINGERPRINT_LENGTH)
+        assertFalse(loaded.lastAlertFingerprint.contains('\n'))
+
+        // 2. Non-object JSON ("[]" / "null") in settings.json self-heals cleanly
+        store.settingsFileRef().writeText("[]", Charsets.UTF_8)
+        assertEquals(PersistedAppState(), store.readSettings())
+        assertFalse(store.settingsFileRef().exists())
+
+        // 3. AEMET municipality cache enforces MAX_AEMET_MUNICIPALITY_ENTRIES (256) evicting oldest first
+        //    and tolerates minor backward clock skew (-2 min).
+        val totalToWrite = AppStore.MAX_AEMET_MUNICIPALITY_ENTRIES + 20
+        for (i in 0 until totalToWrite) {
+            val coord = String.format(java.util.Locale.US, "40.%02d,-3.%02d", i / 100, i % 100)
+            val muni = String.format(java.util.Locale.US, "%05d", 28000 + i)
+            store.writeAemetMunicipalityId(coord, muni, nowMillis = now + i * 1_000L)
+        }
+        val rawMuniJson = store.aemetMunicipalityFileRef().readText(Charsets.UTF_8)
+        val decodedMuni = AppStore.JSON.decodeFromString(AemetMunicipalityCacheFile.serializer(), rawMuniJson)
+        assertEquals(AppStore.MAX_AEMET_MUNICIPALITY_ENTRIES, decodedMuni.byCoord.size)
+        // Oldest entry (i=0) evicted; newest entry retained and readable even with -2 min backward clock skew
+        assertNull(store.readAemetMunicipalityId("40.00,-3.00", nowMillis = now + totalToWrite * 1_000L))
+        val newestIdx = totalToWrite - 1
+        val newestCoord = String.format(java.util.Locale.US, "40.%02d,-3.%02d", newestIdx / 100, newestIdx % 100)
+        val newestMuni = String.format(java.util.Locale.US, "%05d", 28000 + newestIdx)
+        assertEquals(newestMuni, store.readAemetMunicipalityId(newestCoord, nowMillis = now + newestIdx * 1_000L - 120_000L))
+    }
 }

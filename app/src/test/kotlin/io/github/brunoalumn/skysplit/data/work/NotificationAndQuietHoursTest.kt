@@ -4,6 +4,7 @@ import android.app.NotificationManager
 import androidx.work.BackoffPolicy
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
+import io.github.brunoalumn.skysplit.MainActivity
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.model.AppSettings
@@ -320,6 +321,7 @@ class NotificationAndQuietHoursTest {
             fingerprint = run1.fingerprint,
             nowMillis = noonUtc + 15L * 60_000L,
             history = emptyMap(),
+            severityRank = run1.severityRank,
         )
         assertTrue(
             AlertDedupeTracker.shouldSuppress(
@@ -327,6 +329,7 @@ class NotificationAndQuietHoursTest {
                 cooldownMillis = run2.cooldownMillis,
                 nowMillis = noonUtc + 25L * 60_000L,
                 history = historyAfterRun1,
+                severityRank = run2.severityRank,
             ),
         )
     }
@@ -415,7 +418,7 @@ class NotificationAndQuietHoursTest {
     @Test
     fun `dedupe tracker persists across restarts supports multiple cities and bounds storage`() {
         val t0 = noonUtc
-        var history = emptyMap<String, Long>()
+        var history = emptyMap<String, AlertDedupeEntry>()
         history = AlertDedupeTracker.recordSent("severe|pt:lisbon|w1|EXTREME", t0, history)
         history = AlertDedupeTracker.recordSent("rain|jp:tokyo|494000", t0 + 10L * 60_000L, history)
 
@@ -427,10 +430,11 @@ class NotificationAndQuietHoursTest {
         // Both Lisbon and Tokyo remain suppressed within their cooldowns
         assertTrue(
             AlertDedupeTracker.shouldSuppress(
-                fingerprint = "severe|pt:lisbon|w1|EXTREME",
+                fingerprint = "severe|pt:lisbon|w1",
                 cooldownMillis = SkysplitAlertKind.SEVERE_WEATHER.cooldownMillis,
                 nowMillis = t0 + 2L * hourMs,
                 history = restored,
+                severityRank = WeatherAdvisorySeverity.EXTREME.rank,
             ),
         )
         assertTrue(
@@ -455,18 +459,20 @@ class NotificationAndQuietHoursTest {
         // Minor backward NTP skew (-2 min) still suppresses; large backward jump (-2h) does not permanently lock out
         assertTrue(
             AlertDedupeTracker.shouldSuppress(
-                fingerprint = "severe|pt:lisbon|w1|EXTREME",
+                fingerprint = "severe|pt:lisbon|w1",
                 cooldownMillis = 4L * hourMs,
                 nowMillis = t0 - 2L * 60_000L,
                 history = restored,
+                severityRank = WeatherAdvisorySeverity.EXTREME.rank,
             ),
         )
         assertFalse(
             AlertDedupeTracker.shouldSuppress(
-                fingerprint = "severe|pt:lisbon|w1|EXTREME",
+                fingerprint = "severe|pt:lisbon|w1",
                 cooldownMillis = 4L * hourMs,
                 nowMillis = t0 - 2L * hourMs,
                 history = restored,
+                severityRank = WeatherAdvisorySeverity.EXTREME.rank,
             ),
         )
 
@@ -483,7 +489,7 @@ class NotificationAndQuietHoursTest {
         )
 
         // Bounded size cap & old-entry pruning
-        var big = emptyMap<String, Long>()
+        var big = emptyMap<String, AlertDedupeEntry>()
         for (i in 0 until 90) {
             big = AlertDedupeTracker.recordSent("fp:$i", t0 + i * 60_000L, big)
         }
@@ -823,5 +829,391 @@ class NotificationAndQuietHoursTest {
                 deviceTimeZone = TimeZone.getTimeZone("Europe/Madrid"),
             ),
         )
+    }
+
+    @Test
+    fun `stale forecasts and stale official warnings over 3h are strictly suppressed while fresh official warnings still alert`() {
+        val settings = AppSettings(
+            divergenceAlertsEnabled = true,
+            severeWeatherAlertsEnabled = true,
+            rainStartingAlertsEnabled = true,
+        )
+        val stormyForecasts = mapOf(
+            WeatherModel.ECMWF to buildModelForecast(
+                model = WeatherModel.ECMWF,
+                startMillis = noonUtc,
+                rainAt = { h -> if (h in 1..4) 10.0 else 0.0 },
+                gustAt = { h -> if (h == 4) 27.0 else 4.0 },
+            ),
+            WeatherModel.GFS to buildModelForecast(
+                model = WeatherModel.GFS,
+                startMillis = noonUtc,
+                rainAt = { 0.0 },
+                gustAt = { h -> if (h == 4) 26.0 else 4.0 },
+            ),
+        )
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = stormyForecasts,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = noonUtc,
+        )
+
+        // 2h59m after fetch -> still fresh and alerts normally
+        val almostStale = noonUtc + 3L * hourMs - 60_000L
+        assertTrue(SkysplitBackgroundPolicy.isComparisonFreshForAlerts(comparison, almostStale))
+        assertTrue(
+            SkysplitAlertEvaluator.evaluateCandidates(
+                city = lisbon,
+                comparison = comparison,
+                officialWarnings = emptyList(),
+                settings = settings,
+                resolvedClock = ClockFormat.H24,
+                nowMillis = almostStale,
+            ).isNotEmpty(),
+        )
+
+        // Exactly 3h after fetch -> stale! Zero consensus severe, rain-starting, or divergence alerts may fire.
+        val stale3h = noonUtc + SkysplitBackgroundPolicy.MAX_ALERT_FORECAST_AGE_MILLIS
+        assertFalse(SkysplitBackgroundPolicy.isComparisonFreshForAlerts(comparison, stale3h))
+        assertTrue(
+            SkysplitAlertEvaluator.evaluateCandidates(
+                city = lisbon,
+                comparison = comparison,
+                officialWarnings = emptyList(),
+                settings = settings,
+                resolvedClock = ClockFormat.H24,
+                nowMillis = stale3h,
+            ).isEmpty(),
+        )
+
+        // Future-poisoned (+10 min) forecast timestamp -> rejected for alerts
+        val futurePoisoned = comparison.copy(lastUpdatedMillis = noonUtc + 10L * 60_000L)
+        assertFalse(SkysplitBackgroundPolicy.isComparisonFreshForAlerts(futurePoisoned, noonUtc))
+        assertTrue(
+            SkysplitAlertEvaluator.evaluateCandidates(
+                city = lisbon,
+                comparison = futurePoisoned,
+                officialWarnings = emptyList(),
+                settings = settings,
+                resolvedClock = ClockFormat.H24,
+                nowMillis = noonUtc,
+            ).isEmpty(),
+        )
+
+        // Stale 3h forecast + FRESH official warning (fetched 10m ago) -> official warning STILL fires, consensus does NOT
+        val freshOfficial = WeatherAdvisory(
+            id = "nws:storm-1",
+            kind = WeatherAdvisoryKind.OFFICIAL,
+            severity = WeatherAdvisorySeverity.EXTREME,
+            title = "Severe Thunderstorm Warning",
+            summary = "Damaging winds imminent",
+            source = "NWS",
+            onsetMillis = stale3h,
+            expiresMillis = stale3h + 2L * hourMs,
+            isOfficial = true,
+        )
+        val withFreshOfficial = SkysplitAlertEvaluator.evaluateCandidates(
+            city = lisbon,
+            comparison = comparison,
+            officialWarnings = listOf(freshOfficial),
+            settings = settings,
+            resolvedClock = ClockFormat.H24,
+            nowMillis = stale3h,
+            officialWarningsFetchedAtMillis = stale3h - 10L * 60_000L,
+        )
+        assertEquals(1, withFreshOfficial.size)
+        assertTrue(withFreshOfficial[0].isOfficialAdvisory)
+
+        // Stale official warnings cache (>= 3h old) -> suppressed even if expiresMillis is still in the future!
+        val withStaleOfficial = SkysplitAlertEvaluator.evaluateCandidates(
+            city = lisbon,
+            comparison = comparison,
+            officialWarnings = listOf(freshOfficial),
+            settings = settings,
+            resolvedClock = ClockFormat.H24,
+            nowMillis = stale3h,
+            officialWarningsFetchedAtMillis = stale3h - SkysplitBackgroundPolicy.MAX_ALERT_OFFICIAL_WARNINGS_AGE_MILLIS,
+        )
+        assertTrue(withStaleOfficial.isEmpty())
+
+        // Past-ended divergence peak (at h=0 = noonUtc) is skipped once nowMillis >= noonUtc + 1h
+        val pastDivergenceForecasts = mapOf(
+            WeatherModel.ECMWF to buildModelForecast(
+                model = WeatherModel.ECMWF,
+                startMillis = noonUtc,
+                tempAt = { h -> if (h == 0) 30.0 else 18.0 },
+            ),
+            WeatherModel.GFS to buildModelForecast(
+                model = WeatherModel.GFS,
+                startMillis = noonUtc,
+                tempAt = { h -> if (h == 0) 15.0 else 18.0 },
+            ),
+        )
+        val pastDivComparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = pastDivergenceForecasts,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = noonUtc,
+        )
+        assertNotNull(
+            SkysplitAlertEvaluator.detectDivergenceAlertMessage(
+                comparison = pastDivComparison,
+                settings = settings,
+                resolvedClock = ClockFormat.H24,
+                nowMillis = noonUtc + 30L * 60_000L,
+            ),
+        )
+        assertNull(
+            SkysplitAlertEvaluator.detectDivergenceAlertMessage(
+                comparison = pastDivComparison,
+                settings = settings,
+                resolvedClock = ClockFormat.H24,
+                nowMillis = noonUtc + hourMs,
+            ),
+        )
+
+        // hasUsableFreshForecasts rejects stale individual model fetchedAtMillis even if list is non-empty
+        val staleModel = buildModelForecast(WeatherModel.ECMWF, startMillis = noonUtc - hourMs)
+        assertFalse(
+            SkysplitBackgroundPolicy.hasUsableFreshForecasts(
+                forecasts = listOf(staleModel),
+                enabledModels = setOf(WeatherModel.ECMWF),
+                nowMillis = noonUtc,
+                maxAgeMillis = 15L * 60_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `severity escalation bypasses cooldown while same or lower severity and peak-hour shifts stay suppressed without shadowing other alerts`() {
+        val t0 = noonUtc
+        val settings = AppSettings(
+            divergenceAlertsEnabled = true,
+            severeWeatherAlertsEnabled = true,
+            rainStartingAlertsEnabled = true,
+            quietHoursEnabled = false,
+        )
+        val utc = TimeZone.getTimeZone("UTC")
+
+        // 1. Official warning MODERATE (1) -> same MODERATE suppressed -> escalates to SEVERE (2) bypasses ->
+        //    de-escalates to MODERATE (1) suppressed -> escalates to EXTREME (3) bypasses ->
+        //    de-escalates to SEVERE (2) suppressed -> after 4h cooldown expires, fires fresh!
+        var history = emptyMap<String, AlertDedupeEntry>()
+        val key = "severe|pt:lisbon|nws:wind-1"
+        val cooldown = SkysplitAlertKind.SEVERE_WEATHER.cooldownMillis
+
+        assertFalse(AlertDedupeTracker.shouldSuppress(key, cooldown, t0, history, severityRank = WeatherAdvisorySeverity.MODERATE.rank))
+        history = AlertDedupeTracker.recordSent(key, t0, history, severityRank = WeatherAdvisorySeverity.MODERATE.rank)
+
+        // Same severity within cooldown -> suppressed
+        assertTrue(AlertDedupeTracker.shouldSuppress(key, cooldown, t0 + 20L * 60_000L, history, severityRank = WeatherAdvisorySeverity.MODERATE.rank))
+
+        // Escalation MODERATE -> SEVERE bypasses cooldown
+        assertFalse(AlertDedupeTracker.shouldSuppress(key, cooldown, t0 + 30L * 60_000L, history, severityRank = WeatherAdvisorySeverity.SEVERE.rank))
+        history = AlertDedupeTracker.recordSent(key, t0 + 30L * 60_000L, history, severityRank = WeatherAdvisorySeverity.SEVERE.rank)
+
+        // De-escalation SEVERE -> MODERATE stays suppressed (no downgrade spam!)
+        assertTrue(AlertDedupeTracker.shouldSuppress(key, cooldown, t0 + 45L * 60_000L, history, severityRank = WeatherAdvisorySeverity.MODERATE.rank))
+        // Same SEVERE stays suppressed
+        assertTrue(AlertDedupeTracker.shouldSuppress(key, cooldown, t0 + 50L * 60_000L, history, severityRank = WeatherAdvisorySeverity.SEVERE.rank))
+
+        // Escalation SEVERE -> EXTREME bypasses cooldown
+        assertFalse(AlertDedupeTracker.shouldSuppress(key, cooldown, t0 + 60L * 60_000L, history, severityRank = WeatherAdvisorySeverity.EXTREME.rank))
+        history = AlertDedupeTracker.recordSent(key, t0 + 60L * 60_000L, history, severityRank = WeatherAdvisorySeverity.EXTREME.rank)
+
+        // De-escalation EXTREME -> SEVERE / MODERATE stays suppressed
+        assertTrue(AlertDedupeTracker.shouldSuppress(key, cooldown, t0 + 90L * 60_000L, history, severityRank = WeatherAdvisorySeverity.SEVERE.rank))
+        assertTrue(AlertDedupeTracker.shouldSuppress(key, cooldown, t0 + 95L * 60_000L, history, severityRank = WeatherAdvisorySeverity.MODERATE.rank))
+
+        // After 4h cooldown expires from last send (t0 + 60m + 4h), resets cleanly
+        assertFalse(AlertDedupeTracker.shouldSuppress(key, cooldown, t0 + 60L * 60_000L + cooldown, history, severityRank = WeatherAdvisorySeverity.MODERATE.rank))
+
+        // 2. Legacy 2-column encoded entry ("ts\tsevere|city|id|MODERATE") decodes with rank=1:
+        //    suppresses MODERATE, allows escalation to EXTREME!
+        val legacyEncoded = "$t0\tsevere|pt:lisbon|nws:legacy-1|MODERATE\n"
+        val legacyRestored = AlertDedupeTracker.decode(legacyEncoded, nowMillis = t0 + 15L * 60_000L)
+        assertTrue(AlertDedupeTracker.shouldSuppress("severe|pt:lisbon|nws:legacy-1", cooldown, t0 + 15L * 60_000L, legacyRestored, severityRank = WeatherAdvisorySeverity.MODERATE.rank))
+        assertFalse(AlertDedupeTracker.shouldSuppress("severe|pt:lisbon|nws:legacy-1", cooldown, t0 + 15L * 60_000L, legacyRestored, severityRank = WeatherAdvisorySeverity.EXTREME.rank))
+
+        // 3. Consensus wind gusts shifting peak hour by +1h at same SEVERE severity stays suppressed (no spam!),
+        //    while intensifying to EXTREME bypasses cooldown!
+        val gustPeakH3 = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = mapOf(
+                WeatherModel.ECMWF to buildModelForecast(WeatherModel.ECMWF, startMillis = t0, gustAt = { h -> if (h == 3) 21.0 else 4.0 }),
+                WeatherModel.GFS to buildModelForecast(WeatherModel.GFS, startMillis = t0, gustAt = { h -> if (h == 3) 21.0 else 4.0 }),
+            ),
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = t0,
+        )
+        val gustPeakH4Same = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = mapOf(
+                WeatherModel.ECMWF to buildModelForecast(WeatherModel.ECMWF, startMillis = t0, gustAt = { h -> if (h == 4) 21.5 else 4.0 }),
+                WeatherModel.GFS to buildModelForecast(WeatherModel.GFS, startMillis = t0, gustAt = { h -> if (h == 4) 21.5 else 4.0 }),
+            ),
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = t0,
+        )
+        val gustPeakH4Extreme = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = mapOf(
+                WeatherModel.ECMWF to buildModelForecast(WeatherModel.ECMWF, startMillis = t0, gustAt = { h -> if (h == 4) 27.0 else 4.0 }),
+                WeatherModel.GFS to buildModelForecast(WeatherModel.GFS, startMillis = t0, gustAt = { h -> if (h == 4) 27.0 else 4.0 }),
+            ),
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = t0,
+        )
+        val cand1 = SkysplitAlertEvaluator.evaluate(lisbon, gustPeakH3, emptyList(), settings, ClockFormat.H24, t0)!!
+        val cand2 = SkysplitAlertEvaluator.evaluate(lisbon, gustPeakH4Same, emptyList(), settings, ClockFormat.H24, t0 + 30L * 60_000L)!!
+        val cand3 = SkysplitAlertEvaluator.evaluate(lisbon, gustPeakH4Extreme, emptyList(), settings, ClockFormat.H24, t0 + 45L * 60_000L)!!
+        assertEquals(cand1.fingerprint, cand2.fingerprint)
+        assertEquals(cand1.fingerprint, cand3.fingerprint)
+        val consensusHistory = AlertDedupeTracker.recordSent(cand1.fingerprint, t0, emptyMap(), cand1.severityRank)
+        assertTrue(AlertDedupeTracker.shouldSuppress(cand2.fingerprint, cand2.cooldownMillis, t0 + 30L * 60_000L, consensusHistory, cand2.severityRank))
+        assertFalse(AlertDedupeTracker.shouldSuppress(cand3.fingerprint, cand3.cooldownMillis, t0 + 45L * 60_000L, consensusHistory, cand3.severityRank))
+
+        // 4. Non-shadowing: when severe alert is already in cooldown, unsuppressed rain-starting alert STILL delivers!
+        val severeAndRainComp = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = mapOf(
+                WeatherModel.ECMWF to buildModelForecast(
+                    model = WeatherModel.ECMWF,
+                    startMillis = t0,
+                    rainAt = { h -> if (h == 1) 4.0 else 0.0 },
+                    gustAt = { h -> if (h == 3) 22.0 else 4.0 },
+                ),
+                WeatherModel.GFS to buildModelForecast(
+                    model = WeatherModel.GFS,
+                    startMillis = t0,
+                    rainAt = { h -> if (h == 1) 4.0 else 0.0 },
+                    gustAt = { h -> if (h == 3) 22.0 else 4.0 },
+                ),
+            ),
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = t0,
+        )
+        val allCandidates = SkysplitAlertEvaluator.evaluateCandidates(
+            city = lisbon,
+            comparison = severeAndRainComp,
+            officialWarnings = emptyList(),
+            settings = settings,
+            resolvedClock = ClockFormat.H24,
+            nowMillis = t0 + 10L * 60_000L,
+        )
+        assertTrue(allCandidates.any { it.kind == SkysplitAlertKind.SEVERE_WEATHER })
+        assertTrue(allCandidates.any { it.kind == SkysplitAlertKind.RAIN_STARTING })
+        // First delivery picks SEVERE_WEATHER
+        val firstPick = SkysplitAlertEvaluator.selectDeliverableCandidate(
+            candidates = allCandidates,
+            settings = settings,
+            nowMillis = t0 + 10L * 60_000L,
+            deviceTimeZone = utc,
+            dedupeHistory = emptyMap(),
+        )
+        assertEquals(SkysplitAlertKind.SEVERE_WEATHER, firstPick?.kind)
+        // Next run while SEVERE_WEATHER is in cooldown picks RAIN_STARTING instead of being shadowed!
+        val afterSevereSent = AlertDedupeTracker.recordSent(firstPick!!.fingerprint, t0 + 10L * 60_000L, emptyMap(), firstPick.severityRank)
+        val secondPick = SkysplitAlertEvaluator.selectDeliverableCandidate(
+            candidates = allCandidates,
+            settings = settings,
+            nowMillis = t0 + 20L * 60_000L,
+            deviceTimeZone = utc,
+            dedupeHistory = afterSevereSent,
+        )
+        assertEquals(SkysplitAlertKind.RAIN_STARTING, secondPick?.kind)
+
+        // 5. Multi-city isolation: Lisbon in cooldown NEVER suppresses Tokyo's identical hazard!
+        val tokyoGusts = ConsensusEngine.compute(
+            city = tokyo,
+            modelForecasts = mapOf(
+                WeatherModel.ECMWF to buildModelForecast(WeatherModel.ECMWF, startMillis = t0, gustAt = { h -> if (h == 3) 22.0 else 4.0 }),
+                WeatherModel.GFS to buildModelForecast(WeatherModel.GFS, startMillis = t0, gustAt = { h -> if (h == 3) 22.0 else 4.0 }),
+            ),
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = t0,
+        )
+        val tokyoCandidates = SkysplitAlertEvaluator.evaluateCandidates(
+            city = tokyo,
+            comparison = tokyoGusts,
+            officialWarnings = emptyList(),
+            settings = settings,
+            resolvedClock = ClockFormat.H24,
+            nowMillis = t0 + 20L * 60_000L,
+        )
+        val tokyoPick = SkysplitAlertEvaluator.selectDeliverableCandidate(
+            candidates = tokyoCandidates,
+            settings = settings,
+            nowMillis = t0 + 20L * 60_000L,
+            deviceTimeZone = utc,
+            dedupeHistory = afterSevereSent,
+        )
+        assertNotNull(tokyoPick)
+        assertEquals(tokyo.id, tokyoPick!!.cityId)
+        assertEquals(SkysplitAlertKind.SEVERE_WEATHER, tokyoPick.kind)
+
+        // 6. decode() caps oversized raw payloads and prunes expired/future-skewed entries on read
+        val hugeRaw = buildString {
+            for (i in 0 until 100) {
+                append("${t0 + i * 1_000L}\t1\tsevere|city$i|w$i\n")
+            }
+            append("${t0 - 72L * hourMs}\t2\tsevere|old|expired\n")
+            append("${t0 + 2L * hourMs}\t3\tsevere|future|poisoned\n")
+        }
+        val decodedPruned = AlertDedupeTracker.decode(hugeRaw, nowMillis = t0 + 120_000L)
+        assertEquals(AlertDedupeTracker.MAX_DEDUPE_ENTRIES, decodedPruned.size)
+        assertFalse("severe|old|expired" in decodedPruned)
+        assertFalse("severe|future|poisoned" in decodedPruned)
+    }
+
+    @Test
+    fun `MainActivity deep-link validation accepts internal notification and widget intents and rejects untrusted or malformed payloads`() {
+        // 1. Valid notification extras + URI (including spaces / UTF-8)
+        val rainUri = SkysplitBackgroundPolicy.alertDeepLinkUri("São Paulo 1", SkysplitAlertKind.RAIN_STARTING)
+        val validNotif = MainActivity.parseValidatedDeepLink(
+            rawCityId = "São Paulo 1",
+            rawTargetTab = "RADAR",
+            rawSource = "notif_rain",
+            rawDataUri = rainUri,
+        )
+        assertNotNull(validNotif)
+        assertEquals("São Paulo 1", validNotif!!.cityId)
+        assertEquals(SkysplitTab.RADAR, validNotif.targetTab)
+        assertEquals("notif_rain", validNotif.source)
+
+        // 2. Valid skysplit://alert URI alone (without extras) recovers cityId, tab, and source cleanly
+        val uriOnly = MainActivity.parseValidatedDeepLink(
+            rawCityId = null,
+            rawTargetTab = null,
+            rawSource = null,
+            rawDataUri = SkysplitBackgroundPolicy.alertDeepLinkUri("pt:lisbon", SkysplitAlertKind.SEVERE_WEATHER),
+        )
+        assertNotNull(uriOnly)
+        assertEquals("pt:lisbon", uriOnly!!.cityId)
+        assertEquals(SkysplitTab.MODELS, uriOnly.targetTab)
+        assertEquals("notif_severe", uriOnly.source)
+
+        // 3. Valid widget launch intent
+        val validWidget = MainActivity.parseValidatedDeepLink(
+            rawCityId = "es:madrid",
+            rawTargetTab = "MODELS",
+            rawSource = WidgetDeepLink.SOURCE_WIDGET_CONSENSUS,
+            rawDataUri = WidgetDeepLink.launchUri(WidgetDeepLink.SOURCE_WIDGET_CONSENSUS, 42),
+        )
+        assertNotNull(validWidget)
+        assertEquals("es:madrid", validWidget!!.cityId)
+        assertEquals(WidgetDeepLink.SOURCE_WIDGET_CONSENSUS, validWidget.source)
+
+        // 4. Untrusted external callers / malformed payloads are rejected
+        assertNull(MainActivity.parseValidatedDeepLink("pt:lisbon", "RADAR", "evil_source", null))
+        assertNull(MainActivity.parseValidatedDeepLink("pt:lisbon", "RADAR", null, null))
+        assertNull(MainActivity.parseValidatedDeepLink("pt:lisbon", "RADAR", "notif_rain", "https://evil.example/alert"))
+        assertNull(MainActivity.parseValidatedDeepLink("pt:lisbon", "RADAR", "notif_severe", rainUri)) // mismatched kind
+        assertNull(MainActivity.parseValidatedDeepLink("../etc/passwd", "MODELS", "notif_severe", null))
+        assertNull(MainActivity.parseValidatedDeepLink("city\r\nheader", "MODELS", "notif_severe", null))
+        assertNull(MainActivity.parseValidatedDeepLink("x".repeat(200), "MODELS", "notif_severe", null))
+        assertNull(MainActivity.parseValidatedDeepLink(null, null, null, "skysplit://alert/unknown/pt:lisbon"))
+        assertNull(MainActivity.parseValidatedDeepLink(null, null, null, "skysplit://alert/rain/..%2Fsecret"))
     }
 }

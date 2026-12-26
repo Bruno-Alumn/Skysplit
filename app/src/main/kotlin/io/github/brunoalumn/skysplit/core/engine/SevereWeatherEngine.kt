@@ -22,6 +22,8 @@ import java.util.TimeZone
 object SevereWeatherEngine {
     const val LOOKAHEAD_HOURS = 24
     const val PRECIP_ROLLING_WINDOW_HOURS = 6
+    /** Open-ended official warnings (no expiry timestamp) older than 24 h past onset are suppressed as stale. */
+    const val MAX_OPEN_ENDED_WARNING_AGE_MILLIS: Long = 24L * ForecastAligner.HOUR_MILLIS
 
     // Canonical SI thresholds
     const val SEVERE_GUST_MS = 70.0 / 3.6       // 70 km/h (~43 mph)
@@ -66,7 +68,8 @@ object SevereWeatherEngine {
             .filter { w ->
                 w.title.isNotBlank() &&
                     (w.expiresMillis == null || w.expiresMillis > nowMillis) &&
-                    (w.onsetMillis == null || w.expiresMillis == null || w.expiresMillis > w.onsetMillis)
+                    (w.onsetMillis == null || w.expiresMillis == null || w.expiresMillis > w.onsetMillis) &&
+                    (w.expiresMillis != null || w.onsetMillis == null || (nowMillis - w.onsetMillis) <= MAX_OPEN_ENDED_WARNING_AGE_MILLIS)
             }
             .sortedByDescending { it.severity.rank }
             .distinctBy { w -> w.id.trim().ifEmpty { "${w.source}|${w.title}|${w.onsetMillis}" } }
@@ -79,6 +82,7 @@ object SevereWeatherEngine {
                 precipUnit = precipUnit,
                 clockFormat = clockFormat,
                 locale = locale,
+                nowMillis = nowMillis,
             ).filter { it.expiresMillis == null || it.expiresMillis > nowMillis }
         } else {
             emptyList()
@@ -99,6 +103,8 @@ object SevereWeatherEngine {
 
     /**
      * Scans the next 24 hours of [comparison] for extreme multi-model consensus conditions.
+     * When [nowMillis] is provided, already-ended past hours (`epochMillis + 1h <= nowMillis`)
+     * are skipped so cached forecasts never surface historical peaks as active alerts.
      */
     fun detectConsensusAdvisories(
         comparison: ComparisonData,
@@ -107,10 +113,17 @@ object SevereWeatherEngine {
         precipUnit: PrecipUnit = PrecipUnit.MM,
         clockFormat: ClockFormat = ClockFormat.H24,
         locale: Locale = Locale.US,
+        nowMillis: Long? = null,
     ): List<WeatherAdvisory> {
         val hourly = comparison.hourly
         if (hourly.isEmpty()) return emptyList()
-        val limit = minOf(hourly.size, LOOKAHEAD_HOURS)
+        val startIdx = if (nowMillis != null) {
+            hourly.indexOfFirst { it.epochMillis + ForecastAligner.HOUR_MILLIS > nowMillis }
+                .takeIf { it >= 0 } ?: return emptyList()
+        } else {
+            0
+        }
+        val limit = minOf(hourly.size, startIdx + LOOKAHEAD_HOURS)
         val timeZone = ForecastAligner.resolveTimeZone(comparison.city.timeZoneId)
         val advisories = ArrayList<WeatherAdvisory>(4)
 
@@ -119,7 +132,7 @@ object SevereWeatherEngine {
         var peakGustIdx = -1
         var gustSupportingModels = 0
         var gustTotalModels = 0
-        for (i in 0 until limit) {
+        for (i in startIdx until limit) {
             val h = hourly[i]
             val medianGust = h.windGustsMs?.median?.takeIf { it.isFinite() && it >= 0.0 } ?: continue
             if (medianGust > peakGustMs) {
@@ -162,7 +175,7 @@ object SevereWeatherEngine {
         // 2. Heavy / Extreme Precipitation (hourly spike OR 6-hour cumulative accumulation)
         var peakHourlyRainMm = -1.0
         var peakHourlyRainIdx = -1
-        for (i in 0 until limit) {
+        for (i in startIdx until limit) {
             val medianMm = hourly[i].precipitationMm?.median?.takeIf { it.isFinite() && it >= 0.0 } ?: continue
             if (medianMm > peakHourlyRainMm) {
                 peakHourlyRainMm = medianMm
@@ -171,8 +184,8 @@ object SevereWeatherEngine {
         }
         var peak6hRainMm = -1.0
         var peak6hStartIdx = -1
-        if (limit >= PRECIP_ROLLING_WINDOW_HOURS) {
-            for (start in 0..(limit - PRECIP_ROLLING_WINDOW_HOURS)) {
+        if (limit - startIdx >= PRECIP_ROLLING_WINDOW_HOURS) {
+            for (start in startIdx..(limit - PRECIP_ROLLING_WINDOW_HOURS)) {
                 var sum = 0.0
                 var hasAny = false
                 for (h in start until start + PRECIP_ROLLING_WINDOW_HOURS) {
@@ -255,7 +268,7 @@ object SevereWeatherEngine {
         var thunderHasHail = false
         var thunderCount = 0
         var thunderReporting = 0
-        for (i in 0 until limit) {
+        for (i in startIdx until limit) {
             val h = hourly[i]
             var tCount = 0
             var hailCount = 0
@@ -302,7 +315,7 @@ object SevereWeatherEngine {
         var iceIdx = -1
         var iceCount = 0
         var iceReporting = 0
-        for (i in 0 until limit) {
+        for (i in startIdx until limit) {
             val h = hourly[i]
             var fCount = 0
             var reporting = 0
@@ -344,7 +357,7 @@ object SevereWeatherEngine {
         var maxHeatIdx = -1
         var minColdC = Double.POSITIVE_INFINITY
         var minColdIdx = -1
-        for (i in 0 until limit) {
+        for (i in startIdx until limit) {
             val h = hourly[i]
             val effectiveTemp = h.apparentTemperatureC?.takeIf { it.isFinite() }
                 ?: h.temperatureC?.median?.takeIf { it.isFinite() }
@@ -409,6 +422,21 @@ object SevereWeatherEngine {
     }
 
     /**
+     * Canonical per-`(cityId, hazard)` deduplication key for severe weather notifications.
+     * Official warnings key on their official ID so upgrades/downgrades track the exact warning;
+     * consensus advisories key on their hazard category so 1-hour peak shifts never spam at the
+     * same severity while genuine severity escalation (`SEVERE` -> `EXTREME`) bypasses cooldown cleanly.
+     */
+    fun conditionDedupeKey(cityId: String, advisory: WeatherAdvisory): String {
+        val subject = if (advisory.isOfficial) {
+            advisory.id.trim().ifEmpty { "${advisory.source}|${advisory.title}" }
+        } else {
+            "consensus:${advisory.kind.name}"
+        }
+        return "severe|$cityId|$subject"
+    }
+
+    /**
      * Produces a concise background notification payload (`title`, `body`, `fingerprint`) when an
      * active severe/official advisory warrants alerting the user.
      */
@@ -422,7 +450,7 @@ object SevereWeatherEngine {
         val badge = if (top.isOfficial) top.source else top.severity.label
         val title = "$cityName · ${top.title}"
         val body = if (top.summary.isNotBlank()) "$badge · ${top.summary}" else badge
-        val fingerprint = "severe|$cityId|${top.id}|${top.severity.name}"
+        val fingerprint = conditionDedupeKey(cityId, top)
         return Triple(title, body, fingerprint)
     }
 

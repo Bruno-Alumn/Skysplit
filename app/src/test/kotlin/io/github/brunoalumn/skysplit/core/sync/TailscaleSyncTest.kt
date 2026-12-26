@@ -1,12 +1,17 @@
 package io.github.brunoalumn.skysplit.core.sync
 
 import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds
+import io.github.brunoalumn.skysplit.core.model.OutdoorDaylightMode
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
+import io.github.brunoalumn.skysplit.data.store.PersistedAppState
+import io.github.brunoalumn.skysplit.data.sync.SyncBundleBridge
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -629,5 +634,143 @@ class TailscaleSyncTest {
         // Invalid timeZone sanitized to "" -> City.timeZoneId falls back to "UTC"
         assertEquals("UTC", resultCities.last().toCity().timeZoneId)
         assertEquals(SyncBundle.MAX_SYNC_API_KEYS, boundedMerged.bundle.apiKeys!!.keys.size)
+    }
+
+    @Test
+    fun `concurrent disjoint merges converge idempotently, reject empty remote sections on null local, and self-heal clock skew`() {
+        val t0 = syncNow - 60_000L
+        val madrid = SyncCity("Madrid", "Spain", 40.4168, -3.7038, "Europe/Madrid")
+        val lisbon = SyncCity("Lisbon", "Portugal", 38.7223, -9.1393, "Europe/Lisbon")
+
+        // Peer A (Android) edits units + compareModels concurrently while Peer B (macOS) edits cities + preferences
+        val androidBundle = SyncBundle(
+            cities = SyncCities(updatedAt = t0, items = listOf(madrid)),
+            compareModels = SyncCompareModels(updatedAt = t0 + 10_000L, selectedIds = listOf("ecmwf_ifs", "icon")),
+            units = SyncUnits(updatedAt = t0 + 12_000L, temperature = "F", speed = "mph", precipitation = "in", clock24h = false, pressure = "inhg"),
+            preferences = SyncPreferences(updatedAt = t0, outdoorPreset = "GENERAL"),
+        )
+        val macBundle = SyncBundle(
+            cities = SyncCities(updatedAt = t0 + 15_000L, items = listOf(madrid, lisbon)),
+            compareModels = SyncCompareModels(updatedAt = t0, selectedIds = listOf("ecmwf_ifs", "gfs")),
+            units = SyncUnits(updatedAt = t0, temperature = "C", speed = "km/h", precipitation = "mm", clock24h = true, pressure = "hpa"),
+            preferences = SyncPreferences(updatedAt = t0 + 18_000L, outdoorPreset = "HIKING", radarSpeed = 2),
+        )
+
+        val mergedOnAndroid = SyncBundle.merge(androidBundle, macBundle, nowMillis = syncNow)
+        val mergedOnMac = SyncBundle.merge(macBundle, androidBundle, nowMillis = syncNow)
+        assertEquals(mergedOnAndroid.bundle, mergedOnMac.bundle)
+        assertEquals(setOf(SyncSection.CITIES, SyncSection.PREFERENCES), mergedOnAndroid.adopted)
+        assertEquals(setOf(SyncSection.COMPARE_MODELS, SyncSection.UNITS), mergedOnMac.adopted)
+        assertEquals(2, mergedOnAndroid.bundle.cities!!.items.size)
+        assertEquals("F", mergedOnAndroid.bundle.units!!.temperature)
+        assertEquals("HIKING", mergedOnAndroid.bundle.preferences!!.outdoorPreset)
+        assertEquals(listOf("ecmwf_ifs", "icon"), mergedOnAndroid.bundle.compareModels!!.selectedIds)
+        // Re-merging is strictly idempotent
+        assertTrue(SyncBundle.merge(mergedOnAndroid.bundle, macBundle, nowMillis = syncNow).adopted.isEmpty())
+        assertTrue(SyncBundle.merge(mergedOnMac.bundle, androidBundle, nowMillis = syncNow).adopted.isEmpty())
+
+        // Empty / unknown-only remote sections are NOT adopted when local is null
+        val unusableRemote = SyncBundle(
+            cities = SyncCities(updatedAt = syncNow, items = emptyList()),
+            compareModels = SyncCompareModels(updatedAt = syncNow, selectedIds = listOf("future_unknown_model")),
+            units = SyncUnits(updatedAt = syncNow, temperature = "K", speed = "mach", precipitation = "cubits", clock24h = null, pressure = "atm"),
+            apiKeys = SyncApiKeys(updatedAt = syncNow, keys = mapOf("aemet" to "   ")),
+        )
+        val mergedWithEmptyLocal = SyncBundle.merge(SyncBundle(), unusableRemote, acceptApiKeys = true, nowMillis = syncNow)
+        assertTrue(mergedWithEmptyLocal.adopted.isEmpty())
+        assertNull(mergedWithEmptyLocal.bundle.cities)
+        assertNull(mergedWithEmptyLocal.bundle.compareModels)
+        assertNull(mergedWithEmptyLocal.bundle.units)
+        assertNull(mergedWithEmptyLocal.bundle.apiKeys)
+
+        // Default local units (updatedAt == 0L) adopts far-future remote with timestamp clamped to nowMillis (macOS parity!)
+        val defaultLocal = SyncBundle(
+            units = SyncUnits(updatedAt = 0L, temperature = "C", speed = "km/h", precipitation = "mm", clock24h = true, pressure = "hpa"),
+        )
+        val futureUnitsRemote = SyncBundle(
+            units = SyncUnits(updatedAt = syncNow + 86_400_000L, temperature = "F", speed = "mph", precipitation = "in", clock24h = false, pressure = "inhg"),
+        )
+        val clampedUnits = SyncBundle.merge(defaultLocal, futureUnitsRemote, nowMillis = syncNow)
+        assertTrue(SyncSection.UNITS in clampedUnits.adopted)
+        assertEquals("F", clampedUnits.bundle.units!!.temperature)
+        assertEquals(syncNow, clampedUnits.bundle.units.updatedAt)
+
+        // SyncSectionState.resolve self-heals poisoned far-future local timestamp even when fingerprint is unchanged
+        val poisonedSection = SyncSectionState(fingerprint = "same-fp", updatedAt = syncNow + 86_400_000L)
+        val healedSection = SyncSectionState.resolve(poisonedSection, fingerprint = "same-fp", isDefault = false, nowMillis = syncNow)
+        assertEquals(syncNow, healedSection.updatedAt)
+
+        // Corrupt/omitted temperature & speed in units JSON preserve local user units instead of forcing C / km/h;
+        // unknown future outdoorPreset & customOutdoorDaylightMode also preserve local settings!
+        val partialFutureJson = """
+            {
+              "schemaVersion": 1,
+              "units": {"updatedAt": $syncNow, "temperature": 999, "pressure": "inhg"},
+              "preferences": {
+                "updatedAt": $syncNow,
+                "outdoorPreset": "JETPACK_MODE",
+                "customOutdoorDaylightMode": "TWILIGHT_V9"
+              }
+            }
+        """.trimIndent()
+        val decodedPartial = SyncBundle.decodeFromJson(partialFutureJson)
+        assertNull(decodedPartial.units?.toTempUnit())
+        assertNull(decodedPartial.units?.toWindUnit())
+        assertEquals(PressureUnit.INHG, decodedPartial.units?.toPressureUnit())
+        assertNull(decodedPartial.preferences?.toOutdoorPresetStrict())
+
+        val userState = PersistedAppState(
+            settings = AppSettings(
+                tempUnit = TempUnit.FAHRENHEIT,
+                windUnit = WindUnit.MPH,
+                pressureUnit = PressureUnit.HPA,
+                outdoorPreset = OutdoorPreset.CYCLING,
+                customOutdoorThresholds = CustomOutdoorThresholds(daylightMode = OutdoorDaylightMode.NIGHT),
+            ),
+        )
+        val (localOut, baseSecs) = SyncBundleBridge.buildOutgoing(userState, resolvedClock24h = false, nowMillis = t0)
+        val partialMerge = SyncBundle.merge(localOut, decodedPartial, acceptApiKeys = false, nowMillis = syncNow)
+        val applied = SyncBundleBridge.applyMerged(userState, partialMerge.bundle, partialMerge.adopted, baseSecs)
+        assertEquals(TempUnit.FAHRENHEIT, applied.settings.tempUnit)
+        assertEquals(WindUnit.MPH, applied.settings.windUnit)
+        assertEquals(PressureUnit.INHG, applied.settings.pressureUnit)
+        assertEquals(OutdoorPreset.CYCLING, applied.settings.outdoorPreset)
+        assertEquals(OutdoorDaylightMode.NIGHT, applied.settings.customOutdoorThresholds.daylightMode)
+
+        // Unstamped legacy AEMET key (aemetKeyUpdatedAt == 0L) emits deterministic 1L, NEVER fabricating nowMillis
+        val (legacyKeyOut, _) = SyncBundleBridge.buildOutgoing(
+            state = userState,
+            resolvedClock24h = false,
+            nowMillis = syncNow,
+            aemetApiKey = "legacy-aemet-key",
+            aemetKeyUpdatedAt = 0L,
+            includeApiKeys = true,
+        )
+        assertEquals(SyncBundleBridge.LEGACY_UNSTAMPED_KEY_EPOCH_MILLIS, legacyKeyOut.apiKeys?.updatedAt)
+        // Peer with newer key beats legacy unstamped key cleanly!
+        val newerPeerKey = SyncBundle(apiKeys = SyncApiKeys(updatedAt = t0, keys = mapOf("aemet" to "newer-peer-key")))
+        val keyMerge = SyncBundle.merge(legacyKeyOut, newerPeerKey, acceptApiKeys = true, nowMillis = syncNow)
+        assertEquals("newer-peer-key", keyMerge.bundle.apiKeys?.keys?.get("aemet"))
+
+        // hasPendingLocalChanges detects unit/preference edits even when syncSections is empty on first sync
+        val unitOnlyEdited = PersistedAppState(settings = AppSettings(tempUnit = TempUnit.FAHRENHEIT), savedCities = emptyList(), syncSections = emptyMap())
+        assertTrue(SyncBundleBridge.hasPendingLocalChanges(unitOnlyEdited, resolvedClock24h = true))
+        val pureDefault = PersistedAppState(settings = AppSettings(), savedCities = emptyList(), syncSections = emptyMap())
+        assertFalse(SyncBundleBridge.hasPendingLocalChanges(pureDefault, resolvedClock24h = true))
+
+        // Replay guard prune() removes expired entries & rejects control characters in envelope id
+        val guard = SyncReplayGuard(maxRemembered = 0) // coerced to >= 1
+        guard.admit("id-fresh", sentAtMillis = syncNow, nowMillis = syncNow)
+        assertEquals(1, guard.size())
+        assertEquals(1, guard.prune(nowMillis = syncNow + SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS * 3L))
+        assertEquals(0, guard.size())
+        val ctrlEx = assertThrows(SyncCryptoException::class.java) {
+            guard.admit("bad\nid", sentAtMillis = syncNow, nowMillis = syncNow)
+        }
+        assertEquals(SyncCryptoException.Reason.MALFORMED_ENVELOPE, ctrlEx.reason)
+
+        // Ensure unused City import doesn't trigger warnings by verifying City round-trip
+        val convertedCity: City = madrid.toCity()
+        assertEquals("Madrid", convertedCity.name)
     }
 }

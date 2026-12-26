@@ -305,14 +305,31 @@ object TailscaleSyncCrypto {
  */
 class SyncReplayGuard(
     private val maxClockSkewMillis: Long = MAX_CLOCK_SKEW_MILLIS,
-    private val maxRemembered: Int = MAX_REMEMBERED,
+    maxRemembered: Int = MAX_REMEMBERED,
 ) {
+    private val effectiveMaxRemembered: Int = maxRemembered.coerceAtLeast(1)
+
     // Insertion-ordered map so bounded eviction always removes the oldest-admitted entry in O(1),
     // preventing attacker-controlled future timestamps from evicting legitimate recent IDs.
     private val seen = LinkedHashMap<String, Long>(64, 0.75f, false)
 
     @Synchronized
     internal fun size(): Int = seen.size
+
+    @Synchronized
+    fun prune(nowMillis: Long): Int {
+        val pruneWindow = if (maxClockSkewMillis > Long.MAX_VALUE / 2L) Long.MAX_VALUE else maxClockSkewMillis * 2L
+        var removed = 0
+        val iterator = seen.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (!isWithinWindow(nowMillis = nowMillis, timestampMillis = entry.value, windowMillis = pruneWindow)) {
+                iterator.remove()
+                removed++
+            }
+        }
+        return removed
+    }
 
     @Synchronized
     fun admit(envelope: SyncEnvelope, nowMillis: Long) {
@@ -327,24 +344,17 @@ class SyncReplayGuard(
                 "Envelope timestamp outside ${maxClockSkewMillis}ms clock window",
             )
         }
-        if (id.isEmpty() || id.length > TailscaleSyncCrypto.MAX_ENVELOPE_ID_LENGTH) {
+        if (id.isEmpty() || id.length > TailscaleSyncCrypto.MAX_ENVELOPE_ID_LENGTH || id.any(Character::isISOControl)) {
             throw SyncCryptoException(
                 SyncCryptoException.Reason.MALFORMED_ENVELOPE,
-                "Invalid envelope id length",
+                "Invalid envelope id",
             )
         }
-        val pruneWindow = if (maxClockSkewMillis > Long.MAX_VALUE / 2L) Long.MAX_VALUE else maxClockSkewMillis * 2L
-        val iterator = seen.entries.iterator()
-        while (iterator.hasNext()) {
-            val entry = iterator.next()
-            if (!isWithinWindow(nowMillis = nowMillis, timestampMillis = entry.value, windowMillis = pruneWindow)) {
-                iterator.remove()
-            }
-        }
+        prune(nowMillis)
         if (seen.containsKey(id)) {
             throw SyncCryptoException(SyncCryptoException.Reason.REPLAYED, "Duplicate envelope id")
         }
-        while (seen.size >= maxRemembered) {
+        while (seen.size >= effectiveMaxRemembered) {
             val oldestKey = seen.keys.firstOrNull() ?: break
             seen.remove(oldestKey)
         }
@@ -429,20 +439,21 @@ class SyncSession(
 
         val id = (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?: throw SyncCryptoException(SyncCryptoException.Reason.MALFORMED_ENVELOPE, "Missing envelope id")
-        if (id.isEmpty() || id.length > TailscaleSyncCrypto.MAX_ENVELOPE_ID_LENGTH) {
+        if (id.isEmpty() || id.length > TailscaleSyncCrypto.MAX_ENVELOPE_ID_LENGTH || id.any(Character::isISOControl)) {
             throw SyncCryptoException(
                 SyncCryptoException.Reason.MALFORMED_ENVELOPE,
-                "Invalid envelope id length",
+                "Invalid envelope id",
             )
         }
 
         val ts = (obj["ts"] as? JsonPrimitive)?.longOrNull
             ?: throw SyncCryptoException(SyncCryptoException.Reason.MALFORMED_ENVELOPE, "Missing envelope timestamp")
-        val from = (obj["from"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.take(120).orEmpty()
+        val from = (obj["from"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?.filterNot(Character::isISOControl)?.trim()?.take(120).orEmpty()
         val type = (obj["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?: throw SyncCryptoException(SyncCryptoException.Reason.MALFORMED_ENVELOPE, "Missing envelope type")
         val re = (obj["re"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?.takeIf { it.length <= TailscaleSyncCrypto.MAX_ENVELOPE_ID_LENGTH }
+            ?.takeIf { it.length <= TailscaleSyncCrypto.MAX_ENVELOPE_ID_LENGTH && it.none(Character::isISOControl) }
 
         val bundleElem = obj["bundle"]
         val bundle = if (bundleElem == null || bundleElem is JsonNull) {

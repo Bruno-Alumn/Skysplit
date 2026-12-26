@@ -26,6 +26,7 @@ import io.github.brunoalumn.skysplit.core.sync.SyncApiKeys
 import io.github.brunoalumn.skysplit.core.sync.SyncBundle
 import io.github.brunoalumn.skysplit.core.sync.SyncCity
 import io.github.brunoalumn.skysplit.core.sync.SyncReplayGuard
+import io.github.brunoalumn.skysplit.core.sync.SyncSection
 import io.github.brunoalumn.skysplit.core.sync.SyncSectionState
 import io.github.brunoalumn.skysplit.data.network.SecretRedactor
 import io.github.brunoalumn.skysplit.data.sync.SyncBundleBridge
@@ -573,8 +574,10 @@ class AppStore(
                 AemetMunicipalityCacheFile()
             }
             val entry = file.byCoord[coordKey] ?: return@withLock null
-            val age = nowMillis - entry.cachedAtMillis
-            if (age in 0L..AEMET_MUNICIPALITY_TTL_MILLIS && isValidAemetMunicipalityId(entry.municipioId)) {
+            val age = safeCacheAge(nowMillis = nowMillis, fetchedAtMillis = entry.cachedAtMillis)
+            if (age != null && age in -FUTURE_CACHE_TOLERANCE_MILLIS..AEMET_MUNICIPALITY_TTL_MILLIS &&
+                isValidAemetMunicipalityId(entry.municipioId)
+            ) {
                 entry.municipioId
             } else {
                 null
@@ -587,18 +590,32 @@ class AppStore(
         municipioId: String,
         nowMillis: Long = System.currentTimeMillis(),
     ) = withContext(ioDispatcher) {
-        if (coordKey.isBlank() || !isValidAemetMunicipalityId(municipioId)) return@withContext
+        val cleanCoord = coordKey.trim()
+        if (cleanCoord.isEmpty() || cleanCoord.length > 64 || !isValidAemetMunicipalityId(municipioId)) return@withContext
         aemetCacheMutex.withLock {
             val current = readJsonOrRecover(aemetMunicipalityFile, AemetMunicipalityCacheFile.serializer()) {
                 AemetMunicipalityCacheFile()
             }
-            val pruned = current.byCoord.filterValues { entry ->
-                val age = nowMillis - entry.cachedAtMillis
-                age in 0L..AEMET_MUNICIPALITY_TTL_MILLIS && isValidAemetMunicipalityId(entry.municipioId)
+            val pruned = LinkedHashMap<String, CachedAemetMunicipality>()
+            for ((k, entry) in current.byCoord) {
+                if (k.isBlank() || k.length > 64) continue
+                val age = safeCacheAge(nowMillis = nowMillis, fetchedAtMillis = entry.cachedAtMillis) ?: continue
+                if (age in -FUTURE_CACHE_TOLERANCE_MILLIS..AEMET_MUNICIPALITY_TTL_MILLIS &&
+                    isValidAemetMunicipalityId(entry.municipioId)
+                ) {
+                    pruned[k] = entry
+                }
             }
-            val next = AemetMunicipalityCacheFile(
-                byCoord = pruned + (coordKey to CachedAemetMunicipality(municipioId, nowMillis)),
-            )
+            pruned[cleanCoord] = CachedAemetMunicipality(municipioId, nowMillis)
+            val bounded = if (pruned.size <= MAX_AEMET_MUNICIPALITY_ENTRIES) {
+                pruned
+            } else {
+                pruned.entries
+                    .sortedByDescending { it.value.cachedAtMillis }
+                    .take(MAX_AEMET_MUNICIPALITY_ENTRIES)
+                    .associate { it.key to it.value }
+            }
+            val next = AemetMunicipalityCacheFile(byCoord = bounded)
             val encoded = JSON.encodeToString(AemetMunicipalityCacheFile.serializer(), next)
             atomicWriteText(aemetMunicipalityFile, encoded, ownerOnly = false)
         }
@@ -611,13 +628,17 @@ class AppStore(
             val cached = readJsonOrRecover(aemetMaestroFile, AemetMaestroCacheFile.serializer()) {
                 AemetMaestroCacheFile()
             }
-            val age = nowMillis - cached.fetchedAtMillis
-            if (age !in 0L..AEMET_MUNICIPALITY_TTL_MILLIS) return@withLock null
-            val valid = cached.items.filter { item ->
-                isValidAemetMunicipalityId(item.id) &&
-                    item.latitude.isFinite() && item.latitude in -90.0..90.0 &&
-                    item.longitude.isFinite() && item.longitude in -180.0..180.0
-            }
+            val age = safeCacheAge(nowMillis = nowMillis, fetchedAtMillis = cached.fetchedAtMillis)
+            if (age == null || age !in -FUTURE_CACHE_TOLERANCE_MILLIS..AEMET_MUNICIPALITY_TTL_MILLIS) return@withLock null
+            val valid = cached.items
+                .asSequence()
+                .filter { item ->
+                    isValidAemetMunicipalityId(item.id) &&
+                        item.latitude.isFinite() && item.latitude in -90.0..90.0 &&
+                        item.longitude.isFinite() && item.longitude in -180.0..180.0
+                }
+                .take(MAX_AEMET_MAESTRO_ITEMS)
+                .toList()
             valid.takeIf { it.isNotEmpty() }
         }
     }
@@ -626,11 +647,15 @@ class AppStore(
         items: List<AemetMaestroMunicipality>,
         nowMillis: Long = System.currentTimeMillis(),
     ) = withContext(ioDispatcher) {
-        val valid = items.filter { item ->
-            isValidAemetMunicipalityId(item.id) &&
-                item.latitude.isFinite() && item.latitude in -90.0..90.0 &&
-                item.longitude.isFinite() && item.longitude in -180.0..180.0
-        }
+        val valid = items
+            .asSequence()
+            .filter { item ->
+                isValidAemetMunicipalityId(item.id) &&
+                    item.latitude.isFinite() && item.latitude in -90.0..90.0 &&
+                    item.longitude.isFinite() && item.longitude in -180.0..180.0
+            }
+            .take(MAX_AEMET_MAESTRO_ITEMS)
+            .toList()
         if (valid.isEmpty()) return@withContext
         aemetCacheMutex.withLock {
             val payload = AemetMaestroCacheFile(fetchedAtMillis = nowMillis, items = valid)
@@ -908,6 +933,7 @@ class AppStore(
                         host = normalizedHost,
                         deviceName = peer.deviceName.trim().take(64),
                         lastSyncMillis = peer.lastSyncMillis?.takeIf { it >= 0L },
+                        lastError = peer.lastError?.trim()?.take(200)?.takeIf { it.isNotEmpty() },
                         latencyMillis = peer.latencyMillis?.takeIf { it >= 0L },
                     ),
                 )
@@ -915,21 +941,28 @@ class AppStore(
             }
         }
 
-        val safeSections = LinkedHashMap<String, SyncSectionState>(state.syncSections.size)
+        val safeSections = LinkedHashMap<String, SyncSectionState>(SyncSection.entries.size)
         for ((k, v) in state.syncSections) {
-            if (k.isNotBlank()) {
-                safeSections[k] = v.copy(updatedAt = v.updatedAt.coerceAtLeast(0L))
-            }
+            val section = SyncSection.fromId(k.trim()) ?: continue
+            safeSections[section.id] = v.copy(
+                fingerprint = v.fingerprint.take(MAX_SYNC_FINGERPRINT_LENGTH),
+                updatedAt = v.updatedAt.coerceAtLeast(0L),
+            )
         }
 
         return state.copy(
             settings = safeSettings,
             savedCities = safeCities,
-            activeCityId = state.activeCityId?.takeIf { it.isNotBlank() },
+            activeCityId = state.activeCityId?.trim()?.take(128)?.takeIf { it.isNotEmpty() },
             currentLocationCity = safeCurrentLoc,
             lastUpdateCheckMillis = state.lastUpdateCheckMillis?.takeIf { it >= 0L },
             syncPeers = safePeers,
             syncSections = safeSections,
+            lastAlertFingerprint = state.lastAlertFingerprint
+                ?.filterNot(Character::isISOControl)
+                ?.trim()
+                ?.take(MAX_ALERT_FINGERPRINT_LENGTH)
+                ?.takeIf { it.isNotEmpty() },
             lastAlertMillis = state.lastAlertMillis.coerceAtLeast(0L),
         )
     }
@@ -1059,6 +1092,10 @@ class AppStore(
         const val MAX_SECRETS_FILE_BYTES: Long = 256L * 1024L
         const val MAX_CACHE_FILE_BYTES: Long = 8L * 1024L * 1024L
         const val MAX_ACCURACY_FILE_BYTES: Long = 4L * 1024L * 1024L
+        const val MAX_AEMET_MUNICIPALITY_ENTRIES: Int = 256
+        const val MAX_AEMET_MAESTRO_ITEMS: Int = 12_000
+        const val MAX_SYNC_FINGERPRINT_LENGTH: Int = 8_192
+        const val MAX_ALERT_FINGERPRINT_LENGTH: Int = 256
         const val FUTURE_CACHE_TOLERANCE_MILLIS: Long = SyncReplayGuard.MAX_CLOCK_SKEW_MILLIS
         private const val ORPHAN_TMP_MAX_AGE_MILLIS: Long = 5L * 60_000L
         private val tempFileCounter = AtomicLong(0L)

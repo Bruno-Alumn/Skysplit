@@ -355,4 +355,51 @@ class SevereWeatherTest {
         assertTrue(advisories[0].summary.contains("30 mm over 6 h"), "Unexpected summary: ${advisories[0].summary}")
         assertTrue(advisories[0].summary.contains("2/2 models"), "Expected 2/2 models in: ${advisories[0].summary}")
     }
+
+    @Test
+    fun `evaluate skips past-ended consensus hours, drops stale open-ended warnings, and builds stable condition dedupe keys`() {
+        // Peak gusts at h=3 (baseMillis + 3h) and rain/thunder at h=4 (baseMillis + 4h)
+        val stormy = buildComparison(
+            gustsMs = 26.5,
+            rainMm = 12.0,
+            weatherCode = 95,
+        )
+
+        // At baseMillis + 5h, BOTH h=3 (ended at +4h) and h=4 (ended at +5h) have already ended,
+        // even though naive peak+3h / peak+6h expiry would still be in the future!
+        val afterPeaks = baseMillis + 5L * ForecastAligner.HOUR_MILLIS
+        val evaluatedLater = SevereWeatherEngine.evaluate(stormy, nowMillis = afterPeaks)
+        assertTrue(evaluatedLater.isEmpty(), "Past-ended consensus peaks must never fire: $evaluatedLater")
+
+        // Open-ended official warning (expiresMillis == null) older than 24h past onset is dropped as stale
+        val staleOpenEnded = WeatherAdvisory(
+            id = "nws:open-stale",
+            kind = WeatherAdvisoryKind.OFFICIAL,
+            severity = WeatherAdvisorySeverity.EXTREME,
+            title = "Old Flood Warning",
+            summary = "No expiry provided",
+            source = "NWS",
+            onsetMillis = baseMillis - 25L * ForecastAligner.HOUR_MILLIS,
+            expiresMillis = null,
+            isOfficial = true,
+        )
+        val recentOpenEnded = staleOpenEnded.copy(
+            id = "nws:open-fresh",
+            title = "Active Flood Warning",
+            onsetMillis = baseMillis - 2L * ForecastAligner.HOUR_MILLIS,
+        )
+        val filtered = SevereWeatherEngine.evaluate(
+            comparison = null,
+            officialWarnings = listOf(staleOpenEnded, recentOpenEnded),
+            nowMillis = baseMillis,
+        )
+        assertEquals(1, filtered.size)
+        assertEquals("nws:open-fresh", filtered[0].id)
+
+        // Condition dedupe keys: official keys on ID, consensus keys on hazard kind (stable across peak hour shifts)
+        assertEquals("severe|us:nyc|nws:open-fresh", SevereWeatherEngine.conditionDedupeKey(testCity.id, recentOpenEnded))
+        val activeConsensus = SevereWeatherEngine.evaluate(stormy, nowMillis = baseMillis)
+        val windAdvisory = activeConsensus.first { it.kind == WeatherAdvisoryKind.WIND_GUSTS }
+        assertEquals("severe|us:nyc|consensus:WIND_GUSTS", SevereWeatherEngine.conditionDedupeKey(testCity.id, windAdvisory))
+    }
 }

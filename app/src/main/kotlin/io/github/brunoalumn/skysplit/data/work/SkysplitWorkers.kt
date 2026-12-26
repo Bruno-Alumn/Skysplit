@@ -107,14 +107,71 @@ internal data class AlertCandidate(
     val cooldownMillis: Long = kind.cooldownMillis,
     val advisorySeverity: WeatherAdvisorySeverity? = null,
     val isOfficialAdvisory: Boolean = false,
+    val severityRank: Int = advisorySeverity?.rank ?: 0,
+)
+
+/** Per-condition deduplication record tracking both send time and highest notified severity rank. */
+internal data class AlertDedupeEntry(
+    val sentAtMillis: Long,
+    val severityRank: Int = 0,
 )
 
 /**
- * Pure, testable battery-efficiency, quiet-hours, and delivery policies for [SkysplitBackgroundWorker].
+ * Pure, testable battery-efficiency, freshness, quiet-hours, and delivery policies for [SkysplitBackgroundWorker].
  */
 internal object SkysplitBackgroundPolicy {
     const val MAX_OBSERVATION_FETCHES_PER_RUN: Int = 4
     const val NEARBY_OBSERVATION_REUSE_METERS: Double = 2_000.0
+    /** Forecasts or cached official warnings >= 3 hours old must NEVER trigger alerts. */
+    const val MAX_ALERT_FORECAST_AGE_MILLIS: Long = 3L * 3_600_000L
+    const val MAX_ALERT_OFFICIAL_WARNINGS_AGE_MILLIS: Long = 3L * 3_600_000L
+    /** Tolerate minor clock jitter (<= 5 min) while rejecting future-poisoned cache timestamps. */
+    const val ALERT_FUTURE_SKEW_TOLERANCE_MILLIS: Long = 5L * 60_000L
+
+    /**
+     * Overflow-safe freshness check for alert inputs: requires `fetchedAtMillis > 0`,
+     * age strictly `< maxAgeMillis`, and not future-skewed beyond [ALERT_FUTURE_SKEW_TOLERANCE_MILLIS].
+     */
+    fun isTimestampFreshForAlerts(
+        fetchedAtMillis: Long,
+        nowMillis: Long,
+        maxAgeMillis: Long = MAX_ALERT_FORECAST_AGE_MILLIS,
+    ): Boolean {
+        if (fetchedAtMillis <= 0L || maxAgeMillis <= 0L) return false
+        if (nowMillis < 0L && fetchedAtMillis > 0L) return false
+        val age = if (nowMillis >= fetchedAtMillis) {
+            val diff = nowMillis - fetchedAtMillis
+            if (diff < 0L) return false
+            diff
+        } else {
+            val futureSkew = fetchedAtMillis - nowMillis
+            if (futureSkew < 0L || futureSkew > ALERT_FUTURE_SKEW_TOLERANCE_MILLIS) return false
+            -futureSkew
+        }
+        return age < maxAgeMillis
+    }
+
+    /**
+     * Returns true iff [comparison] is fresh enough to produce consensus-based alerts
+     * (recent fetch timestamp < 3 h, not future-poisoned, and contains non-past forecast hours).
+     */
+    fun isComparisonFreshForAlerts(
+        comparison: ComparisonData,
+        nowMillis: Long,
+        maxAgeMillis: Long = MAX_ALERT_FORECAST_AGE_MILLIS,
+    ): Boolean {
+        if (!isTimestampFreshForAlerts(comparison.lastUpdatedMillis, nowMillis, maxAgeMillis)) {
+            return false
+        }
+        val hourly = comparison.hourly
+        if (hourly.isEmpty()) return false
+        val lastHour = hourly.last()
+        if (lastHour.epochMillis + ForecastAligner.HOUR_MILLIS <= nowMillis) return false
+        // Guard against a stale forecast grid whose start hour is >= 3h + 1h in the past despite rewritten metadata.
+        val firstHourAge = nowMillis - hourly.first().epochMillis
+        if (firstHourAge >= maxAgeMillis + ForecastAligner.HOUR_MILLIS) return false
+        return true
+    }
 
     /**
      * Returns true when [epochMillis] falls inside `[startHour, endHour)` in [timeZone].
@@ -170,17 +227,22 @@ internal object SkysplitBackgroundPolicy {
 
     /**
      * Validates that a fresh on-disk forecast cache actually contains usable data for the user's
-     * currently enabled models (never reusing an all-errored, empty, or missing-model cache).
+     * currently enabled models (never reusing an all-errored, empty, stale-model, or missing-model cache).
      */
     fun hasUsableFreshForecasts(
         forecasts: List<ModelForecast>?,
         enabledModels: Set<WeatherModel>,
+        nowMillis: Long? = null,
+        maxAgeMillis: Long = AppStore.FRESH_CACHE_AGE_MILLIS,
     ): Boolean {
         if (forecasts.isNullOrEmpty() || enabledModels.isEmpty()) return false
         val byModel = forecasts.associateBy { it.model }
         val hasValidEnabled = enabledModels.any { model ->
             val f = byModel[model]
-            f != null && f.error == null && f.points.isNotEmpty()
+            f != null &&
+                f.error == null &&
+                f.points.isNotEmpty() &&
+                (nowMillis == null || isTimestampFreshForAlerts(f.fetchedAtMillis, nowMillis, maxAgeMillis))
         }
         if (!hasValidEnabled) return false
         val missingGlobalEnabled = enabledModels.any { model ->
@@ -277,11 +339,19 @@ internal object SkysplitBackgroundPolicy {
     }
 
     fun alertDeepLinkUri(cityId: String, kind: SkysplitAlertKind): String =
-        "skysplit://alert/${kind.wireId}/${URLEncoder.encode(cityId, Charsets.UTF_8.name())}"
+        "skysplit://alert/${kind.wireId}/${URLEncoder.encode(cityId, Charsets.UTF_8.name()).replace("+", "%20")}"
 }
 
 /**
- * Pure, bounded per-fingerprint cooldown tracker surviving restarts and multiple cities/alert types.
+ * Pure, bounded per-condition cooldown tracker surviving restarts and multiple cities/alert types.
+ *
+ * Tracks `(sentAtMillis, severityRank)` per condition key so:
+ * - Genuine severity escalation (`MODERATE(1) -> SEVERE(2) -> EXTREME(3)`) bypasses lower-severity
+ *   cooldown cleanly.
+ * - Same-severity repeats and lower-severity downgrades (`EXTREME -> SEVERE/MODERATE`) stay
+ *   suppressed inside cooldown.
+ * - Distinct cities and distinct alert kinds stay strictly isolated.
+ * - Storage is age-pruned (`48 h`) and strictly capped at [MAX_DEDUPE_ENTRIES] (`64`) on both read and write.
  */
 internal object AlertDedupeTracker {
     const val MAX_DEDUPE_ENTRIES: Int = 64
@@ -292,21 +362,38 @@ internal object AlertDedupeTracker {
         fingerprint: String,
         cooldownMillis: Long,
         nowMillis: Long,
-        history: Map<String, Long>,
+        history: Map<String, AlertDedupeEntry>,
+        severityRank: Int = 0,
         legacyFingerprint: String? = null,
         legacySentMillis: Long = 0L,
     ): Boolean {
         if (cooldownMillis <= 0L) return false
-        val recordedAt = history[fingerprint]
-        if (recordedAt != null && isWithinCooldown(recordedAt, cooldownMillis, nowMillis)) {
-            return true
-        }
-        if (legacyFingerprint != null &&
-            legacyFingerprint == fingerprint &&
-            legacySentMillis > 0L &&
-            isWithinCooldown(legacySentMillis, cooldownMillis, nowMillis)
+        val (normalizedKey, parsedRank) = normalizeKeyAndRank(fingerprint)
+        val effectiveRank = maxOf(severityRank, parsedRank)
+
+        val recorded = history[normalizedKey]
+        if (recorded != null && isSuppressedByRecord(
+                sentAtMillis = recorded.sentAtMillis,
+                recordedRank = recorded.severityRank,
+                candidateRank = effectiveRank,
+                cooldownMillis = cooldownMillis,
+                nowMillis = nowMillis,
+            )
         ) {
             return true
+        }
+        if (!legacyFingerprint.isNullOrBlank() && legacySentMillis > 0L) {
+            val (legacyKey, legacyRank) = normalizeKeyAndRank(legacyFingerprint)
+            if (legacyKey == normalizedKey && isSuppressedByRecord(
+                    sentAtMillis = legacySentMillis,
+                    recordedRank = legacyRank,
+                    candidateRank = effectiveRank,
+                    cooldownMillis = cooldownMillis,
+                    nowMillis = nowMillis,
+                )
+            ) {
+                return true
+            }
         }
         return false
     }
@@ -314,56 +401,153 @@ internal object AlertDedupeTracker {
     fun recordSent(
         fingerprint: String,
         nowMillis: Long,
-        history: Map<String, Long>,
-    ): Map<String, Long> {
-        val pruned = LinkedHashMap<String, Long>(history.size + 1)
-        for ((key, ts) in history) {
-            if (key.isBlank() || ts <= 0L) continue
-            val age = nowMillis - ts
-            if (age in -CLOCK_SKEW_TOLERANCE_MILLIS..MAX_ENTRY_AGE_MILLIS) {
-                pruned[key] = ts
-            }
+        history: Map<String, AlertDedupeEntry>,
+        severityRank: Int = 0,
+    ): Map<String, AlertDedupeEntry> {
+        val (normalizedKey, parsedRank) = normalizeKeyAndRank(fingerprint)
+        if (normalizedKey.isBlank()) return prune(history, nowMillis)
+        val effectiveRank = maxOf(severityRank, parsedRank).coerceAtLeast(0)
+        val pruned = LinkedHashMap(prune(history, nowMillis))
+        pruned[normalizedKey] = AlertDedupeEntry(sentAtMillis = nowMillis, severityRank = effectiveRank)
+        return capEntries(pruned)
+    }
+
+    fun prune(
+        history: Map<String, AlertDedupeEntry>,
+        nowMillis: Long,
+    ): Map<String, AlertDedupeEntry> {
+        val kept = LinkedHashMap<String, AlertDedupeEntry>(minOf(history.size, MAX_DEDUPE_ENTRIES))
+        for ((rawKey, entry) in history) {
+            if (rawKey.isBlank() || entry.sentAtMillis <= 0L) continue
+            val age = safeElapsedMillis(nowMillis, entry.sentAtMillis) ?: continue
+            if (age !in -CLOCK_SKEW_TOLERANCE_MILLIS..MAX_ENTRY_AGE_MILLIS) continue
+            val (key, parsedRank) = normalizeKeyAndRank(rawKey)
+            if (key.isBlank()) continue
+            val normalizedEntry = AlertDedupeEntry(
+                sentAtMillis = entry.sentAtMillis,
+                severityRank = maxOf(entry.severityRank, parsedRank).coerceAtLeast(0),
+            )
+            mergeEntry(kept, key, normalizedEntry)
         }
-        pruned[fingerprint] = nowMillis
-        if (pruned.size <= MAX_DEDUPE_ENTRIES) return pruned
-        return pruned.entries
-            .sortedByDescending { it.value }
+        return capEntries(kept)
+    }
+
+    fun encode(history: Map<String, AlertDedupeEntry>): String =
+        history.entries
+            .sortedWith(compareByDescending<Map.Entry<String, AlertDedupeEntry>> { it.value.sentAtMillis }.thenByDescending { it.value.severityRank })
+            .take(MAX_DEDUPE_ENTRIES)
+            .joinToString("\n") { (fp, entry) ->
+                val cleanFp = fp.replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
+                "${entry.sentAtMillis}\t${entry.severityRank.coerceAtLeast(0)}\t$cleanFp"
+            }
+
+    fun decode(raw: String?, nowMillis: Long? = null): Map<String, AlertDedupeEntry> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val result = LinkedHashMap<String, AlertDedupeEntry>()
+        for (line in raw.lineSequence()) {
+            val firstTab = line.indexOf('\t')
+            if (firstTab <= 0 || firstTab >= line.lastIndex) continue
+            val ts = line.substring(0, firstTab).toLongOrNull() ?: continue
+            if (ts <= 0L) continue
+            val secondTab = line.indexOf('\t', startIndex = firstTab + 1)
+            val parsedRankFromCol: Int?
+            val rawFp: String
+            if (secondTab > firstTab + 1 && secondTab < line.lastIndex) {
+                val maybeRank = line.substring(firstTab + 1, secondTab).toIntOrNull()
+                if (maybeRank != null && maybeRank >= 0) {
+                    parsedRankFromCol = maybeRank
+                    rawFp = line.substring(secondTab + 1)
+                } else {
+                    parsedRankFromCol = null
+                    rawFp = line.substring(firstTab + 1)
+                }
+            } else {
+                parsedRankFromCol = null
+                rawFp = line.substring(firstTab + 1)
+            }
+            if (rawFp.isBlank()) continue
+            val (key, legacyRank) = normalizeKeyAndRank(rawFp)
+            if (key.isBlank()) continue
+            val entry = AlertDedupeEntry(
+                sentAtMillis = ts,
+                severityRank = (parsedRankFromCol ?: legacyRank).coerceAtLeast(0),
+            )
+            mergeEntry(result, key, entry)
+        }
+        return if (nowMillis != null) prune(result, nowMillis) else capEntries(result)
+    }
+
+    /**
+     * Normalizes legacy `"severe|<city>|<id>|<SEVERITY>"` fingerprints into their condition key
+     * (`"severe|<city>|<id>"`) plus extracted [WeatherAdvisorySeverity.rank] so upgrades from
+     * older versions never duplicate alerts and support clean escalation/de-escalation tracking.
+     */
+    internal fun normalizeKeyAndRank(rawFingerprint: String): Pair<String, Int> {
+        val trimmed = rawFingerprint.trim()
+        if (!trimmed.startsWith("severe|")) return trimmed to 0
+        val lastPipe = trimmed.lastIndexOf('|')
+        if (lastPipe <= "severe|".length) return trimmed to 0
+        val suffix = trimmed.substring(lastPipe + 1)
+        val severity = WeatherAdvisorySeverity.entries.firstOrNull { it.name.equals(suffix, ignoreCase = true) }
+            ?: return trimmed to 0
+        return trimmed.substring(0, lastPipe) to severity.rank
+    }
+
+    private fun mergeEntry(
+        target: MutableMap<String, AlertDedupeEntry>,
+        key: String,
+        candidate: AlertDedupeEntry,
+    ) {
+        val existing = target[key]
+        if (existing == null ||
+            candidate.sentAtMillis > existing.sentAtMillis ||
+            (candidate.sentAtMillis == existing.sentAtMillis && candidate.severityRank > existing.severityRank)
+        ) {
+            target[key] = candidate
+        }
+    }
+
+    private fun capEntries(entries: Map<String, AlertDedupeEntry>): Map<String, AlertDedupeEntry> {
+        if (entries.size <= MAX_DEDUPE_ENTRIES) return entries
+        return entries.entries
+            .sortedWith(compareByDescending<Map.Entry<String, AlertDedupeEntry>> { it.value.sentAtMillis }.thenByDescending { it.value.severityRank })
             .take(MAX_DEDUPE_ENTRIES)
             .associate { it.key to it.value }
     }
 
-    fun encode(history: Map<String, Long>): String =
-        history.entries
-            .sortedByDescending { it.value }
-            .take(MAX_DEDUPE_ENTRIES)
-            .joinToString("\n") { (fp, ts) -> "$ts\t${fp.replace('\n', ' ').replace('\t', ' ')}" }
-
-    fun decode(raw: String?): Map<String, Long> {
-        if (raw.isNullOrBlank()) return emptyMap()
-        val result = LinkedHashMap<String, Long>()
-        for (line in raw.lineSequence()) {
-            val tabIdx = line.indexOf('\t')
-            if (tabIdx <= 0 || tabIdx >= line.lastIndex) continue
-            val ts = line.substring(0, tabIdx).toLongOrNull() ?: continue
-            val fp = line.substring(tabIdx + 1)
-            if (ts > 0L && fp.isNotBlank()) {
-                result[fp] = ts
-            }
-        }
-        return result
+    private fun isSuppressedByRecord(
+        sentAtMillis: Long,
+        recordedRank: Int,
+        candidateRank: Int,
+        cooldownMillis: Long,
+        nowMillis: Long,
+    ): Boolean {
+        if (!isWithinCooldown(sentAtMillis, cooldownMillis, nowMillis)) return false
+        // Genuine escalation (e.g. MODERATE -> SEVERE -> EXTREME) bypasses lower-severity cooldown.
+        if (candidateRank > recordedRank) return false
+        return true
     }
 
     private fun isWithinCooldown(sentAtMillis: Long, cooldownMillis: Long, nowMillis: Long): Boolean {
-        val elapsed = nowMillis - sentAtMillis
+        val elapsed = safeElapsedMillis(nowMillis, sentAtMillis) ?: return false
         if (elapsed in 0L until cooldownMillis) return true
         // Tolerate minor backward NTP clock adjustments (<= 5 min) without permanently blocking alerts.
         return elapsed < 0L && -elapsed <= CLOCK_SKEW_TOLERANCE_MILLIS
+    }
+
+    private fun safeElapsedMillis(nowMillis: Long, sentAtMillis: Long): Long? {
+        if (sentAtMillis <= 0L) return null
+        val diff = nowMillis - sentAtMillis
+        // Detect signed Long overflow across opposite signs.
+        if (nowMillis > 0L && sentAtMillis < 0L && diff < 0L) return null
+        if (nowMillis < 0L && sentAtMillis > 0L && diff > 0L) return null
+        return diff
     }
 }
 
 /**
  * Pure, unit- and clock-format-aware evaluator for severe-weather, rain-starting, and divergence
- * background notifications.
+ * background notifications, with strict stale-forecast suppression and non-shadowing candidate ordering.
  */
 internal object SkysplitAlertEvaluator {
     private const val EPSILON = 1e-6
@@ -375,7 +559,15 @@ internal object SkysplitAlertEvaluator {
         val message: String,
     )
 
-    fun evaluate(
+    /**
+     * Evaluates ALL qualifying alert candidates in priority order (`SEVERE_WEATHER` -> `RAIN_STARTING` -> `DIVERGENCE`)
+     * so an in-cooldown severe alert never shadows an unsuppressed rain-starting or divergence alert.
+     *
+     * Stale forecasts (`>= 3 h` old, future-skewed `> 5 min`, or entirely past-dated) never produce
+     * consensus severe, rain-starting, or divergence alerts. Stale official warnings caches (`>= 3 h` old)
+     * never produce official warning alerts.
+     */
+    fun evaluateCandidates(
         city: City,
         comparison: ComparisonData,
         officialWarnings: List<WeatherAdvisory>,
@@ -383,14 +575,25 @@ internal object SkysplitAlertEvaluator {
         resolvedClock: ClockFormat,
         nowMillis: Long,
         locale: Locale = Locale.US,
-    ): AlertCandidate? {
-        if (!settings.divergenceAlertsEnabled) return null
+        officialWarningsFetchedAtMillis: Long? = null,
+    ): List<AlertCandidate> {
+        if (!settings.divergenceAlertsEnabled) return emptyList()
 
-        // 1. Severe weather (highest priority)
-        if (settings.severeWeatherAlertsEnabled) {
+        val forecastIsFresh = SkysplitBackgroundPolicy.isComparisonFreshForAlerts(comparison, nowMillis)
+        val warningsAreFresh = officialWarningsFetchedAtMillis == null ||
+            SkysplitBackgroundPolicy.isTimestampFreshForAlerts(
+                fetchedAtMillis = officialWarningsFetchedAtMillis,
+                nowMillis = nowMillis,
+                maxAgeMillis = SkysplitBackgroundPolicy.MAX_ALERT_OFFICIAL_WARNINGS_AGE_MILLIS,
+            )
+
+        val candidates = ArrayList<AlertCandidate>(4)
+
+        // 1. Severe weather (highest priority; fresh official warnings can still fire even if models are stale)
+        if (settings.severeWeatherAlertsEnabled && (forecastIsFresh || warningsAreFresh)) {
             val advisories = SevereWeatherEngine.evaluate(
-                comparison = comparison,
-                officialWarnings = officialWarnings,
+                comparison = if (forecastIsFresh) comparison else null,
+                officialWarnings = if (warningsAreFresh) officialWarnings else emptyList(),
                 nowMillis = nowMillis,
                 tempUnit = settings.tempUnit,
                 windUnit = settings.windUnit,
@@ -398,25 +601,31 @@ internal object SkysplitAlertEvaluator {
                 clockFormat = resolvedClock,
                 locale = locale,
             )
-            val top = advisories.firstOrNull {
-                it.isOfficial || it.severity.rank >= WeatherAdvisorySeverity.SEVERE.rank
-            }
-            if (top != null) {
-                val badge = if (top.isOfficial) top.source else top.severity.label
-                val title = "${city.name} · ${top.title}"
-                val body = if (top.summary.isNotBlank()) "$badge · ${top.summary}" else badge
-                val fingerprint = "severe|${city.id}|${top.id}|${top.severity.name}"
-                return AlertCandidate(
-                    kind = SkysplitAlertKind.SEVERE_WEATHER,
-                    cityId = city.id,
-                    title = title,
-                    body = body,
-                    fingerprint = fingerprint,
-                    advisorySeverity = top.severity,
-                    isOfficialAdvisory = top.isOfficial,
+            val seenKeys = HashSet<String>()
+            for (advisory in advisories) {
+                if (!advisory.isOfficial && advisory.severity.rank < WeatherAdvisorySeverity.SEVERE.rank) continue
+                val key = SevereWeatherEngine.conditionDedupeKey(city.id, advisory)
+                if (!seenKeys.add(key)) continue
+                val badge = if (advisory.isOfficial) advisory.source else advisory.severity.label
+                val title = "${city.name} · ${advisory.title}"
+                val body = if (advisory.summary.isNotBlank()) "$badge · ${advisory.summary}" else badge
+                candidates.add(
+                    AlertCandidate(
+                        kind = SkysplitAlertKind.SEVERE_WEATHER,
+                        cityId = city.id,
+                        title = title,
+                        body = body,
+                        fingerprint = key,
+                        advisorySeverity = advisory.severity,
+                        isOfficialAdvisory = advisory.isOfficial,
+                        severityRank = advisory.severity.rank,
+                    ),
                 )
             }
         }
+
+        // Forecast-derived alerts (rain starting & divergence) strictly require fresh consensus forecasts.
+        if (!forecastIsFresh) return candidates
 
         // 2. Rain starting within 2 hours (stable hour-bucket fingerprint so mutating countdown never spams)
         if (settings.rainStartingAlertsEnabled) {
@@ -427,27 +636,95 @@ internal object SkysplitAlertEvaluator {
                 resolvedClock = resolvedClock,
                 nowMillis = nowMillis,
                 locale = locale,
-            )?.let { return it }
+            )?.let(candidates::add)
         }
 
-        // 3. Multi-model divergence (respects tempUnit, windUnit, precipUnit, and 12h/24h clock)
+        // 3. Multi-model divergence (respects tempUnit, windUnit, precipUnit, 12h/24h clock, and skips past hours)
         val divergence = detectDivergence(
             comparison = comparison,
             settings = settings,
             resolvedClock = resolvedClock,
             locale = locale,
+            nowMillis = nowMillis,
         )
         if (divergence != null) {
             val hourBucket = divergence.peakEpochMillis.floorDiv(ForecastAligner.HOUR_MILLIS)
-            return AlertCandidate(
-                kind = SkysplitAlertKind.DIVERGENCE,
-                cityId = city.id,
-                title = "${city.name} · Models diverge",
-                body = divergence.message,
-                fingerprint = "divergence|${city.id}|${divergence.category}|$hourBucket",
+            candidates.add(
+                AlertCandidate(
+                    kind = SkysplitAlertKind.DIVERGENCE,
+                    cityId = city.id,
+                    title = "${city.name} · Models diverge",
+                    body = divergence.message,
+                    fingerprint = "divergence|${city.id}|${divergence.category}|$hourBucket",
+                    severityRank = 0,
+                ),
             )
         }
 
+        return candidates
+    }
+
+    /**
+     * Convenience wrapper returning the highest-priority alert candidate before cooldown filtering.
+     */
+    fun evaluate(
+        city: City,
+        comparison: ComparisonData,
+        officialWarnings: List<WeatherAdvisory>,
+        settings: AppSettings,
+        resolvedClock: ClockFormat,
+        nowMillis: Long,
+        locale: Locale = Locale.US,
+        officialWarningsFetchedAtMillis: Long? = null,
+    ): AlertCandidate? = evaluateCandidates(
+        city = city,
+        comparison = comparison,
+        officialWarnings = officialWarnings,
+        settings = settings,
+        resolvedClock = resolvedClock,
+        nowMillis = nowMillis,
+        locale = locale,
+        officialWarningsFetchedAtMillis = officialWarningsFetchedAtMillis,
+    ).firstOrNull()
+
+    /**
+     * Picks the highest-priority candidate from [candidates] that passes both quiet-hours/toggle
+     * gating in [deviceTimeZone] and per-condition cooldown/escalation deduplication.
+     */
+    fun selectDeliverableCandidate(
+        candidates: List<AlertCandidate>,
+        settings: AppSettings,
+        nowMillis: Long,
+        deviceTimeZone: TimeZone,
+        dedupeHistory: Map<String, AlertDedupeEntry>,
+        legacyFingerprint: String? = null,
+        legacySentMillis: Long = 0L,
+        allowExtremeOfficialBypass: Boolean = false,
+    ): AlertCandidate? {
+        for (candidate in candidates) {
+            if (!SkysplitBackgroundPolicy.shouldDeliverAlert(
+                    kind = candidate.kind,
+                    settings = settings,
+                    nowMillis = nowMillis,
+                    deviceTimeZone = deviceTimeZone,
+                    advisorySeverity = candidate.advisorySeverity,
+                    isOfficialAdvisory = candidate.isOfficialAdvisory,
+                    allowExtremeOfficialBypass = allowExtremeOfficialBypass,
+                )
+            ) {
+                continue
+            }
+            val suppressed = AlertDedupeTracker.shouldSuppress(
+                fingerprint = candidate.fingerprint,
+                cooldownMillis = candidate.cooldownMillis,
+                nowMillis = nowMillis,
+                history = dedupeHistory,
+                severityRank = candidate.severityRank,
+                legacyFingerprint = legacyFingerprint,
+                legacySentMillis = legacySentMillis,
+            )
+            if (!suppressed) return candidate
+        }
         return null
     }
 
@@ -511,15 +788,23 @@ internal object SkysplitAlertEvaluator {
         settings: AppSettings,
         resolvedClock: ClockFormat,
         locale: Locale = Locale.US,
-    ): String? = detectDivergence(comparison, settings, resolvedClock, locale)?.message
+        nowMillis: Long? = null,
+    ): String? = detectDivergence(comparison, settings, resolvedClock, locale, nowMillis)?.message
 
     private fun detectDivergence(
         comparison: ComparisonData,
         settings: AppSettings,
         resolvedClock: ClockFormat,
         locale: Locale,
+        nowMillis: Long? = null,
     ): DivergenceDetection? {
         if (comparison.models.size < 2 || comparison.hourly.isEmpty()) return null
+        val startIdx = if (nowMillis != null) {
+            comparison.hourly.indexOfFirst { it.epochMillis + ForecastAligner.HOUR_MILLIS > nowMillis }
+                .takeIf { it >= 0 } ?: return null
+        } else {
+            0
+        }
         val timeZone = ForecastAligner.resolveTimeZone(comparison.city.timeZoneId)
         val strict = settings.divergenceStrictMode
 
@@ -539,18 +824,19 @@ internal object SkysplitAlertEvaluator {
         }
         val quietShare = if (strict) 0.5 else 0.4
         val gustThresholdMs = (if (strict) 75.0 else 55.0) / KMH_PER_MS
-        val lookahead = minOf(comparison.hourly.size, ConsensusEngine.DIVERGENCE_LOOKAHEAD_HOURS)
+        val lookaheadEnd = minOf(comparison.hourly.size, startIdx + ConsensusEngine.DIVERGENCE_LOOKAHEAD_HOURS)
 
-        detectRainSplit(comparison, lookahead, resolvedRainMm, quietShare, timeZone, settings, resolvedClock, locale)
+        detectRainSplit(comparison, startIdx, lookaheadEnd, resolvedRainMm, quietShare, timeZone, settings, resolvedClock, locale)
             ?.let { return it }
-        detectGustSplit(comparison, lookahead, gustThresholdMs, quietShare, timeZone, settings, resolvedClock, locale)
+        detectGustSplit(comparison, startIdx, lookaheadEnd, gustThresholdMs, quietShare, timeZone, settings, resolvedClock, locale)
             ?.let { return it }
-        return detectTemperatureSplit(comparison, lookahead, resolvedTempC, timeZone, settings, resolvedClock, locale)
+        return detectTemperatureSplit(comparison, startIdx, lookaheadEnd, resolvedTempC, timeZone, settings, resolvedClock, locale)
     }
 
     private fun detectRainSplit(
         comparison: ComparisonData,
-        lookahead: Int,
+        startIdx: Int,
+        lookaheadEnd: Int,
         rainThresholdMm: Double,
         quietShare: Double,
         timeZone: TimeZone,
@@ -558,13 +844,13 @@ internal object SkysplitAlertEvaluator {
         resolvedClock: ClockFormat,
         locale: Locale,
     ): DivergenceDetection? {
-        val lastStart = lookahead - ConsensusEngine.DIVERGENCE_RAIN_WINDOW_HOURS
-        if (lastStart < 0) return null
+        val lastStart = lookaheadEnd - ConsensusEngine.DIVERGENCE_RAIN_WINDOW_HOURS
+        if (lastStart < startIdx) return null
 
         var bestPeakMm = -1.0
         var bestDetection: DivergenceDetection? = null
 
-        for (start in 0..lastStart) {
+        for (start in startIdx..lastStart) {
             var wettestModel: WeatherModel? = null
             var wettestTotal = -1.0
             var reporting = 0
@@ -629,7 +915,8 @@ internal object SkysplitAlertEvaluator {
 
     private fun detectGustSplit(
         comparison: ComparisonData,
-        lookahead: Int,
+        startIdx: Int,
+        lookaheadEnd: Int,
         gustThresholdMs: Double,
         quietShare: Double,
         timeZone: TimeZone,
@@ -641,7 +928,7 @@ internal object SkysplitAlertEvaluator {
         var bestDetection: DivergenceDetection? = null
         val totalHours = comparison.hourly.size
 
-        for (i in 0 until lookahead) {
+        for (i in startIdx until lookaheadEnd) {
             val winStart = (i - ConsensusEngine.DIVERGENCE_GUST_TOLERANCE_HOURS).coerceAtLeast(0)
             val winEnd = (i + ConsensusEngine.DIVERGENCE_GUST_TOLERANCE_HOURS).coerceAtMost(totalHours - 1)
             val winSize = winEnd - winStart + 1
@@ -700,7 +987,8 @@ internal object SkysplitAlertEvaluator {
 
     private fun detectTemperatureSplit(
         comparison: ComparisonData,
-        lookahead: Int,
+        startIdx: Int,
+        lookaheadEnd: Int,
         tempThresholdC: Double,
         timeZone: TimeZone,
         settings: AppSettings,
@@ -711,7 +999,7 @@ internal object SkysplitAlertEvaluator {
         var bestSpread = -1.0
         var bestDetection: DivergenceDetection? = null
 
-        for (i in 0 until lookahead) {
+        for (i in startIdx until lookaheadEnd) {
             val hour = comparison.hourly[i]
             calendar.timeInMillis = hour.epochMillis
             val minuteOfDay = calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
@@ -894,6 +1182,8 @@ class SkysplitBackgroundWorker(
                     SkysplitBackgroundPolicy.hasUsableFreshForecasts(
                         forecasts = freshCache?.forecasts,
                         enabledModels = persisted.settings.enabledModels,
+                        nowMillis = alertCheckNowMillis,
+                        maxAgeMillis = AppStore.FRESH_CACHE_AGE_MILLIS,
                     )
                 ) {
                     freshCache!!.forecasts.associateBy { it.model }
@@ -958,29 +1248,35 @@ class SkysplitBackgroundWorker(
                                 ClockFormat.H12
                             }
                         }
-                        val officialWarnings = if (persisted.settings.severeWeatherAlertsEnabled && !isStopped) {
+                        val (officialWarnings, warningsFetchedAtMillis) = if (persisted.settings.severeWeatherAlertsEnabled && !isStopped) {
                             val freshWarnings = store.readOfficialWarningsCache(
                                 cityId = activeCity.id,
                                 maxAgeMillis = AppStore.OFFICIAL_WARNINGS_FRESH_AGE_MILLIS,
                                 nowMillis = alertCheckNowMillis,
                             )
                             if (freshWarnings != null) {
-                                freshWarnings.warnings
+                                freshWarnings.warnings to freshWarnings.fetchedAtMillis
                             } else {
                                 val fetchedWarnings = client.fetchOfficialWarnings(activeCity, alertCheckNowMillis)
                                 if (fetchedWarnings != null) {
                                     store.writeOfficialWarningsCache(fetchedWarnings)
-                                    fetchedWarnings.warnings
+                                    fetchedWarnings.warnings to fetchedWarnings.fetchedAtMillis
                                 } else {
-                                    store.readOfficialWarningsCache(activeCity.id, nowMillis = alertCheckNowMillis)?.warnings.orEmpty()
+                                    // Never fall back to 6h offline warnings cache for alerting: require strictly < 3h old.
+                                    val recentWarnings = store.readOfficialWarningsCache(
+                                        cityId = activeCity.id,
+                                        maxAgeMillis = SkysplitBackgroundPolicy.MAX_ALERT_OFFICIAL_WARNINGS_AGE_MILLIS - 1L,
+                                        nowMillis = alertCheckNowMillis,
+                                    )
+                                    recentWarnings?.warnings.orEmpty() to recentWarnings?.fetchedAtMillis
                                 }
                             }
                         } else {
-                            emptyList()
+                            emptyList<WeatherAdvisory>() to null
                         }
 
                         if (!isStopped) {
-                            val chosen = SkysplitAlertEvaluator.evaluate(
+                            val candidates = SkysplitAlertEvaluator.evaluateCandidates(
                                 city = activeCity,
                                 comparison = comparison,
                                 officialWarnings = officialWarnings,
@@ -988,42 +1284,35 @@ class SkysplitBackgroundWorker(
                                 resolvedClock = resolvedClock,
                                 nowMillis = alertCheckNowMillis,
                                 locale = Locale.getDefault(),
+                                officialWarningsFetchedAtMillis = warningsFetchedAtMillis,
                             )
                             // Re-read current time & device timezone at delivery so mid-flight timezone changes
                             // or quiet-hours boundaries crossed during network I/O are respected cleanly.
                             val deliveryNowMillis = System.currentTimeMillis()
                             val deliveryTimeZone = TimeZone.getDefault()
-                            if (chosen != null && SkysplitBackgroundPolicy.shouldDeliverAlert(
-                                    kind = chosen.kind,
-                                    settings = persisted.settings,
-                                    nowMillis = deliveryNowMillis,
-                                    deviceTimeZone = deliveryTimeZone,
-                                    advisorySeverity = chosen.advisorySeverity,
-                                    isOfficialAdvisory = chosen.isOfficialAdvisory,
-                                )
-                            ) {
-                                val dedupeHistory = readDedupeHistory(applicationContext)
-                                val suppressed = AlertDedupeTracker.shouldSuppress(
+                            val dedupeHistory = readDedupeHistory(applicationContext, deliveryNowMillis)
+                            val chosen = SkysplitAlertEvaluator.selectDeliverableCandidate(
+                                candidates = candidates,
+                                settings = persisted.settings,
+                                nowMillis = deliveryNowMillis,
+                                deviceTimeZone = deliveryTimeZone,
+                                dedupeHistory = dedupeHistory,
+                                legacyFingerprint = persisted.lastAlertFingerprint,
+                                legacySentMillis = persisted.lastAlertMillis,
+                            )
+                            if (chosen != null && postAlertNotification(chosen)) {
+                                val updatedHistory = AlertDedupeTracker.recordSent(
                                     fingerprint = chosen.fingerprint,
-                                    cooldownMillis = chosen.cooldownMillis,
                                     nowMillis = deliveryNowMillis,
                                     history = dedupeHistory,
-                                    legacyFingerprint = persisted.lastAlertFingerprint,
-                                    legacySentMillis = persisted.lastAlertMillis,
+                                    severityRank = chosen.severityRank,
                                 )
-                                if (!suppressed && postAlertNotification(chosen)) {
-                                    val updatedHistory = AlertDedupeTracker.recordSent(
-                                        fingerprint = chosen.fingerprint,
-                                        nowMillis = deliveryNowMillis,
-                                        history = dedupeHistory,
+                                writeDedupeHistory(applicationContext, updatedHistory)
+                                store.updateSettings { state ->
+                                    state.copy(
+                                        lastAlertFingerprint = chosen.fingerprint,
+                                        lastAlertMillis = deliveryNowMillis,
                                     )
-                                    writeDedupeHistory(applicationContext, updatedHistory)
-                                    store.updateSettings { state ->
-                                        state.copy(
-                                            lastAlertFingerprint = chosen.fingerprint,
-                                            lastAlertMillis = deliveryNowMillis,
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -1106,12 +1395,12 @@ class SkysplitBackgroundWorker(
         return savedCities.firstOrNull() ?: currentLocationCity
     }
 
-    private fun readDedupeHistory(context: Context): Map<String, Long> {
+    private fun readDedupeHistory(context: Context, nowMillis: Long): Map<String, AlertDedupeEntry> {
         val prefs = context.getSharedPreferences(DEDUPE_PREFS_NAME, Context.MODE_PRIVATE)
-        return AlertDedupeTracker.decode(prefs.getString(KEY_DEDUPE_ENTRIES, null))
+        return AlertDedupeTracker.decode(prefs.getString(KEY_DEDUPE_ENTRIES, null), nowMillis = nowMillis)
     }
 
-    private fun writeDedupeHistory(context: Context, history: Map<String, Long>) {
+    private fun writeDedupeHistory(context: Context, history: Map<String, AlertDedupeEntry>) {
         val prefs = context.getSharedPreferences(DEDUPE_PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit { putString(KEY_DEDUPE_ENTRIES, AlertDedupeTracker.encode(history)) }
     }
