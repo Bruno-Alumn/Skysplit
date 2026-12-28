@@ -83,6 +83,23 @@ import io.github.brunoalumn.skysplit.ui.theme.thermalColor
 import kotlin.math.sqrt
 
 /**
+ * Computes a shared fixed temperature column width (in dp) across all 7 rows of [DaysAheadSection]
+ * so wide Imperial extremes (`−18°`, `104°`) never clip AND thermal range rails stay vertically
+ * aligned to the exact pixel across every day from 1.0x to 2.0x font scale.
+ */
+internal fun computeDaysAheadTempColumnWidthDp(
+    maxMeasuredTempWidthDp: Float,
+    fontScale: Float,
+    twoLine: Boolean,
+): Float {
+    val safeFont = if (fontScale.isFinite() && fontScale > 0f) fontScale.coerceIn(1f, 2.5f) else 1f
+    val safeMeasured = if (maxMeasuredTempWidthDp.isFinite()) maxMeasuredTempWidthDp.coerceAtLeast(0f) else 0f
+    val baseMin = if (twoLine) 38f * safeFont.coerceIn(1f, 1.55f) else 38f
+    val maxCap = if (twoLine) 92f else 64f
+    return maxOf(baseMin, safeMeasured + 4f).coerceAtMost(maxCap)
+}
+
+/**
  * 7-day "Days ahead" outlook with shared-scale thermal range bars and interactive inline
  * multi-model envelope sparkline expansion (temperature spread band, per-hour agreement ticks,
  * daily rain/snow split bar, per-model breakdown, and 1-tap focus in the main chart).
@@ -101,6 +118,7 @@ fun DaysAheadSection(
 
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
     val tzId = comparison.city.timeZoneId
     var expandedDayIndex by rememberSaveable(comparison.city.id) { mutableStateOf<Int?>(null) }
 
@@ -108,6 +126,24 @@ fun DaysAheadSection(
         val lo = days.mapNotNull { it.lowTempC?.min?.takeIf { v -> v.isFinite() } }.minOrNull()
         val hi = days.mapNotNull { it.highTempC?.max?.takeIf { v -> v.isFinite() } }.maxOrNull()
         if (lo != null && hi != null) Pair(lo, maxOf(hi, lo + 1.0)) else null
+    }
+
+    val lowTempStyle = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+    val highTempStyle = MaterialTheme.typography.bodySmall.copy(
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum",
+    )
+    val maxMeasuredTempWidthDp = remember(days, settings.tempUnit, lowTempStyle, highTempStyle, density) {
+        var maxPx = 0
+        for (day in days) {
+            val lo = day.lowTempC?.median?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
+            val hi = day.highTempC?.median?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
+            val loW = textMeasurer.measure(lo, lowTempStyle).size.width
+            val hiW = textMeasurer.measure(hi, highTempStyle).size.width
+            if (loW > maxPx) maxPx = loW
+            if (hiW > maxPx) maxPx = hiW
+        }
+        with(density) { maxPx.toDp().value }
     }
 
     Column(
@@ -129,6 +165,11 @@ fun DaysAheadSection(
 
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val useTwoLineLayout = maxWidth < 300.dp || density.fontScale >= 1.35f
+            val sharedTempColWidth = computeDaysAheadTempColumnWidthDp(
+                maxMeasuredTempWidthDp = maxMeasuredTempWidthDp,
+                fontScale = density.fontScale,
+                twoLine = useTwoLineLayout,
+            ).dp
 
             Column(modifier = Modifier.fillMaxWidth()) {
                 days.forEachIndexed { idx, day ->
@@ -147,6 +188,7 @@ fun DaysAheadSection(
                             timeZoneId = tzId,
                             settings = settings,
                             twoLine = useTwoLineLayout,
+                            tempColWidth = sharedTempColWidth,
                             onClick = {
                                 expandedDayIndex = if (isExpanded) null else day.dayIndex
                             },
@@ -186,10 +228,10 @@ private fun DayOutlookRow(
     timeZoneId: String,
     settings: AppSettings,
     twoLine: Boolean,
+    tempColWidth: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
-    val density = LocalDensity.current
     val dayName = if (isToday) "Today" else formatWeekday(day.startMillis, timeZoneId, short = true)
     val lowStr = day.lowTempC?.median?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
     val highStr = day.highTempC?.median?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
@@ -202,11 +244,6 @@ private fun DayOutlookRow(
             append(", ${day.rainyModelCount} of ${day.totalModelCount} ${Formatters.pluralize(day.totalModelCount, "model", "models")} ${if (day.totalModelCount == 1) "sees" else "see"} rain")
         }
         if (isChartFocused) append(", focused in main chart")
-    }
-    val tempColWidth = if (twoLine) {
-        38.dp * density.fontScale.coerceIn(1f, 1.55f)
-    } else {
-        38.dp
     }
 
     val rowModifier = Modifier
@@ -296,7 +333,7 @@ private fun DayOutlookRow(
                     textAlign = TextAlign.End,
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.widthIn(min = tempColWidth),
+                    modifier = Modifier.width(tempColWidth),
                 )
                 ThermalRangeBar(
                     day = day,
@@ -315,7 +352,7 @@ private fun DayOutlookRow(
                     textAlign = TextAlign.Start,
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.widthIn(min = tempColWidth),
+                    modifier = Modifier.width(tempColWidth),
                 )
             }
         }

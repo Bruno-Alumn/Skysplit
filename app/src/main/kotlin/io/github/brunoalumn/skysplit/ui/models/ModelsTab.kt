@@ -77,6 +77,7 @@ import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.shell.FoldPostureState
 import io.github.brunoalumn.skysplit.ui.shell.LayoutPosture
+import io.github.brunoalumn.skysplit.ui.shell.resolveBottomChromeClearanceDp
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import kotlinx.coroutines.launch
@@ -369,11 +370,10 @@ fun ModelsTab(
             else -> {
                 val activeWindow = window ?: HourlyWindow(emptyList(), 0, isSingleDay = false)
                 val fontScale = LocalDensity.current.fontScale
-                val bottomChromeClearance = when {
-                    posture.usesSideRail -> 24.dp
-                    fontScale >= 1.5f -> 114.dp
-                    else -> 96.dp
-                }
+                val bottomChromeClearance = resolveBottomChromeClearanceDp(
+                    usesSideRail = posture.usesSideRail,
+                    fontScale = fontScale,
+                ).dp
 
                 when (posture.posture) {
                     LayoutPosture.WIDE_SPLIT -> WideSplitModelsContent(
@@ -401,6 +401,7 @@ fun ModelsTab(
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         posture = posture,
+                        bottomClearance = bottomChromeClearance,
                         demoExpandPressure = demoExpandPressure,
                         callbacks = stableCallbacks,
                     )
@@ -430,6 +431,7 @@ fun ModelsTab(
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         posture = posture,
+                        bottomClearance = bottomChromeClearance,
                         demoExpandPressure = demoExpandPressure,
                         callbacks = stableCallbacks,
                     )
@@ -724,6 +726,7 @@ private fun WideSplitModelsContent(
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     posture: FoldPostureState,
+    bottomClearance: androidx.compose.ui.unit.Dp,
     demoExpandPressure: Boolean,
     callbacks: ModelsTabCallbacks,
 ) {
@@ -741,7 +744,7 @@ private fun WideSplitModelsContent(
                 .weight(leftWeight)
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState(), enabled = !isScrubbingActively)
-                .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 108.dp)
+                .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = bottomClearance)
                 .navigationBarsPadding(),
         ) {
             OfflineOrPartialBanner(
@@ -847,7 +850,7 @@ private fun WideSplitModelsContent(
                 start = 16.dp,
                 end = 20.dp,
                 top = 12.dp,
-                bottom = 108.dp,
+                bottom = bottomClearance,
             ),
         ) {
             item(key = "wide_insights") {
@@ -957,6 +960,7 @@ private fun TabletopModelsContent(
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     posture: FoldPostureState,
+    bottomClearance: androidx.compose.ui.unit.Dp,
     demoExpandPressure: Boolean,
     callbacks: ModelsTabCallbacks,
 ) {
@@ -1048,7 +1052,7 @@ private fun TabletopModelsContent(
                 start = 18.dp,
                 end = 18.dp,
                 top = 8.dp,
-                bottom = 96.dp,
+                bottom = bottomClearance,
             ),
         ) {
             item(key = "tabletop_controls") {

@@ -210,6 +210,26 @@ internal fun formatPressureChartHeaderReadout(
 }
 
 /**
+ * Determines whether the 2x2 Atmosphere grid should stack into a single vertical column so wide
+ * Imperial readouts (`29.92 inHg` + trend arrow) never wrap or clip on narrow or scaled displays.
+ */
+internal fun shouldStackAtmosphereGrid(
+    availableWidthDp: Float,
+    fontScale: Float,
+    pressureUnit: PressureUnit,
+): Boolean {
+    val safeW = if (availableWidthDp.isFinite()) availableWidthDp else 0f
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    if (safeScale >= 1.5f) return true
+    val minWidthDp = if (pressureUnit == PressureUnit.INHG) {
+        360f * safeScale.coerceIn(1f, 1.5f)
+    } else {
+        340f
+    }
+    return safeW < minWidthDp
+}
+
+/**
  * Minimalist editorial Atmosphere & Solar section rendered with pure custom Canvas graphics
  * and 1.dp hairlines (zero Material cards). Reflects either the current hour or the scrubbed hour.
  */
@@ -418,7 +438,11 @@ fun AtmosphereSolarSection(
         // 2x2 Minimalist Atmosphere Grid — automatically stacks to 1 column on narrow screens or >= 1.5x font scale
         val density = LocalDensity.current
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val useStackedGrid = maxWidth < 340.dp || density.fontScale >= 1.5f
+            val useStackedGrid = shouldStackAtmosphereGrid(
+                availableWidthDp = maxWidth.value,
+                fontScale = density.fontScale,
+                pressureUnit = settings.pressureUnit,
+            )
             val peakUvTime = todayPeakUv?.second?.takeIf { todayPeakUv.first >= 1.0 }?.let {
                 formatClockTime(it, tzId, use24Hour)
             }
@@ -1624,9 +1648,15 @@ private fun PressureCell(
         ) {
             Text(
                 text = valueText,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
                 color = colors.ink,
                 maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
             if (trend != null) {
                 PressureTrendArrowGlyph(

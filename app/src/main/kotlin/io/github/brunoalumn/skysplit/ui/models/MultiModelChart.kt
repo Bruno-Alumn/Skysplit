@@ -33,6 +33,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -1485,6 +1486,32 @@ fun MultiModelChart(
 }
 
 /**
+ * Computes subtle leading/trailing edge-fade opacities for the 5-tab Models metric switcher.
+ * Returns `(0f, 0f)` whenever all 5 tabs fit without horizontal scrolling or before initial layout.
+ */
+internal fun modelsMetricTabEdgeFadeAlphas(
+    scrollValue: Int,
+    maxScrollValue: Int,
+    fadeRampPx: Float = 24f,
+): Pair<Float, Float> {
+    if (maxScrollValue <= 0 || maxScrollValue == Int.MAX_VALUE || fadeRampPx <= 0f) return 0f to 0f
+    val clamped = scrollValue.coerceIn(0, maxScrollValue)
+    val startAlpha = (clamped / fadeRampPx).coerceIn(0f, 1f)
+    val endAlpha = ((maxScrollValue - clamped) / fadeRampPx).coerceIn(0f, 1f)
+    return startAlpha to endAlpha
+}
+
+/**
+ * Width (in dp) of the smooth 4-stop horizontal overflow edge-fade cue on [ChartThumbControls].
+ * Scales cleanly at large font scales so overflowing trailing tabs (`Clouds` / `Humidity`)
+ * dissolve into the paper surface before the clip edge on 360dp 2.0x displays.
+ */
+internal fun modelsMetricTabFadeWidthDp(fontScale: Float): Float {
+    val safeFont = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2.5f) else 1f
+    return (38f + (safeFont - 1f) * 14f).coerceIn(38f, 52f)
+}
+
+/**
  * Thumb-zone controls positioned directly beneath the chart:
  * - Minimalist underline word switcher (`Temp / Wind / Rain / Clouds / Humidity`)
  * - Quick `Models` filter button + `Share` button
@@ -1500,16 +1527,83 @@ fun ChartThumbControls(
     activeModelCount: Int = enabledModelCount,
 ) {
     val colors = LocalSkysplitColors.current
+    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Underline word switcher (compact spacing + soft trailing fade on narrow split panes)
+        // Underline word switcher with smooth 4-stop horizontal overflow edge-fade cue
         val metricScrollState = rememberScrollState()
-        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-        Box(modifier = Modifier.fillMaxWidth()) {
+        val fadeWidthDp = modelsMetricTabFadeWidthDp(density.fontScale).dp
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawWithContent {
+                    drawContent()
+                    val (startAlpha, endAlpha) = modelsMetricTabEdgeFadeAlphas(
+                        scrollValue = metricScrollState.value,
+                        maxScrollValue = metricScrollState.maxValue,
+                    )
+                    val fadeW = fadeWidthDp.toPx().coerceAtMost(size.width * 0.28f)
+                    val isRtl = layoutDirection == LayoutDirection.Rtl
+                    if (startAlpha > 0.01f) {
+                        val leftX = if (isRtl) size.width - fadeW else 0f
+                        val startStops = if (isRtl) {
+                            arrayOf(
+                                0.00f to Color.Transparent,
+                                0.45f to colors.paper.copy(alpha = 0.58f * startAlpha),
+                                0.84f to colors.paper.copy(alpha = startAlpha),
+                                1.00f to colors.paper.copy(alpha = startAlpha),
+                            )
+                        } else {
+                            arrayOf(
+                                0.00f to colors.paper.copy(alpha = startAlpha),
+                                0.16f to colors.paper.copy(alpha = startAlpha),
+                                0.55f to colors.paper.copy(alpha = 0.58f * startAlpha),
+                                1.00f to Color.Transparent,
+                            )
+                        }
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colorStops = startStops,
+                                startX = leftX,
+                                endX = leftX + fadeW,
+                            ),
+                            topLeft = Offset(leftX, 0f),
+                            size = Size(fadeW, size.height),
+                        )
+                    }
+                    if (endAlpha > 0.01f) {
+                        val leftX = if (isRtl) 0f else size.width - fadeW
+                        val endStops = if (isRtl) {
+                            arrayOf(
+                                0.00f to colors.paper.copy(alpha = endAlpha),
+                                0.16f to colors.paper.copy(alpha = endAlpha),
+                                0.55f to colors.paper.copy(alpha = 0.58f * endAlpha),
+                                1.00f to Color.Transparent,
+                            )
+                        } else {
+                            arrayOf(
+                                0.00f to Color.Transparent,
+                                0.45f to colors.paper.copy(alpha = 0.58f * endAlpha),
+                                0.84f to colors.paper.copy(alpha = endAlpha),
+                                1.00f to colors.paper.copy(alpha = endAlpha),
+                            )
+                        }
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colorStops = endStops,
+                                startX = leftX,
+                                endX = leftX + fadeW,
+                            ),
+                            topLeft = Offset(leftX, 0f),
+                            size = Size(fadeW, size.height),
+                        )
+                    }
+                },
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1556,20 +1650,6 @@ fun ChartThumbControls(
                         )
                     }
                 }
-            }
-            if (metricScrollState.canScrollForward) {
-                val fadeColors = if (isRtl) {
-                    listOf(colors.paper, Color.Transparent)
-                } else {
-                    listOf(Color.Transparent, colors.paper)
-                }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(24.dp)
-                        .heightIn(min = 48.dp)
-                        .background(Brush.horizontalGradient(fadeColors)),
-                )
             }
         }
 

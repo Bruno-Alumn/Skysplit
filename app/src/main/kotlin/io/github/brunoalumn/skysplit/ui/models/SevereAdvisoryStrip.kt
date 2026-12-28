@@ -28,8 +28,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -112,9 +117,43 @@ internal fun buildSevereAdvisoryA11ySummary(
     }
 }
 
+internal data class AdvisoryContainerStyle(
+    val fillAlpha: Float,
+    val hairlineAlpha: Float,
+    val accentRailWidthDp: Float,
+    val verticalPaddingDp: Float,
+    val headerRowGapDp: Float,
+)
+
 /**
- * Calm minimalist severe-weather advisory strip rendered with 1.dp hairlines and subtle semantic
- * tinting (zero loud Material banners). Tap to expand full details or jump directly to the peak hour.
+ * Resolves calm, typographic visual metrics for [SevereAdvisoryStrip].
+ * Replaces heavy 4-sided alert boxes with a whisper tint, leading accent rail, and compact
+ * vertical rhythm — especially lightened at `>= 1.5x` accessibility font scales.
+ */
+internal fun resolveAdvisoryContainerStyle(
+    isDark: Boolean,
+    fontScale: Float,
+): AdvisoryContainerStyle {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    val largeFont = safeScale >= 1.5f
+    return AdvisoryContainerStyle(
+        fillAlpha = when {
+            isDark && largeFont -> 0.07f
+            isDark -> 0.085f
+            largeFont -> 0.04f
+            else -> 0.05f
+        },
+        hairlineAlpha = if (isDark) 0.16f else 0.12f,
+        accentRailWidthDp = 2.5f,
+        verticalPaddingDp = if (largeFont) 7f else 8f,
+        headerRowGapDp = if (largeFont) 2f else 3f,
+    )
+}
+
+/**
+ * Calm minimalist severe-weather advisory strip rendered with a whisper semantic tint, leading
+ * accent rail, and 0.75.dp hairline (zero heavy boxed alert banners). Tap to expand full details
+ * or jump directly to the peak hour.
  */
 @Composable
 fun SevereAdvisoryStrip(
@@ -134,9 +173,11 @@ fun SevereAdvisoryStrip(
         WeatherAdvisorySeverity.SEVERE,
         WeatherAdvisorySeverity.MODERATE -> colors.caution
     }
-    val fillAlpha = if (colors.isDark) 0.14f else 0.08f
-    val borderAlpha = if (colors.isDark) 0.40f else 0.28f
+    val containerStyle = remember(colors.isDark, fontScale) {
+        resolveAdvisoryContainerStyle(isDark = colors.isDark, fontScale = fontScale)
+    }
     val extraCount = (advisories.size - 1).coerceAtLeast(0)
+    val shape = RoundedCornerShape(10.dp)
 
     val a11yLabel = remember(advisories, timeZoneId, use24Hour) {
         buildSevereAdvisoryA11ySummary(advisories, timeZoneId, use24Hour)
@@ -145,9 +186,21 @@ fun SevereAdvisoryStrip(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(accent.copy(alpha = fillAlpha))
-            .border(1.dp, accent.copy(alpha = borderAlpha), RoundedCornerShape(14.dp)),
+            .clip(shape)
+            .background(accent.copy(alpha = containerStyle.fillAlpha))
+            .border(0.75.dp, accent.copy(alpha = containerStyle.hairlineAlpha), shape)
+            .drawBehind {
+                val railW = containerStyle.accentRailWidthDp.dp.toPx()
+                val insetY = 6.dp.toPx().coerceAtMost(size.height * 0.25f)
+                val railH = (size.height - insetY * 2f).coerceAtLeast(4f)
+                val railX = if (layoutDirection == LayoutDirection.Rtl) size.width - railW else 0f
+                drawRoundRect(
+                    color = accent.copy(alpha = if (colors.isDark) 0.85f else 0.78f),
+                    topLeft = Offset(railX, insetY),
+                    size = Size(railW, railH),
+                    cornerRadius = CornerRadius(railW / 2f, railW / 2f),
+                )
+            },
     ) {
         Row(
             modifier = Modifier
@@ -162,21 +215,26 @@ fun SevereAdvisoryStrip(
                     contentDescription = a11yLabel
                     stateDescription = if (expanded) "Expanded" else "Collapsed"
                 }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(
+                    start = 13.dp,
+                    end = 11.dp,
+                    top = containerStyle.verticalPaddingDp.dp,
+                    bottom = containerStyle.verticalPaddingDp.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             WarningTriangleGlyph(
                 color = accent,
-                size = 15.dp,
+                size = 14.dp,
             )
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(containerStyle.headerRowGapDp.dp),
             ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(

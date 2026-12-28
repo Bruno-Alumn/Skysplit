@@ -98,6 +98,7 @@ import io.github.brunoalumn.skysplit.ui.models.ShareGlyph
 import io.github.brunoalumn.skysplit.ui.sheets.MinimalSwitch
 import io.github.brunoalumn.skysplit.ui.shell.FoldPostureState
 import io.github.brunoalumn.skysplit.ui.shell.LayoutPosture
+import io.github.brunoalumn.skysplit.ui.shell.resolveBottomChromeClearanceDp
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.sheetSurface
 import java.text.SimpleDateFormat
@@ -275,7 +276,10 @@ fun AccuracyTab(
     val nextDueText = summary?.nextVerificationMillis?.let {
         " · Next check ${formatShortTime(it, cityTimeZone, use24Hour)}"
     }.orEmpty()
-    val bottomChromeClearance = if (posture.usesSideRail) 24.dp else 104.dp
+    val bottomChromeClearance = resolveBottomChromeClearanceDp(
+        usesSideRail = posture.usesSideRail,
+        fontScale = LocalDensity.current.fontScale,
+    ).dp
 
     if (useTwoPane) {
         val splitWeights = resolveAccuracySplitWeights(posture)
@@ -471,7 +475,7 @@ fun AccuracyTab(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 96.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = bottomChromeClearance),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             AccuracyEditorialHeader(

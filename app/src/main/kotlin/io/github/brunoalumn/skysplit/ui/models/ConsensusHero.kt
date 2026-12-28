@@ -862,19 +862,28 @@ private fun ModelValuesStrip(
                             ),
                             color = (if (isFocused) colors.ink else colors.softInk).copy(alpha = contentAlpha),
                             maxLines = 1,
+                            softWrap = false,
                         )
                         Text(
                             text = valueStr,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
                             color = colors.ink.copy(alpha = contentAlpha),
                             maxLines = 1,
+                            softWrap = false,
                         )
                         if (deltaStr != null) {
                             Text(
                                 text = deltaStr,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum",
+                                ),
                                 color = modelColor,
                                 maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }

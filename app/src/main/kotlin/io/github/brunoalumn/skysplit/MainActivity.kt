@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.data.DebugDemoLaunchConfig
@@ -112,9 +113,11 @@ class MainActivity : ComponentActivity() {
         private const val DEBUG_EXTRA_DEMO_ACCURACY_SCRUB: String = "skysplit_demo_accuracy_scrub"
         private const val DEBUG_EXTRA_DEMO_SCRUB_HOUR: String = "skysplit_demo_scrub_hour"
         private const val DEBUG_EXTRA_DEMO_STRESS_HERO: String = "skysplit_demo_stress_hero"
+        private const val DEBUG_EXTRA_DEMO_IMPERIAL: String = "skysplit_demo_imperial"
         private const val DEBUG_EXTRA_DEMO_EXPAND_PRESSURE: String = "skysplit_demo_expand_pressure"
         private const val DEBUG_EXTRA_DEMO_TAILSCALE: String = "skysplit_demo_tailscale"
         private const val DEBUG_EXTRA_DEMO_TAB: String = "skysplit_demo_tab"
+        private const val DEBUG_EXTRA_DEMO_METRIC: String = "skysplit_demo_metric"
         private const val DEBUG_EXTRA_DEMO_SHEET: String = "skysplit_demo_sheet"
         private const val DEBUG_EXTRA_DEMO_THEME: String = "skysplit_demo_theme"
         private const val DEBUG_EXTRA_DEMO_CITY: String = "skysplit_demo_city"
@@ -134,11 +137,16 @@ class MainActivity : ComponentActivity() {
             val scrubHourRaw = runCatching { intent.getIntExtra(DEBUG_EXTRA_DEMO_SCRUB_HOUR, -1) }.getOrDefault(-1)
             val scrubHourIndex = scrubHourRaw.takeIf { it >= 0 }
             val stressHero = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_STRESS_HERO, false) }.getOrDefault(false)
+            val imperialDemo = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_IMPERIAL, false) }.getOrDefault(false)
             val expandPressure = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_EXPAND_PRESSURE, false) }.getOrDefault(false)
             val seedTailscale = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_TAILSCALE, false) }.getOrDefault(false)
             val tabName = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_TAB) }.getOrNull()
             val targetTab = tabName?.trim()?.uppercase(Locale.ROOT)?.let { raw ->
                 SkysplitTab.entries.firstOrNull { it.name == raw }
+            }
+            val metricName = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_METRIC) }.getOrNull()
+            val targetMetric = metricName?.trim()?.uppercase(Locale.ROOT)?.let { raw ->
+                MetricKind.entries.firstOrNull { it.name == raw }
             }
             val targetSheet = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_SHEET) }.getOrNull()
             val themeName = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_THEME) }.getOrNull()
@@ -158,9 +166,11 @@ class MainActivity : ComponentActivity() {
                 scrubIndex != null ||
                 scrubHourIndex != null ||
                 stressHero ||
+                imperialDemo ||
                 expandPressure ||
                 seedTailscale ||
                 targetTab != null ||
+                targetMetric != null ||
                 !targetSheet.isNullOrBlank() ||
                 themeMode != null ||
                 !cityPreset.isNullOrBlank() ||
@@ -177,9 +187,11 @@ class MainActivity : ComponentActivity() {
                 accuracyScrubIndex = scrubIndex,
                 scrubHourIndex = scrubHourIndex,
                 stressHero = stressHero,
+                imperialDemo = imperialDemo,
                 expandPressure = expandPressure,
                 seedTailscale = seedTailscale,
                 targetTab = targetTab,
+                targetMetric = targetMetric,
                 targetSheet = targetSheet,
                 themeMode = themeMode,
                 cityPreset = cityPreset,

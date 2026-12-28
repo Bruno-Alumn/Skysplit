@@ -1230,7 +1230,34 @@ class SkysplitViewModel(
         if (!BuildConfig.DEBUG) return
         config.themeMode?.let(::setThemeMode)
 
-        if (config.stressHero || config.cityPreset.equals("stress", ignoreCase = true)) {
+        if (config.imperialDemo) {
+            citySwitchJob?.cancel()
+            forecastRefreshJob?.cancel()
+            missingModelsJob?.cancel()
+            recomputeJob?.cancel()
+            val imperialComp = DebugDemoSeeding.buildImperialStressComparison(System.currentTimeMillis())
+            val imperialCity = imperialComp.city
+            val clampedScrub = config.scrubHourIndex?.coerceIn(0, (imperialComp.hourly.size - 1).coerceAtLeast(0))
+            _uiState.update { state ->
+                state.copy(
+                    settings = state.settings.copy(
+                        tempUnit = TempUnit.FAHRENHEIT,
+                        windUnit = WindUnit.MPH,
+                        precipUnit = PrecipUnit.INCHES,
+                        pressureUnit = PressureUnit.INHG,
+                        clockFormat = ClockFormat.H12,
+                    ),
+                    activeCity = imperialCity,
+                    savedCities = (listOf(imperialCity) + state.savedCities).distinctBy { it.id },
+                    isUsingCurrentLocation = false,
+                    comparisonData = imperialComp,
+                    isRefreshing = false,
+                    errorMessage = null,
+                    selectedDayIndex = 0,
+                    selectedHourIndex = clampedScrub,
+                )
+            }
+        } else if (config.stressHero || config.cityPreset.equals("stress", ignoreCase = true)) {
             citySwitchJob?.cancel()
             forecastRefreshJob?.cancel()
             missingModelsJob?.cancel()
@@ -1296,7 +1323,7 @@ class SkysplitViewModel(
             debugDemoAccuracyOverride = null
         }
 
-        if (config.scrubHourIndex != null && !config.stressHero && !config.cityPreset.equals("stress", ignoreCase = true)) {
+        if (config.scrubHourIndex != null && !config.imperialDemo && !config.stressHero && !config.cityPreset.equals("stress", ignoreCase = true)) {
             viewModelScope.launch {
                 repeat(20) {
                     if (_uiState.value.comparisonData != null) return@repeat
@@ -1370,6 +1397,7 @@ class SkysplitViewModel(
         }
 
         config.targetTab?.let(::selectTab)
+        config.targetMetric?.let(::selectMetric)
 
         when (config.targetSheet?.trim()?.uppercase(Locale.ROOT)) {
             "CITY" -> openSheet(ActiveSheet.CITY)
@@ -1440,6 +1468,7 @@ class SkysplitViewModel(
                 }
                 val state = _uiState.value
                 val comp = state.comparisonData ?: return@launch
+                val use24Hour = Formatters.uses24HourClock(state.settings.clockFormat, systemIs24Hour = true)
                 val outDir = java.io.File(appContext.cacheDir, "shares").apply { mkdirs() }
                 for ((name, dark) in listOf("demo-share-light.png" to false, "demo-share-dark.png" to true)) {
                     val bmp = io.github.brunoalumn.skysplit.ui.models.ShareCardRenderer.renderBitmap(
@@ -1449,12 +1478,32 @@ class SkysplitViewModel(
                         selectedDayIndex = state.selectedDayIndex,
                         settings = state.settings,
                         isDark = dark,
-                        use24Hour = true,
+                        use24Hour = use24Hour,
                     )
                     java.io.FileOutputStream(java.io.File(outDir, name)).use { out ->
                         bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
                     }
                     bmp.recycle()
+                }
+                if (config.imperialDemo) {
+                    for ((name, dark) in listOf(
+                        "demo-share-imperial-light.png" to false,
+                        "demo-share-imperial-dark.png" to true,
+                    )) {
+                        val bmp = io.github.brunoalumn.skysplit.ui.models.ShareCardRenderer.renderBitmap(
+                            context = appContext,
+                            comparison = comp,
+                            metric = state.selectedMetric,
+                            selectedDayIndex = state.selectedDayIndex,
+                            settings = state.settings,
+                            isDark = dark,
+                            use24Hour = false,
+                        )
+                        java.io.FileOutputStream(java.io.File(outDir, name)).use { out ->
+                            bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                        }
+                        bmp.recycle()
+                    }
                 }
                 val stressComp = DebugDemoSeeding.buildStressComparison(System.currentTimeMillis())
                 for ((name, dark) in listOf(

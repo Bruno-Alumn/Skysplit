@@ -8,10 +8,12 @@ import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.ForecastPoint
+import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import java.util.Calendar
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -22,9 +24,11 @@ internal data class DebugDemoLaunchConfig(
     val accuracyScrubIndex: Int? = null,
     val scrubHourIndex: Int? = null,
     val stressHero: Boolean = false,
+    val imperialDemo: Boolean = false,
     val expandPressure: Boolean = false,
     val seedTailscale: Boolean = false,
     val targetTab: SkysplitTab? = null,
+    val targetMetric: MetricKind? = null,
     val targetSheet: String? = null,
     val themeMode: ThemeMode? = null,
     val cityPreset: String? = null,
@@ -87,6 +91,176 @@ internal object DebugDemoSeeding {
         longitude = -3.6273,
         timeZoneId = "Europe/Madrid",
     )
+
+    val MINNEAPOLIS: City = City(
+        id = "us-minneapolis-imperial-demo",
+        name = "Minneapolis",
+        region = "Minnesota",
+        country = "United States",
+        countryCode = "US",
+        latitude = 44.9778,
+        longitude = -93.2650,
+        timeZoneId = "America/Chicago",
+    )
+
+    /**
+     * Builds a deterministic 7-day Imperial extreme-value stress comparison (`America/Chicago`,
+     * anchored at local `12:00 PM`) spanning `−18°F` (`-27.78°C`) to `104°F` (`40.0°C`),
+     * `29.92 inHg` (`1013.25 hPa`) with a 48h storm-front pressure drop, `0.85 in` (`21.59 mm`)
+     * 24h rain accumulation & single-hour burst, and `42 mph` (`18.78 m/s`) sustained wind
+     * (gusts `58 mph`) for exhaustive Imperial + 12h visual verification.
+     */
+    fun buildImperialStressComparison(nowMillis: Long): ComparisonData {
+        val hourMs = ForecastAligner.HOUR_MILLIS
+        val tz = ForecastAligner.resolveTimeZone(MINNEAPOLIS.timeZoneId)
+        val cal = Calendar.getInstance(tz).apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, 12)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val startEpoch = cal.timeInMillis
+
+        val models = listOf(
+            WeatherModel.ECMWF,
+            WeatherModel.GFS,
+            WeatherModel.ICON,
+            WeatherModel.METEO_FRANCE,
+            WeatherModel.MET_NORWAY,
+            WeatherModel.GEM,
+        )
+        // Hour-0 median = -27.78°C (-18.0°F) across models (-20.2°F .. -15.7°F)
+        val baseTempOffsetsC = mapOf(
+            WeatherModel.ECMWF to -1.22,
+            WeatherModel.ICON to -0.60,
+            WeatherModel.MET_NORWAY to -0.18,
+            WeatherModel.METEO_FRANCE to 0.18,
+            WeatherModel.GEM to 0.65,
+            WeatherModel.GFS to 1.28,
+        )
+        val splitWeightsC = mapOf(
+            WeatherModel.ECMWF to -5.4,
+            WeatherModel.ICON to -3.2,
+            WeatherModel.MET_NORWAY to -1.0,
+            WeatherModel.METEO_FRANCE to 1.4,
+            WeatherModel.GEM to 3.8,
+            WeatherModel.GFS to 6.2,
+        )
+        val rainScales = mapOf(
+            WeatherModel.ECMWF to 1.22,
+            WeatherModel.GFS to 1.04,
+            WeatherModel.ICON to 1.12,
+            WeatherModel.METEO_FRANCE to 0.86,
+            WeatherModel.MET_NORWAY to 0.96,
+            WeatherModel.GEM to 0.0, // 5/6 models see rain
+        )
+        // 24h median rainfall profile summing to 21.59 mm (= 0.85 in exactly)
+        val rainBand24hMm = mapOf(
+            2 to 1.50,
+            3 to 4.50,
+            4 to 9.00,
+            5 to 4.60,
+            6 to 1.99,
+        )
+
+        val forecasts = LinkedHashMap<WeatherModel, ModelForecast>(models.size)
+        for (model in models) {
+            val tempOffset = baseTempOffsetsC[model] ?: 0.0
+            val splitW = splitWeightsC[model] ?: 0.0
+            val rainScale = rainScales[model] ?: 1.0
+            val points = ArrayList<ForecastPoint>(168)
+            for (h in 0 until 168) {
+                val ep = startEpoch + h * hourMs
+                // Smooth continental swing from -27.78°C (-18°F) at h=0 up to +40.0°C (104°F) around h=44..48,
+                // then smooth diurnal highs (104°F -> 102°F -> 94°F -> 82°F -> 70°F) across Days 2..6 with zero cliff.
+                val baseTempC = when {
+                    h == 0 -> -27.78 + tempOffset
+                    h <= 48 -> {
+                        val frac = h / 48.0
+                        val eased = frac * frac * (3.0 - 2.0 * frac)
+                        val trend = -27.78 + (40.0 - (-27.78)) * eased
+                        val diurnalWave = 2.6 * sin(2.0 * PI * (h - 6.0) / 24.0) * sin(PI * frac)
+                        val splitEnv = kotlin.math.exp(-((h - 28.0) * (h - 28.0)) / 32.0)
+                        (trend + diurnalWave + tempOffset * 0.6 + splitW * splitEnv).coerceIn(-31.0, 41.2)
+                    }
+                    else -> {
+                        val tAfter = (h - 48).toDouble()
+                        // Smooth decay from 40.0°C at h=48 down to ~14°C by day 6 with natural diurnal cycles
+                        val coolingMean = 31.8 - 0.14 * tAfter
+                        val diurnal = 8.2 * cos(2.0 * PI * tAfter / 24.0)
+                        val splitEnv = kotlin.math.exp(-((h - 72.0) * (h - 72.0)) / 42.0)
+                        (coolingMean + diurnal + tempOffset * 0.5 + splitW * splitEnv).coerceIn(-29.0, 40.5)
+                    }
+                }
+
+                // 24h band sums to 21.59 mm (0.85 in); hour 24 has a single-hour 0.85 in (21.59 mm) convective burst
+                val precipMm = when {
+                    h in rainBand24hMm -> ((rainBand24hMm[h] ?: 0.0) * rainScale).takeIf { it >= 0.12 } ?: 0.0
+                    h == 24 -> (21.59 * rainScale).takeIf { it >= 0.12 } ?: 0.0
+                    h in 60..64 -> (3.8 * rainScale).takeIf { it >= 0.12 } ?: 0.0
+                    else -> 0.0
+                }
+
+                // Sustained wind peaks at 18.78 m/s (42 mph) around h=0..4 with gusts at 25.93 m/s (58 mph)
+                val windMs = when {
+                    h == 0 -> (18.78 + tempOffset * 0.45).coerceIn(14.0, 22.0)
+                    else -> {
+                        val peakEnv = kotlin.math.exp(-((h - 3.0) * (h - 3.0)) / 26.0)
+                        (8.2 + 10.58 * peakEnv + 1.6 * cos(h / 4.5) + tempOffset * 0.35).coerceIn(3.0, 23.0)
+                    }
+                }
+                val gustMultiplier = if (h <= 8) 1.38 else 1.32
+                val windDir = ((245.0 + h * 5.0 + tempOffset * 6.0) % 360.0 + 360.0) % 360.0
+                val clouds = if (precipMm > 0.1) 90.0 else (28.0 + 34.0 * sin(h / 6.0)).coerceIn(8.0, 96.0)
+                val humidity = if (precipMm > 0.1) 88.0 else (46.0 + 22.0 * cos(h / 7.0)).coerceIn(22.0, 96.0)
+                // Hour 0 = 1013.25 hPa (29.92 inHg exact), followed by a 48h storm-front pressure drop
+                val pressureHpa = when {
+                    h == 0 -> 1013.25
+                    else -> 1013.25 + 6.5 * sin(2.0 * PI * h / 48.0) -
+                        12.0 * kotlin.math.exp(-((h - 14.0) * (h - 14.0)) / 30.0) +
+                        tempOffset * 0.35
+                }
+                val code = when {
+                    precipMm >= 8.0 -> 65
+                    precipMm >= 2.0 && baseTempC <= 0.5 -> 73
+                    precipMm >= 2.0 -> 63
+                    precipMm >= 0.1 -> 61
+                    clouds >= 75.0 -> 3
+                    else -> 2
+                }
+                points.add(
+                    ForecastPoint(
+                        epochMillis = ep,
+                        temperatureC = baseTempC,
+                        apparentTemperatureC = if (baseTempC < 0.0) baseTempC - 5.5 else baseTempC + 2.2,
+                        dewPointC = baseTempC - 4.2,
+                        precipitationMm = precipMm,
+                        windSpeedMs = windMs,
+                        windGustsMs = windMs * gustMultiplier,
+                        windDirectionDeg = windDir,
+                        cloudCoverPct = clouds,
+                        humidityPct = humidity,
+                        pressureHpa = pressureHpa,
+                        uvIndex = if ((h + 12) % 24 in 10..16) 8.4 else 0.0,
+                        weatherCode = code,
+                    ),
+                )
+            }
+            forecasts[model] = ModelForecast(
+                model = model,
+                fetchedAtMillis = startEpoch,
+                points = points,
+            )
+        }
+
+        return ConsensusEngine.compute(
+            city = MINNEAPOLIS,
+            modelForecasts = forecasts,
+            enabledModels = models.toSet(),
+            nowMillis = startEpoch,
+        )
+    }
 
     /**
      * Builds a deterministic 7-day multi-model stress comparison for `"San Sebastián de los Reyes"`

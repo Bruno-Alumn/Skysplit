@@ -123,6 +123,25 @@ internal fun resolveTopBarCityTitleStyle(
     )
 }
 
+internal fun resolveBottomScrimHeightDp(fontScale: Float): Float {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    return if (safeScale >= 1.5f) 112f else 100f
+}
+
+/**
+ * Resolves bottom scroll clearance under the floating [GlassNavBar] and paper fade scrim so the
+ * final row of Models (Hourly Matrix) or Accuracy clears both the bar and scrim cleanly on Phone
+ * and 701dp Foldable across 1.0x–2.0x font scales.
+ */
+internal fun resolveBottomChromeClearanceDp(
+    usesSideRail: Boolean,
+    fontScale: Float,
+): Float {
+    if (usesSideRail) return 24f
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    return if (safeScale >= 1.5f) 132f else 118f
+}
+
 @Composable
 fun SkysplitApp(
     state: SkysplitUiState,
@@ -231,6 +250,7 @@ fun SkysplitApp(
                 // Bottom paper-to-transparent scrim on non-Radar tabs (captured inside backdrop)
                 // so scrolled text & pills fade cleanly before reaching GlassNavBar or the gesture bar.
                 if (!postureState.usesSideRail && state.activeTab != SkysplitTab.RADAR) {
+                    val scrimHeight = resolveBottomScrimHeightDp(LocalDensity.current.fontScale).dp
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -246,7 +266,7 @@ fun SkysplitApp(
                                 ),
                             )
                             .navigationBarsPadding()
-                            .height(106.dp),
+                            .height(scrimHeight),
                     )
                 }
             }
