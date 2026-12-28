@@ -108,7 +108,8 @@ enum IOSTheme {
         }
     }
 
-    private static func temperatureColor(_ celsius: Double, scheme: ColorScheme) -> Color {
+    /// Interpolated thermal hue for a Celsius value, used for both matrix cells and temperature range bars.
+    static func temperatureColor(_ celsius: Double, scheme: ColorScheme, opacity: Double? = nil) -> Color {
         let stops: [(Double, Double, Double, Double)] = scheme == .dark
             ? [
                 (-10, 0x8E, 0x7D, 0xFF),
@@ -126,10 +127,10 @@ enum IOSTheme {
                 (26, 0xEC, 0x6A, 0x2C),
                 (35, 0xC9, 0x24, 0x3F),
             ]
-        let opacity = scheme == .dark ? 0.30 : 0.22
-        if celsius <= stops[0].0 {
+        let alpha = opacity ?? (scheme == .dark ? 0.14 : 0.17)
+        if !celsius.isFinite || celsius <= stops[0].0 {
             let s = stops[0]
-            return Color(.sRGB, red: s.1 / 255, green: s.2 / 255, blue: s.3 / 255, opacity: opacity)
+            return Color(.sRGB, red: s.1 / 255, green: s.2 / 255, blue: s.3 / 255, opacity: alpha)
         }
         for i in 1..<stops.count where celsius <= stops[i].0 {
             let lo = stops[i - 1]
@@ -140,29 +141,130 @@ enum IOSTheme {
                 red: (lo.1 + (hi.1 - lo.1) * t) / 255,
                 green: (lo.2 + (hi.2 - lo.2) * t) / 255,
                 blue: (lo.3 + (hi.3 - lo.3) * t) / 255,
-                opacity: opacity
+                opacity: alpha
             )
         }
         let s = stops[stops.count - 1]
-        return Color(.sRGB, red: s.1 / 255, green: s.2 / 255, blue: s.3 / 255, opacity: opacity)
+        return Color(.sRGB, red: s.1 / 255, green: s.2 / 255, blue: s.3 / 255, opacity: alpha)
     }
 
+    /// Vivid temperature stop color for Days Ahead range gradients.
+    static func temperatureGradientColor(_ celsius: Double, scheme: ColorScheme) -> Color {
+        temperatureColor(celsius, scheme: scheme, opacity: 0.95)
+    }
+
+    /// Intensity-coded precipitation blue for the 24h Rain Timeline (never model rainbow hues).
+    static func rainIntensityColor(mm: Double, scheme: ColorScheme) -> Color {
+        guard mm.isFinite, mm > 0 else { return .clear }
+        if mm < 0.5 {
+            return Color(hex: scheme == .dark ? 0x64B5F6 : 0x56A8E8, opacity: scheme == .dark ? 0.72 : 0.78)
+        } else if mm < 2.0 {
+            return Color(hex: scheme == .dark ? 0x3B8EF3 : 0x1E6FD9, opacity: scheme == .dark ? 0.88 : 0.88)
+        } else if mm < 5.0 {
+            return Color(hex: scheme == .dark ? 0x2563EB : 0x154EB8, opacity: 0.95)
+        } else {
+            return Color(hex: scheme == .dark ? 0x4F46E5 : 0x1E3A8A, opacity: 1.0)
+        }
+    }
+
+    /// Calm subtle background wash for Hourly Comparison matrix cells.
     static func cellColor(metric: Metric, value: Double, scheme: ColorScheme) -> Color {
         guard value.isFinite else { return .clear }
-        let maxOpacity = scheme == .dark ? 0.44 : 0.34
+        let maxOpacity = scheme == .dark ? 0.16 : 0.20
         func scaled(_ hex: UInt32, _ intensity: Double) -> Color {
             let safe = intensity.isFinite ? intensity : 0
             return Color(hex: hex, opacity: min(max(safe, 0), 1) * maxOpacity)
         }
         switch metric {
         case .temperature:
-            return temperatureColor(value, scheme: scheme)
+            return temperatureColor(value, scheme: scheme, opacity: scheme == .dark ? 0.13 : 0.16)
         case .wind:
             return scaled(scheme == .dark ? 0x28C48B : 0x1BAF7A, max(value, 0) / 20)
         case .rain:
-            return value < 0.05 ? .clear : scaled(scheme == .dark ? 0x4DA3FF : 0x2A78D6, 0.18 + (max(value, 0) / 6).squareRoot())
+            return value < 0.05 ? .clear : scaled(scheme == .dark ? 0x4DA3FF : 0x2A78D6, 0.25 + (max(value, 0) / 6).squareRoot())
         case .clouds:
             return scaled(0x8A8F9A, max(value, 0) / 100)
+        }
+    }
+
+    /// Crisp 2pt bottom thermal/metric accent bar for Hourly Comparison cells, especially legible in Dark mode.
+    static func cellAccentColor(metric: Metric, value: Double, scheme: ColorScheme) -> Color {
+        guard value.isFinite else { return .clear }
+        switch metric {
+        case .temperature:
+            return temperatureColor(value, scheme: scheme, opacity: scheme == .dark ? 0.78 : 0.72)
+        case .wind:
+            let intensity = min(max(value / 20, 0), 1)
+            return intensity < 0.15 ? .clear : Color(hex: scheme == .dark ? 0x28C48B : 0x1BAF7A, opacity: 0.35 + 0.55 * intensity)
+        case .rain:
+            return value < 0.05 ? .clear : rainIntensityColor(mm: value, scheme: scheme)
+        case .clouds:
+            let intensity = min(max(value / 100, 0), 1)
+            return Color(hex: 0x8A8F9A, opacity: 0.20 + 0.50 * intensity)
+        }
+    }
+
+    /// Concise human condition label derived from `ConsensusSummary.symbolName`.
+    static func conditionLabel(for symbolName: String) -> String {
+        switch symbolName {
+        case "sun.max.fill": return "Clear"
+        case "moon.stars.fill": return "Clear night"
+        case "cloud.sun.fill", "cloud.moon.fill": return "Partly cloudy"
+        case "cloud.fill": return "Overcast"
+        case "cloud.drizzle.fill": return "Light rain"
+        case "cloud.rain.fill": return "Rain"
+        case "cloud.heavyrain.fill": return "Heavy rain"
+        case "cloud.snow.fill": return "Snow"
+        case "wind": return "Windy"
+        default: return "Fair"
+        }
+    }
+}
+
+extension UnitFormatter {
+    /// Consistent chip/inline readout value with `°` / `%` or metric unit.
+    func chipValue(_ value: Double, metric: Metric) -> String {
+        guard value.isFinite else { return "–" }
+        switch metric {
+        case .temperature:
+            return temperature(value, decimals: 0)
+        case .wind:
+            return Self.fixed(wind.convert(max(value, 0)), 0) + " " + wind.symbol
+        case .rain:
+            let converted = precipitation.convert(max(value, 0))
+            if precipitation == .mm && converted < 0.05 { return "0 mm" }
+            if precipitation == .inches && converted < 0.005 { return "0 in" }
+            return precipitation(value)
+        case .clouds:
+            return Self.fixed(min(max(value, 0), 100), 0) + "%"
+        }
+    }
+
+    /// Consistent Hourly Matrix cell text with `°` / `%` so temperature cells never drop `°`.
+    func matrixCell(_ value: Double, metric: Metric) -> String {
+        guard value.isFinite else { return "—" }
+        switch metric {
+        case .temperature:
+            return temperature(value, decimals: 0)
+        case .clouds:
+            return Self.fixed(min(max(value, 0), 100), 0) + "%"
+        case .wind, .rain:
+            return compact(value, metric: metric)
+        }
+    }
+
+    /// Formatted spread range with consistent units (e.g. `"16°–20°"`, `"12–19 km/h"`, `"0–2.4 mm"`, `"25%–70%"`).
+    func rangeText(min lo: Double, max hi: Double, metric: Metric) -> String {
+        guard lo.isFinite, hi.isFinite else { return "–" }
+        switch metric {
+        case .temperature:
+            return "\(temperature(lo))–\(temperature(hi))"
+        case .wind:
+            return "\(compact(lo, metric: .wind))–\(compact(hi, metric: .wind)) \(wind.symbol)"
+        case .rain:
+            return "\(compact(lo, metric: .rain))–\(compact(hi, metric: .rain)) \(precipitation.symbol)"
+        case .clouds:
+            return "\(compact(lo, metric: .clouds))%–\(compact(hi, metric: .clouds))%"
         }
     }
 }
@@ -205,7 +307,8 @@ struct HairlineDivider: View {
     }
 }
 
-/// Crisp minimalist segmented control styled to match Skysplit's monochrome typography.
+/// Crisp minimalist segmented control styled to match Skysplit's monochrome typography
+/// while guaranteeing >= 44pt HIG touch targets without marshmallow pill bloat.
 struct IOSSegmentedBar<Item: Hashable>: View {
     let items: [Item]
     @Binding var selection: Item
@@ -215,13 +318,13 @@ struct IOSSegmentedBar<Item: Hashable>: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption) private var compactHeight: CGFloat = 28
-    @ScaledMetric(relativeTo: .footnote) private var regularHeight: CGFloat = 32
+    @ScaledMetric(relativeTo: .caption) private var compactHeight: CGFloat = 32
+    @ScaledMetric(relativeTo: .footnote) private var regularHeight: CGFloat = 34
 
     var body: some View {
         let radius: CGFloat = compact ? 7 : 9
         let trackRadius: CGFloat = compact ? 9 : 11
-        let minSegmentHeight = compact ? min(compactHeight, 44) : min(regularHeight, 48)
+        let visualSegmentHeight = compact ? min(compactHeight, 44) : min(regularHeight, 48)
         let scrollAtA11y = !compact && dynamicTypeSize.isAccessibilitySize && items.count >= 3
 
         let segments = HStack(spacing: 2) {
@@ -239,9 +342,8 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                         .minimumScaleFactor(scrollAtA11y ? 1.0 : 0.78)
                         .fixedSize(horizontal: scrollAtA11y, vertical: false)
                         .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                        .padding(.horizontal, scrollAtA11y ? 14 : (compact ? 10 : 8))
-                        .padding(.vertical, 4)
-                        .frame(maxWidth: (compact || scrollAtA11y) ? nil : .infinity, minHeight: minSegmentHeight)
+                        .padding(.horizontal, scrollAtA11y ? 14 : (compact ? 11 : 8))
+                        .frame(minWidth: compact ? 44 : 44, maxWidth: (compact || scrollAtA11y) ? nil : .infinity, minHeight: visualSegmentHeight)
                         .background(
                             RoundedRectangle(cornerRadius: radius, style: .continuous)
                                 .fill(isSelected ? (scheme == .dark ? Color(hex: 0x22252B) : Color.white) : Color.clear)
@@ -258,16 +360,18 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                             radius: 1.5,
                             y: 0.5
                         )
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(3)
+        .padding(.horizontal, 3)
         .background(
             RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
                 .fill(IOSTheme.subtleFill(scheme))
+                .frame(height: visualSegmentHeight + 6)
         )
 
         if scrollAtA11y {
@@ -276,6 +380,59 @@ struct IOSSegmentedBar<Item: Hashable>: View {
             }
         } else {
             segments
+        }
+    }
+}
+
+/// Native SwiftUI wrapping flow layout so chip strips and chart legends wrap cleanly
+/// onto balanced rows without ever clipping mid-word on narrow phones or iPad columns.
+struct WrappingFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 8
+    var verticalSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var maxLineWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > 0 && currentX + size.width > maxWidth {
+                maxLineWidth = max(maxLineWidth, currentX - horizontalSpacing)
+                currentX = 0
+                currentY += lineHeight + verticalSpacing
+                lineHeight = 0
+            }
+            currentX += size.width + horizontalSpacing
+            lineHeight = max(lineHeight, size.height)
+        }
+        maxLineWidth = max(maxLineWidth, max(currentX - horizontalSpacing, 0))
+        let totalHeight = currentY + lineHeight
+        let resolvedWidth = maxWidth.isFinite ? min(maxWidth, max(maxLineWidth, 0)) : maxLineWidth
+        return CGSize(width: resolvedWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var currentX = bounds.minX
+        var currentY = bounds.minY
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > bounds.minX && currentX + size.width > bounds.maxX + 0.5 {
+                currentX = bounds.minX
+                currentY += lineHeight + verticalSpacing
+                lineHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: currentX, y: currentY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(size)
+            )
+            currentX += size.width + horizontalSpacing
+            lineHeight = max(lineHeight, size.height)
         }
     }
 }
@@ -294,5 +451,15 @@ extension View {
                     }
             }
         )
+    }
+
+    /// Applies comfortable `.page` sheet sizing on iPadOS 18+ while remaining compatible with iOS 17.
+    @ViewBuilder
+    func pageSheetSizing() -> some View {
+        if #available(iOS 18.0, *) {
+            self.presentationSizing(.page)
+        } else {
+            self
+        }
     }
 }

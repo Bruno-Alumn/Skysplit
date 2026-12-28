@@ -2,6 +2,8 @@
 import SwiftUI
 
 /// Saved cities manager + Current Location + live Open-Meteo geocoding search sheet.
+/// Uses native trailing checkmark for selection, renders live weather condition SF Symbols
+/// alongside temperatures, and exposes EditButton() for reordering and deletion.
 struct CitySearchSheet: View {
     @ObservedObject var store: IOSWeatherStore
     @Environment(\.dismiss) private var dismiss
@@ -57,12 +59,18 @@ struct CitySearchSheet: View {
                 _ = searchTracker.begin()
             }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !store.cities.isEmpty && sanitizedQuery.count < 2 {
+                        EditButton()
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
                 }
             }
         }
+        .pageSheetSizing()
     }
 
     private var currentLocationSection: some View {
@@ -93,7 +101,14 @@ struct CitySearchSheet: View {
                             }
                         }
                         Spacer(minLength: 4)
+                        if store.followsLocation {
+                            Image(systemName: "checkmark")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(IOSTheme.accent(scheme))
+                                .accessibilityHidden(true)
+                        }
                     }
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -137,6 +152,7 @@ struct CitySearchSheet: View {
                         dismiss()
                     } label: {
                         savedCityRowLabel(city: saved, detail: entry.detail, glance: glance, isSelected: isSelected)
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -172,6 +188,7 @@ struct CitySearchSheet: View {
                         dismiss()
                     } label: {
                         savedCityRowLabel(city: saved, detail: entry.detail, glance: glance, isSelected: isSelected)
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -186,21 +203,14 @@ struct CitySearchSheet: View {
     @ViewBuilder
     private func savedCityRowLabel(city: City, detail: String, glance: CityGlance?, isSelected: Bool) -> some View {
         let nameBlock = VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Text(city.name)
-                    .font(.body.weight(isSelected ? .semibold : .medium))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(2)
-                if isSelected {
-                    Circle()
-                        .fill(IOSTheme.accent(scheme))
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-                }
-            }
-            if !detail.isEmpty {
-                Text(detail)
+            Text(city.name)
+                .font(.body.weight(isSelected ? .semibold : .medium))
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.leading)
+                .lineLimit(2)
+            let subtitleText = savedCitySubtitle(detail: detail, glance: glance)
+            if !subtitleText.isEmpty {
+                Text(subtitleText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
@@ -208,20 +218,24 @@ struct CitySearchSheet: View {
             }
         }
 
-        let tempBlock = Group {
+        let tempBlock = HStack(spacing: 8) {
             if let glance, let temp = glance.temperature {
-                HStack(spacing: 8) {
-                    if let conf = glance.confidence {
-                        Circle()
-                            .fill(IOSTheme.color(for: conf, scheme: scheme))
-                            .frame(width: 7, height: 7)
-                            .accessibilityHidden(true)
-                    }
-                    Text(store.formatter.temperature(temp.median))
-                        .font(.headline.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                }
+                Image(systemName: glance.symbolName)
+                    .symbolRenderingMode(.hierarchical)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Text(store.formatter.temperature(temp.median))
+                    .font(.headline.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .frame(minWidth: 34, alignment: .trailing)
+            }
+            if isSelected {
+                Image(systemName: "checkmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(IOSTheme.accent(scheme))
+                    .accessibilityHidden(true)
             }
         }
 
@@ -233,16 +247,28 @@ struct CitySearchSheet: View {
         } else {
             HStack(spacing: 12) {
                 nameBlock
-                Spacer()
+                Spacer(minLength: 6)
                 tempBlock
             }
         }
+    }
+
+    private func savedCitySubtitle(detail: String, glance: CityGlance?) -> String {
+        var parts: [String] = []
+        if !detail.isEmpty {
+            parts.append(detail)
+        }
+        if let glance, let conf = glance.confidence {
+            parts.append("\(conf.label) agreement")
+        }
+        return parts.joined(separator: " · ")
     }
 
     private func savedCityAccessibilityLabel(city: City, detail: String, glance: CityGlance?) -> String {
         var parts = [city.name]
         if !detail.isEmpty { parts.append(detail) }
         if let glance, let temp = glance.temperature {
+            parts.append(IOSTheme.conditionLabel(for: glance.symbolName))
             parts.append(store.formatter.temperature(temp.median))
             if let conf = glance.confidence {
                 parts.append("\(conf.label) agreement")
@@ -334,7 +360,7 @@ struct CitySearchSheet: View {
                                     )
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

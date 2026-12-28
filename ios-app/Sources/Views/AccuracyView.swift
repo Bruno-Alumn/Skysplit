@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import SwiftUI
 
-/// 30-Day Local Model Accuracy leaderboard, trend sparkline, weighting toggle, and CSV/JSON export.
+/// 30-Day Local Model Accuracy leaderboard, smoothed trend chart with clean 60/80/100 scale,
+/// wrapped legend reconciled with ranked scores, weighting toggle, quiet mesh footnote, and CSV/JSON export.
 struct AccuracyView: View {
     @ObservedObject var store: IOSWeatherStore
     let isRegularWidth: Bool
@@ -13,16 +14,41 @@ struct AccuracyView: View {
     @State private var showExportSheet = false
     @State private var containerWidth: CGFloat = 0
 
+    private static let shortDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d"
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        return f
+    }()
+
     private var effectiveWidth: CGFloat {
         containerWidth > 0 ? containerWidth : (isRegularWidth ? 760 : 390)
     }
 
     private var useTwoColumns: Bool {
-        effectiveWidth >= 700 && !dynamicTypeSize.isAccessibilitySize
+        effectiveWidth >= 680 && !dynamicTypeSize.isAccessibilitySize
     }
 
     private var rankings: [ModelRanking] {
         store.accuracy.ranking(of: store.accuracyMetric)
+    }
+
+    /// Reconciled headline score lookup keyed by `modelID` for ranked models (`>= minSamples`).
+    private var headlineScores: [String: String] {
+        var map: [String: String] = [:]
+        for item in rankings where item.rank != nil && item.sampleCount >= AccuracyEngine.minSamples {
+            if let score = item.score, score.isFinite {
+                map[item.modelID] = UnitFormatter.fixed(score, 0)
+            }
+        }
+        return map
+    }
+
+    /// Ranked trend series only (never shows unranked `Learning` models).
+    private var rankedTrend: AccuracyTrend {
+        let validIDs = Set(headlineScores.keys)
+        let filtered = store.accuracyTrend.series.filter { validIDs.contains($0.modelID) }
+        return AccuracyTrend(days: store.accuracyTrend.days, series: filtered)
     }
 
     var body: some View {
@@ -37,7 +63,12 @@ struct AccuracyView: View {
                         HStack(alignment: .top, spacing: 28) {
                             VStack(alignment: .leading, spacing: 18) {
                                 leaderCallout
-                                trendSection
+                                trendSection(chartHeight: 204)
+                                HairlineDivider()
+                                weightingToggleRow
+                                if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
+                                    accuracyMeshFootnote
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -45,15 +76,20 @@ struct AccuracyView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     } else {
+                        weightingToggleRow
                         leaderCallout
-                        trendSection
+                        trendSection(chartHeight: 136)
                         HairlineDivider()
                         leaderboardSection
+                        if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
+                            HairlineDivider()
+                            accuracyMeshFootnote
+                        }
                     }
                 }
             }
             .padding(.horizontal, useTwoColumns ? 28 : IOSTheme.horizontalPadding)
-            .padding(.top, 14)
+            .padding(.top, 12)
             .padding(.bottom, 32)
         }
         .measureWidth($containerWidth)
@@ -94,16 +130,23 @@ struct AccuracyView: View {
         } label: {
             Label("Export", systemImage: "square.and.arrow.up")
                 .font(.footnote.weight(.medium))
+                .foregroundStyle(.primary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(Capsule().fill(IOSTheme.subtleFill(scheme)))
+                .overlay(
+                    Capsule().strokeBorder(IOSTheme.hairline(scheme, contrast: contrast), lineWidth: 0.5)
+                )
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
+        .tint(.primary)
         .disabled(store.accuracy.models.isEmpty)
         .accessibilityLabel("Export accuracy data as CSV or JSON")
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
                     titleBlock
                     exportMenu
                 }
@@ -118,97 +161,51 @@ struct AccuracyView: View {
             IOSSegmentedBar(items: AccuracyMetric.allCases, selection: $store.accuracyMetric) {
                 AccuracyLabels.title(of: $0)
             }
-
-            Toggle(isOn: $store.weightConsensusByAccuracy) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Weight consensus by local accuracy")
-                        .font(.subheadline.weight(.medium))
-                    Text("Models verified more accurately here carry higher weight in the median.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .tint(IOSTheme.accent(scheme))
-
-            if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
-                accuracyMeshStatusBadge
-            }
         }
     }
 
-    // MARK: - Tailscale Accuracy Mesh Badge
-
-    private var accuracyMeshStatusBadge: some View {
-        let tint = store.accuracyMeshLastSyncedAt != nil
-            ? IOSTheme.color(for: .high, scheme: scheme)
-            : IOSTheme.accent(scheme)
-        let statusPill = Text(store.accuracyMeshLastSyncedAt != nil ? "Synced" : "Active")
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(tint.opacity(scheme == .dark ? 0.18 : 0.12)))
-
-        return Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "network")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(tint)
-                            .accessibilityHidden(true)
-                        Text("Tailscale Accuracy Mesh")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                    }
-                    Text(accuracyMeshDetail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    statusPill
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                HStack(spacing: 10) {
-                    Image(systemName: "network")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Tailscale Accuracy Mesh")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text(accuracyMeshDetail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 6)
-                    statusPill
-                }
+    private var weightingToggleRow: some View {
+        Toggle(isOn: $store.weightConsensusByAccuracy) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Weight consensus by local accuracy")
+                    .font(.subheadline.weight(.medium))
+                Text("Models verified more accurately here carry higher weight in the median.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(IOSTheme.elevated(scheme))
-        )
+        .tint(IOSTheme.accent(scheme))
+    }
+
+    // MARK: - Quiet 1-Line Mesh Metadata Footnote
+
+    private var accuracyMeshFootnote: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "network")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(accuracyMeshFootnoteText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         .accessibilityElement(children: .combine)
     }
 
-    private var accuracyMeshDetail: String {
+    private var accuracyMeshFootnoteText: String {
         if let syncedAt = store.accuracyMeshLastSyncedAt {
             let age = IOSTailscaleSyncService.relativeAge(syncedAt, now: Date())
             let cityPart = store.accuracyMeshCityCount > 0
                 ? " · \(store.accuracyMeshCityCount == 1 ? "1 city" : "\(store.accuracyMeshCityCount) cities")"
                 : ""
             if let peer = store.accuracyMeshPeerName, !peer.isEmpty {
-                return "Merged with \(peer) \(age)\(cityPart)"
+                return "Accuracy mesh · Merged with \(peer) \(age)\(cityPart)"
             }
-            return "Last mesh merge \(age)\(cityPart)"
+            return "Accuracy mesh · Merged \(age)\(cityPart)"
         }
-        return "Merging verified hours automatically across your Tailscale devices without double-counting."
+        return "Accuracy mesh active across your Tailscale devices."
     }
 
     // MARK: - Leader Callout
@@ -221,7 +218,7 @@ struct AccuracyView: View {
             HStack(alignment: .top, spacing: 10) {
                 Circle()
                     .fill(best.color(scheme))
-                    .frame(width: 10, height: 10)
+                    .frame(width: 9, height: 9)
                     .padding(.top, 5)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
@@ -236,20 +233,25 @@ struct AccuracyView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(IOSTheme.elevated(scheme))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(IOSTheme.hairline(scheme, contrast: contrast), lineWidth: 0.5)
             )
             .accessibilityElement(children: .combine)
         }
     }
 
-    // MARK: - 30-Day Trend Sparkline
+    // MARK: - 30-Day Trend Sparkline (Clean 60/80/100 Scale + Start/End Dates + Wrapped Legend)
 
     @ViewBuilder
-    private var trendSection: some View {
-        let trend = store.accuracyTrend
+    private func trendSection(chartHeight: CGFloat) -> some View {
+        let trend = rankedTrend
         if trend.series.contains(where: { $0.points.count >= 2 }) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -260,37 +262,38 @@ struct AccuracyView: View {
                         .tracking(0.5)
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Text("\(trend.days.count) days")
+                    Text("\(trend.days.count) days · 30d score")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
 
                 trendCanvas(trend)
-                    .frame(height: 120)
+                    .frame(height: chartHeight)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(trendAccessibilitySummary(trend))
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(trend.series, id: \.modelID) { s in
-                            if let model = WeatherModel.named(s.modelID) {
-                                HStack(spacing: 4) {
-                                    Circle()
-                                        .fill(model.color(scheme))
-                                        .frame(width: 6, height: 6)
-                                        .accessibilityHidden(true)
-                                    Text(model.shortName)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                    Text(UnitFormatter.fixed(s.latestScore, 0))
-                                        .font(.caption.weight(.semibold))
-                                        .monospacedDigit()
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
-                                .accessibilityElement(children: .combine)
+                // Wrapping legend so iPad & iPhone NEVER slice model names mid-word
+                WrappingFlowLayout(horizontalSpacing: 12, verticalSpacing: 6) {
+                    ForEach(trend.series, id: \.modelID) { s in
+                        if let model = WeatherModel.named(s.modelID) {
+                            let reconciledScore = headlineScores[s.modelID] ?? UnitFormatter.fixed(s.latestScore, 0)
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(model.color(scheme))
+                                    .frame(width: 6.5, height: 6.5)
+                                    .accessibilityHidden(true)
+                                Text(model.shortName)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Text(reconciledScore)
+                                    .font(.caption.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
+                            .accessibilityElement(children: .combine)
                         }
                     }
                 }
@@ -299,11 +302,12 @@ struct AccuracyView: View {
     }
 
     private func trendAccessibilitySummary(_ trend: AccuracyTrend) -> String {
-        let latest = trend.series.prefix(4).compactMap { series -> String? in
+        let latest = trend.series.prefix(5).compactMap { series -> String? in
             guard let model = WeatherModel.named(series.modelID) else { return nil }
-            return "\(model.name) \(UnitFormatter.fixed(series.latestScore, 0))"
+            let score = headlineScores[series.modelID] ?? UnitFormatter.fixed(series.latestScore, 0)
+            return "\(model.name) \(score)"
         }
-        let detail = latest.isEmpty ? "" : ". Latest scores: \(latest.joined(separator: ", "))"
+        let detail = latest.isEmpty ? "" : ". 30-day scores: \(latest.joined(separator: ", "))"
         return "Accuracy score trend over \(trend.days.count) days for \(AccuracyLabels.title(of: store.accuracyMetric))\(detail)."
     }
 
@@ -312,14 +316,28 @@ struct AccuracyView: View {
         let minDay = allDays.min() ?? 0
         let maxDay = max(allDays.max() ?? 1, minDay + 1)
         let allScores = trend.series.flatMap { $0.points.map(\.score) }.filter(\.isFinite)
-        let lo = max(0, (allScores.min() ?? 50) - 5)
-        let hi = min(100, (allScores.max() ?? 100) + 3)
-        let span = max(hi - lo, 5)
+        let minScore = allScores.min() ?? 60
+
+        // Clean snapped Y ticks (60 / 80 / 100 by default, expanding cleanly if scores drop lower)
+        let yTicks: [Double]
+        if minScore >= 58 {
+            yTicks = [60, 80, 100]
+        } else if minScore >= 38 {
+            yTicks = [40, 70, 100]
+        } else {
+            yTicks = [0, 50, 100]
+        }
+        let lo = yTicks.first ?? 60
+        let hi = yTicks.last ?? 100
+        let span = max(hi - lo, 10)
         let ruleColor = IOSTheme.hairline(scheme, contrast: contrast)
 
+        let startDateStr = Self.shortDateFormatter.string(from: Date(timeIntervalSince1970: Double(minDay) * 86_400))
+        let endDateStr = Self.shortDateFormatter.string(from: Date(timeIntervalSince1970: Double(maxDay) * 86_400))
+
         return Canvas { context, size in
-            guard size.width > 44, size.height > 20 else { return }
-            let plot = CGRect(x: 34, y: 8, width: size.width - 40, height: size.height - 16)
+            guard size.width > 44, size.height > 32 else { return }
+            let plot = CGRect(x: 34, y: 8, width: size.width - 42, height: size.height - 26)
             func xPos(_ day: Int) -> CGFloat {
                 let norm = min(max(Double(day - minDay) / Double(maxDay - minDay), 0), 1)
                 return plot.minX + CGFloat(norm) * plot.width
@@ -329,7 +347,8 @@ struct AccuracyView: View {
                 return plot.maxY - CGFloat(norm) * plot.height
             }
 
-            for tick in [lo, (lo + hi) / 2, hi] {
+            // Horizontal gridlines & clean Y ticks
+            for tick in yTicks {
                 let y = yPos(tick)
                 var line = Path()
                 line.move(to: CGPoint(x: plot.minX, y: y))
@@ -341,9 +360,10 @@ struct AccuracyView: View {
                         .font(.system(size: 10).monospacedDigit())
                         .foregroundStyle(.secondary)
                 )
-                context.draw(lbl, at: CGPoint(x: plot.minX - 5, y: y), anchor: .trailing)
+                context.draw(lbl, at: CGPoint(x: plot.minX - 6, y: y), anchor: .trailing)
             }
 
+            // Smooth curves per ranked model
             for series in trend.series where !series.points.isEmpty {
                 guard let model = WeatherModel.named(series.modelID) else { continue }
                 let color = model.color(scheme)
@@ -358,9 +378,7 @@ struct AccuracyView: View {
                         )
                         return
                     }
-                    var path = Path()
-                    path.move(to: run[0])
-                    for p in run.dropFirst() { path.addLine(to: p) }
+                    let path = Self.smoothPath(run)
                     context.stroke(
                         path,
                         with: .color(color),
@@ -377,8 +395,47 @@ struct AccuracyView: View {
                 }
                 flushRun()
             }
+
+            // X-axis start & end dates
+            let dateY = plot.maxY + 12
+            let startResolved = context.resolve(
+                Text(startDateStr)
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            )
+            let endResolved = context.resolve(
+                Text(endDateStr)
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            )
+            context.draw(startResolved, at: CGPoint(x: plot.minX, y: dateY), anchor: .leading)
+            context.draw(endResolved, at: CGPoint(x: plot.maxX, y: dateY), anchor: .trailing)
         }
         .environment(\.layoutDirection, .leftToRight)
+    }
+
+    private static func smoothPath(_ points: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        guard points.count > 2 else {
+            for pt in points.dropFirst() { path.addLine(to: pt) }
+            return path
+        }
+        for i in 1..<points.count {
+            let prev = points[i - 1]
+            let curr = points[i]
+            let mid = CGPoint(x: (prev.x + curr.x) / 2, y: (prev.y + curr.y) / 2)
+            if i == 1 {
+                path.addLine(to: mid)
+            } else {
+                path.addQuadCurve(to: mid, control: prev)
+            }
+        }
+        if let last = points.last {
+            path.addLine(to: last)
+        }
+        return path
     }
 
     // MARK: - Ranked Leaderboard

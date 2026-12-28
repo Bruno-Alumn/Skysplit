@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import SwiftUI
 
-/// Primary Models screen: consensus hero readout, model chips, metric switcher,
-/// custom Canvas chart, outdoor/divergence insights, 24h rain & 7-day outlook, hourly matrix, and atmosphere/solar.
-/// Adapts seamlessly to actual container width (iPhone, iPad Split View, Stage Manager, Landscape) and Accessibility Dynamic Type.
+/// Primary Models screen: consensus hero readout, wrapping model chips, metric switcher,
+/// custom Canvas chart with temporal anchors, hairline insights, 24h rain & 7-day outlook,
+/// hourly matrix, and full-width atmosphere/solar on iPad.
 struct ModelsView: View {
     @ObservedObject var store: IOSWeatherStore
     let isRegularWidth: Bool
@@ -21,7 +21,7 @@ struct ModelsView: View {
     }
 
     private var useTwoColumns: Bool {
-        effectiveWidth >= 700 && !dynamicTypeSize.isAccessibilitySize
+        effectiveWidth >= 680 && !dynamicTypeSize.isAccessibilitySize
     }
 
     private var useHorizontalInsights: Bool {
@@ -30,6 +30,13 @@ struct ModelsView: View {
 
     private var stackHero: Bool {
         effectiveWidth < 340 || dynamicTypeSize.isAccessibilitySize
+    }
+
+    private var chartHorizonLabel: String {
+        if let idx = store.selectedDayIndex, store.days.indices.contains(idx) {
+            return idx == 0 ? "Today" : (idx == 1 ? "Tomorrow" : store.timeLabels.weekday(store.days[idx].start))
+        }
+        return "\(IOSWeatherStore.horizonHours)h"
     }
 
     var body: some View {
@@ -44,41 +51,39 @@ struct ModelsView: View {
 
                     ModelChipsBar(store: store, scrubber: store.scrubber)
 
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
                         metricHeaderRow
 
                         MultiModelChartView(
                             comparison: chartComparison,
+                            daylight: store.activeChartDaylight,
                             metric: store.metric,
                             formatter: store.formatter,
                             labels: store.timeLabels,
+                            horizonLabel: chartHorizonLabel,
                             scrubber: store.scrubber
                         )
                     }
 
                     insightsStrip
 
-                    HairlineDivider()
-
                     if useTwoColumns {
                         HStack(alignment: .top, spacing: 28) {
                             DaysAheadAndRainView(store: store)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            VStack(alignment: .leading, spacing: IOSTheme.sectionSpacing) {
-                                HourlyMatrixView(
-                                    comparison: chartComparison,
-                                    metric: store.metric,
-                                    stepHours: $store.stepHours,
-                                    formatter: store.formatter,
-                                    labels: store.timeLabels,
-                                    timeZone: store.timeZone,
-                                    scrubber: store.scrubber
-                                )
-                                HairlineDivider()
-                                AtmosphereSolarView(store: store)
-                            }
+                            HourlyMatrixView(
+                                comparison: chartComparison,
+                                metric: store.metric,
+                                stepHours: $store.stepHours,
+                                formatter: store.formatter,
+                                labels: store.timeLabels,
+                                timeZone: store.timeZone,
+                                scrubber: store.scrubber
+                            )
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        HairlineDivider()
+                        AtmosphereSolarView(store: store)
                     } else {
                         DaysAheadAndRainView(store: store)
                         HairlineDivider()
@@ -101,7 +106,7 @@ struct ModelsView: View {
                 }
             }
             .padding(.horizontal, useTwoColumns ? 28 : IOSTheme.horizontalPadding)
-            .padding(.top, 12)
+            .padding(.top, 10)
             .padding(.bottom, 32)
         }
         .measureWidth($containerWidth)
@@ -126,17 +131,18 @@ struct ModelsView: View {
                         .accessibilityHidden(true)
                 }
                 .font(.caption.weight(.semibold))
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .frame(minHeight: 32)
                 .background(Capsule().fill(IOSTheme.accent(scheme).opacity(0.14)))
                 .foregroundStyle(IOSTheme.accent(scheme))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Clear day filter \(store.timeLabels.weekday(store.days[dayIdx].start))")
 
             if dynamicTypeSize.isAccessibilitySize || effectiveWidth < 360 {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
                     IOSSegmentedBar(items: Metric.allCases, selection: $store.metric) { $0.title }
                     dayPill
                 }
@@ -155,7 +161,12 @@ struct ModelsView: View {
 
     private func heroHeader(_ summary: ConsensusSummary) -> some View {
         let heroFontSize = min(useTwoColumns ? scaledRegularHero : scaledCompactHero, useTwoColumns ? 76 : 68)
-        let layout = stackHero ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
+        let layout = stackHero
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
+        let condition = IOSTheme.conditionLabel(for: summary.symbolName)
+        let todayHigh = store.days.first?.high?.median
+        let todayLow = store.days.first?.low?.median
 
         return layout {
             if let temp = summary.temperature {
@@ -167,38 +178,43 @@ struct ModelsView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
 
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
+                // Condition + Today H / L
                 HStack(spacing: 6) {
                     Image(systemName: summary.symbolName)
                         .symbolRenderingMode(.hierarchical)
-                        .font(.title3)
+                        .font(.body)
                         .foregroundStyle(.primary)
                         .accessibilityHidden(true)
-                    if let conf = summary.confidence {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(IOSTheme.color(for: conf, scheme: scheme))
-                                .frame(width: 7, height: 7)
-                                .accessibilityHidden(true)
-                            Text("\(conf.label) agreement")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(IOSTheme.color(for: conf, scheme: scheme))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                    Text(condition)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    if let hi = todayHigh, let lo = todayLow, hi.isFinite, lo.isFinite {
+                        Text("·")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        Text("H \(store.formatter.temperature(hi))  L \(store.formatter.temperature(lo))")
+                            .font(.subheadline)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
                 }
+                .fixedSize(horizontal: false, vertical: true)
 
+                // Agreement + model spread & count
                 heroMetadataLine(summary)
 
                 if let nowcast = store.rainNowcast {
                     let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
                     Text("\(nowcast.intensityTier.label) rain \(countdown) · \(nowcast.rainyModels)/\(nowcast.totalModels) models")
                         .font(.footnote.weight(.medium))
+                        .monospacedDigit()
                         .foregroundStyle(IOSTheme.rain(scheme))
                         .fixedSize(horizontal: false, vertical: true)
                 } else if let rain = summary.rainOutlook, rain.rainyModels > 0 {
                     Text(UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels) + " in next 12h")
                         .font(.footnote)
+                        .monospacedDigit()
                         .foregroundStyle(IOSTheme.rain(scheme))
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -209,64 +225,88 @@ struct ModelsView: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(heroAccessibilityLabel(summary))
+        .accessibilityLabel(heroAccessibilityLabel(summary, condition: condition, todayHigh: todayHigh, todayLow: todayLow))
     }
 
     @ViewBuilder
     private func heroMetadataLine(_ summary: ConsensusSummary) -> some View {
         let isWeighted = store.weightConsensusByAccuracy && store.comparison?.isAccuracyWeighted == true
+        let confView = Group {
+            if let conf = summary.confidence {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(IOSTheme.color(for: conf, scheme: scheme))
+                        .frame(width: 6.5, height: 6.5)
+                        .accessibilityHidden(true)
+                    Text("\(conf.label) agreement")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(IOSTheme.color(for: conf, scheme: scheme))
+                }
+            }
+        }
+
         if let temp = summary.temperature, temp.count >= 2 {
             let rangeText = "\(store.formatter.temperature(temp.min))–\(store.formatter.temperature(temp.max))"
             let countText = "\(temp.count) models"
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
-                    Text(rangeText)
-                        .font(.subheadline.weight(.medium))
+                    confView
+                    if summary.confidence != nil {
+                        Text("·")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    Text("\(rangeText) · \(countText)")
+                        .font(.footnote.weight(.medium))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                    Text("·")
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                    Text(countText)
-                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                     if isWeighted {
                         Text("· Weighted")
-                            .font(.footnote.weight(.medium))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(IOSTheme.accent(scheme))
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(rangeText) · \(countText)")
-                        .font(.subheadline.weight(.medium))
+                    confView
+                    Text("\(rangeText) · \(countText)\(isWeighted ? " · Weighted" : "")")
+                        .font(.footnote.weight(.medium))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                    if isWeighted {
-                        Text("Weighted by local accuracy")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(IOSTheme.accent(scheme))
-                    }
                 }
             }
-        } else if isWeighted {
-            Text("Weighted by local accuracy")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(IOSTheme.accent(scheme))
+        } else {
+            HStack(spacing: 6) {
+                confView
+                if isWeighted {
+                    Text("Weighted by local accuracy")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(IOSTheme.accent(scheme))
+                }
+            }
         }
     }
 
-    private func heroAccessibilityLabel(_ summary: ConsensusSummary) -> String {
+    private func heroAccessibilityLabel(
+        _ summary: ConsensusSummary,
+        condition: String,
+        todayHigh: Double?,
+        todayLow: Double?
+    ) -> String {
         var parts: [String] = []
         if let city = store.city {
             parts.append(city.name)
         }
         if let temp = summary.temperature {
             parts.append("consensus \(store.formatter.temperature(temp.median))")
-            if temp.count >= 2 {
-                parts.append("range \(store.formatter.temperature(temp.min)) to \(store.formatter.temperature(temp.max)) across \(temp.count) models")
-            }
+        }
+        parts.append(condition)
+        if let hi = todayHigh, let lo = todayLow, hi.isFinite, lo.isFinite {
+            parts.append("today high \(store.formatter.temperature(hi)), low \(store.formatter.temperature(lo))")
+        }
+        if let temp = summary.temperature, temp.count >= 2 {
+            parts.append("range \(store.formatter.temperature(temp.min)) to \(store.formatter.temperature(temp.max)) across \(temp.count) models")
         }
         if let conf = summary.confidence {
             parts.append("\(conf.label) agreement")
@@ -283,62 +323,97 @@ struct ModelsView: View {
         return parts.joined(separator: ", ")
     }
 
-    // MARK: - Insights Strip
+    // MARK: - Calm Hairline-Divided Insights
 
+    @ViewBuilder
     private var insightsStrip: some View {
-        let layout = useHorizontalInsights ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 10))
-        return layout {
-            if let window = store.outdoorWindow {
-                outdoorWindowCard(window)
-            }
+        let hasWindow = store.outdoorWindow != nil
+        let hasSplit: Bool = {
+            guard let split = store.biggestSplit else { return false }
+            return WeatherModel.named(split.highestModelID) != nil && WeatherModel.named(split.lowestModelID) != nil
+        }()
 
-            if let split = store.biggestSplit,
-               let high = WeatherModel.named(split.highestModelID),
-               let low = WeatherModel.named(split.lowestModelID) {
-                Button {
-                    store.scrubber.scrubbedHour = split.index
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.triangle.branch")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(IOSTheme.warning(scheme))
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Biggest split · \(store.timeLabels.dayTime(split.time))")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text("\(high.shortName) vs \(low.shortName) · \(store.formatter.delta(split.spread, metric: split.metric))")
-                                .font(.subheadline.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: false, vertical: true)
+        if hasWindow || hasSplit {
+            VStack(spacing: 0) {
+                HairlineDivider()
+                if useHorizontalInsights && hasWindow && hasSplit {
+                    HStack(alignment: .center, spacing: 0) {
+                        if let window = store.outdoorWindow {
+                            outdoorWindowRow(window)
+                                .padding(.trailing, 16)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        Spacer(minLength: 4)
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
+                        Rectangle()
+                            .fill(IOSTheme.hairline(scheme, contrast: contrast))
+                            .frame(width: contrast == .increased ? 1 : 0.5)
+                            .padding(.vertical, 8)
+                        if let split = store.biggestSplit,
+                           let high = WeatherModel.named(split.highestModelID),
+                           let low = WeatherModel.named(split.lowestModelID) {
+                            biggestSplitRow(split: split, high: high, low: low)
+                                .padding(.leading, 16)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(IOSTheme.elevated(scheme))
-                    )
-                    .contentShape(Rectangle())
+                } else {
+                    VStack(spacing: 0) {
+                        if let window = store.outdoorWindow {
+                            outdoorWindowRow(window)
+                        }
+                        if hasWindow && hasSplit {
+                            HairlineDivider()
+                        }
+                        if let split = store.biggestSplit,
+                           let high = WeatherModel.named(split.highestModelID),
+                           let low = WeatherModel.named(split.lowestModelID) {
+                            biggestSplitRow(split: split, high: high, low: low)
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Biggest model split at \(store.timeLabels.dayTime(split.time)): \(high.name) versus \(low.name), spread \(store.formatter.delta(split.spread, metric: split.metric))")
-                .accessibilityHint("Double-tap to jump chart to this hour.")
+                HairlineDivider()
             }
         }
     }
 
-    private func outdoorWindowCard(_ window: OutdoorWindow) -> some View {
+    private func biggestSplitRow(split: PeakDivergence, high: WeatherModel, low: WeatherModel) -> some View {
+        Button {
+            store.scrubber.scrubbedHour = split.index
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(IOSTheme.warning(scheme))
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Biggest split · \(store.timeLabels.dayTime(split.time))")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("\(high.shortName) vs \(low.shortName) · \(store.formatter.delta(split.spread, metric: split.metric))")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "scope")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Biggest model split at \(store.timeLabels.dayTime(split.time)): \(high.name) versus \(low.name), spread \(store.formatter.delta(split.spread, metric: split.metric))")
+        .accessibilityHint("Double-tap to jump chart to this hour.")
+    }
+
+    private func outdoorWindowRow(_ window: OutdoorWindow) -> some View {
         let presetMenu = Menu {
             ForEach(OutdoorPreset.allCases, id: \.self) { preset in
                 Button {
@@ -348,19 +423,35 @@ struct ModelsView: View {
                 }
             }
         } label: {
-            Text(store.outdoorPreset.label)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(IOSTheme.subtleFill(scheme)))
+            HStack(spacing: 4) {
+                Text(store.outdoorPreset.label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                Capsule().fill(IOSTheme.subtleFill(scheme))
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    IOSTheme.hairline(scheme, contrast: contrast),
+                    lineWidth: contrast == .increased ? 1 : 0.5
+                )
+            )
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .tint(.primary)
         .accessibilityLabel("Outdoor activity preset, \(store.outdoorPreset.label)")
         .accessibilityHint("Double-tap to choose a different outdoor preset.")
 
         let textContent = VStack(alignment: .leading, spacing: 2) {
             Text(window.preset.windowTitle)
-                .font(.caption.weight(.semibold))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Text(store.timeLabels.range(from: window.start, to: window.end))
@@ -372,11 +463,12 @@ struct ModelsView: View {
 
         return Group {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: window.preset.symbolName)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(IOSTheme.color(for: window.confidence, scheme: scheme))
+                            .frame(width: 20)
                             .accessibilityHidden(true)
                         textContent
                     }
@@ -387,20 +479,16 @@ struct ModelsView: View {
                     Image(systemName: window.preset.symbolName)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(IOSTheme.color(for: window.confidence, scheme: scheme))
+                        .frame(width: 20)
                         .accessibilityHidden(true)
                     textContent
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 8)
                     presetMenu
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(IOSTheme.elevated(scheme))
-        )
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
     }
 
     // MARK: - Severe Advisory Strip
@@ -481,8 +569,9 @@ struct ModelsView: View {
     }
 }
 
-/// Isolated model-chips strip observing `IOSScrubber` directly so tapping chips and dragging
-/// the chart immediately updates focused rings & scrubbed values without re-rendering all of `ModelsView`.
+/// Wrapping flow chip strip observing `IOSScrubber` directly so tapping chips and dragging
+/// the chart immediately updates focused rings & scrubbed values with consistent `°`/units
+/// and zero mid-word clipping on any screen width.
 private struct ModelChipsBar: View {
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var scrubber: IOSScrubber
@@ -492,78 +581,77 @@ private struct ModelChipsBar: View {
 
     var body: some View {
         let hour = scrubber.scrubbedHour ?? 0
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(store.applicableModels) { model in
-                    let isEnabled = store.isModelEnabled(model.id)
-                    let isFocused = scrubber.focusedModelID == model.id
-                    let currentValue = store.activeChartComparison?.sample(model.id, at: hour)?[store.metric]
-                    let status = store.statuses[model.id]
+        WrappingFlowLayout(horizontalSpacing: 5, verticalSpacing: 0) {
+            ForEach(store.applicableModels) { model in
+                let isEnabled = store.isModelEnabled(model.id)
+                let isFocused = scrubber.focusedModelID == model.id
+                let currentValue = store.activeChartComparison?.sample(model.id, at: hour)?[store.metric]
+                let status = store.statuses[model.id]
 
-                    Button {
-                        if isEnabled {
-                            scrubber.toggleModelFocus(model.id)
-                        } else {
-                            store.toggleModel(model.id)
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(isEnabled ? model.color(scheme) : Color.secondary.opacity(0.35))
-                                .frame(width: 7, height: 7)
-                                .accessibilityHidden(true)
-                            Text(model.shortName)
-                                .font(.footnote.weight(isFocused ? .semibold : .medium))
-                                .foregroundStyle(isEnabled ? .primary : .secondary)
+                Button {
+                    if isEnabled {
+                        scrubber.toggleModelFocus(model.id)
+                    } else {
+                        store.toggleModel(model.id)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(isEnabled ? model.color(scheme) : Color.secondary.opacity(0.35))
+                            .frame(width: 6.5, height: 6.5)
+                            .accessibilityHidden(true)
+                        Text(model.shortName)
+                            .font(.caption.weight(isFocused ? .semibold : .medium))
+                            .foregroundStyle(isEnabled ? .primary : .secondary)
+                            .fixedSize(horizontal: true, vertical: false)
+                        if let val = currentValue, val.isFinite, isEnabled {
+                            Text(store.formatter.chipValue(val, metric: store.metric))
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(isFocused ? .primary : .secondary)
                                 .fixedSize(horizontal: true, vertical: false)
-                            if let val = currentValue, val.isFinite, isEnabled {
-                                Text(store.formatter.compact(val, metric: store.metric))
-                                    .font(.caption.weight(.medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            } else if case .needsKey = status {
-                                Image(systemName: "key.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            } else if case .loading = status {
-                                ProgressView()
-                                    .controlSize(.mini)
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(minHeight: 34)
-                        .background(
-                            Capsule()
-                                .fill(isFocused ? model.color(scheme).opacity(0.16) : IOSTheme.subtleFill(scheme))
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    isFocused ? model.color(scheme) : IOSTheme.hairline(scheme, contrast: contrast),
-                                    lineWidth: isFocused ? 1.2 : (contrast == .increased ? 1 : 0.5)
-                                )
-                        )
-                        .opacity(isEnabled ? 1.0 : 0.55)
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button(isEnabled ? "Hide \(model.name)" : "Show \(model.name)") {
-                            store.toggleModel(model.id)
-                        }
-                        if isEnabled {
-                            Button(isFocused ? "Clear Focus" : "Focus \(model.name) vs Consensus") {
-                                scrubber.toggleModelFocus(model.id)
-                            }
+                        } else if case .needsKey = status {
+                            Image(systemName: "key.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        } else if case .loading = status {
+                            ProgressView()
+                                .controlSize(.mini)
                         }
                     }
-                    .accessibilityLabel(chipAccessibilityLabel(model: model, isEnabled: isEnabled, isFocused: isFocused, value: currentValue, status: status))
-                    .accessibilityHint(isEnabled ? "Double-tap to focus or clear focus. Long-press to hide." : "Double-tap to enable this model.")
-                    .accessibilityAddTraits(isFocused ? .isSelected : [])
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(minHeight: 30)
+                    .background(
+                        Capsule()
+                            .fill(isFocused ? model.color(scheme).opacity(0.16) : IOSTheme.subtleFill(scheme))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                isFocused ? model.color(scheme) : IOSTheme.hairline(scheme, contrast: contrast),
+                                lineWidth: isFocused ? 1.2 : (contrast == .increased ? 1 : 0.5)
+                            )
+                    )
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                    .opacity(isEnabled ? 1.0 : 0.55)
                 }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button(isEnabled ? "Hide \(model.name)" : "Show \(model.name)") {
+                        store.toggleModel(model.id)
+                    }
+                    if isEnabled {
+                        Button(isFocused ? "Clear Focus" : "Focus \(model.name) vs Consensus") {
+                            scrubber.toggleModelFocus(model.id)
+                        }
+                    }
+                }
+                .accessibilityLabel(chipAccessibilityLabel(model: model, isEnabled: isEnabled, isFocused: isFocused, value: currentValue, status: status))
+                .accessibilityHint(isEnabled ? "Double-tap to focus or clear focus. Long-press to hide." : "Double-tap to enable this model.")
+                .accessibilityAddTraits(isFocused ? .isSelected : [])
             }
-            .padding(.vertical, 2)
         }
     }
 

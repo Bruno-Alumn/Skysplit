@@ -2,8 +2,11 @@
 import SwiftUI
 
 /// Adaptive root view:
-/// - iPhone & narrow Split View / Slide Over / Stage Manager (`< 760 pt` or compact): minimalist top city header + bottom thumb-reachable tab bar (`Models`, `Radar`, `Accuracy`) + native sheets.
-/// - Wide iPadOS (`regular` horizontal size class AND actual width `>= 760 pt`): 2-pane `NavigationSplitView` with saved cities & glances sidebar + responsive detail workspace.
+/// - iPhone & narrow Split View / Slide Over / Stage Manager (`< 760 pt` or compact):
+///   native iOS `TabView` (adopting Liquid Glass on iOS 27) with native `NavigationStack` toolbars.
+/// - Wide iPadOS (`regular` horizontal size class AND actual width `>= 760 pt`):
+///   2-pane `NavigationSplitView` using native `.navigationTitle` and `.toolbar` slots so the
+///   system sidebar toggle, `+`, city title, section picker, Refresh, Share, and Settings align cleanly.
 struct RootView: View {
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var sync: IOSTailscaleSyncService
@@ -14,11 +17,6 @@ struct RootView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @ScaledMetric(relativeTo: .body) private var scaledToolbarIcon: CGFloat = 17
-    @ScaledMetric(relativeTo: .body) private var scaledTabIcon: CGFloat = 18
-
-    private var toolbarIconSize: CGFloat { min(scaledToolbarIcon, 24) }
-    private var tabIconSize: CGFloat { min(scaledTabIcon, 26) }
 
     @State private var showCitiesSheet = false
     @State private var showSettingsSheet = false
@@ -51,165 +49,134 @@ struct RootView: View {
         }
         .sheet(isPresented: $showCitiesSheet) {
             CitySearchSheet(store: store)
+                .pageSheetSizing()
         }
         .sheet(isPresented: $showSettingsSheet) {
             SettingsSyncSheet(store: store, sync: sync)
+                .pageSheetSizing()
         }
         .sheet(isPresented: $showShareSheet) {
             IOSShareSheet(items: [store.shareSummaryText()])
         }
     }
 
-    // MARK: - iPhone / Compact / Narrow Split View Layout
+    // MARK: - iPhone / Compact Native TabView + NavigationStack Chrome
 
     private func iPhoneLayout(availableWidth: CGFloat) -> some View {
         let isWideSinglePane = availableWidth >= 680 && !dynamicTypeSize.isAccessibilitySize
-        return VStack(spacing: 0) {
-            compactTopBar
-            HairlineDivider()
-
-            Group {
-                switch store.tab {
-                case .models:
-                    ModelsView(store: store, isRegularWidth: isWideSinglePane)
-                case .radar:
-                    RadarView(store: store, radar: store.radar, isRegularWidth: isWideSinglePane)
-                case .accuracy:
-                    AccuracyView(store: store, isRegularWidth: isWideSinglePane)
-                }
+        return TabView(selection: $store.tab) {
+            compactTabContainer {
+                ModelsView(store: store, isRegularWidth: isWideSinglePane)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .tabItem {
+                Label("Models", systemImage: "chart.xyaxis.line")
+            }
+            .tag(PopoverTab.models)
 
-            HairlineDivider()
-            compactBottomTabBar
+            compactTabContainer {
+                RadarView(store: store, radar: store.radar, isRegularWidth: isWideSinglePane)
+            }
+            .tabItem {
+                Label("Radar", systemImage: "dot.radiowaves.left.and.right")
+            }
+            .tag(PopoverTab.radar)
+
+            compactTabContainer {
+                AccuracyView(store: store, isRegularWidth: isWideSinglePane)
+            }
+            .tabItem {
+                Label("Accuracy", systemImage: "checkmark.seal")
+            }
+            .tag(PopoverTab.accuracy)
         }
-        .background(IOSTheme.background(scheme).ignoresSafeArea())
+        .tint(IOSTheme.accent(scheme))
     }
 
-    private var compactTopBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                showCitiesSheet = true
-            } label: {
-                HStack(spacing: 6) {
-                    if store.followsLocation {
-                        Image(systemName: "location.fill")
-                            .font(.caption)
-                            .foregroundStyle(IOSTheme.accent(scheme))
-                            .accessibilityHidden(true)
+    private func compactTabContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        NavigationStack {
+            content()
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        Button {
+                            showCitiesSheet = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                if store.followsLocation {
+                                    Image(systemName: "location.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(IOSTheme.accent(scheme))
+                                        .accessibilityHidden(true)
+                                }
+                                Text(store.city?.name ?? "Choose City")
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Image(systemName: "chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Active city \(store.city?.name ?? "none")")
+                        .accessibilityHint("Double-tap to switch or search cities.")
+                        .accessibilityAddTraits(.isHeader)
                     }
-                    Text(store.city?.name ?? "Choose City")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
-                }
-                .frame(minHeight: 40)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Active city \(store.city?.name ?? "none")")
-            .accessibilityHint("Double-tap to switch or search cities.")
-            .accessibilityAddTraits(.isHeader)
 
-            Spacer(minLength: 4)
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        if store.isOffline {
+                            Text("Offline")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(IOSTheme.warning(scheme))
+                                .accessibilityLabel("Offline mode")
+                        }
 
-            if store.isOffline {
-                Text("Offline")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(IOSTheme.warning(scheme))
-                    .accessibilityLabel("Offline mode")
-            }
+                        Button {
+                            showShareSheet = true
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .accessibilityLabel("Share forecast")
 
-            Button {
-                showShareSheet = true
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: toolbarIconSize, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: 42, height: 42)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Share forecast")
-
-            Button {
-                showSettingsSheet = true
-            } label: {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: toolbarIconSize, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .frame(width: 42, height: 42)
-                    if sync.isLocalNetworkDenied {
-                        Circle()
-                            .fill(IOSTheme.warning(scheme))
-                            .frame(width: 8, height: 8)
-                            .offset(x: -6, y: 7)
-                            .accessibilityHidden(true)
+                        Button {
+                            showSettingsSheet = true
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "slider.horizontal.3")
+                                if sync.isLocalNetworkDenied {
+                                    Circle()
+                                        .fill(IOSTheme.warning(scheme))
+                                        .frame(width: 7, height: 7)
+                                        .offset(x: 3, y: -3)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        }
+                        .accessibilityLabel(
+                            sync.isLocalNetworkDenied
+                                ? "Settings and Tailscale Sync, Local Network access needed"
+                                : "Settings and Tailscale Sync"
+                        )
                     }
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(sync.isLocalNetworkDenied ? "Settings and Tailscale Sync, Local Network access needed" : "Settings and Tailscale Sync")
         }
-        .padding(.horizontal, IOSTheme.horizontalPadding)
-        .padding(.vertical, 6)
-        .background(IOSTheme.background(scheme))
     }
 
-    private var compactBottomTabBar: some View {
-        HStack(spacing: 0) {
-            tabButton(.models, title: "Models", symbol: "chart.xyaxis.line")
-            tabButton(.radar, title: "Radar", symbol: "dot.radiowaves.left.and.right")
-            tabButton(.accuracy, title: "Accuracy", symbol: "checkmark.seal")
-        }
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .background(IOSTheme.background(scheme))
-    }
-
-    private func tabButton(_ tab: PopoverTab, title: String, symbol: String) -> some View {
-        let isSelected = store.tab == tab
-        return Button {
-            store.tab = tab
-        } label: {
-            VStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.system(size: tabIconSize, weight: isSelected ? .semibold : .regular))
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(.caption2.weight(isSelected ? .semibold : .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-            }
-            .padding(.horizontal, 6)
-            .foregroundStyle(isSelected ? IOSTheme.accent(scheme) : .secondary)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(title) tab")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    // MARK: - iPadOS Adaptive Layout (Regular 2-Pane Split)
+    // MARK: - iPadOS Adaptive Layout (Native NavigationSplitView + Native Toolbars)
 
     private var iPadLayout: some View {
-        let effectiveDetailWidth = detailWidth > 0 ? detailWidth : 640
-        let detailIsWide = effectiveDetailWidth >= 700 && !dynamicTypeSize.isAccessibilitySize
+        let effectiveDetailWidth = detailWidth > 0 ? detailWidth : 740
+        let detailIsWide = effectiveDetailWidth >= 680 && !dynamicTypeSize.isAccessibilitySize
 
         return NavigationSplitView(columnVisibility: $splitVisibility) {
             iPadSidebar
         } detail: {
-            VStack(spacing: 0) {
-                iPadDetailHeader(availableWidth: effectiveDetailWidth)
-                HairlineDivider()
+            NavigationStack {
                 Group {
                     switch store.tab {
                     case .models:
@@ -221,37 +188,90 @@ struct RootView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .measureWidth($detailWidth)
+                .background(IOSTheme.background(scheme))
+                .navigationTitle(store.city?.name ?? "Skysplit")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(store.city?.name ?? "Skysplit")
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            if let subtitle = store.city?.subtitle, !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isHeader)
+                    }
+
+                    ToolbarItem(placement: .principal) {
+                        Picker("Section", selection: $store.tab) {
+                            Text("Models").tag(PopoverTab.models)
+                            Text("Radar").tag(PopoverTab.radar)
+                            Text("Accuracy").tag(PopoverTab.accuracy)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: min(max(effectiveDetailWidth * 0.36, 220), 280))
+                        .accessibilityLabel("Workspace section")
+                    }
+
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        if store.isOffline {
+                            Text("Offline")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(IOSTheme.warning(scheme))
+                                .accessibilityLabel("Offline mode")
+                        }
+
+                        Button {
+                            store.refresh(force: true)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .accessibilityLabel("Refresh forecasts")
+
+                        Button {
+                            showShareSheet = true
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .accessibilityLabel("Share forecast")
+
+                        Button {
+                            showSettingsSheet = true
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "slider.horizontal.3")
+                                if sync.isLocalNetworkDenied {
+                                    Circle()
+                                        .fill(IOSTheme.warning(scheme))
+                                        .frame(width: 7, height: 7)
+                                        .offset(x: 3, y: -3)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        }
+                        .accessibilityLabel(
+                            sync.isLocalNetworkDenied
+                                ? "Settings and Sync, Local Network access needed"
+                                : "Settings and Sync"
+                        )
+                    }
+                }
             }
-            .measureWidth($detailWidth)
-            .background(IOSTheme.background(scheme))
         }
         .navigationSplitViewStyle(.balanced)
+        .tint(IOSTheme.accent(scheme))
     }
 
     private var iPadSidebar: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Skysplit")
-                    .font(.title3.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button {
-                    showCitiesSheet = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(IOSTheme.subtleFill(scheme)))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Add city")
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 16)
-            .padding(.bottom, 12)
-
-            HairlineDivider()
-
             ScrollView {
                 VStack(spacing: 4) {
                     let disambiguated = City.disambiguatedSaved(store.cities)
@@ -270,10 +290,18 @@ struct RootView: View {
                                 isSelected: isSelected
                             )
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
+                            .padding(.vertical, 9)
+                            .frame(minHeight: 52)
                             .background(
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .fill(isSelected ? IOSTheme.subtleFill(scheme) : Color.clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(
+                                        isSelected ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear,
+                                        lineWidth: 0.5
+                                    )
                             )
                             .contentShape(Rectangle())
                         }
@@ -284,18 +312,19 @@ struct RootView: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 10)
+                .padding(.vertical, 8)
             }
 
             HairlineDivider()
 
-            VStack(spacing: 8) {
+            VStack(spacing: 2) {
                 Button {
                     store.requestCurrentLocation()
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "location")
-                            .font(.footnote)
+                        Image(systemName: store.followsLocation ? "location.fill" : "location")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(store.followsLocation ? IOSTheme.accent(scheme) : .secondary)
                             .accessibilityHidden(true)
                         Text("Use Current Location")
                             .font(.subheadline.weight(.medium))
@@ -304,7 +333,7 @@ struct RootView: View {
                     }
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -329,17 +358,29 @@ struct RootView: View {
                             .accessibilityHidden(true)
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(sync.isLocalNetworkDenied ? "Settings and Sync, Local Network access needed" : "Settings and Tailscale Sync, \(sync.peers.count) peers")
             }
             .padding(.horizontal, 6)
-            .padding(.vertical, 10)
+            .padding(.vertical, 6)
         }
         .background(IOSTheme.elevated(scheme))
-        .navigationSplitViewColumnWidth(min: 240, ideal: 276, max: 320)
+        .navigationTitle("Skysplit")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showCitiesSheet = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("Add city")
+            }
+        }
+        .navigationSplitViewColumnWidth(min: 248, ideal: 280, max: 324)
     }
 
     @ViewBuilder
@@ -357,11 +398,11 @@ struct RootView: View {
                 }
                 if let glance, let temp = glance.temperature {
                     HStack(spacing: 6) {
-                        if let conf = glance.confidence {
-                            Circle()
-                                .fill(IOSTheme.color(for: conf, scheme: scheme))
-                                .frame(width: 8, height: 8)
-                        }
+                        Image(systemName: glance.symbolName)
+                            .symbolRenderingMode(.hierarchical)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
                         Text(store.formatter.temperature(temp.median))
                             .font(.headline.weight(.medium))
                             .monospacedDigit()
@@ -387,15 +428,16 @@ struct RootView: View {
                 Spacer(minLength: 6)
                 if let glance, let temp = glance.temperature {
                     HStack(spacing: 6) {
-                        if let conf = glance.confidence {
-                            Circle()
-                                .fill(IOSTheme.color(for: conf, scheme: scheme))
-                                .frame(width: 7, height: 7)
-                        }
+                        Image(systemName: glance.symbolName)
+                            .symbolRenderingMode(.hierarchical)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
                         Text(store.formatter.temperature(temp.median))
                             .font(.headline.weight(.medium))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
+                            .frame(minWidth: 34, alignment: .trailing)
                     }
                 }
             }
@@ -406,6 +448,7 @@ struct RootView: View {
         var parts = [city.name]
         if !detail.isEmpty { parts.append(detail) }
         if let glance, let temp = glance.temperature {
+            parts.append(IOSTheme.conditionLabel(for: glance.symbolName))
             parts.append(store.formatter.temperature(temp.median))
             if let conf = glance.confidence {
                 parts.append("\(conf.label) agreement")
@@ -422,89 +465,5 @@ struct RootView: View {
     private var sidebarSyncText: String {
         if sync.isLocalNetworkDenied { return "Local Network needed" }
         return sync.isEnabled ? "Tailscale Sync · \(sync.peers.count) peers" : "Settings & Sync"
-    }
-
-    private func iPadDetailHeader(availableWidth: CGFloat) -> some View {
-        let useCompactHeader = availableWidth < 600 || dynamicTypeSize.isAccessibilitySize
-        let hPad: CGFloat = availableWidth >= 700 ? 28 : IOSTheme.horizontalPadding
-
-        return Group {
-            if useCompactHeader {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        detailCityTitle
-                        Spacer(minLength: 8)
-                        detailHeaderActions
-                    }
-                    detailTabSwitcher
-                }
-            } else {
-                HStack(spacing: 14) {
-                    detailCityTitle
-                    Spacer(minLength: 8)
-                    detailTabSwitcher
-                        .frame(minWidth: 210, maxWidth: 280)
-                    detailHeaderActions
-                }
-            }
-        }
-        .padding(.horizontal, hPad)
-        .padding(.vertical, 12)
-        .background(IOSTheme.background(scheme))
-    }
-
-    private var detailCityTitle: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(store.city?.name ?? "Skysplit")
-                .font(.title3.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .accessibilityAddTraits(.isHeader)
-            if let subtitle = store.city?.subtitle, !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    private var detailTabSwitcher: some View {
-        IOSSegmentedBar(
-            items: [PopoverTab.models, PopoverTab.radar, PopoverTab.accuracy],
-            selection: $store.tab
-        ) { tab in
-            switch tab {
-            case .models: return "Models"
-            case .radar: return "Radar"
-            case .accuracy: return "Accuracy"
-            }
-        }
-    }
-
-    private var detailHeaderActions: some View {
-        HStack(spacing: 4) {
-            Button {
-                store.refresh(force: true)
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: toolbarIconSize, weight: .medium))
-                    .frame(width: 42, height: 42)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Refresh forecasts")
-
-            Button {
-                showShareSheet = true
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: toolbarIconSize, weight: .medium))
-                    .frame(width: 42, height: 42)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Share forecast")
-        }
     }
 }

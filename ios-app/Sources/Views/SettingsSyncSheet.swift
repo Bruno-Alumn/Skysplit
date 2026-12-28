@@ -2,7 +2,9 @@
 import SwiftUI
 import UIKit
 
-/// Units, Display preferences, Outdoor preset, and encrypted Tailscale Sync management sheet.
+/// Human-first Settings sheet: leads with Units and Forecast & Radar preferences,
+/// then organizes Tailscale Sync and Home Assistant API as clean native NavigationLink detail pages
+/// with one unified status indicator style and auto-saving framed inputs.
 struct SettingsSyncSheet: View {
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var sync: IOSTailscaleSyncService
@@ -12,24 +14,17 @@ struct SettingsSyncSheet: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    @State private var passphraseDraft = ""
-    @State private var aemetKeyDraft = ""
-    @State private var newPeerHost = ""
-    @State private var hasCopiedHAEndpoint = false
-
     var body: some View {
         NavigationStack {
             Form {
                 if sync.isLocalNetworkDenied {
                     localNetworkDeniedSection
                 }
-                tailscaleSyncSection
-                homeAssistantSection
-                peersSection
                 unitsSection
                 featuresSection
+                integrationsSection
             }
-            .navigationTitle("Settings & Sync")
+            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -38,20 +33,98 @@ struct SettingsSyncSheet: View {
                 }
             }
             .onAppear {
-                passphraseDraft = sync.passphrase
-                aemetKeyDraft = sync.aemetKey
                 sync.beginDiscovery()
             }
             .onDisappear {
                 sync.endDiscovery()
             }
-            .task(id: hasCopiedHAEndpoint) {
-                guard hasCopiedHAEndpoint else { return }
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                if !Task.isCancelled {
-                    hasCopiedHAEndpoint = false
+        }
+        .pageSheetSizing()
+    }
+
+    // MARK: - Units & Forecast (First Viewport!)
+
+    private var unitsSection: some View {
+        Section("Units") {
+            Picker("Temperature", selection: $store.temperatureUnit) {
+                ForEach(TemperatureUnit.allCases, id: \.self) { unit in
+                    Text(unit.symbol).tag(unit)
                 }
             }
+            Picker("Wind Speed", selection: $store.windUnit) {
+                ForEach(WindUnit.allCases, id: \.self) { unit in
+                    Text(unit.symbol).tag(unit)
+                }
+            }
+            Picker("Precipitation", selection: $store.precipitationUnit) {
+                ForEach(PrecipitationUnit.allCases, id: \.self) { unit in
+                    Text(unit.symbol).tag(unit)
+                }
+            }
+            Picker("Pressure", selection: $store.pressureUnit) {
+                ForEach(PressureUnit.allCases, id: \.self) { unit in
+                    Text(unit.symbol).tag(unit)
+                }
+            }
+            Picker("Clock", selection: $store.clockFormat) {
+                Text("System").tag(ClockFormat.system)
+                Text("24-hour").tag(ClockFormat.h24)
+                Text("12-hour").tag(ClockFormat.h12)
+            }
+        }
+    }
+
+    private var featuresSection: some View {
+        Section("Forecast & Radar") {
+            Picker("Outdoor Preset", selection: $store.outdoorPreset) {
+                ForEach(OutdoorPreset.allCases, id: \.self) { preset in
+                    Text(preset.label).tag(preset)
+                }
+            }
+            Toggle("Show Air Quality & Pollen", isOn: $store.showAirQuality)
+                .tint(IOSTheme.accent(scheme))
+            Toggle("Saved City Pins on Radar", isOn: $store.radarCityPins)
+                .tint(IOSTheme.accent(scheme))
+        }
+    }
+
+    // MARK: - Sync & Integrations (Clean NavigationLinks + Unified Status Style)
+
+    private var integrationsSection: some View {
+        Section {
+            NavigationLink {
+                TailscaleSyncDetailView(store: store, sync: sync)
+            } label: {
+                HStack(spacing: 10) {
+                    Text("Tailscale & LAN Sync")
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    SettingsStatusBadge(
+                        text: tailscaleSummaryText,
+                        dotColor: tailscaleStatusDotColor,
+                        textColor: tailscaleStatusTextColor
+                    )
+                }
+            }
+
+            NavigationLink {
+                HomeAssistantDetailView(sync: sync)
+            } label: {
+                HStack(spacing: 10) {
+                    Text("Home Assistant API")
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    SettingsStatusBadge(
+                        text: homeAssistantSummaryText,
+                        dotColor: homeAssistantStatusDotColor,
+                        textColor: homeAssistantStatusTextColor
+                    )
+                }
+            }
+        } header: {
+            Text("Sync & Integrations")
+        } footer: {
+            Text("Sync saved cities, units, and 30-day accuracy across your devices, or connect Skysplit to Home Assistant on your private network.")
         }
     }
 
@@ -71,7 +144,7 @@ struct SettingsSyncSheet: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .accessibilityAddTraits(.isHeader)
-                        Text("Allow Local Network access in Settings → Privacy & Security → Local Network so Skysplit can discover devices, sync accuracy, and serve the Home Assistant API.")
+                        Text("Allow Local Network access in Settings → Privacy & Security → Local Network so Skysplit can sync with your devices and serve Home Assistant.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -127,380 +200,367 @@ struct SettingsSyncSheet: View {
         )
     }
 
-    // MARK: - Tailscale Sync
+    // MARK: - Unified Status Helpers
 
-    private var tailscaleSyncSection: some View {
-        Section {
-            Toggle(
-                "Tailscale & LAN Sync",
-                isOn: Binding(
-                    get: { sync.isEnabled },
-                    set: { sync.setEnabled($0) }
-                )
+    private var tailscaleSummaryText: String {
+        if sync.isLocalNetworkDenied { return "Permission needed" }
+        guard sync.isEnabled else { return "Off" }
+        switch sync.listener {
+        case .listening:
+            let n = sync.peers.count
+            return n > 0 ? "On · \(n) \(n == 1 ? "peer" : "peers")" : "Listening"
+        case .starting:
+            return "Starting…"
+        case .failed:
+            return "Unavailable"
+        case .off:
+            return "Off"
+        }
+    }
+
+    private var tailscaleStatusDotColor: Color {
+        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
+        guard sync.isEnabled else { return .secondary.opacity(0.45) }
+        switch sync.listener {
+        case .listening: return IOSTheme.color(for: .high, scheme: scheme)
+        case .failed: return IOSTheme.warning(scheme)
+        case .starting, .off: return .secondary.opacity(0.45)
+        }
+    }
+
+    private var tailscaleStatusTextColor: Color {
+        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
+        return .secondary
+    }
+
+    private var homeAssistantSummaryText: String {
+        if sync.isLocalNetworkDenied { return "Permission needed" }
+        switch sync.homeAssistantListener {
+        case .listening: return "Active"
+        case .starting: return "Starting…"
+        case .failed: return "Unavailable"
+        case .off: return "Off"
+        }
+    }
+
+    private var homeAssistantStatusDotColor: Color {
+        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
+        switch sync.homeAssistantListener {
+        case .listening: return IOSTheme.color(for: .high, scheme: scheme)
+        case .failed: return IOSTheme.warning(scheme)
+        case .starting, .off: return .secondary.opacity(0.45)
+        }
+    }
+
+    private var homeAssistantStatusTextColor: Color {
+        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
+        return .secondary
+    }
+}
+
+// MARK: - Unified Status Badge (Single Consistent Indicator Pattern)
+
+private struct SettingsStatusBadge: View {
+    let text: String
+    let dotColor: Color
+    var textColor: Color = .secondary
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(textColor)
+                .lineLimit(1)
+        }
+    }
+}
+
+// MARK: - Framed Input Field Modifier
+
+private struct SettingsInputFrame: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(IOSTheme.subtleFill(scheme))
             )
-            .tint(IOSTheme.accent(scheme))
-
-            keyValueRow(
-                title: "Status",
-                value: listenerText,
-                valueColor: sync.listener == .listening ? IOSTheme.color(for: .high, scheme: scheme) : .secondary
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(IOSTheme.hairline(scheme, contrast: contrast), lineWidth: 0.75)
             )
+    }
+}
 
-            if let addr = sync.localAddress {
-                keyValueRow(
-                    title: "Tailnet IP",
-                    value: addr,
-                    valueColor: .secondary,
-                    monospaced: true
+// MARK: - Tailscale & LAN Sync Detail Screen
+
+private struct TailscaleSyncDetailView: View {
+    @ObservedObject var store: IOSWeatherStore
+    @ObservedObject var sync: IOSTailscaleSyncService
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    @State private var passphraseDraft = ""
+    @State private var aemetKeyDraft = ""
+    @State private var newPeerHost = ""
+    @State private var savedConfirmation: String?
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(
+                    "Enable Sync",
+                    isOn: Binding(
+                        get: { sync.isEnabled },
+                        set: { sync.setEnabled($0) }
+                    )
                 )
+                .tint(IOSTheme.accent(scheme))
+
+                HStack {
+                    Text("Status")
+                    Spacer()
+                    SettingsStatusBadge(
+                        text: listenerText,
+                        dotColor: listenerDotColor
+                    )
+                }
+
+                if let addr = sync.localAddress {
+                    HStack {
+                        Text("Device IP")
+                        Spacer()
+                        Text(addr)
+                            .font(.system(.subheadline, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
+
+                if let failure = sync.failure {
+                    Text(failure)
+                        .font(.caption)
+                        .foregroundStyle(IOSTheme.color(for: .low, scheme: scheme))
+                }
+            } footer: {
+                Text("Encrypted device-to-device sync over your Tailscale network or Wi-Fi.")
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Passphrase")
-                        .font(.subheadline)
-                    Spacer()
-                    Button("Generate") {
-                        sync.generatePassphrase()
-                        passphraseDraft = sync.passphrase
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Sync Passphrase")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Button("Generate") {
+                            sync.generatePassphrase()
+                            passphraseDraft = sync.passphrase
+                            showSaved("Passphrase updated")
+                        }
+                        .font(.caption.weight(.semibold))
                     }
-                    .font(.caption.weight(.semibold))
-                }
-                HStack {
                     SecureField("Default tailnet encryption", text: $passphraseDraft)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    if passphraseDraft != sync.passphrase {
-                        Button("Save") {
-                            sync.savePassphrase(passphraseDraft)
-                        }
-                        .font(.caption.weight(.semibold))
-                    }
+                        .submitLabel(.done)
+                        .onSubmit { commitPassphrase() }
+                        .modifier(SettingsInputFrame())
                 }
-            }
+                .padding(.vertical, 2)
 
-            Toggle(
-                "Sync Private API Keys (AEMET)",
-                isOn: Binding(
-                    get: { sync.syncsAPIKeys },
-                    set: { sync.setSyncsAPIKeys($0) }
+                Toggle(
+                    "Sync Private API Keys (AEMET)",
+                    isOn: Binding(
+                        get: { sync.syncsAPIKeys },
+                        set: { sync.setSyncsAPIKeys($0) }
+                    )
                 )
-            )
-            .tint(IOSTheme.accent(scheme))
+                .tint(IOSTheme.accent(scheme))
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("AEMET OpenData API Key (Spain)")
-                    .font(.subheadline)
-                HStack {
-                    SecureField("Optional — synced from Mac/Android", text: $aemetKeyDraft)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("AEMET OpenData Key (Spain)")
+                        .font(.subheadline.weight(.medium))
+                    SecureField("Optional — synced from Mac or Android", text: $aemetKeyDraft)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    if aemetKeyDraft != sync.aemetKey {
-                        Button("Save") {
-                            sync.saveAEMETKey(aemetKeyDraft)
-                        }
-                        .font(.caption.weight(.semibold))
-                    }
+                        .submitLabel(.done)
+                        .onSubmit { commitAEMETKey() }
+                        .modifier(SettingsInputFrame())
                 }
-            }
+                .padding(.vertical, 2)
 
-            if let failure = sync.failure {
-                Text(failure)
-                    .font(.caption)
-                    .foregroundStyle(IOSTheme.color(for: .low, scheme: scheme))
-            }
-        } header: {
-            Text("Tailscale Sync")
-        } footer: {
-            Text("End-to-end encrypted with AES-256-GCM over TCP port 47835. Syncs saved cities, enabled models, 30-day accuracy history, units, and optional AEMET API key with Skysplit on Mac and Android.")
-        }
-    }
-
-    // MARK: - Home Assistant Local API & Accuracy Mesh
-
-    private var homeAssistantSection: some View {
-        Section {
-            adaptiveRow(title: "Local API Status") {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(homeAssistantStatusColor)
-                        .frame(width: 8, height: 8)
-                        .accessibilityHidden(true)
-                    Text(homeAssistantListenerText)
-                        .foregroundStyle(sync.homeAssistantListener == .listening ? IOSTheme.color(for: .high, scheme: scheme) : .secondary)
-                        .multilineTextAlignment(dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+                if let savedConfirmation {
+                    Label(savedConfirmation, systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(IOSTheme.color(for: .high, scheme: scheme))
                 }
+            } header: {
+                Text("Encryption & Regional Keys")
+            } footer: {
+                Text("Changes save automatically when you press Done or leave this screen.")
             }
 
-            adaptiveRow(title: "Accuracy Mesh") {
-                Text(accuracyMeshStatusText)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(sync.isEnabled ? IOSTheme.color(for: .high, scheme: scheme) : .secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule().fill(
-                            (sync.isEnabled ? IOSTheme.color(for: .high, scheme: scheme) : Color.secondary)
-                                .opacity(scheme == .dark ? 0.18 : 0.12)
-                        )
-                    )
-            }
-
-            if let endpoint = sync.homeAssistantEndpointURL {
-                let copyButton = Button(hasCopiedHAEndpoint ? "Copied" : "Copy") {
-                    UIPasteboard.general.string = endpoint
-                    hasCopiedHAEndpoint = true
+            Section("Devices") {
+                HStack(spacing: 8) {
+                    TextField("Tailscale IP or hostname", text: $newPeerHost)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit { addPeer() }
+                        .modifier(SettingsInputFrame())
+                    Button("Add") { addPeer() }
+                        .font(.subheadline.weight(.semibold))
+                        .disabled(newPeerHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityLabel("Add manual peer")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .accessibilityLabel(hasCopiedHAEndpoint ? "Copied Home Assistant endpoint URL" : "Copy Home Assistant endpoint URL")
 
-                if dynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Endpoint URL")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(endpoint)
-                            .font(.system(.subheadline, design: .monospaced))
-                            .textSelection(.enabled)
-                        copyButton
-                    }
+                if sync.peers.isEmpty {
+                    Text("No devices found yet. Enter a Tailscale IP or open Skysplit on the same Wi-Fi.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 } else {
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Endpoint URL")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Text(endpoint)
-                                .font(.system(.subheadline, design: .monospaced))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .textSelection(.enabled)
-                        }
-                        Spacer(minLength: 6)
-                        copyButton
-                    }
-                }
-            }
-        } header: {
-            Text("Home Assistant API")
-        } footer: {
-            Text(homeAssistantFooterText)
-        }
-    }
-
-    private var peersSection: some View {
-        Section("Devices") {
-            HStack {
-                TextField("Tailscale IP or MagicDNS host", text: $newPeerHost)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("Add") {
-                    sync.addManualPeer(newPeerHost)
-                    newPeerHost = ""
-                }
-                .disabled(newPeerHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("Add manual peer")
-            }
-
-            if sync.peers.isEmpty {
-                Text("No peers found yet. Add your Mac or Android Tailscale IP (100.x.y.z), or keep Skysplit open on the same Wi-Fi.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(sync.peers) { peer in
-                    let syncButton = Button {
-                        Task { await sync.sync(peer) }
-                    } label: {
-                        if case .syncing = sync.activity[peer.id] {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Sync")
-                                .font(.caption.weight(.semibold))
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!sync.isEnabled)
-                    .accessibilityLabel("Sync with \(peer.name)")
-
-                    Group {
-                        if dynamicTypeSize.isAccessibilitySize {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(peer.name)
-                                    .font(.body.weight(.medium))
-                                Text(peerSubtitle(peer))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                syncButton
+                    ForEach(sync.peers) { peer in
+                        let syncButton = Button {
+                            Task { await sync.sync(peer) }
+                        } label: {
+                            if case .syncing = sync.activity[peer.id] {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("Sync")
+                                    .font(.caption.weight(.semibold))
                             }
-                        } else {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!sync.isEnabled)
+                        .accessibilityLabel("Sync with \(peer.name)")
+
+                        Group {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 6) {
                                     Text(peer.name)
-                                        .font(.subheadline.weight(.medium))
+                                        .font(.body.weight(.medium))
                                     Text(peerSubtitle(peer))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
+                                    syncButton
                                 }
-                                Spacer()
-                                syncButton
+                            } else {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(peer.name)
+                                            .font(.subheadline.weight(.medium))
+                                        Text(peerSubtitle(peer))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    syncButton
+                                }
+                            }
+                        }
+                        .swipeActions(edge: .trailing) {
+                            if let manual = peer.manualEntry {
+                                Button(role: .destructive) {
+                                    sync.removeManualPeer(manual)
+                                } label: {
+                                    Label("Remove", systemImage: "trash")
+                                }
                             }
                         }
                     }
-                    .swipeActions(edge: .trailing) {
-                        if let manual = peer.manualEntry {
-                            Button(role: .destructive) {
-                                sync.removeManualPeer(manual)
-                            } label: {
-                                Label("Remove", systemImage: "trash")
+
+                    Button {
+                        sync.syncAll()
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if sync.isSyncingAll {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("Sync All Devices Now")
+                                    .fontWeight(.semibold)
                             }
+                            Spacer()
                         }
                     }
+                    .disabled(!sync.isEnabled || sync.isSyncingAll)
                 }
-
-                Button {
-                    sync.syncAll()
-                } label: {
-                    HStack {
-                        Spacer()
-                        if sync.isSyncingAll {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Sync All Devices Now")
-                                .fontWeight(.semibold)
-                        }
-                        Spacer()
-                    }
-                }
-                .disabled(!sync.isEnabled || sync.isSyncingAll)
+            }
+        }
+        .navigationTitle("Tailscale & LAN Sync")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            passphraseDraft = sync.passphrase
+            aemetKeyDraft = sync.aemetKey
+        }
+        .onDisappear {
+            commitPendingDrafts()
+        }
+        .task(id: savedConfirmation) {
+            guard savedConfirmation != nil else { return }
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if !Task.isCancelled {
+                savedConfirmation = nil
             }
         }
     }
 
-    // MARK: - Units & Features
+    private func addPeer() {
+        let trimmed = newPeerHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        sync.addManualPeer(trimmed)
+        newPeerHost = ""
+    }
 
-    private var unitsSection: some View {
-        Section("Units") {
-            Picker("Temperature", selection: $store.temperatureUnit) {
-                ForEach(TemperatureUnit.allCases, id: \.self) { unit in
-                    Text(unit.symbol).tag(unit)
-                }
-            }
-            Picker("Wind Speed", selection: $store.windUnit) {
-                ForEach(WindUnit.allCases, id: \.self) { unit in
-                    Text(unit.symbol).tag(unit)
-                }
-            }
-            Picker("Precipitation", selection: $store.precipitationUnit) {
-                ForEach(PrecipitationUnit.allCases, id: \.self) { unit in
-                    Text(unit.symbol).tag(unit)
-                }
-            }
-            Picker("Pressure", selection: $store.pressureUnit) {
-                ForEach(PressureUnit.allCases, id: \.self) { unit in
-                    Text(unit.symbol).tag(unit)
-                }
-            }
-            Picker("Clock", selection: $store.clockFormat) {
-                Text("System").tag(ClockFormat.system)
-                Text("24-hour").tag(ClockFormat.h24)
-                Text("12-hour").tag(ClockFormat.h12)
-            }
+    private func commitPassphrase() {
+        guard passphraseDraft != sync.passphrase else { return }
+        sync.savePassphrase(passphraseDraft)
+        showSaved("Passphrase saved")
+    }
+
+    private func commitAEMETKey() {
+        guard aemetKeyDraft != sync.aemetKey else { return }
+        sync.saveAEMETKey(aemetKeyDraft)
+        showSaved("AEMET key saved")
+    }
+
+    private func commitPendingDrafts() {
+        if passphraseDraft != sync.passphrase {
+            sync.savePassphrase(passphraseDraft)
+        }
+        if aemetKeyDraft != sync.aemetKey {
+            sync.saveAEMETKey(aemetKeyDraft)
         }
     }
 
-    private var featuresSection: some View {
-        Section("Forecast & Radar") {
-            Picker("Outdoor Preset", selection: $store.outdoorPreset) {
-                ForEach(OutdoorPreset.allCases, id: \.self) { preset in
-                    Text(preset.label).tag(preset)
-                }
-            }
-            Toggle("Show Air Quality & Pollen", isOn: $store.showAirQuality)
-                .tint(IOSTheme.accent(scheme))
-            Toggle("Saved City Pins on Radar", isOn: $store.radarCityPins)
-                .tint(IOSTheme.accent(scheme))
-        }
-    }
-
-    // MARK: - Adaptive Form Row Helpers
-
-    private func keyValueRow(
-        title: String,
-        value: String,
-        valueColor: Color,
-        monospaced: Bool = false
-    ) -> some View {
-        adaptiveRow(title: title) {
-            Text(value)
-                .font(monospaced ? .system(.subheadline, design: .monospaced) : .subheadline)
-                .foregroundStyle(valueColor)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    @ViewBuilder
-    private func adaptiveRow<Content: View>(title: String, @ViewBuilder trailing: () -> Content) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                trailing()
-            }
-            .accessibilityElement(children: .combine)
-        } else {
-            HStack {
-                Text(title)
-                Spacer(minLength: 8)
-                trailing()
-            }
-            .accessibilityElement(children: .combine)
-        }
+    private func showSaved(_ message: String) {
+        savedConfirmation = message
     }
 
     private var listenerText: String {
         switch sync.listener {
         case .off: return "Off"
         case .starting: return "Starting…"
-        case .listening: return "Listening · :47835"
+        case .listening: return "Listening"
         case let .failed(msg): return sync.isLocalNetworkDenied ? "Permission needed" : msg
         }
     }
 
-    private var homeAssistantListenerText: String {
-        switch sync.homeAssistantListener {
-        case .off: return "Off"
-        case .starting: return "Starting…"
-        case .listening: return "Listening · :\(HomeAssistantAPI.defaultPort)"
-        case let .failed(msg): return sync.isLocalNetworkDenied ? "Permission needed" : msg
-        }
-    }
-
-    private var homeAssistantStatusColor: Color {
-        switch sync.homeAssistantListener {
+    private var listenerDotColor: Color {
+        switch sync.listener {
         case .listening: return IOSTheme.color(for: .high, scheme: scheme)
         case .failed: return IOSTheme.warning(scheme)
-        case .off, .starting: return .secondary.opacity(0.5)
+        case .off, .starting: return .secondary.opacity(0.45)
         }
-    }
-
-    private var accuracyMeshStatusText: String {
-        guard sync.isEnabled else { return "Mesh off" }
-        if sync.accuracyMeshCityCount > 0 {
-            let count = sync.accuracyMeshCityCount
-            return "Mesh · \(count == 1 ? "1 city" : "\(count) cities")"
-        }
-        return "Mesh active"
-    }
-
-    private var homeAssistantFooterText: String {
-        if !sync.isEnabled {
-            return "Turn Tailscale Sync on to merge verified accuracy across devices and expose the read-only Home Assistant JSON API on port \(HomeAssistantAPI.defaultPort)."
-        }
-        if let lastMesh = sync.lastAccuracyMeshSync {
-            let age = IOSTailscaleSyncService.relativeAge(lastMesh, now: Date())
-            return "Read-only GET endpoints (/api/v1/health, /cities, /weather, /accuracy) accessible only on loopback, Tailscale, and private LAN with zero secrets. Accuracy mesh merged \(age)."
-        }
-        return "Read-only GET endpoints (/api/v1/health, /cities, /weather, /accuracy) accessible only on loopback, Tailscale, and private LAN with zero secrets. Pauses cleanly when Skysplit moves to the background."
     }
 
     private func peerSubtitle(_ peer: SyncPeer) -> String {
@@ -517,5 +577,124 @@ struct SettingsSyncSheet: View {
             return "Last synced \(store.localTimeLabels.time(last))"
         }
         return peer.address ?? "Local network"
+    }
+}
+
+// MARK: - Home Assistant Local API Detail Screen
+
+private struct HomeAssistantDetailView: View {
+    @ObservedObject var sync: IOSTailscaleSyncService
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var hasCopiedEndpoint = false
+
+    var body: some View {
+        Form {
+            Section {
+                HStack {
+                    Text("Local API")
+                    Spacer()
+                    SettingsStatusBadge(
+                        text: listenerText,
+                        dotColor: listenerDotColor
+                    )
+                }
+
+                HStack {
+                    Text("Accuracy Mesh")
+                    Spacer()
+                    SettingsStatusBadge(
+                        text: meshText,
+                        dotColor: sync.isEnabled ? IOSTheme.color(for: .high, scheme: scheme) : .secondary.opacity(0.45)
+                    )
+                }
+
+                if let endpoint = sync.homeAssistantEndpointURL {
+                    let copyButton = Button(hasCopiedEndpoint ? "Copied" : "Copy") {
+                        UIPasteboard.general.string = endpoint
+                        hasCopiedEndpoint = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel(hasCopiedEndpoint ? "Copied endpoint URL" : "Copy endpoint URL")
+
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Endpoint URL")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(endpoint)
+                                .font(.system(.subheadline, design: .monospaced))
+                                .textSelection(.enabled)
+                            copyButton
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Endpoint URL")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(endpoint)
+                                    .font(.system(.subheadline, design: .monospaced))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .textSelection(.enabled)
+                            }
+                            Spacer(minLength: 6)
+                            copyButton
+                        }
+                    }
+                }
+            } footer: {
+                Text(footerText)
+            }
+        }
+        .navigationTitle("Home Assistant API")
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: hasCopiedEndpoint) {
+            guard hasCopiedEndpoint else { return }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if !Task.isCancelled {
+                hasCopiedEndpoint = false
+            }
+        }
+    }
+
+    private var listenerText: String {
+        switch sync.homeAssistantListener {
+        case .off: return "Off"
+        case .starting: return "Starting…"
+        case .listening: return "Active · :\(HomeAssistantAPI.defaultPort)"
+        case let .failed(msg): return sync.isLocalNetworkDenied ? "Permission needed" : msg
+        }
+    }
+
+    private var listenerDotColor: Color {
+        switch sync.homeAssistantListener {
+        case .listening: return IOSTheme.color(for: .high, scheme: scheme)
+        case .failed: return IOSTheme.warning(scheme)
+        case .off, .starting: return .secondary.opacity(0.45)
+        }
+    }
+
+    private var meshText: String {
+        guard sync.isEnabled else { return "Off" }
+        if sync.accuracyMeshCityCount > 0 {
+            let c = sync.accuracyMeshCityCount
+            return "\(c) \(c == 1 ? "city" : "cities")"
+        }
+        return "Active"
+    }
+
+    private var footerText: String {
+        if !sync.isEnabled {
+            return "Enable Tailscale & LAN Sync to serve read-only weather and accuracy JSON for Home Assistant on your private network."
+        }
+        if let lastMesh = sync.lastAccuracyMeshSync {
+            let age = IOSTailscaleSyncService.relativeAge(lastMesh, now: Date())
+            return "Read-only local JSON API with no secrets exposed. Accuracy mesh merged \(age)."
+        }
+        return "Read-only local JSON API available on loopback, Tailscale, and private Wi-Fi with no secrets exposed."
     }
 }

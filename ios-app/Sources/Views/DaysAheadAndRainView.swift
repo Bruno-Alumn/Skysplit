@@ -8,9 +8,9 @@ struct DaysAheadAndRainView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .footnote) private var scaledDayLabelWidth: CGFloat = 74
+    @ScaledMetric(relativeTo: .footnote) private var scaledDayLabelWidth: CGFloat = 76
     @ScaledMetric(relativeTo: .footnote) private var scaledTempWidth: CGFloat = 46
-    @ScaledMetric(relativeTo: .caption) private var scaledRainLabelWidth: CGFloat = 68
+    @ScaledMetric(relativeTo: .caption) private var scaledRainLabelWidth: CGFloat = 82
 
     @State private var containerWidth: CGFloat = 0
 
@@ -78,7 +78,7 @@ struct DaysAheadAndRainView: View {
                 VStack(spacing: 6) {
                     ForEach(rain.rows, id: \.modelID) { row in
                         if let model = WeatherModel.named(row.modelID) {
-                            let modelColor = model.color(scheme)
+                            let modelDotColor = model.color(scheme)
                             let bar = Canvas { context, size in
                                 guard size.width > 2, size.height > 2 else { return }
                                 context.fill(
@@ -90,11 +90,11 @@ struct DaysAheadAndRainView: View {
                                 let barW = max(slotW - 1, 2)
                                 for idx in 0..<row.amounts.count {
                                     if let mm = row.amounts[idx], mm.isFinite, ConsensusEngine.isRain(mm) {
-                                        let intensity = min(max((mm / 4.0).squareRoot(), 0.25), 1.0)
+                                        let barColor = IOSTheme.rainIntensityColor(mm: mm, scheme: scheme)
                                         let rect = CGRect(x: CGFloat(idx) * slotW, y: 0, width: barW, height: size.height)
                                         context.fill(
                                             Path(roundedRect: rect, cornerRadius: 2),
-                                            with: .color(modelColor.opacity(0.35 + 0.65 * intensity))
+                                            with: .color(barColor)
                                         )
                                     }
                                 }
@@ -103,20 +103,27 @@ struct DaysAheadAndRainView: View {
                             .frame(height: 11)
                             .accessibilityHidden(true)
 
+                            let labelView = HStack(spacing: 5) {
+                                Circle()
+                                    .fill(modelDotColor)
+                                    .frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                                Text(model.shortName)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                            }
+
                             if dynamicTypeSize.isAccessibilitySize {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(model.shortName)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
+                                    labelView
                                     bar
                                 }
                             } else {
                                 HStack(spacing: 8) {
-                                    Text(model.shortName)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
+                                    labelView
                                         .frame(width: modelColW, alignment: .leading)
-                                        .lineLimit(1)
                                     bar
                                 }
                             }
@@ -199,6 +206,8 @@ struct DaysAheadAndRainView: View {
                     }
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(IOSTheme.accent(scheme))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                     .buttonStyle(.plain)
                 }
             }
@@ -224,6 +233,7 @@ struct DaysAheadAndRainView: View {
                                 isChartFocused: isChartFocused
                             )
                             .padding(.vertical, 10)
+                            .frame(minHeight: 46)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -268,6 +278,9 @@ struct DaysAheadAndRainView: View {
             let left = max(0, min(lowFrac, 0.92)) * w
             let desiredW = max(8, max(highFrac - lowFrac, 0.06) * w)
             let clampedW = max(6, min(desiredW, max(w - left, 6)))
+            let lowStop = IOSTheme.temperatureGradientColor(safeLow, scheme: scheme)
+            let midStop = IOSTheme.temperatureGradientColor((safeLow + safeHigh) / 2.0, scheme: scheme)
+            let highStop = IOSTheme.temperatureGradientColor(safeHigh, scheme: scheme)
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(IOSTheme.subtleFill(scheme))
@@ -275,7 +288,7 @@ struct DaysAheadAndRainView: View {
                 Capsule()
                     .fill(
                         LinearGradient(
-                            colors: [Color(hex: 0x38BDF8), Color(hex: 0xF5BE41), Color(hex: 0xFF7B48)],
+                            colors: [lowStop, midStop, highStop],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
@@ -404,6 +417,8 @@ struct DaysAheadAndRainView: View {
             Text(isChartFocused ? "Unfocus chart" : "Inspect in chart")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(IOSTheme.accent(scheme))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
 

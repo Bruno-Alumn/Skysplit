@@ -19,10 +19,14 @@ struct AtmosphereSolarView: View {
         if dynamicTypeSize.isAccessibilitySize {
             return containerWidth >= 640 ? 2 : 1
         }
-        if containerWidth > 0 && containerWidth < 340 {
+        if containerWidth > 0 && containerWidth < 290 {
             return 2
         }
         return 3
+    }
+
+    private var useWideSecondarySplit: Bool {
+        containerWidth >= 640 && !dynamicTypeSize.isAccessibilitySize
     }
 
     var body: some View {
@@ -30,13 +34,23 @@ struct AtmosphereSolarView: View {
             if let consensus = currentConsensus {
                 atmosphereSection(consensus)
             }
-            if let solar = store.solar {
+            if useWideSecondarySplit, let solar = store.solar, store.showAirQuality, let aq = store.currentAirQualityPoint {
                 HairlineDivider()
-                solarAndMoonSection(solar)
-            }
-            if store.showAirQuality, let aq = store.currentAirQualityPoint {
-                HairlineDivider()
-                airQualitySection(aq)
+                HStack(alignment: .top, spacing: 28) {
+                    solarAndMoonSection(solar)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    airQualitySection(aq)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                if let solar = store.solar {
+                    HairlineDivider()
+                    solarAndMoonSection(solar)
+                }
+                if store.showAirQuality, let aq = store.currentAirQualityPoint {
+                    HairlineDivider()
+                    airQualitySection(aq)
+                }
             }
         }
         .measureWidth($containerWidth)
@@ -95,16 +109,28 @@ struct AtmosphereSolarView: View {
                         showPressureChart.toggle()
                     }
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
                             Text("Pressure")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                             if hasPressureHistory {
-                                Image(systemName: showPressureChart ? "chevron.up" : "chevron.down")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityHidden(true)
+                                HStack(spacing: 3) {
+                                    Text(showPressureChart ? "Hide" : "48h chart")
+                                        .font(.caption2.weight(.semibold))
+                                    Image(systemName: showPressureChart ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .accessibilityHidden(true)
+                                }
+                                .foregroundStyle(IOSTheme.accent(scheme))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule().fill(IOSTheme.accent(scheme).opacity(scheme == .dark ? 0.16 : 0.10))
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(IOSTheme.accent(scheme).opacity(0.28), lineWidth: 0.5)
+                                )
                             }
                         }
                         Text(c.surfacePressure.flatMap { $0.isFinite ? store.formatter.pressure($0) : nil } ?? "—")
@@ -119,7 +145,7 @@ struct AtmosphereSolarView: View {
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

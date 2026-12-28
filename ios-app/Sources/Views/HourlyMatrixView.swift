@@ -32,7 +32,7 @@ struct HourlyMatrixView: View {
 
     @ViewBuilder
     private var matrixHeader: some View {
-        let titleView = Text("Hourly Comparison")
+        let titleView = Text("Hourly Comparison · \(formatter.unitLabel(for: metric))")
             .font(.footnote.weight(.semibold))
             .foregroundStyle(.secondary)
             .textCase(.uppercase)
@@ -41,7 +41,7 @@ struct HourlyMatrixView: View {
         let stepToggle = IOSSegmentedBar(items: [1, 3], selection: $stepHours, compact: true) { "\($0)h" }
 
         if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 titleView
                 stepToggle
             }
@@ -64,20 +64,22 @@ private struct HourlyMatrixGridView: View {
     @ObservedObject var scrubber: IOSScrubber
 
     @Environment(\.colorScheme) private var scheme
-    @ScaledMetric(relativeTo: .caption) private var scaledLabelWidth: CGFloat = 78
-    @ScaledMetric(relativeTo: .caption) private var scaledCellWidth: CGFloat = 52
+    @Environment(\.colorSchemeContrast) private var contrast
+    @ScaledMetric(relativeTo: .caption) private var scaledLabelWidth: CGFloat = 92
+    @ScaledMetric(relativeTo: .caption) private var scaledCellWidth: CGFloat = 54
     @ScaledMetric(relativeTo: .caption) private var scaledHeaderHeight: CGFloat = 24
-    @ScaledMetric(relativeTo: .caption) private var scaledRowHeight: CGFloat = 28
+    @ScaledMetric(relativeTo: .caption) private var scaledRowHeight: CGFloat = 44
 
-    private var modelLabelWidth: CGFloat { min(scaledLabelWidth, 132) }
-    private var cellWidth: CGFloat { min(scaledCellWidth, 88) }
+    private var modelLabelWidth: CGFloat { max(90, min(scaledLabelWidth, 144)) }
+    private var cellWidth: CGFloat { max(50, min(scaledCellWidth, 88)) }
     private var headerHeight: CGFloat { min(scaledHeaderHeight, 38) }
-    private var rowHeight: CGFloat { min(scaledRowHeight, 44) }
+    private var rowHeight: CGFloat { max(44, min(scaledRowHeight, 54)) }
+    private var visualCellHeight: CGFloat { max(32, rowHeight - 10) }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            // Pinned left model names column
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .top, spacing: 8) {
+            // Pinned left model names column with generous gutter so "• M-France" never touches data cells
+            VStack(alignment: .leading, spacing: 0) {
                 Color.clear
                     .frame(width: modelLabelWidth, height: headerHeight)
                     .accessibilityHidden(true)
@@ -85,7 +87,7 @@ private struct HourlyMatrixGridView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.8)
                     .frame(width: modelLabelWidth, height: rowHeight, alignment: .leading)
                 ForEach(modelIDs, id: \.self) { id in
                     if let model = WeatherModel.named(id) {
@@ -93,17 +95,18 @@ private struct HourlyMatrixGridView: View {
                         Button {
                             scrubber.toggleModelFocus(id)
                         } label: {
-                            HStack(spacing: 5) {
+                            HStack(spacing: 6) {
                                 Circle()
                                     .fill(model.color(scheme))
-                                    .frame(width: 6, height: 6)
+                                    .frame(width: 6.5, height: 6.5)
                                     .accessibilityHidden(true)
                                 Text(model.shortName)
                                     .font(.caption.weight(isFocused ? .semibold : .regular))
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(isFocused ? Color.primary : Color.primary.opacity(0.9))
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
+                                    .minimumScaleFactor(0.85)
                             }
+                            .padding(.trailing, 4)
                             .frame(width: modelLabelWidth, height: rowHeight, alignment: .leading)
                             .contentShape(Rectangle())
                         }
@@ -116,7 +119,7 @@ private struct HourlyMatrixGridView: View {
 
             // Horizontally scrolling hour columns
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 2) {
+                LazyHStack(alignment: .top, spacing: 4) {
                     ForEach(Array(columns.enumerated()), id: \.offset) { colIndex, col in
                         let hourIndex = col.hours.lowerBound
                         let isSelected = scrubber.scrubbedHour.map { col.hours.contains($0) } ?? false
@@ -124,7 +127,7 @@ private struct HourlyMatrixGridView: View {
                         Button {
                             scrubber.scrubbedHour = isSelected ? nil : hourIndex
                         } label: {
-                            VStack(spacing: 2) {
+                            VStack(spacing: 0) {
                                 Text(timeText)
                                     .font(.caption2.weight(isSelected ? .bold : .medium))
                                     .monospacedDigit()
@@ -150,7 +153,7 @@ private struct HourlyMatrixGridView: View {
                                 }
                             }
                             .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .strokeBorder(isSelected ? IOSTheme.accent(scheme) : Color.clear, lineWidth: 1)
                             )
                             .contentShape(Rectangle())
@@ -174,7 +177,7 @@ private struct HourlyMatrixGridView: View {
             guard let model = WeatherModel.named(id),
                   let raw = column.samples[id]?[metric],
                   raw.isFinite else { return nil }
-            return "\(model.shortName) \(formatter.compact(raw, metric: metric))"
+            return "\(model.shortName) \(formatter.chipValue(raw, metric: metric))"
         }
         if !modelReads.isEmpty {
             parts.append(modelReads.joined(separator: ", "))
@@ -184,18 +187,38 @@ private struct HourlyMatrixGridView: View {
 
     private func cell(rawValue: Double?, isConsensus: Bool, isHighlighted: Bool) -> some View {
         let safeValue = rawValue.flatMap { $0.isFinite ? $0 : nil }
-        let text = safeValue.map { formatter.compact($0, metric: metric) } ?? "—"
-        let fill = safeValue.map { IOSTheme.cellColor(metric: metric, value: $0, scheme: scheme) } ?? .clear
-        return Text(text)
-            .font(.caption.weight(isConsensus || isHighlighted ? .semibold : .regular))
-            .monospacedDigit()
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
-            .foregroundStyle(safeValue == nil ? .secondary : .primary)
-            .frame(width: cellWidth, height: rowHeight)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(fill)
-            )
+        let text = safeValue.map { formatter.matrixCell($0, metric: metric) } ?? "—"
+        let wash = safeValue.map { IOSTheme.cellColor(metric: metric, value: $0, scheme: scheme) } ?? .clear
+        let accentBar = safeValue.map { IOSTheme.cellAccentColor(metric: metric, value: $0, scheme: scheme) } ?? .clear
+
+        return ZStack(alignment: .bottom) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(wash)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(
+                            isConsensus ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear,
+                            lineWidth: 0.5
+                        )
+                )
+
+            if safeValue != nil {
+                Rectangle()
+                    .fill(accentBar)
+                    .frame(height: 2)
+                    .padding(.horizontal, 6)
+            }
+
+            Text(text)
+                .font(.caption.weight(isConsensus || isHighlighted ? .semibold : .regular))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+                .foregroundStyle(safeValue == nil ? .secondary : .primary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .frame(width: cellWidth, height: visualCellHeight)
+        .frame(width: cellWidth, height: rowHeight)
     }
 }

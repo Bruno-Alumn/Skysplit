@@ -4,6 +4,7 @@ import SwiftUI
 /// Precomputed chart scale & geometry inputs so finger scrubbing never rescans all models × hours.
 private struct IOSChartPlotModel: Equatable {
     let comparison: Comparison
+    let daylight: [Bool]
     let metric: Metric
     let formatter: UnitFormatter
     let labels: TimeLabels
@@ -13,9 +14,11 @@ private struct IOSChartPlotModel: Equatable {
     let hourCount: Int
     let scale: ChartScale
     let leftAxisWidth: CGFloat
+    let hasRainOverlay: Bool
 
     init(
         comparison: Comparison,
+        daylight: [Bool],
         metric: Metric,
         formatter: UnitFormatter,
         labels: TimeLabels,
@@ -24,6 +27,7 @@ private struct IOSChartPlotModel: Equatable {
         focusedModelID: String?
     ) {
         self.comparison = comparison
+        self.daylight = daylight
         self.metric = metric
         self.formatter = formatter
         self.labels = labels
@@ -36,12 +40,18 @@ private struct IOSChartPlotModel: Equatable {
 
         var values: [Double] = []
         values.reserveCapacity(count * max(comparison.modelIDs.count, 1) + count)
+        var anyRain = false
         for h in 0..<count {
             if let env = comparison.consensus[h].envelopes[metric] {
                 let lo = formatter.convert(env.min, metric: metric)
                 let hi = formatter.convert(env.max, metric: metric)
                 if lo.isFinite { values.append(lo) }
                 if hi.isFinite { values.append(hi) }
+            }
+            if metric == .temperature,
+               let rain = comparison.consensus[h].envelopes[.rain]?.median,
+               rain.isFinite, rain >= 0.1 {
+                anyRain = true
             }
             if metric == .wind, let gust = comparison.consensus[h].windGusts?.median, gust.isFinite {
                 let conv = formatter.convert(gust, metric: .wind)
@@ -54,29 +64,36 @@ private struct IOSChartPlotModel: Equatable {
                 }
             }
         }
+        self.hasRainOverlay = anyRain
+
         let minSpan: Double? = (metric == .rain && formatter.precipitation == .inches) ? 0.1 : nil
         let computedScale = ChartScale(values: values, metric: metric, minSpan: minSpan)
         self.scale = computedScale
 
-        let maxChars = computedScale.ticks
-            .map { UnitFormatter.fixed($0, computedScale.decimals).count }
-            .max() ?? 2
-        self.leftAxisWidth = max(38, ceil(CGFloat(maxChars) * 6.8 + 14))
+        let unitChars = formatter.unitLabel(for: metric).count
+        let maxChars = max(
+            unitChars,
+            computedScale.ticks
+                .map { UnitFormatter.fixed($0, computedScale.decimals).count }
+                .max() ?? 2
+        )
+        self.leftAxisWidth = max(40, ceil(CGFloat(maxChars) * 6.8 + 14))
     }
 
     func plotRect(for size: CGSize) -> CGRect {
-        let clampedLeft = min(leftAxisWidth, max(size.width * 0.30, 32))
+        let clampedLeft = min(leftAxisWidth, max(size.width * 0.30, 34))
         return CGRect(
             x: clampedLeft,
-            y: 10,
+            y: 18,
             width: max(size.width - clampedLeft - 8, 1),
-            height: max(size.height - 10 - 22, 1)
+            height: max(size.height - 18 - 22, 1)
         )
     }
 }
 
-/// Custom SwiftUI Canvas multi-model comparison chart with a fixed readout ABOVE the plot
-/// so fingers dragging across the chart never cover scrubbed values.
+/// Custom SwiftUI Canvas multi-model comparison chart with a clean single-row readout ABOVE
+/// the plot (never duplicating the ModelChipsBar), night shading bands, midnight weekday rules,
+/// Y-axis unit label, and a 1-line compact footer legend.
 struct MultiModelChartView: View {
     private enum ScrubAxis {
         case horizontal
@@ -84,9 +101,11 @@ struct MultiModelChartView: View {
     }
 
     let comparison: Comparison
+    let daylight: [Bool]
     let metric: Metric
     let formatter: UnitFormatter
     let labels: TimeLabels
+    let horizonLabel: String
     @ObservedObject var scrubber: IOSScrubber
 
     @Environment(\.colorScheme) private var scheme
@@ -109,6 +128,7 @@ struct MultiModelChartView: View {
     var body: some View {
         let model = IOSChartPlotModel(
             comparison: comparison,
+            daylight: daylight,
             metric: metric,
             formatter: formatter,
             labels: labels,
@@ -117,7 +137,7 @@ struct MultiModelChartView: View {
             focusedModelID: scrubber.focusedModelID
         )
         if let hour = activeHour {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 readoutHeader(hour: hour)
                 ZStack {
                     MultiModelStaticCanvas(model: model)
@@ -128,7 +148,7 @@ struct MultiModelChartView: View {
                     )
                 }
                 .environment(\.layoutDirection, .leftToRight)
-                .frame(height: 215)
+                .frame(height: 222)
                 .contentShape(Rectangle())
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 10)
@@ -177,6 +197,8 @@ struct MultiModelChartView: View {
                         break
                     }
                 }
+
+                compactFooterLegend(hasRainOverlay: model.hasRainOverlay)
             }
         } else {
             Text("No hourly comparison data available.")
@@ -186,7 +208,7 @@ struct MultiModelChartView: View {
         }
     }
 
-    // MARK: - Fixed Readout ABOVE Chart
+    // MARK: - Single-Row Readout ABOVE Chart (Consensus + Spread + Focused Delta ONLY)
 
     private func readoutHeader(hour: Int) -> some View {
         let time = comparison.grid.time(at: hour)
@@ -205,7 +227,7 @@ struct MultiModelChartView: View {
                             .frame(width: 7, height: 7)
                             .accessibilityHidden(true)
                         Text("\(model.shortName) \(formatter.signedDelta(delta, metric: metric))")
-                            .font(.caption.weight(.medium))
+                            .font(.caption.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
                     }
@@ -218,6 +240,9 @@ struct MultiModelChartView: View {
                         Text("Reset")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(IOSTheme.accent(scheme))
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Reset chart scrubber to now")
@@ -226,7 +251,7 @@ struct MultiModelChartView: View {
             return AnyView(EmptyView())
         }()
 
-        return VStack(alignment: .leading, spacing: 6) {
+        return Group {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -243,7 +268,7 @@ struct MultiModelChartView: View {
                                 .font(.headline.weight(.semibold))
                                 .monospacedDigit()
                             if env.count >= 2 && env.spread.isFinite && env.spread > 0.05 {
-                                Text("\(formatter.compact(env.min, metric: metric))–\(formatter.compact(env.max, metric: metric))")
+                                Text(formatter.rangeText(min: env.min, max: env.max, metric: metric))
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
@@ -263,7 +288,7 @@ struct MultiModelChartView: View {
                             .font(.headline.weight(.semibold))
                             .monospacedDigit()
                         if env.count >= 2 && env.spread.isFinite && env.spread > 0.05 {
-                            Text("\(formatter.compact(env.min, metric: metric))–\(formatter.compact(env.max, metric: metric))")
+                            Text(formatter.rangeText(min: env.min, max: env.max, metric: metric))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
@@ -275,38 +300,59 @@ struct MultiModelChartView: View {
                     trailingBadge
                 }
             }
+        }
+    }
 
-            // Compact per-model value strip fixed above chart (never obscured by thumb)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(comparison.modelIDs, id: \.self) { id in
-                        if let model = WeatherModel.named(id),
-                           let raw = comparison.sample(id, at: hour)?[metric],
-                           raw.isFinite {
-                            let isFocused = scrubber.focusedModelID == id
-                            let dimmed = scrubber.focusedModelID != nil && !isFocused
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(model.color(scheme))
-                                    .frame(width: 6, height: 6)
-                                    .accessibilityHidden(true)
-                                Text(model.shortName)
-                                    .font(.caption2.weight(isFocused ? .semibold : .regular))
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                Text(formatter.compact(raw, metric: metric))
-                                    .font(.caption.weight(isFocused ? .semibold : .medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.primary)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .opacity(dimmed ? 0.38 : 1.0)
-                            .accessibilityElement(children: .combine)
-                        }
+    // MARK: - 1-Line Compact Footer Legend
+
+    private func compactFooterLegend(hasRainOverlay: Bool) -> some View {
+        let ink = scheme == .dark ? Color.white : Color.black
+        let spreadFill = scheme == .dark ? Color.white.opacity(0.22) : Color.black.opacity(0.14)
+        let unitMeta = "\(metric.title), \(formatter.unitLabel(for: metric)) · \(horizonLabel)"
+
+        return HStack(spacing: 10) {
+            HStack(spacing: 4) {
+                Capsule()
+                    .fill(ink)
+                    .frame(width: 11, height: 2)
+                Text("Consensus")
+            }
+
+            HStack(spacing: 4) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(spreadFill)
+                    .frame(width: 10, height: 6)
+                Text("Spread")
+            }
+
+            if metric == .temperature && hasRainOverlay {
+                HStack(spacing: 4) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(IOSTheme.rain(scheme).opacity(0.55))
+                        .frame(width: 4, height: 8)
+                    Text("Rain")
+                }
+            } else if metric == .wind {
+                HStack(spacing: 4) {
+                    Path { p in
+                        p.move(to: CGPoint(x: 0, y: 1))
+                        p.addLine(to: CGPoint(x: 11, y: 1))
                     }
+                    .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.4, dash: [3, 2]))
+                    .frame(width: 11, height: 2)
+                    Text("Gusts")
                 }
             }
+
+            Spacer(minLength: 4)
+
+            Text(unitMeta)
+                .monospacedDigit()
+                .lineLimit(1)
         }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
     }
 
     private func updateScrub(x: CGFloat, width: CGFloat, model: IOSChartPlotModel) {
@@ -315,7 +361,7 @@ struct MultiModelChartView: View {
             scrubber.scrubbedHour = 0
             return
         }
-        let plot = model.plotRect(for: CGSize(width: max(width, 40), height: 215))
+        let plot = model.plotRect(for: CGSize(width: max(width, 40), height: 222))
         let frac = min(max((x - plot.minX) / max(plot.width, 1), 0), 1)
         let idx = min(max(Int((frac * CGFloat(model.hourCount - 1)).rounded()), 0), model.hourCount - 1)
         if scrubber.scrubbedHour != idx {
@@ -324,13 +370,13 @@ struct MultiModelChartView: View {
     }
 
     private func accessibilitySummary(for hour: Int) -> String {
-        let horizonLabel = hourCount <= 26 ? "selected day" : "next \(hourCount) hours"
+        let horizonDesc = hourCount <= 26 ? "selected day" : "next \(hourCount) hours"
         let overview = ChartLayout.chartSummary(
             comparison: comparison,
             metric: metric,
             formatter: formatter,
             labels: labels,
-            horizonLabel: horizonLabel,
+            horizonLabel: horizonDesc,
             modelCount: comparison.modelIDs.count
         )
         let env = comparison.consensus[hour].envelopes[metric]
@@ -344,7 +390,7 @@ struct MultiModelChartView: View {
         if let env, env.median.isFinite {
             parts.append("At \(timeLabel), consensus is \(formatter.detailed(env.median, metric: metric))")
             if env.count >= 2 && env.spread.isFinite && env.spread > 0.05 {
-                parts.append("spread \(formatter.compact(env.min, metric: metric)) to \(formatter.compact(env.max, metric: metric)) across \(env.count) models")
+                parts.append("spread \(formatter.rangeText(min: env.min, max: env.max, metric: metric)) across \(env.count) models")
             }
         } else {
             parts.append("At \(timeLabel), consensus is unavailable")
@@ -365,6 +411,7 @@ private struct MultiModelStaticCanvas: View, Equatable {
 
     var body: some View {
         let comparison = model.comparison
+        let daylight = model.daylight
         let metric = model.metric
         let formatter = model.formatter
         let labels = model.labels
@@ -396,7 +443,46 @@ private struct MultiModelStaticCanvas: View, Equatable {
                 return plotRect.maxY - CGFloat(clamped) * plotRect.height
             }
 
-            // 1. Horizontal gridlines & Y-axis ticks
+            // 1. Subtle night shading bands (contiguous per night, matching macOS ChartView)
+            if !daylight.isEmpty && hourCount > 1 {
+                let nightTint = scheme == .dark
+                    ? Color.white.opacity(contrast == .increased ? 0.08 : 0.055)
+                    : Color.black.opacity(contrast == .increased ? 0.065 : 0.04)
+                var nightStart: Int?
+                for h in 0..<hourCount {
+                    let isNight = h < hourCount - 1 && daylight.indices.contains(h) && !daylight[h]
+                    if isNight {
+                        if nightStart == nil { nightStart = h }
+                    } else if let start = nightStart {
+                        let rect = CGRect(
+                            x: xPos(start),
+                            y: plotRect.minY,
+                            width: xPos(h) - xPos(start),
+                            height: plotRect.height
+                        )
+                        context.fill(Path(rect), with: .color(nightTint))
+                        nightStart = nil
+                    }
+                }
+                if let start = nightStart {
+                    let rect = CGRect(
+                        x: xPos(start),
+                        y: plotRect.minY,
+                        width: plotRect.maxX - xPos(start),
+                        height: plotRect.height
+                    )
+                    context.fill(Path(rect), with: .color(nightTint))
+                }
+            }
+
+            // 2. Y-axis unit label & horizontal gridlines
+            let unitResolved = context.resolve(
+                Text(formatter.unitLabel(for: metric))
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            )
+            context.draw(unitResolved, at: CGPoint(x: plotRect.minX - 6, y: 7), anchor: .trailing)
+
             for tick in currentScale.ticks where tick.isFinite {
                 let y = yPos(tick)
                 var line = Path()
@@ -413,7 +499,20 @@ private struct MultiModelStaticCanvas: View, Equatable {
                 context.draw(resolved, at: CGPoint(x: plotRect.minX - 6, y: y), anchor: .trailing)
             }
 
-            // 2. Rain bars (full plot when metric == .rain, subtle bottom capsules when viewing temperature)
+            // 3. Vertical midnight weekday rules
+            let midnightColor = (scheme == .dark ? Color.white : Color.black)
+                .opacity(contrast == .increased ? 0.34 : 0.18)
+            if hourCount > 1 {
+                for h in 1..<hourCount where labels.hourOfDay(comparison.grid.time(at: h)) == 0 {
+                    let mx = xPos(h)
+                    var rule = Path()
+                    rule.move(to: CGPoint(x: mx, y: plotRect.minY))
+                    rule.addLine(to: CGPoint(x: mx, y: plotRect.maxY + 3))
+                    context.stroke(rule, with: .color(midnightColor), style: StrokeStyle(lineWidth: contrast == .increased ? 0.85 : 0.6))
+                }
+            }
+
+            // 4. Rain bars (full plot when metric == .rain, subtle bottom capsules when viewing temperature)
             if metric == .rain {
                 let barWidth = min(max(2.5, (plotRect.width / CGFloat(max(hourCount, 1))) * 0.58), 16)
                 for h in 0..<hourCount {
@@ -429,21 +528,21 @@ private struct MultiModelStaticCanvas: View, Equatable {
                 }
             } else if metric == .temperature {
                 let barWidth = min(max(2, (plotRect.width / CGFloat(max(hourCount, 1))) * 0.45), 12)
-                let maxCapsuleHeight = min(CGFloat(22), plotRect.height * 0.3)
+                let maxCapsuleHeight = min(CGFloat(20), plotRect.height * 0.26)
                 for h in 0..<hourCount {
                     guard let rain = comparison.consensus[h].envelopes[.rain]?.median,
                           rain.isFinite, rain >= 0.1 else { continue }
                     let hFrac = min(max(rain / 5.0, 0), 1.0)
                     let barH = max(3, CGFloat(hFrac) * maxCapsuleHeight)
                     let rect = CGRect(x: xPos(h) - barWidth / 2, y: plotRect.maxY - barH, width: barWidth, height: barH)
-                    context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(rainColor.opacity(0.30)))
+                    context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(rainColor.opacity(0.32)))
                 }
             }
 
-            // 3. Spread envelope ribbon (segmented into contiguous runs so interior gaps are never bridged!)
+            // 5. Spread envelope ribbon (segmented into contiguous runs so interior gaps are never bridged)
             let bandColor = scheme == .dark
-                ? Color.white.opacity(contrast == .increased ? 0.14 : 0.09)
-                : Color.black.opacity(contrast == .increased ? 0.11 : 0.065)
+                ? Color.white.opacity(contrast == .increased ? 0.13 : 0.085)
+                : Color.black.opacity(contrast == .increased ? 0.10 : 0.06)
             var upperRun: [CGPoint] = []
             var lowerRun: [CGPoint] = []
 
@@ -485,13 +584,45 @@ private struct MultiModelStaticCanvas: View, Equatable {
             }
             flushSpreadBand()
 
-            // 4. Individual model curves (segmented across missing interior hours, dots for isolated points)
+            // 6. Focused model delta ribbon vs consensus
+            if let focusedID = focused, let focusedModel = WeatherModel.named(focusedID) {
+                let deltaFill = focusedModel.color(scheme).opacity(scheme == .dark ? 0.18 : 0.13)
+                var fUpper: [CGPoint] = []
+                var fLower: [CGPoint] = []
+                func flushDelta() {
+                    defer { fUpper.removeAll(keepingCapacity: true); fLower.removeAll(keepingCapacity: true) }
+                    guard fUpper.count >= 2 else { return }
+                    var p = Path()
+                    p.move(to: fUpper[0])
+                    for pt in fUpper.dropFirst() { p.addLine(to: pt) }
+                    for pt in fLower.reversed() { p.addLine(to: pt) }
+                    p.closeSubpath()
+                    context.fill(p, with: .color(deltaFill))
+                }
+                for h in 0..<hourCount {
+                    if let mRaw = comparison.sample(focusedID, at: h)?[metric],
+                       let cRaw = comparison.consensus[h].envelopes[metric]?.median,
+                       mRaw.isFinite, cRaw.isFinite {
+                        let mVal = formatter.convert(mRaw, metric: metric)
+                        let cVal = formatter.convert(cRaw, metric: metric)
+                        if mVal.isFinite && cVal.isFinite {
+                            fUpper.append(CGPoint(x: xPos(h), y: yPos(mVal)))
+                            fLower.append(CGPoint(x: xPos(h), y: yPos(cVal)))
+                            continue
+                        }
+                    }
+                    flushDelta()
+                }
+                flushDelta()
+            }
+
+            // 7. Individual model curves (unfocused 0.70 opacity / 1.25pt; focused 2.2pt)
             for id in comparison.modelIDs {
                 guard let weatherModel = WeatherModel.named(id) else { continue }
                 let isFocused = focused == id
                 let isDimmed = focused != nil && !isFocused
-                let baseAlpha: Double = isFocused ? 0.96 : (isDimmed ? 0.18 : 0.65)
-                let lineWidth: CGFloat = isFocused ? 2.25 : 1.3
+                let baseAlpha: Double = isFocused ? 0.96 : (isDimmed ? 0.18 : 0.70)
+                let lineWidth: CGFloat = isFocused ? 2.2 : 1.25
 
                 let segments = Self.buildSegments(count: hourCount, xPos: xPos, yPos: yPos) { h in
                     guard let raw = comparison.sample(id, at: h)?[metric], raw.isFinite else { return nil }
@@ -516,7 +647,7 @@ private struct MultiModelStaticCanvas: View, Equatable {
                 }
             }
 
-            // 5. Wind gusts dashed median overlay (segmented across gaps)
+            // 8. Wind gusts dashed median overlay (segmented across gaps)
             if metric == .wind {
                 let gustSegments = Self.buildSegments(count: hourCount, xPos: xPos, yPos: yPos) { h in
                     guard let g = comparison.consensus[h].windGusts?.median, g.isFinite else { return nil }
@@ -540,7 +671,7 @@ private struct MultiModelStaticCanvas: View, Equatable {
                 }
             }
 
-            // 6. Consensus median bold ink curve (segmented across missing interior hours, haloed dot for 1-pt runs)
+            // 9. Consensus median bold primary ink curve (2.0pt solid, leads visually)
             let consensusSegments = Self.buildSegments(count: hourCount, xPos: xPos, yPos: yPos) { h in
                 guard let median = comparison.consensus[h].envelopes[metric]?.median, median.isFinite else { return nil }
                 let conv = formatter.convert(median, metric: metric)
@@ -550,15 +681,15 @@ private struct MultiModelStaticCanvas: View, Equatable {
             for seg in consensusSegments {
                 if seg.count >= 2 {
                     let path = Self.smoothPath(seg)
-                    context.stroke(path, with: .color(halo.opacity(0.85)), style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round))
-                    context.stroke(path, with: .color(ink), style: StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round))
+                    context.stroke(path, with: .color(halo.opacity(0.85)), style: StrokeStyle(lineWidth: 4.2, lineCap: .round, lineJoin: .round))
+                    context.stroke(path, with: .color(ink), style: StrokeStyle(lineWidth: 2.05, lineCap: .round, lineJoin: .round))
                 } else if let pt = seg.first {
                     context.fill(Path(ellipseIn: CGRect(x: pt.x - 5.5, y: pt.y - 5.5, width: 11, height: 11)), with: .color(halo))
                     context.fill(Path(ellipseIn: CGRect(x: pt.x - 3.5, y: pt.y - 3.5, width: 7, height: 7)), with: .color(ink))
                 }
             }
 
-            // 7. X-axis time labels (clamped & collision-free)
+            // 10. X-axis labels: midnight weekday dividers first, then Now, then evenly spaced hours
             let labelY = plotRect.maxY + 12
             if hourCount == 1 {
                 let resolved = context.resolve(
@@ -569,11 +700,11 @@ private struct MultiModelStaticCanvas: View, Equatable {
                 context.draw(resolved, at: CGPoint(x: plotRect.midX, y: labelY), anchor: .center)
             } else {
                 var occupied: [ClosedRange<CGFloat>] = []
-                func drawTimeLabel(_ str: String, at centerX: CGFloat, bold: Bool) {
+                func drawTimeLabel(_ str: String, at centerX: CGFloat, primary: Bool) {
                     let resolved = context.resolve(
                         Text(str)
-                            .font(.system(size: 10, weight: bold ? .semibold : .regular).monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 10, weight: primary ? .semibold : .regular).monospacedDigit())
+                            .foregroundStyle(primary ? .primary : .secondary)
                     )
                     let width = resolved.measure(in: CGSize(width: 120, height: 24)).width
                     let minX = CGFloat(ChartLayout.clampedLabelX(
@@ -582,18 +713,27 @@ private struct MultiModelStaticCanvas: View, Equatable {
                         minX: Double(plotRect.minX),
                         maxX: Double(plotRect.maxX)
                     ))
-                    let range = (minX - 4)...(minX + width + 4)
+                    let range = (minX - 5)...(minX + width + 5)
                     if occupied.contains(where: { $0.overlaps(range) }) { return }
                     occupied.append(range)
                     context.draw(resolved, at: CGPoint(x: minX, y: labelY), anchor: .leading)
                 }
 
-                let tickStride = hourCount <= 25 ? 6 : 12
-                var h = 0
-                while h < hourCount {
-                    let str = h == 0 ? "Now" : labels.hour(comparison.grid.time(at: h))
-                    drawTimeLabel(str, at: xPos(h), bold: h == 0)
-                    h += tickStride
+                // Weekday dividers at local midnight get top priority
+                for h in 1..<hourCount where labels.hourOfDay(comparison.grid.time(at: h)) == 0 {
+                    drawTimeLabel(labels.weekday(comparison.grid.time(at: h)), at: xPos(h), primary: true)
+                }
+
+                // Start label ("Now" or weekday if starting at midnight on 48h horizon)
+                let startTime = comparison.grid.time(at: 0)
+                let startStr = hourCount > 26 ? "Now" : labels.hour(startTime)
+                drawTimeLabel(startStr, at: xPos(0), primary: true)
+
+                // Intermediate hour ticks
+                let step = hourCount <= 25 ? 6 : 6
+                for h in 1..<hourCount where labels.hourOfDay(comparison.grid.time(at: h)) % step == 0 {
+                    if labels.hourOfDay(comparison.grid.time(at: h)) == 0 { continue }
+                    drawTimeLabel(labels.hour(comparison.grid.time(at: h)), at: xPos(h), primary: false)
                 }
             }
         }

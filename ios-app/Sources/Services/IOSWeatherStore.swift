@@ -190,6 +190,7 @@ final class IOSWeatherStore: ObservableObject {
 
     private var forecasts: [String: ModelForecast] = [:]
     private var fullComparison: Comparison?
+    private var fullDaylight: [Bool] = []
     private var daylight: [Bool] = []
     private var aemetAPIKey: String?
     private var currentHistory = AccuracyHistory()
@@ -350,6 +351,17 @@ final class IOSWeatherStore: ObservableObject {
             return fullComparison.slice(range)
         }
         return comparison
+    }
+
+    var activeChartDaylight: [Bool] {
+        guard let fullComparison, !fullDaylight.isEmpty else { return daylight }
+        if let idx = selectedDayIndex, days.indices.contains(idx) {
+            let range = DailyOutlook.chartRange(for: days[idx], in: fullComparison.grid.size)
+            let lo = min(max(range.lowerBound, 0), fullDaylight.count)
+            let hi = min(max(range.upperBound, lo), fullDaylight.count)
+            return Array(fullDaylight[lo..<hi])
+        }
+        return daylight
     }
 
     var currentAirQualityPoint: AirQualityPoint? {
@@ -735,7 +747,14 @@ final class IOSWeatherStore: ObservableObject {
     }
 
     func refreshAccuracyTrend() {
-        accuracyTrend = AccuracyEngine.computeTrend(currentHistory, metric: accuracyMetric)
+        let raw = AccuracyEngine.computeTrend(currentHistory, metric: accuracyMetric)
+        let rankedIDs = Set(
+            accuracy.ranking(of: accuracyMetric)
+                .filter { $0.rank != nil && $0.sampleCount >= AccuracyEngine.minSamples }
+                .map(\.modelID)
+        )
+        let filteredSeries = raw.series.filter { rankedIDs.contains($0.modelID) }
+        accuracyTrend = AccuracyTrend(days: raw.days, series: filteredSeries)
     }
 
     // MARK: - Rebuild Derived Comparison
@@ -783,6 +802,7 @@ final class IOSWeatherStore: ObservableObject {
 
         fullComparison = full
         comparison = horizon
+        fullDaylight = daylightFlags
         daylight = Array(daylightFlags.prefix(horizon.grid.size))
 
         let isDay = Solar.isDaylight(at: now, latitude: city.latitude, longitude: city.longitude)
@@ -1359,18 +1379,17 @@ final class IOSWeatherStore: ObservableObject {
                 let progress = Double(20 - day) / 20.0
                 let drift: Double
                 switch mIdx {
-                case 0: drift = -0.18 * progress
-                case 1: drift = 0.06 * sin(Double(day) * 0.7)
-                case 2: drift = -0.08 * progress + 0.08 * sin(Double(day) * 0.9)
-                case 3: drift = 0.14 * cos(Double(day) * 0.5)
-                default: drift = 0.22 * progress - 0.10
+                case 0: drift = -0.16 * progress + 0.05 * sin(Double(day) * 0.35)
+                case 1: drift = 0.05 * sin(Double(day) * 0.42) - 0.04 * progress
+                case 2: drift = -0.06 * progress + 0.07 * sin(Double(day) * 0.38)
+                case 3: drift = 0.11 * cos(Double(day) * 0.32)
+                default: drift = 0.18 * progress - 0.08 + 0.06 * sin(Double(day) * 0.45)
                 }
                 for (index, lead) in AccuracyEngine.leadHours.enumerated() {
                     let count = 10
                     let factor = 1 + 0.18 * Double(index)
-                    let isQuiet = model.misses + model.alarms == 1 && day % 2 == 1
-                    let misses = isQuiet ? 0 : model.misses + (index == 2 ? 1 : 0)
-                    let alarms = isQuiet ? 0 : model.alarms
+                    let misses = model.misses + (index == 2 && day % 5 == 0 ? 1 : 0)
+                    let alarms = model.alarms
                     let dayTempErr = max(0.25, model.temperature + drift)
                     let dayWindErr = max(0.3, model.wind + drift * 0.6)
                     history.buckets.append(AccuracyBucket(
