@@ -77,6 +77,16 @@ struct SkysplitIOSApp: App {
                 || args.contains("--demo-no-aemet-key")
                 || env["SKYSPLIT_DEMO_NO_AEMET_KEY"] == "1"
         )
+        let demoOffline = isDemo && (
+            args.contains("-demo-offline")
+                || args.contains("--demo-offline")
+                || env["SKYSPLIT_DEMO_OFFLINE"] == "1"
+        )
+        let demoAccuracyEmpty = isDemo && (
+            args.contains("-demo-accuracy-empty")
+                || args.contains("--demo-accuracy-empty")
+                || env["SKYSPLIT_DEMO_ACCURACY_EMPTY"] == "1"
+        )
         let demoAccuracyScrubIndex: Int? = {
             guard isDemo else { return nil }
             if let idx = args.firstIndex(of: "-demo-accuracy-scrub"), idx + 1 < args.count {
@@ -112,7 +122,9 @@ struct SkysplitIOSApp: App {
             preferences: prefs,
             isDemo: isDemo,
             demoNoAEMETKey: demoNoAEMETKey,
-            demoAccuracyScrubIndex: demoAccuracyScrubIndex
+            demoAccuracyScrubIndex: demoAccuracyScrubIndex,
+            demoOffline: demoOffline,
+            demoAccuracyEmpty: demoAccuracyEmpty
         )
         let syncService = IOSTailscaleSyncService(
             store: weatherStore,

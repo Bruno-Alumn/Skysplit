@@ -155,6 +155,7 @@ struct AccuracyView: View {
         .fixedSize(horizontal: true, vertical: false)
         .tint(.primary)
         .disabled(store.accuracy.models.isEmpty)
+        .opacity(store.accuracy.models.isEmpty ? 0.45 : 1.0)
         .accessibilityLabel("Export accuracy data as CSV or JSON")
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -483,20 +484,97 @@ struct AccuracyView: View {
     }
 
     private var learningState: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(AccuracyLabels.learning(store.accuracy, metric: store.accuracyMetric))
-                .font(.subheadline.weight(.semibold))
-            Text("Skysplit snapshots each model's +6h, +12h, and +24h forecasts locally and grades them once observations arrive. Rankings unlock after \(AccuracyEngine.minSamples) verified checks.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        let checks = min(store.accuracy.checkCount(of: store.accuracyMetric), AccuracyEngine.minSamples)
+        let progress = Double(checks) / Double(max(AccuracyEngine.minSamples, 1))
+        let partialRankings = rankings.filter { $0.sampleCount > 0 }
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HairlineDivider()
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Learning accuracy")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 8)
+                    Text("\(checks)/\(AccuracyEngine.minSamples) checks")
+                        .font(.footnote.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(checks > 0 ? IOSTheme.accent(scheme) : .secondary)
+                }
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(IOSTheme.subtleFill(scheme))
+                            .frame(height: 4)
+                        if progress > 0 {
+                            Capsule()
+                                .fill(IOSTheme.accent(scheme))
+                                .frame(width: max(8, geo.size.width * CGFloat(min(max(progress, 0), 1))), height: 4)
+                        }
+                    }
+                }
+                .frame(height: 4)
+                .accessibilityHidden(true)
+
+                Text("Forecasts at +6h, +12h, and +24h are graded locally once observations arrive. Rankings unlock after \(AccuracyEngine.minSamples) verified checks.")
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 16)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(AccuracyLabels.learning(store.accuracy, metric: store.accuracyMetric)). Forecasts at 6, 12, and 24 hours are graded locally once observations arrive. Rankings unlock after \(AccuracyEngine.minSamples) verified checks.")
+
+            if !partialRankings.isEmpty {
+                HairlineDivider()
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Collecting Observations")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .textCase(.uppercase)
+                        .tracking(0.5)
+                        .padding(.top, 14)
+                        .padding(.bottom, 6)
+                        .accessibilityAddTraits(.isHeader)
+
+                    ForEach(Array(partialRankings.enumerated()), id: \.element.modelID) { idx, item in
+                        if let model = WeatherModel.named(item.modelID) {
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(model.color(scheme))
+                                    .frame(width: 8, height: 8)
+                                    .accessibilityHidden(true)
+                                Text(model.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 8)
+                                Text("\(min(item.sampleCount, AccuracyEngine.minSamples))/\(AccuracyEngine.minSamples)")
+                                    .font(.footnote.weight(.medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 11)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel("\(model.name), \(item.sampleCount) of \(AccuracyEngine.minSamples) checks")
+
+                            if idx < partialRankings.count - 1 {
+                                HairlineDivider()
+                            }
+                        }
+                    }
+                }
+            }
+
+            if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
+                HairlineDivider()
+                accuracyMeshFootnote
+                    .padding(.top, 14)
+            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(IOSTheme.elevated(scheme))
-        )
     }
 
     private func triggerExport(_ format: AccuracyExportFormat) {

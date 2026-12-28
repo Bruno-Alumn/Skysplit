@@ -9,6 +9,7 @@ struct ModelsView: View {
     let isRegularWidth: Bool
     var demoScrollTarget: String? = nil
     var onOpenAEMETSettings: () -> Void = {}
+    var onOpenCities: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -648,29 +649,118 @@ struct ModelsView: View {
     private var loadingState: some View {
         VStack(spacing: 12) {
             ProgressView()
-            Text("Fetching weather models…")
+                .controlSize(.regular)
+            Text("Fetching \(store.applicableModels.count) models…")
                 .font(.subheadline)
+                .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, minHeight: 280)
+        .frame(maxWidth: .infinity, minHeight: 300)
     }
 
     private var emptyOrErrorState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "cloud.slash")
-                .font(.largeTitle)
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Text(store.failure?.message ?? "No forecast loaded yet.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button("Retry") {
-                store.refresh(force: true)
+        let isNoCity = store.city == nil
+        let isOffline = store.isOffline || store.failure == .offline
+        let iconName: String = {
+            if isNoCity { return "mappin.and.ellipse" }
+            if isOffline { return "wifi.slash" }
+            switch store.failure {
+            case .captivePortal: return "wifi.exclamationmark"
+            case .timedOut: return "clock.badge.exclamationmark"
+            case .rateLimited: return "hourglass"
+            default: return "cloud.slash"
             }
-            .buttonStyle(.bordered)
+        }()
+        let titleText: String = {
+            if isNoCity { return "No City Selected" }
+            if isOffline { return "You're Offline" }
+            switch store.failure {
+            case .captivePortal: return "Network Sign-In Required"
+            case .timedOut: return "Forecast Timed Out"
+            case .rateLimited: return "Rate Limit Reached"
+            default: return "Couldn't Load Forecast"
+            }
+        }()
+        let detailText: String = {
+            if isNoCity {
+                return "Choose a city or enable Current Location to compare weather models side by side."
+            }
+            if isOffline {
+                return "Connect to the internet to fetch fresh forecasts across \(store.applicableModels.count) weather models."
+            }
+            return store.failure?.message ?? "No forecast loaded yet."
+        }()
+        let accentIcon = isOffline || store.failure == .captivePortal || store.failure == .timedOut || store.failure == .rateLimited
+
+        return VStack(spacing: 0) {
+            VStack(spacing: 14) {
+                Image(systemName: iconName)
+                    .font(.system(size: 32, weight: .light))
+                    .foregroundStyle(accentIcon ? IOSTheme.warning(scheme) : .secondary)
+                    .accessibilityHidden(true)
+
+                VStack(spacing: 6) {
+                    Text(titleText)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(detailText)
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: 320)
+                }
+
+                if isNoCity {
+                    Button {
+                        onOpenCities()
+                    } label: {
+                        Text("Choose City")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(IOSTheme.accent(scheme))
+                } else {
+                    Button {
+                        store.refresh(force: true)
+                    } label: {
+                        Label("Try Again", systemImage: "arrow.clockwise")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 36)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(IOSTheme.accent(scheme))
+                    .accessibilityHint("Retry fetching weather forecasts")
+                }
+            }
+            .padding(.vertical, 44)
+            .frame(maxWidth: .infinity)
+
+            if let city = store.city {
+                HairlineDivider()
+                HStack(spacing: 8) {
+                    Text(city.name)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Text("·")
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                    Text("\(store.enabledModels.count) active models")
+                        .font(.footnote)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 12)
+            }
         }
-        .frame(maxWidth: .infinity, minHeight: 280)
+        .frame(maxWidth: .infinity, minHeight: 320, alignment: .center)
     }
 }
 

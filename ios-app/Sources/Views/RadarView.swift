@@ -43,7 +43,7 @@ struct RadarView: View {
         .background(IOSTheme.background(scheme))
         .onAppear {
             if let city = store.city {
-                radar.activate(for: city, isDemo: store.isDemoMode)
+                radar.activate(for: city, isDemo: store.isDemoMode, demoOffline: store.isDemoOffline)
             }
         }
         .onDisappear {
@@ -404,6 +404,11 @@ struct RadarView: View {
         if let track = radar.stormTrack {
             parts.append("storm moving \(track.compassDirection) at \(store.formatter.detailed(track.speedMs, metric: .wind))")
         }
+        if let wind = store.surfaceWind {
+            let speed = store.formatter.detailed(wind.speedMs, metric: .wind)
+            let compass = WindStream.compassPoint(wind.directionDegrees)
+            parts.append("surface wind \(speed) from \(compass)")
+        }
         if radar.hasFailed {
             parts.append("radar temporarily unavailable")
         }
@@ -539,53 +544,55 @@ struct RadarView: View {
         )
         context.stroke(crossLink, with: .color(minorRoadColor), lineWidth: 0.9)
 
-        // 3. Soft layered radial precipitation cells moving SW → NE (drawn beneath haloed town labels for clean legibility)
-        let progress = CGFloat(radar.frameIndex - 6) * 14 * zoomScale
-        let bandOrigin = CGPoint(
-            x: cityCenter.x - 24 * zoomScale + progress * 0.92,
-            y: cityCenter.y + 18 * zoomScale - progress * 0.48
-        )
+        // 3. Soft layered radial precipitation cells moving SW → NE (omitted when radar timeline is unavailable/offline)
+        if radar.timeline != nil {
+            let progress = CGFloat(radar.frameIndex - 6) * 14 * zoomScale
+            let bandOrigin = CGPoint(
+                x: cityCenter.x - 24 * zoomScale + progress * 0.92,
+                y: cityCenter.y + 18 * zoomScale - progress * 0.48
+            )
 
-        struct RainCell {
-            let dx: CGFloat
-            let dy: CGFloat
-            let radius: CGFloat
-            let inner: Color
-            let mid: Color
-        }
+            struct RainCell {
+                let dx: CGFloat
+                let dy: CGFloat
+                let radius: CGFloat
+                let inner: Color
+                let mid: Color
+            }
 
-        let lightStratiform = Color(hex: 0x38BDF8)
-        let moderateBlue = Color(hex: 0x1D7AF2)
-        let convectiveAmber = Color(hex: 0xF5BE41)
-        let heavyRed = Color(hex: 0xEF4444)
+            let lightStratiform = Color(hex: 0x38BDF8)
+            let moderateBlue = Color(hex: 0x1D7AF2)
+            let convectiveAmber = Color(hex: 0xF5BE41)
+            let heavyRed = Color(hex: 0xEF4444)
 
-        let cells: [RainCell] = [
-            RainCell(dx: -72, dy: 44, radius: 138, inner: lightStratiform.opacity(0.36), mid: lightStratiform.opacity(0.16)),
-            RainCell(dx: -10, dy: 8, radius: 156, inner: lightStratiform.opacity(0.38), mid: lightStratiform.opacity(0.18)),
-            RainCell(dx: 68, dy: -36, radius: 128, inner: lightStratiform.opacity(0.34), mid: lightStratiform.opacity(0.14)),
-            RainCell(dx: 122, dy: -68, radius: 96, inner: lightStratiform.opacity(0.28), mid: lightStratiform.opacity(0.10)),
-            RainCell(dx: -44, dy: 26, radius: 82, inner: moderateBlue.opacity(0.46), mid: moderateBlue.opacity(0.20)),
-            RainCell(dx: 14, dy: -6, radius: 92, inner: moderateBlue.opacity(0.50), mid: moderateBlue.opacity(0.22)),
-            RainCell(dx: 76, dy: -42, radius: 68, inner: moderateBlue.opacity(0.42), mid: moderateBlue.opacity(0.16)),
-            RainCell(dx: -24, dy: 14, radius: 42, inner: convectiveAmber.opacity(0.68), mid: convectiveAmber.opacity(0.24)),
-            RainCell(dx: 26, dy: -14, radius: 36, inner: convectiveAmber.opacity(0.62), mid: convectiveAmber.opacity(0.20)),
-            RainCell(dx: -18, dy: 11, radius: 19, inner: heavyRed.opacity(0.76), mid: heavyRed.opacity(0.22)),
-        ]
+            let cells: [RainCell] = [
+                RainCell(dx: -72, dy: 44, radius: 138, inner: lightStratiform.opacity(0.36), mid: lightStratiform.opacity(0.16)),
+                RainCell(dx: -10, dy: 8, radius: 156, inner: lightStratiform.opacity(0.38), mid: lightStratiform.opacity(0.18)),
+                RainCell(dx: 68, dy: -36, radius: 128, inner: lightStratiform.opacity(0.34), mid: lightStratiform.opacity(0.14)),
+                RainCell(dx: 122, dy: -68, radius: 96, inner: lightStratiform.opacity(0.28), mid: lightStratiform.opacity(0.10)),
+                RainCell(dx: -44, dy: 26, radius: 82, inner: moderateBlue.opacity(0.46), mid: moderateBlue.opacity(0.20)),
+                RainCell(dx: 14, dy: -6, radius: 92, inner: moderateBlue.opacity(0.50), mid: moderateBlue.opacity(0.22)),
+                RainCell(dx: 76, dy: -42, radius: 68, inner: moderateBlue.opacity(0.42), mid: moderateBlue.opacity(0.16)),
+                RainCell(dx: -24, dy: 14, radius: 42, inner: convectiveAmber.opacity(0.68), mid: convectiveAmber.opacity(0.24)),
+                RainCell(dx: 26, dy: -14, radius: 36, inner: convectiveAmber.opacity(0.62), mid: convectiveAmber.opacity(0.20)),
+                RainCell(dx: -18, dy: 11, radius: 19, inner: heavyRed.opacity(0.76), mid: heavyRed.opacity(0.22)),
+            ]
 
-        context.drawLayer { radarLayer in
-            for cell in cells {
-                let c = CGPoint(x: bandOrigin.x + cell.dx * zoomScale, y: bandOrigin.y + cell.dy * zoomScale)
-                let r = max(cell.radius * zoomScale, 8)
-                let rect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
-                let gradient = Gradient(stops: [
-                    .init(color: cell.inner, location: 0.0),
-                    .init(color: cell.mid, location: 0.55),
-                    .init(color: cell.mid.opacity(0.0), location: 1.0),
-                ])
-                radarLayer.fill(
-                    Path(ellipseIn: rect),
-                    with: .radialGradient(gradient, center: c, startRadius: 0, endRadius: r)
-                )
+            context.drawLayer { radarLayer in
+                for cell in cells {
+                    let c = CGPoint(x: bandOrigin.x + cell.dx * zoomScale, y: bandOrigin.y + cell.dy * zoomScale)
+                    let r = max(cell.radius * zoomScale, 8)
+                    let rect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
+                    let gradient = Gradient(stops: [
+                        .init(color: cell.inner, location: 0.0),
+                        .init(color: cell.mid, location: 0.55),
+                        .init(color: cell.mid.opacity(0.0), location: 1.0),
+                    ])
+                    radarLayer.fill(
+                        Path(ellipseIn: rect),
+                        with: .radialGradient(gradient, center: c, startRadius: 0, endRadius: r)
+                    )
+                }
             }
         }
 
@@ -710,7 +717,18 @@ struct RadarView: View {
 
             Spacer(minLength: 0)
 
-            statusBannerIfNeeded(strokeWidth: strokeWidth)
+            VStack(spacing: 8) {
+                statusBannerIfNeeded(strokeWidth: strokeWidth)
+
+                if let wind = store.surfaceWind {
+                    HStack {
+                        surfaceWindPill(wind: wind, strokeWidth: strokeWidth)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, isRegularWidth ? 18 : 14)
+                }
+            }
+            .padding(.bottom, 8)
 
             playbackHUD(strokeWidth: strokeWidth)
                 .frame(maxWidth: isRegularWidth ? 620 : .infinity)
@@ -795,6 +813,36 @@ struct RadarView: View {
         .shadow(color: hudShadow, radius: 6, y: 2)
     }
 
+    /// Calm frosted surface-wind readout matching macOS & Android parity without cluttering the top-left HUD or right controls.
+    private func surfaceWindPill(
+        wind: (speedMs: Double, directionDegrees: Double),
+        strokeWidth: CGFloat
+    ) -> some View {
+        let speed = store.formatter.detailed(wind.speedMs, metric: .wind)
+        let compass = WindStream.compassPoint(wind.directionDegrees)
+        return HStack(spacing: 5.5) {
+            // Meteorological convention: direction is where wind comes from, arrow points where wind goes.
+            Image(systemName: "location.north.fill")
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(.primary.opacity(0.78))
+                .rotationEffect(.degrees(wind.directionDegrees.isFinite ? wind.directionDegrees + 180 : 0))
+                .accessibilityHidden(true)
+            Text("\(speed) \(compass)")
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(.primary.opacity(0.92))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6.5)
+        .background(.regularMaterial, in: Capsule())
+        .background(hudTintFill, in: Capsule())
+        .overlay(Capsule().strokeBorder(hudStroke, lineWidth: strokeWidth))
+        .shadow(color: hudShadow, radius: 5, y: 1.5)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Surface wind \(speed) from \(compass)")
+    }
+
     @ViewBuilder
     private func statusBannerIfNeeded(strokeWidth: CGFloat) -> some View {
         if radar.isLoading && radar.timeline == nil {
@@ -803,53 +851,76 @@ struct RadarView: View {
                 Text("Loading radar…")
                     .font(.caption.weight(.medium))
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 13)
             .padding(.vertical, 8)
             .background(.regularMaterial, in: Capsule())
             .background(hudTintFill, in: Capsule())
             .overlay(Capsule().strokeBorder(hudStroke, lineWidth: strokeWidth))
             .shadow(color: hudShadow, radius: 4, y: 1.5)
-            .padding(.bottom, 10)
         } else if radar.hasFailed {
             HStack(spacing: 10) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.caption)
+                Image(systemName: store.isOffline ? "wifi.slash" : "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(IOSTheme.warning(scheme))
                     .accessibilityHidden(true)
-                Text("Radar temporarily unavailable")
+                Text(store.isOffline ? "Radar unavailable offline" : "Radar temporarily unavailable")
                     .font(.caption.weight(.medium))
-                Button("Retry") { radar.reload() }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(IOSTheme.accent(scheme))
-                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary)
+                Rectangle()
+                    .fill(hudDivider)
+                    .frame(width: 0.5, height: 14)
+                    .accessibilityHidden(true)
+                Button {
+                    radar.reload()
+                } label: {
+                    Text("Retry")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(IOSTheme.accent(scheme))
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 2)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Retry loading radar")
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.vertical, 3)
             .background(.regularMaterial, in: Capsule())
             .background(hudTintFill, in: Capsule())
             .overlay(Capsule().strokeBorder(hudStroke, lineWidth: strokeWidth))
             .shadow(color: hudShadow, radius: 4, y: 1.5)
-            .padding(.bottom, 10)
         } else if radar.isTimelineStale && !radar.isLoading {
             HStack(spacing: 10) {
                 Image(systemName: "clock.arrow.circlepath")
-                    .font(.caption)
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(IOSTheme.warning(scheme))
                     .accessibilityHidden(true)
                 Text("Radar frames outdated")
                     .font(.caption.weight(.medium))
-                Button("Refresh") { radar.reload() }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(IOSTheme.accent(scheme))
-                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary)
+                Rectangle()
+                    .fill(hudDivider)
+                    .frame(width: 0.5, height: 14)
+                    .accessibilityHidden(true)
+                Button {
+                    radar.reload()
+                } label: {
+                    Text("Refresh")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(IOSTheme.accent(scheme))
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 2)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Refresh radar frames")
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.vertical, 3)
             .background(.regularMaterial, in: Capsule())
             .background(hudTintFill, in: Capsule())
             .overlay(Capsule().strokeBorder(hudStroke, lineWidth: strokeWidth))
             .shadow(color: hudShadow, radius: 4, y: 1.5)
-            .padding(.bottom, 10)
         }
     }
 
@@ -921,9 +992,10 @@ struct RadarView: View {
                         .foregroundStyle(frame.isForecast ? IOSTheme.warning(scheme) : .secondary)
                 }
             } else {
-                Text(radar.isLoading ? "Loading radar…" : "Radar")
-                    .font(.footnote)
+                Text(radar.isLoading ? "Loading…" : (radar.hasFailed ? (store.isOffline ? "Offline" : "Unavailable") : "Radar"))
+                    .font(.footnote.weight(.medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
 
@@ -965,7 +1037,7 @@ struct RadarView: View {
                                 .foregroundStyle(.secondary.opacity(0.85))
                                 .lineLimit(1)
                         }
-                        .padding(.bottom, -6)
+                        .padding(.bottom, frames.count > 1 ? -6 : 0)
 
                         if frames.count > 1 {
                             scrubber
@@ -976,7 +1048,7 @@ struct RadarView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 10)
-                .padding(.bottom, 4)
+                .padding(.bottom, frames.count > 1 ? 4 : 10)
             }
         }
         .background(.regularMaterial, in: shape)

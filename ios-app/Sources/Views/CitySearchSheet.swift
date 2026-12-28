@@ -109,6 +109,10 @@ struct CitySearchSheet: View {
                                 Text("Locating…")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                            } else if store.locationState == .failed {
+                                Text("Couldn't determine location — tap to retry")
+                                    .font(.caption)
+                                    .foregroundStyle(IOSTheme.warning(scheme))
                             }
                         }
                         Spacer(minLength: 4)
@@ -300,9 +304,10 @@ struct CitySearchSheet: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         Image(systemName: failureIcon(for: searchError))
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(IOSTheme.warning(scheme))
                             .accessibilityHidden(true)
-                        Text("Couldn't search cities")
+                        Text(searchError == .offline ? "Search Unavailable Offline" : "Couldn't Search Cities")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                     }
@@ -315,16 +320,23 @@ struct CitySearchSheet: View {
                     }
                     .font(.footnote.weight(.semibold))
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(.regular)
+                    .padding(.top, 2)
                     .accessibilityHint("Retry searching for \(sanitizedQuery)")
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
             } else if results.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("No city matches \"\(sanitizedQuery)\".")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text("Check spelling or try a nearby larger city.")
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        Text("No results for \"\(sanitizedQuery)\"")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    Text("Check the spelling or try a nearby larger city.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -333,9 +345,10 @@ struct CitySearchSheet: View {
                     }
                     .font(.footnote.weight(.semibold))
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(.regular)
+                    .padding(.top, 2)
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
             } else {
                 let disambiguated = City.disambiguated(results)
                 ForEach(disambiguated, id: \.city.id) { entry in

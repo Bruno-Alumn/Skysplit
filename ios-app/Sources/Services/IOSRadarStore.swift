@@ -340,6 +340,7 @@ final class IOSRadarStore: ObservableObject {
     @Published private(set) var tileRevision: UInt64 = 0
     @Published private(set) var stormTrack: StormTrack?
     @Published private(set) var isDemoMode = false
+    private var isDemoOffline = false
 
     private let loader: IOSRadarTileLoader
     private var memoryTiles = RadarTileMemoryCache<IOSRadarTile>(
@@ -394,9 +395,10 @@ final class IOSRadarStore: ObservableObject {
         return timeline.frames[frameIndex]
     }
 
-    func activate(for city: City, isDemo: Bool) {
+    func activate(for city: City, isDemo: Bool, demoOffline: Bool = false) {
         isActive = true
         isDemoMode = isDemo
+        isDemoOffline = isDemo && demoOffline
         let nextPoint = WorldPoint(latitude: city.latitude, longitude: city.longitude)
         if nextPoint != cityPoint {
             cityPoint = nextPoint
@@ -406,7 +408,11 @@ final class IOSRadarStore: ObservableObject {
         }
         if isDemo {
             stopPathMonitor()
-            seedDemoTimeline()
+            if isDemoOffline {
+                seedDemoOfflineState()
+            } else {
+                seedDemoTimeline()
+            }
             return
         }
         startPathMonitorIfNeeded()
@@ -424,10 +430,10 @@ final class IOSRadarStore: ObservableObject {
         cancelInFlightTiles()
     }
 
-    func resumeFromInactive(for city: City, isDemo: Bool) {
+    func resumeFromInactive(for city: City, isDemo: Bool, demoOffline: Bool = false) {
         let shouldResume = resumePlaybackOnActive
         resumePlaybackOnActive = false
-        activate(for: city, isDemo: isDemo)
+        activate(for: city, isDemo: isDemo, demoOffline: demoOffline)
         if shouldResume, let timeline, timeline.frames.count > 1 {
             startPlayback()
         }
@@ -661,7 +667,11 @@ final class IOSRadarStore: ObservableObject {
 
     func reload() {
         if isDemoMode {
-            seedDemoTimeline()
+            if isDemoOffline {
+                seedDemoOfflineState()
+            } else {
+                seedDemoTimeline()
+            }
             return
         }
         failedBackoff = RadarFailureBackoff()
@@ -846,6 +856,16 @@ final class IOSRadarStore: ObservableObject {
         isPlaying = false
         playbackTask?.cancel()
         playbackTask = nil
+    }
+
+    private func seedDemoOfflineState() {
+        stopPlayback()
+        timeline = nil
+        frameIndex = 0
+        stormTrack = nil
+        isLoading = false
+        hasFailed = true
+        isTimelineStale = false
     }
 
     private func seedDemoTimeline() {

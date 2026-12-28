@@ -88,7 +88,7 @@ final class IOSWeatherStore: ObservableObject {
             if tab == .radar {
                 refreshCityGlances()
                 if let city {
-                    radar.activate(for: city, isDemo: isDemoMode)
+                    radar.activate(for: city, isDemo: isDemoMode, demoOffline: isDemoOffline)
                 }
             } else {
                 radar.deactivate(preservePlaybackIntent: false)
@@ -182,6 +182,8 @@ final class IOSWeatherStore: ObservableObject {
     @Published var demoAccuracyScrubIndex: Int?
     private(set) var isDemoMode = false
     private let demoNoAEMETKey: Bool
+    private(set) var isDemoOffline = false
+    private let demoAccuracyEmpty: Bool
 
     private let preferences: Preferences
     private let cache: ForecastCache
@@ -214,12 +216,16 @@ final class IOSWeatherStore: ObservableObject {
         preferences: Preferences = Preferences(),
         isDemo: Bool = false,
         demoNoAEMETKey: Bool = false,
-        demoAccuracyScrubIndex: Int? = nil
+        demoAccuracyScrubIndex: Int? = nil,
+        demoOffline: Bool = false,
+        demoAccuracyEmpty: Bool = false
     ) {
         self.preferences = preferences
         self.isDemoMode = isDemo
         self.demoNoAEMETKey = demoNoAEMETKey
         self.demoAccuracyScrubIndex = isDemo ? demoAccuracyScrubIndex : nil
+        self.isDemoOffline = isDemo && demoOffline
+        self.demoAccuracyEmpty = isDemo && demoAccuracyEmpty
 
         let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Skysplit", isDirectory: true)
@@ -398,6 +404,17 @@ final class IOSWeatherStore: ObservableObject {
         return airQuality.point(nearestTo: target)
     }
 
+    /// Consensus surface wind for the current hour (`speedMs` in m/s, `directionDegrees` where wind blows FROM).
+    var surfaceWind: (speedMs: Double, directionDegrees: Double)? {
+        guard let now = comparison?.consensus.first,
+              let speed = now[.wind]?.median,
+              let direction = now.windDirection,
+              speed.isFinite, direction.isFinite
+        else { return nil }
+        let stream = WindStream(direction: direction, speed: speed)
+        return stream.isCalm ? nil : (speed, direction)
+    }
+
     // MARK: - Lifecycle
 
     func start(initialTab: PopoverTab? = nil) {
@@ -439,7 +456,7 @@ final class IOSWeatherStore: ObservableObject {
         isInBackground = false
         if isDemoMode {
             if tab == .radar, let city {
-                radar.resumeFromInactive(for: city, isDemo: true)
+                radar.resumeFromInactive(for: city, isDemo: true, demoOffline: isDemoOffline)
             }
             return
         }
@@ -519,7 +536,7 @@ final class IOSWeatherStore: ObservableObject {
                 refresh(force: false)
             }
             if tab == .radar {
-                radar.activate(for: newCity, isDemo: isDemoMode)
+                radar.activate(for: newCity, isDemo: isDemoMode, demoOffline: isDemoOffline)
             }
         }
     }
@@ -576,6 +593,9 @@ final class IOSWeatherStore: ObservableObject {
         let sanitized = ForecastAPI.sanitizeGeocodingQuery(query)
         guard sanitized.count >= 2 else { return .success([]) }
         if isDemoMode {
+            if isOffline {
+                return .failure(.offline)
+            }
             let matches = Self.demoCities.filter { $0.matchesSearchQuery(sanitized) }
             return .success(matches)
         }
@@ -1284,12 +1304,39 @@ final class IOSWeatherStore: ObservableObject {
 
         seedDemoWeather(for: madrid)
         if tab == .radar {
-            radar.activate(for: madrid, isDemo: true)
+            radar.activate(for: madrid, isDemo: true, demoOffline: isDemoOffline)
         }
     }
 
     private func seedDemoWeather(for targetCity: City) {
         let now = Date()
+        if isDemoOffline {
+            forecasts = [:]
+            statuses = Dictionary(
+                uniqueKeysWithValues: applicableModels.map { ($0.id, ModelStatus.failed(.offline)) }
+            )
+            comparison = nil
+            fullComparison = nil
+            fullDaylight = []
+            daylight = []
+            summary = nil
+            days = []
+            rainTimeline = nil
+            rainNowcast = nil
+            outdoorWindow = nil
+            biggestSplit = nil
+            airQuality = nil
+            officialWarnings = []
+            advisories = []
+            lastUpdated = nil
+            isRefreshing = false
+            isOffline = true
+            failure = .offline
+            seedDemoAccuracy(now: now)
+            updateRadarCityPins()
+            return
+        }
+
         let baseStart = TimeGrid.starting(at: now, hours: 168).start
 
         let baseTemp: Double
@@ -1414,13 +1461,37 @@ final class IOSWeatherStore: ObservableObject {
         }
         airQuality = AirQualityForecast(fetchedAt: now, points: aqPoints)
 
-        // Demo 21-day accuracy history
-        let history = Self.makeDemoAccuracyHistory(now: now)
+        // Demo 30-day accuracy (or warming/empty state when -demo-accuracy-empty is active)
+        seedDemoAccuracy(now: now)
+
+        rebuild()
+    }
+
+    private func seedDemoAccuracy(now: Date) {
+        let history = demoAccuracyEmpty
+            ? Self.makeDemoWarmingAccuracyHistory(now: now)
+            : Self.makeDemoAccuracyHistory(now: now)
         currentHistory = history
         accuracy = AccuracyEngine.report(history, now: now)
         refreshAccuracyTrend()
+    }
 
-        rebuild()
+    private static func makeDemoWarmingAccuracyHistory(now: Date) -> AccuracyHistory {
+        let today = AccuracyEngine.day(of: now)
+        var history = AccuracyHistory()
+        history.buckets.append(AccuracyBucket(
+            modelID: "ecmwf_ifs025", day: today, leadHours: 6, sampleCount: 2,
+            temperatureCount: 2, temperatureErrorSum: 1.4, windCount: 2, windErrorSum: 1.6, rainCount: 2, rainHits: 2
+        ))
+        history.buckets.append(AccuracyBucket(
+            modelID: "icon_seamless", day: today, leadHours: 6, sampleCount: 2,
+            temperatureCount: 2, temperatureErrorSum: 1.8, windCount: 2, windErrorSum: 1.8, rainCount: 2, rainHits: 2
+        ))
+        history.buckets.append(AccuracyBucket(
+            modelID: "metno", day: today, leadHours: 6, sampleCount: 1,
+            temperatureCount: 1, temperatureErrorSum: 0.9, windCount: 1, windErrorSum: 1.1, rainCount: 1, rainHits: 1
+        ))
+        return history
     }
 
     private static func makeDemoAccuracyHistory(now: Date) -> AccuracyHistory {

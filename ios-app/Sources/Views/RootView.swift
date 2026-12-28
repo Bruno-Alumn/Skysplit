@@ -133,7 +133,8 @@ struct RootView: View {
                     store: store,
                     isRegularWidth: isWideSinglePane,
                     demoScrollTarget: initialDemoScrollTarget,
-                    onOpenAEMETSettings: { openSettings(destination: .tailscaleSync) }
+                    onOpenAEMETSettings: { openSettings(destination: .tailscaleSync) },
+                    onOpenCities: { showCitiesSheet = true }
                 )
             }
             .tabItem {
@@ -190,6 +191,19 @@ struct RootView: View {
                 }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    if store.isOffline {
+                        if #available(iOS 26.0, *) {
+                            ToolbarItem(placement: .topBarLeading) {
+                                compactOfflineBadge
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                        } else {
+                            ToolbarItem(placement: .topBarLeading) {
+                                compactOfflineBadge
+                            }
+                        }
+                    }
+
                     ToolbarItem(placement: .principal) {
                         Button {
                             showCitiesSheet = true
@@ -222,13 +236,6 @@ struct RootView: View {
                     }
 
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        if store.isOffline {
-                            Text("Offline")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(IOSTheme.warning(scheme))
-                                .accessibilityLabel("Offline mode")
-                        }
-
                         Button {
                             presentShareSheet()
                         } label: {
@@ -260,6 +267,22 @@ struct RootView: View {
         }
     }
 
+    private var compactOfflineBadge: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "wifi.slash")
+                .font(.caption2.weight(.semibold))
+                .accessibilityHidden(true)
+            Text("Offline")
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(IOSTheme.warning(scheme))
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.leading, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Offline mode")
+    }
+
     // MARK: - iPadOS Adaptive Layout (Native NavigationSplitView + Native Toolbars)
 
     private var iPadLayout: some View {
@@ -277,7 +300,8 @@ struct RootView: View {
                             store: store,
                             isRegularWidth: detailIsWide,
                             demoScrollTarget: initialDemoScrollTarget,
-                            onOpenAEMETSettings: { openSettings(destination: .tailscaleSync) }
+                            onOpenAEMETSettings: { openSettings(destination: .tailscaleSync) },
+                            onOpenCities: { showCitiesSheet = true }
                         )
                     case .radar:
                         RadarView(store: store, radar: store.radar, isRegularWidth: detailIsWide)
@@ -319,10 +343,16 @@ struct RootView: View {
 
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         if store.isOffline {
-                            Text("Offline")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(IOSTheme.warning(scheme))
-                                .accessibilityLabel("Offline mode")
+                            HStack(spacing: 4) {
+                                Image(systemName: "wifi.slash")
+                                    .font(.caption2.weight(.semibold))
+                                    .accessibilityHidden(true)
+                                Text("Offline")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(IOSTheme.warning(scheme))
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel("Offline mode")
                         }
 
                         Button {
@@ -388,41 +418,55 @@ struct RootView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 4) {
-                    let disambiguated = City.disambiguatedSaved(store.cities)
-                    ForEach(disambiguated, id: \.city.id) { entry in
-                        let saved = entry.city
-                        let glance = store.cityGlances[saved.id]
-                        let isSelected = store.city?.id == saved.id
-
-                        Button {
-                            store.select(saved)
-                        } label: {
-                            sidebarCityLabel(
-                                city: saved,
-                                detail: entry.detail,
-                                glance: glance,
-                                isSelected: isSelected
-                            )
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .frame(minHeight: 52)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(isSelected ? IOSTheme.subtleFill(scheme) : Color.clear)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .strokeBorder(
-                                        isSelected ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear,
-                                        lineWidth: 0.5
-                                    )
-                            )
-                            .contentShape(Rectangle())
+                    if store.cities.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("No saved cities")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text("Tap + to search and add cities.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(sidebarCityAccessibilityLabel(city: saved, detail: entry.detail, glance: glance))
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 16)
+                    } else {
+                        let disambiguated = City.disambiguatedSaved(store.cities)
+                        ForEach(disambiguated, id: \.city.id) { entry in
+                            let saved = entry.city
+                            let glance = store.cityGlances[saved.id]
+                            let isSelected = store.city?.id == saved.id
+
+                            Button {
+                                store.select(saved)
+                            } label: {
+                                sidebarCityLabel(
+                                    city: saved,
+                                    detail: entry.detail,
+                                    glance: glance,
+                                    isSelected: isSelected
+                                )
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .frame(minHeight: 52)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(isSelected ? IOSTheme.subtleFill(scheme) : Color.clear)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(
+                                            isSelected ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear,
+                                            lineWidth: 0.5
+                                        )
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(sidebarCityAccessibilityLabel(city: saved, detail: entry.detail, glance: glance))
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        }
                     }
                 }
                 .padding(.horizontal, 10)
@@ -463,6 +507,7 @@ struct RootView: View {
                             .accessibilityHidden(true)
                         Text(sidebarSyncText)
                             .font(.footnote.weight(.medium))
+                            .monospacedDigit()
                             .foregroundStyle(sync.isLocalNetworkDenied ? IOSTheme.warning(scheme) : .secondary)
                             .lineLimit(2)
                         Spacer()
@@ -578,7 +623,9 @@ struct RootView: View {
 
     private var sidebarSyncText: String {
         if sync.isLocalNetworkDenied { return "Local Network needed" }
-        return sync.isEnabled ? "Tailscale Sync · \(sync.peers.count) peers" : "Settings & Sync"
+        guard sync.isEnabled else { return "Settings & Sync" }
+        let n = sync.peers.count
+        return "Tailscale Sync · \(n) \(n == 1 ? "peer" : "peers")"
     }
 
     private func openSettings(destination: SettingsSyncSheet.Destination? = nil) {

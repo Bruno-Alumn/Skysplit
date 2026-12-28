@@ -36,7 +36,7 @@ struct SettingsSyncSheet: View {
         NavigationStack(path: $path) {
             Form {
                 if sync.isLocalNetworkDenied {
-                    localNetworkDeniedSection
+                    LocalNetworkDeniedSection(sync: sync)
                 }
                 unitsSection
                 featuresSection
@@ -120,102 +120,63 @@ struct SettingsSyncSheet: View {
     private var integrationsSection: some View {
         Section {
             NavigationLink(value: Destination.tailscaleSync) {
-                HStack(spacing: 10) {
-                    Text("Tailscale & LAN Sync")
-                        .foregroundStyle(.primary)
-                    Spacer(minLength: 8)
-                    SettingsStatusBadge(
-                        text: tailscaleSummaryText,
-                        dotColor: tailscaleStatusDotColor,
-                        textColor: tailscaleStatusTextColor
-                    )
-                }
+                integrationSummaryRow(
+                    title: "Tailscale & LAN Sync",
+                    status: tailscaleSummaryText,
+                    dotColor: tailscaleStatusDotColor,
+                    textColor: tailscaleStatusTextColor
+                )
             }
 
             NavigationLink(value: Destination.homeAssistant) {
-                HStack(spacing: 10) {
-                    Text("Home Assistant API")
-                        .foregroundStyle(.primary)
-                    Spacer(minLength: 8)
-                    SettingsStatusBadge(
-                        text: homeAssistantSummaryText,
-                        dotColor: homeAssistantStatusDotColor,
-                        textColor: homeAssistantStatusTextColor
-                    )
-                }
+                integrationSummaryRow(
+                    title: "Home Assistant API",
+                    status: homeAssistantSummaryText,
+                    dotColor: homeAssistantStatusDotColor,
+                    textColor: homeAssistantStatusTextColor
+                )
             }
         } header: {
             Text("Sync & Integrations")
         } footer: {
             Text("Sync cities, units, and 30-day accuracy across devices, or connect Home Assistant on your private network.")
+                .monospacedDigit()
         }
     }
 
-    // MARK: - Local Network Permission-Denied Banner
-
-    private var localNetworkDeniedSection: some View {
-        let tint = IOSTheme.warning(scheme)
-        return Section {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Local Network Access Needed")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .accessibilityAddTraits(.isHeader)
-                        Text("Allow Local Network access in Settings → Privacy & Security → Local Network so Skysplit can sync with your devices and serve Home Assistant.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                let openButton = Button {
-                    if let url = URL(string: UIApplication.openSettingsURLString) {
-                        UIApplication.shared.open(url)
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "gear")
-                            .font(.footnote.weight(.semibold))
-                            .accessibilityHidden(true)
-                        Text("Open Settings")
-                            .font(.footnote.weight(.semibold))
-                    }
-                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(IOSTheme.accent(scheme))
-                .controlSize(.small)
-
-                let retryButton = Button("Retry") {
-                    sync.retryLocalNetwork()
-                }
-                .font(.footnote.weight(.semibold))
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                if dynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 8) {
-                        openButton
-                        retryButton
-                    }
-                } else {
-                    HStack(spacing: 10) {
-                        openButton
-                        retryButton
-                    }
-                }
+    @ViewBuilder
+    private func integrationSummaryRow(
+        title: String,
+        status: String,
+        dotColor: Color,
+        textColor: Color
+    ) -> some View {
+        let badge = SettingsStatusBadge(text: status, dotColor: dotColor, textColor: textColor)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .foregroundStyle(.primary)
+                badge
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 2)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    Text(title)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    badge
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .foregroundStyle(.primary)
+                    badge
+                }
+                .padding(.vertical, 2)
+            }
         }
-        .listRowBackground(
-            tint.opacity(scheme == .dark ? 0.14 : 0.09)
-        )
     }
 
     // MARK: - Unified Status Helpers
@@ -273,6 +234,79 @@ struct SettingsSyncSheet: View {
     private var homeAssistantStatusTextColor: Color {
         if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
         return .secondary
+    }
+}
+
+// MARK: - Shared Local Network Permission-Denied Section
+
+private struct LocalNetworkDeniedSection: View {
+    @ObservedObject var sync: IOSTailscaleSyncService
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let tint = IOSTheme.warning(scheme)
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Local Network Access Needed")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("Allow Local Network access in Settings → Privacy & Security → Local Network to sync devices and serve Home Assistant.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                let openButton = Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "gear")
+                            .font(.footnote.weight(.semibold))
+                            .accessibilityHidden(true)
+                        Text("Open Settings")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(IOSTheme.accent(scheme))
+                .controlSize(.regular)
+
+                let retryButton = Button("Retry") {
+                    sync.retryLocalNetwork()
+                }
+                .font(.footnote.weight(.semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        openButton
+                        retryButton
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        openButton
+                        retryButton
+                    }
+                }
+            }
+            .padding(.vertical, 6)
+        }
+        .listRowBackground(
+            tint.opacity(scheme == .dark ? 0.14 : 0.08)
+        )
     }
 }
 
@@ -339,6 +373,10 @@ private struct TailscaleSyncDetailView: View {
 
     var body: some View {
         Form {
+            if sync.isLocalNetworkDenied {
+                LocalNetworkDeniedSection(sync: sync)
+            }
+
             Section {
                 Toggle(
                     "Enable Sync",
@@ -354,7 +392,8 @@ private struct TailscaleSyncDetailView: View {
                     Spacer()
                     SettingsStatusBadge(
                         text: listenerText,
-                        dotColor: listenerDotColor
+                        dotColor: listenerDotColor,
+                        textColor: sync.isLocalNetworkDenied ? IOSTheme.warning(scheme) : .secondary
                     )
                 }
 
@@ -365,6 +404,8 @@ private struct TailscaleSyncDetailView: View {
                         Text(addr)
                             .font(.system(.subheadline, design: .monospaced))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                             .textSelection(.enabled)
                     }
                 }
@@ -442,9 +483,13 @@ private struct TailscaleSyncDetailView: View {
                         .modifier(SettingsInputFrame())
                     Button("Add") { addPeer() }
                         .font(.subheadline.weight(.semibold))
+                        .buttonStyle(.borderless)
+                        .padding(.horizontal, 4)
+                        .frame(minHeight: 44)
                         .disabled(newPeerHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityLabel("Add manual peer")
                 }
+                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
 
                 if sync.peers.isEmpty {
                     Text("No devices found yet. Enter a Tailscale IP or open Skysplit on the same Wi-Fi.")
@@ -473,6 +518,7 @@ private struct TailscaleSyncDetailView: View {
                                         .font(.body.weight(.medium))
                                     Text(peerSubtitle(peer))
                                         .font(.caption)
+                                        .monospacedDigit()
                                         .foregroundStyle(.secondary)
                                     syncButton
                                 }
@@ -483,6 +529,7 @@ private struct TailscaleSyncDetailView: View {
                                             .font(.subheadline.weight(.medium))
                                         Text(peerSubtitle(peer))
                                             .font(.caption)
+                                            .monospacedDigit()
                                             .foregroundStyle(.secondary)
                                     }
                                     Spacer()
@@ -624,13 +671,18 @@ private struct HomeAssistantDetailView: View {
 
     var body: some View {
         Form {
+            if sync.isLocalNetworkDenied {
+                LocalNetworkDeniedSection(sync: sync)
+            }
+
             Section {
                 HStack {
                     Text("Local API")
                     Spacer()
                     SettingsStatusBadge(
                         text: listenerText,
-                        dotColor: listenerDotColor
+                        dotColor: listenerDotColor,
+                        textColor: sync.isLocalNetworkDenied ? IOSTheme.warning(scheme) : .secondary
                     )
                 }
 
@@ -639,7 +691,8 @@ private struct HomeAssistantDetailView: View {
                     Spacer()
                     SettingsStatusBadge(
                         text: meshText,
-                        dotColor: sync.isEnabled ? IOSTheme.color(for: .high, scheme: scheme) : .secondary.opacity(0.45)
+                        dotColor: meshDotColor,
+                        textColor: sync.isLocalNetworkDenied ? IOSTheme.warning(scheme) : .secondary
                     )
                 }
 
@@ -718,6 +771,7 @@ private struct HomeAssistantDetailView: View {
     }
 
     private var meshText: String {
+        if sync.isLocalNetworkDenied { return "Permission needed" }
         guard sync.isEnabled else { return "Off" }
         if sync.accuracyMeshCityCount > 0 {
             let c = sync.accuracyMeshCityCount
@@ -726,7 +780,15 @@ private struct HomeAssistantDetailView: View {
         return "Active"
     }
 
+    private var meshDotColor: Color {
+        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
+        return sync.isEnabled ? IOSTheme.color(for: .high, scheme: scheme) : .secondary.opacity(0.45)
+    }
+
     private var footerText: String {
+        if sync.isLocalNetworkDenied {
+            return "Local Network permission is required to serve read-only weather and accuracy JSON for Home Assistant."
+        }
         if !sync.isEnabled {
             return "Enable Tailscale & LAN Sync to serve read-only weather and accuracy JSON for Home Assistant on your private network."
         }
