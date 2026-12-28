@@ -723,8 +723,11 @@ private struct AccuracyTrendCard: View {
 
     private static let padX: CGFloat = 5
     private static let padY: CGFloat = 6
-    private static let plotHeight: CGFloat = 116
     private static let tooltipWidth: CGFloat = 132
+
+    private var plotHeight: CGFloat {
+        CGFloat(ChartLayout.recommendedAccuracyPlotHeight(modelCount: trend.series.count))
+    }
 
     private var effectiveContrast: ColorSchemeContrast {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
@@ -859,7 +862,7 @@ private struct AccuracyTrendCard: View {
                     .font(.system(size: 9, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(axisInk)
-                    .frame(width: 24, height: Self.plotHeight)
+                    .frame(width: 24, height: plotHeight)
 
                     GeometryReader { proxy in
                         let plotSize = proxy.size
@@ -977,12 +980,24 @@ private struct AccuracyTrendCard: View {
                                         tooltipWidth: Double(clampedTooltipW),
                                         gap: 10
                                     ))
+                                    let verticalLayout = ChartLayout.tooltipVerticalLayout(
+                                        plotMinY: Double(Self.padY),
+                                        plotMaxY: Double(plotSize.height),
+                                        modelCount: rows.count,
+                                        hasConsensusRow: false,
+                                        hasSpreadRow: false,
+                                        hasGustRow: false,
+                                        includeDivider: false,
+                                        topMargin: 2,
+                                        bottomClearance: 4
+                                    )
                                     AccuracyTrendTooltip(
                                         dateLabel: Self.dayLabel(activeDay),
-                                        rows: rows
+                                        rows: rows,
+                                        verticalLayout: verticalLayout
                                     )
                                     .frame(width: clampedTooltipW)
-                                    .offset(x: tipX, y: 2)
+                                    .offset(x: tipX, y: CGFloat(verticalLayout.y))
                                 }
                             }
                         }
@@ -1012,7 +1027,7 @@ private struct AccuracyTrendCard: View {
                                 }
                         )
                     }
-                    .frame(height: Self.plotHeight)
+                    .frame(height: plotHeight)
                 }
 
                 // Crisp X-axis date anchors aligned directly beneath the plot canvas
@@ -1182,6 +1197,7 @@ private struct AccuracyTrendCard: View {
     private struct AccuracyTrendTooltip: View {
         let dateLabel: String
         let rows: [ScrubRow]
+        let verticalLayout: ChartTooltipVerticalLayout
 
         @Environment(\.colorScheme) private var scheme
         @Environment(\.colorSchemeContrast) private var contrast
@@ -1198,38 +1214,41 @@ private struct AccuracyTrendCard: View {
 
         var body: some View {
             let mutedInk: Color = effectiveContrast == .increased ? Color.primary.opacity(0.82) : Color.secondary
-            VStack(alignment: .leading, spacing: rows.count > 5 ? 1 : 2) {
+            let rowFont = CGFloat(min(verticalLayout.rowFontSize, 9.5))
+            let headerFont = CGFloat(min(verticalLayout.headerFontSize, 10.0))
+            let dotSize: CGFloat = rowFont <= 9.0 ? 5.5 : 6.0
+            VStack(alignment: .leading, spacing: CGFloat(verticalLayout.rowSpacing)) {
                 HStack(spacing: 4) {
                     Text(dateLabel)
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: headerFont, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
                     Spacer(minLength: 4)
                     Text("pts")
-                        .font(.system(size: 9, weight: .medium))
+                        .font(.system(size: max(rowFont - 0.5, 8.0), weight: .medium))
                         .foregroundStyle(mutedInk)
                 }
-                .padding(.bottom, 1)
+                .padding(.bottom, CGFloat(verticalLayout.headerBottomPadding))
 
                 ForEach(rows) { row in
                     HStack(spacing: 5) {
                         Circle()
                             .fill(row.color)
-                            .frame(width: 6, height: 6)
+                            .frame(width: dotSize, height: dotSize)
                         Text(row.shortName)
-                            .font(.system(size: 9.5, weight: .medium))
+                            .font(.system(size: rowFont, weight: .medium))
                             .foregroundStyle(mutedInk)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         Text("\(Int(row.score.rounded()))")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: rowFont, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
                     }
                 }
             }
             .padding(.horizontal, 7)
-            .padding(.vertical, 5)
+            .padding(.vertical, CGFloat(verticalLayout.verticalPadding))
             .background(tooltipBackground)
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1238,6 +1257,7 @@ private struct AccuracyTrendCard: View {
                         lineWidth: effectiveContrast == .increased ? 1 : 0.5
                     )
             )
+            .frame(maxHeight: CGFloat(verticalLayout.maxHeight), alignment: .top)
             .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.14), radius: 8, y: 2)
             .allowsHitTesting(false)
         }

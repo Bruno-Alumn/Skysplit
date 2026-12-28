@@ -462,6 +462,132 @@ struct UnitFormatter: Equatable, Sendable {
         return result
     }
 
+    /// Trailing connector words (prepositions, articles, conjunctions) that should never dangle
+    /// immediately before an ellipsis (`…`) when truncating prose at a word boundary.
+    private static let danglingTrailingWords: Set<String> = [
+        "a", "an", "the", "this", "that", "these", "those",
+        "and", "or", "but", "nor", "yet", "so", "vs", "versus",
+        "across", "after", "against", "along", "amid", "among", "around", "as", "at",
+        "before", "behind", "below", "beneath", "beside", "between", "beyond", "by",
+        "during", "for", "from", "in", "inside", "into", "near", "of", "off", "on",
+        "onto", "out", "outside", "over", "past", "per", "through", "throughout",
+        "till", "to", "toward", "towards", "under", "until", "up", "upon", "via",
+        "with", "within", "without",
+    ]
+
+    private static let trailingTrimPunctuation: Set<Character> = [
+        ",", ";", ":", ".", "·", "-", "–", "—", "(", "[", "/",
+    ]
+
+    /// Normalizes ordinary whitespace runs while preserving non-breaking spaces (`\u{00A0}`)
+    /// and binding numeric values to their units so quantities stay atomic during truncation.
+    private static func normalizeForWordFit(_ text: String) -> String {
+        let bound = nonBreakingUnits(text)
+        var tokens: [String] = []
+        var current = ""
+        for ch in bound {
+            if ch == "\u{00A0}" {
+                current.append(ch)
+            } else if ch.isWhitespace || ch.isNewline {
+                if !current.isEmpty {
+                    tokens.append(current)
+                    current = ""
+                }
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty {
+            tokens.append(current)
+        }
+        return tokens.joined(separator: " ")
+    }
+
+    /// Trims trailing punctuation and dangling prepositions/articles/conjunctions from a word prefix
+    /// before appending `…`. Returns `nil` if stripping leaves no tokens.
+    private static func cleanWordPrefix(_ words: [String]) -> String? {
+        var kept = words
+        while var last = kept.last {
+            while let ch = last.last, trailingTrimPunctuation.contains(ch) {
+                last.removeLast()
+            }
+            if last.isEmpty {
+                kept.removeLast()
+                continue
+            }
+            if danglingTrailingWords.contains(last.lowercased()) {
+                kept.removeLast()
+                continue
+            }
+            kept[kept.count - 1] = last
+            return kept.joined(separator: " ")
+        }
+        return nil
+    }
+
+    /// Fits `text` into the space accepted by `fits` using clean word-boundary truncation.
+    /// - Returns the normalized string untouched if it already fits.
+    /// - Otherwise trims at a word boundary, stripping trailing punctuation and dangling
+    ///   prepositions/articles/conjunctions before appending `"…"` (never cutting mid-word
+    ///   when at least one word fits).
+    static func fitWordBoundary(_ text: String, fits: (String) -> Bool) -> String {
+        let normalized = normalizeForWordFit(text)
+        guard !normalized.isEmpty else { return "" }
+        if fits(normalized) { return normalized }
+
+        let words = normalized.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        guard !words.isEmpty else { return "" }
+
+        // Prefer the longest cleaned word-boundary prefix that fits with an ellipsis.
+        for count in stride(from: words.count, through: 1, by: -1) {
+            guard let cleaned = cleanWordPrefix(Array(words.prefix(count))) else { continue }
+            let candidate = cleaned + "…"
+            if fits(candidate) {
+                return candidate
+            }
+        }
+
+        // If every word in the fitting prefix was a dangling word (e.g. "in the and"), keep raw whole words.
+        for count in stride(from: words.count, through: 1, by: -1) {
+            var raw = words.prefix(count).joined(separator: " ")
+            while let ch = raw.last, trailingTrimPunctuation.contains(ch) {
+                raw.removeLast()
+            }
+            guard !raw.isEmpty else { continue }
+            let candidate = raw + "…"
+            if fits(candidate) {
+                return candidate
+            }
+        }
+
+        // Last resort: single unbroken token wider than the container; trim characters cleanly before "…".
+        let chars = Array(normalized)
+        var lo = 0
+        var hi = chars.count
+        var best = ""
+        while lo <= hi {
+            let mid = (lo + hi) / 2
+            var prefix = String(chars.prefix(mid))
+            while let ch = prefix.last, ch == " " || trailingTrimPunctuation.contains(ch) {
+                prefix.removeLast()
+            }
+            let candidate = prefix + "…"
+            if fits(candidate) {
+                best = candidate
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return best.isEmpty ? (fits("…") ? "…" : "") : best
+    }
+
+    /// Character-budget convenience wrapper around `fitWordBoundary(_:fits:)`.
+    static func truncateAtWordBoundary(_ text: String, maxCharacters: Int) -> String {
+        guard maxCharacters > 0 else { return "" }
+        return fitWordBoundary(text) { $0.count <= maxCharacters }
+    }
+
     /// Singular/plural count phrasing (`"1 model"` vs `"6 models"`, `"1 advisory"` vs `"2 advisories"`).
     static func plural(_ count: Int, _ singular: String, _ plural: String? = nil) -> String {
         let noun = count == 1 ? singular : (plural ?? (singular + "s"))

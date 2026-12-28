@@ -121,7 +121,7 @@ private struct ChartPlotCard: View, Equatable {
                 ChartScrubLayer(scrubber: scrubber, data: data)
             }
             .environment(\.layoutDirection, .leftToRight)
-            .frame(height: 162)
+            .frame(height: CGFloat(ChartLayout.recommendedChartHeight(modelCount: data.models.count)))
             legend(hasGusts: data.hasGusts)
         }
         .padding(.top, 6)
@@ -786,14 +786,24 @@ struct ChartScrubLayer: View {
             ZStack(alignment: .topLeading) {
                 Color.clear
                 if let hour = scrubber.hour, hour >= 0, hour < data.hours {
+                    let consensus = data.comparison.consensus[hour]
+                    let hasSpreadRow = (consensus[data.metric]?.count ?? 0) >= 2
+                    let hasGustRow = data.metric == .wind && consensus.windGusts != nil
+                    let verticalLayout = ChartLayout.tooltipVerticalLayout(
+                        plotMinY: Double(geometry.plot.minY),
+                        plotMaxY: Double(geometry.plot.maxY),
+                        modelCount: data.models.count,
+                        hasSpreadRow: hasSpreadRow,
+                        hasGustRow: hasGustRow
+                    )
                     Canvas { context, _ in
                         drawMarkers(&context, geometry, hour: hour)
                     }
-                    ChartTooltip(data: data, hour: hour)
+                    ChartTooltip(data: data, hour: hour, verticalLayout: verticalLayout)
                         .frame(width: clampedTooltipWidth)
                         .offset(
                             x: tooltipX(geometry, hour: hour, width: proxy.size.width, tooltipWidth: clampedTooltipWidth),
-                            y: 2
+                            y: CGFloat(verticalLayout.y)
                         )
                 }
             }
@@ -926,6 +936,7 @@ struct ChartScrubLayer: View {
 private struct ChartTooltip: View {
     let data: ChartData
     let hour: Int
+    let verticalLayout: ChartTooltipVerticalLayout
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -942,22 +953,23 @@ private struct ChartTooltip: View {
 
     var body: some View {
         let consensus = data.comparison.consensus[hour]
-        let hasGustRow = data.metric == .wind && consensus.windGusts != nil
-        VStack(alignment: .leading, spacing: hasGustRow ? 1 : 1.5) {
+        let markerSize: CGFloat = verticalLayout.rowFontSize <= 9.0 ? 6.0 : 7.0
+        VStack(alignment: .leading, spacing: CGFloat(verticalLayout.rowSpacing)) {
             HStack(spacing: 4) {
                 Text(data.labels.dayTime(data.comparison.grid.time(at: hour)))
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: CGFloat(verticalLayout.headerFontSize), weight: .semibold))
                 Spacer(minLength: 2)
                 if data.metric == .rain, let rain = consensus.rainAgreement {
                     HStack(spacing: 2) {
-                        Image(systemName: "drop.fill").font(.system(size: 8))
+                        Image(systemName: "drop.fill")
+                            .font(.system(size: CGFloat(max(verticalLayout.headerFontSize - 2.5, 7.5))))
                         Text("\(rain.rainyModels)/\(rain.totalModels)")
                     }
-                    .font(.system(size: 9.5, weight: .medium))
+                    .font(.system(size: CGFloat(max(verticalLayout.headerFontSize - 1.0, 8.5)), weight: .medium))
                     .foregroundStyle(Theme.rain(scheme))
                 }
             }
-            .padding(.bottom, 1)
+            .padding(.bottom, CGFloat(verticalLayout.headerBottomPadding))
             ForEach(data.models) { model in
                 let isFocused = data.focusedModelID == model.id
                 let deltaText = ConsensusEngine.modelDelta(
@@ -969,7 +981,8 @@ private struct ChartTooltip: View {
                     value(of: model),
                     delta: data.models.count >= 2 ? deltaText : nil,
                     deltaTint: isFocused ? model.color(data.scheme) : mutedTint,
-                    isStrong: isFocused
+                    isStrong: isFocused,
+                    markerSize: markerSize
                 ) {
                     Circle().fill(model.color(data.scheme))
                 }
@@ -977,13 +990,14 @@ private struct ChartTooltip: View {
             Rectangle()
                 .fill(Theme.border(scheme, contrast: effectiveContrast))
                 .frame(height: effectiveContrast == .increased ? 1 : 0.5)
-                .padding(.vertical, 2)
+                .padding(.vertical, CGFloat(verticalLayout.dividerVerticalPadding))
             let hasDeltaColumn = data.models.count >= 2
             row(
                 "Consensus",
                 consensus[data.metric].map { detailed($0.median) },
                 reserveDeltaColumn: hasDeltaColumn,
-                isStrong: true
+                isStrong: true,
+                markerSize: markerSize
             ) {
                 Circle().strokeBorder(Color.primary, lineWidth: 1.5)
             }
@@ -991,7 +1005,8 @@ private struct ChartTooltip: View {
                 row(
                     "Spread",
                     data.formatter.delta(envelope.spread, metric: data.metric),
-                    reserveDeltaColumn: hasDeltaColumn
+                    reserveDeltaColumn: hasDeltaColumn,
+                    markerSize: markerSize
                 ) {
                     RoundedRectangle(cornerRadius: 1.5)
                         .fill(ChartCanvas.bandColor(data.scheme, contrast: effectiveContrast))
@@ -1007,17 +1022,18 @@ private struct ChartTooltip: View {
                     gustValue,
                     delta: hasDeltaColumn ? gustRange : nil,
                     deltaTint: .secondary,
-                    reserveDeltaColumn: hasDeltaColumn && gustRange == nil
+                    reserveDeltaColumn: hasDeltaColumn && gustRange == nil,
+                    markerSize: markerSize
                 ) {
                     TooltipDiamond()
                         .stroke(ChartCanvas.gustTint(forMs: gusts.median, scheme: data.scheme), lineWidth: 1.3)
                 }
             }
         }
-        .font(.system(size: 10))
+        .font(.system(size: CGFloat(verticalLayout.rowFontSize)))
         .monospacedDigit()
         .padding(.horizontal, 7)
-        .padding(.vertical, hasGustRow ? 4.5 : 6)
+        .padding(.vertical, CGFloat(verticalLayout.verticalPadding))
         .background(tooltipBackground)
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -1026,6 +1042,7 @@ private struct ChartTooltip: View {
                     lineWidth: effectiveContrast == .increased ? 1 : 0.5
                 )
         )
+        .frame(maxHeight: CGFloat(verticalLayout.maxHeight), alignment: .top)
         .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.14), radius: 8, y: 2)
         .allowsHitTesting(false)
     }
@@ -1079,12 +1096,13 @@ private struct ChartTooltip: View {
         deltaTint: Color = .secondary,
         reserveDeltaColumn: Bool = false,
         isStrong: Bool = false,
+        markerSize: CGFloat = 7,
         @ViewBuilder marker: () -> Marker
     ) -> some View {
         let mutedInk: Color = effectiveContrast == .increased ? Color.primary.opacity(0.80) : .secondary
         let colWidth = deltaColumnWidth
         return HStack(spacing: 4) {
-            marker().frame(width: 7, height: 7)
+            marker().frame(width: markerSize, height: markerSize)
             Text(name).foregroundStyle(isStrong ? .primary : mutedInk)
             Spacer(minLength: 4)
             Text(value ?? "–")
@@ -1092,7 +1110,7 @@ private struct ChartTooltip: View {
                 .fixedSize(horizontal: true, vertical: false)
             if let delta {
                 Text(delta)
-                    .font(.system(size: 9, weight: isStrong ? .semibold : .regular))
+                    .font(.system(size: CGFloat(verticalLayout.deltaFontSize), weight: isStrong ? .semibold : .regular))
                     .foregroundStyle(deltaTint)
                     .minimumScaleFactor(0.85)
                     .frame(width: colWidth, alignment: .trailing)

@@ -495,6 +495,46 @@ enum SevereWeatherEngine {
         let tokens = haystack.split { !$0.isLetter && !$0.isNumber }
         return tokens.contains { $0 == word }
     }
+
+    /// Splits trailing `· Until ...` expiry out of `summary` so the clock token stays pinned
+    /// and never truncates mid-time.
+    static func splitSummaryAndExpiry(
+        _ advisory: WeatherAdvisory,
+        timeLabels: TimeLabels
+    ) -> (body: String, expiry: String?) {
+        if let range = advisory.summary.range(of: " · Until ", options: .backwards) {
+            let body = String(advisory.summary[..<range.lowerBound])
+            let expiry = "Until " + String(advisory.summary[range.upperBound...])
+            return (body, expiry)
+        }
+        if let expires = advisory.expires, advisory.isOfficial {
+            return (advisory.summary, "Until \(timeLabels.time(expires))")
+        }
+        return (advisory.summary, nil)
+    }
+
+    /// Formats a collapsed severe advisory summary with clean word-boundary truncation
+    /// before its pinned `· Until ...` expiry token (never cutting mid-word or leaving
+    /// dangling punctuation/prepositions before `…`).
+    static func collapsedSummary(
+        _ advisory: WeatherAdvisory,
+        timeLabels: TimeLabels,
+        fits: (String) -> Bool
+    ) -> (body: String, expiry: String?) {
+        let split = splitSummaryAndExpiry(advisory, timeLabels: timeLabels)
+        let body = UnitFormatter.fitWordBoundary(split.body, fits: fits)
+        let expiry = split.expiry.map { UnitFormatter.nonBreakingUnits($0) }
+        return (body, expiry)
+    }
+
+    /// Character-budget convenience wrapper around `collapsedSummary(_:timeLabels:fits:)`.
+    static func collapsedSummary(
+        _ advisory: WeatherAdvisory,
+        timeLabels: TimeLabels,
+        maxBodyCharacters: Int
+    ) -> (body: String, expiry: String?) {
+        collapsedSummary(advisory, timeLabels: timeLabels) { $0.count <= maxBodyCharacters }
+    }
 }
 
 /// Errors thrown by `SevereWeatherParser.parseStrict` when an endpoint returns HTML or malformed/error JSON.

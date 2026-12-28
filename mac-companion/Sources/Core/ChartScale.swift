@@ -97,10 +97,172 @@ struct ChartScale: Equatable, Sendable {
     }
 }
 
+/// Adaptive vertical geometry and typography rhythm for a scrubbed chart tooltip,
+/// guaranteeing the tooltip stays strictly within plot bounds above the X-axis gutter.
+struct ChartTooltipVerticalLayout: Equatable, Sendable {
+    /// Clamped top Y offset inside the chart container (`>= 0`).
+    let y: Double
+    /// Maximum allowed height so `y + maxHeight <= max(plotMaxY - bottomClearance, 0)`.
+    let maxHeight: Double
+    /// Conservative estimated natural height of the tooltip under the selected rhythm.
+    let estimatedHeight: Double
+    /// Header timestamp font size in points.
+    let headerFontSize: Double
+    /// Data-row font size in points.
+    let rowFontSize: Double
+    /// Delta-column font size in points.
+    let deltaFontSize: Double
+    /// Vertical spacing between stack items in points.
+    let rowSpacing: Double
+    /// Top and bottom inner padding of the tooltip card in points.
+    let verticalPadding: Double
+    /// Top and bottom padding around the Consensus divider in points.
+    let dividerVerticalPadding: Double
+    /// Bottom padding beneath the timestamp header in points.
+    let headerBottomPadding: Double
+
+    /// Bottom edge of the tooltip's rendered frame (`y + min(estimatedHeight, maxHeight)`).
+    var bottomY: Double { y + min(estimatedHeight, maxHeight) }
+    /// Hard maximum bottom edge (`y + maxHeight`).
+    var maxBottomY: Double { y + maxHeight }
+}
+
 /// Pure, testable geometry clamping and VoiceOver summary builders shared by chart, timeline,
 /// pressure curve, and severe-advisory views.
 enum ChartLayout {
     static let defaultTooltipWidth: Double = 196
+    static let defaultTooltipTopMargin: Double = 2
+    static let defaultTooltipBottomClearance: Double = 4
+
+    /// Recommended main forecast chart canvas height (plot + 10pt top + 20pt X-axis gutter)
+    /// so 6–7 model curves and scrubbed tooltips breathe comfortably above X-axis labels
+    /// without shifting height when switching between Temp, Wind, Rain, and Clouds.
+    static func recommendedChartHeight(modelCount: Int) -> Double {
+        let count = max(modelCount, 0)
+        if count >= 7 { return 192 }
+        if count == 6 { return 180 }
+        return 168
+    }
+
+    /// Recommended Accuracy trend plot height so scrubbed tooltips for 5–7 ranked models
+    /// stay strictly above the X-axis date labels beneath the canvas.
+    static func recommendedAccuracyPlotHeight(modelCount: Int) -> Double {
+        let count = max(modelCount, 0)
+        if count >= 7 { return 132 }
+        if count == 6 { return 124 }
+        return 116
+    }
+
+    private struct TooltipRhythm {
+        let headerFontSize: Double
+        let headerLineHeight: Double
+        let rowFontSize: Double
+        let rowLineHeight: Double
+        let deltaFontSize: Double
+        let rowSpacing: Double
+        let verticalPadding: Double
+        let dividerVerticalPadding: Double
+        let headerBottomPadding: Double
+    }
+
+    private static let tooltipRhythms: [TooltipRhythm] = [
+        // Standard: crisp full-size typography (fits 1–6 models on Temp/Rain/Clouds and 1–5 on Accuracy)
+        TooltipRhythm(
+            headerFontSize: 10.5, headerLineHeight: 13.0,
+            rowFontSize: 10.0, rowLineHeight: 12.5,
+            deltaFontSize: 9.0,
+            rowSpacing: 1.5, verticalPadding: 5.5,
+            dividerVerticalPadding: 2.0, headerBottomPadding: 1.0
+        ),
+        // Compact: tight, crisp tabular rhythm (fits 6–7 models including Wind + Gusts with air above X-axis)
+        TooltipRhythm(
+            headerFontSize: 10.0, headerLineHeight: 12.5,
+            rowFontSize: 9.5, rowLineHeight: 12.0,
+            deltaFontSize: 8.75,
+            rowSpacing: 1.0, verticalPadding: 4.5,
+            dividerVerticalPadding: 1.5, headerBottomPadding: 0.5
+        ),
+        // Dense: constrained-height fallback keeping all rows legible without clipping
+        TooltipRhythm(
+            headerFontSize: 9.5, headerLineHeight: 12.0,
+            rowFontSize: 9.0, rowLineHeight: 11.2,
+            deltaFontSize: 8.5,
+            rowSpacing: 0.5, verticalPadding: 3.5,
+            dividerVerticalPadding: 1.0, headerBottomPadding: 0.5
+        ),
+        // Ultra-dense: extreme short-viewport fallback
+        TooltipRhythm(
+            headerFontSize: 9.0, headerLineHeight: 11.2,
+            rowFontSize: 8.5, rowLineHeight: 10.6,
+            deltaFontSize: 8.0,
+            rowSpacing: 0.25, verticalPadding: 3.0,
+            dividerVerticalPadding: 0.5, headerBottomPadding: 0.0
+        ),
+    ]
+
+    /// Computes vertical placement, max height, and adaptive rhythm for a scrubbed chart tooltip
+    /// so its bottom border always sits strictly at or above `plotMaxY - bottomClearance`,
+    /// never slicing across X-axis tick marks or labels.
+    static func tooltipVerticalLayout(
+        plotMinY: Double,
+        plotMaxY: Double,
+        modelCount: Int,
+        hasConsensusRow: Bool = true,
+        hasSpreadRow: Bool = true,
+        hasGustRow: Bool = false,
+        includeDivider: Bool = true,
+        topMargin: Double = defaultTooltipTopMargin,
+        bottomClearance: Double = defaultTooltipBottomClearance
+    ) -> ChartTooltipVerticalLayout {
+        let safePlotMaxY = plotMaxY.isFinite ? max(plotMaxY, 0) : 0
+        let safeClearance = bottomClearance.isFinite ? max(bottomClearance, 0) : defaultTooltipBottomClearance
+        let safeTopMargin = topMargin.isFinite ? max(topMargin, 0) : defaultTooltipTopMargin
+        let maxAllowedBottom = max(safePlotMaxY - safeClearance, 0)
+        let clampedY = min(safeTopMargin, maxAllowedBottom)
+        let maxHeight = max(maxAllowedBottom - clampedY, 0)
+
+        let safeModels = max(modelCount, 0)
+        let summaryRows = (hasConsensusRow ? 1 : 0) + (hasSpreadRow ? 1 : 0) + (hasGustRow ? 1 : 0)
+        let dataRows = safeModels + summaryRows
+        let stackItems = 1 + dataRows + (includeDivider ? 1 : 0)
+
+        func estimate(_ r: TooltipRhythm) -> Double {
+            let dividerHeight = includeDivider ? (1.0 + 2.0 * r.dividerVerticalPadding) : 0.0
+            let gaps = Double(max(stackItems - 1, 0)) * r.rowSpacing
+            return 2.0 * r.verticalPadding
+                + r.headerLineHeight
+                + r.headerBottomPadding
+                + Double(dataRows) * r.rowLineHeight
+                + dividerHeight
+                + gaps
+        }
+
+        var chosen = tooltipRhythms.last!
+        var chosenEstimate = estimate(chosen)
+        for rhythm in tooltipRhythms {
+            let h = estimate(rhythm)
+            if h <= maxHeight + 1e-6 {
+                chosen = rhythm
+                chosenEstimate = h
+                break
+            }
+        }
+
+        // If plotMinY is well above topMargin and we have generous spare space, stay anchored cleanly at clampedY.
+        _ = plotMinY
+        return ChartTooltipVerticalLayout(
+            y: clampedY,
+            maxHeight: maxHeight,
+            estimatedHeight: chosenEstimate,
+            headerFontSize: chosen.headerFontSize,
+            rowFontSize: chosen.rowFontSize,
+            deltaFontSize: chosen.deltaFontSize,
+            rowSpacing: chosen.rowSpacing,
+            verticalPadding: chosen.verticalPadding,
+            dividerVerticalPadding: chosen.dividerVerticalPadding,
+            headerBottomPadding: chosen.headerBottomPadding
+        )
+    }
 
     /// Clamps tooltip width so narrow viewports never clip the hover card past horizontal bounds.
     static func tooltipWidth(preferred: Double = defaultTooltipWidth, containerWidth: Double) -> Double {

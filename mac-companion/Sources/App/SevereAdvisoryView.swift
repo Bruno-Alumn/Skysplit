@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import AppKit
 import SwiftUI
 
 /// Calm minimalist severe-weather advisory strip matching Android's `SevereAdvisoryStrip`.
@@ -15,6 +16,7 @@ struct SevereAdvisoryStrip: View {
     @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var isExpanded = false
     @State private var isHovered = false
+    @State private var summaryColumnWidth: CGFloat = 320
 
     private var effectiveContrast: ColorSchemeContrast {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
@@ -72,8 +74,9 @@ struct SevereAdvisoryStrip: View {
                                 }
                             }
                             let split = splitSummaryAndExpiry(primary)
+                            let displayBody = formattedSummaryBody(primary, split: split)
                             HStack(spacing: 4) {
-                                Text(UnitFormatter.nonBreakingUnits(split.body))
+                                Text(displayBody)
                                     .font(.system(size: 10.5))
                                     .monospacedDigit()
                                     .foregroundStyle(secondaryInk)
@@ -89,6 +92,17 @@ struct SevereAdvisoryStrip: View {
                                         .foregroundStyle(secondaryInk)
                                         .fixedSize(horizontal: true, vertical: false)
                                         .layoutPriority(1)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                GeometryReader { proxy in
+                                    Color.clear.preference(key: AdvisorySummaryWidthKey.self, value: proxy.size.width)
+                                }
+                            )
+                            .onPreferenceChange(AdvisorySummaryWidthKey.self) { width in
+                                if width > 40, abs(width - summaryColumnWidth) > 0.5 {
+                                    summaryColumnWidth = width
                                 }
                             }
                         }
@@ -200,15 +214,37 @@ struct SevereAdvisoryStrip: View {
 
     /// Splits trailing `· Until ...` expiry out of `summary` so the clock token never truncates mid-time.
     private func splitSummaryAndExpiry(_ advisory: WeatherAdvisory) -> (body: String, expiry: String?) {
-        if let range = advisory.summary.range(of: " · Until ", options: .backwards) {
-            let body = String(advisory.summary[..<range.lowerBound])
-            let expiry = "Until " + String(advisory.summary[range.upperBound...])
-            return (body, expiry)
+        SevereWeatherEngine.splitSummaryAndExpiry(advisory, timeLabels: timeLabels)
+    }
+
+    /// Formats the collapsed summary body on clean word boundaries sized to the measured column width
+    /// before `· Until ...` so SwiftUI never slices a word mid-way.
+    private func formattedSummaryBody(
+        _ advisory: WeatherAdvisory,
+        split: (body: String, expiry: String?)
+    ) -> String {
+        guard !isExpanded else {
+            return UnitFormatter.nonBreakingUnits(split.body)
         }
-        if let expires = advisory.expires, advisory.isOfficial {
-            return (advisory.summary, "Until \(timeLabels.time(expires))")
-        }
-        return (advisory.summary, nil)
+        let expiryOverhead: CGFloat = {
+            guard let expiry = split.expiry else { return 0 }
+            let sepWidth = Self.measuredWidth("·", weight: .regular)
+            let tokenWidth = Self.measuredWidth(UnitFormatter.nonBreakingUnits(expiry), weight: .medium)
+            return sepWidth + tokenWidth + 8 // two 4pt HStack gaps
+        }()
+        // 4pt safety cushion absorbs subtle CoreText/SwiftUI subpixel kerning variance.
+        let availableBodyWidth = max(summaryColumnWidth - expiryOverhead - 4, 40)
+        return SevereWeatherEngine.collapsedSummary(advisory, timeLabels: timeLabels) { candidate in
+            Self.measuredWidth(candidate, weight: .regular) <= availableBodyWidth
+        }.body
+    }
+
+    private static let bodyRegularFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+    private static let bodyMediumFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+
+    private static func measuredWidth(_ text: String, weight: NSFont.Weight) -> CGFloat {
+        let font = weight == .medium ? bodyMediumFont : bodyRegularFont
+        return ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 
     private func sourceTag(_ text: String, accent: Color) -> some View {
@@ -234,5 +270,13 @@ struct SevereAdvisoryStrip: View {
         case .extreme: return Theme.color(for: .low, scheme: scheme)
         case .severe, .moderate: return Theme.color(for: .medium, scheme: scheme)
         }
+    }
+}
+
+private struct AdvisorySummaryWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
     }
 }

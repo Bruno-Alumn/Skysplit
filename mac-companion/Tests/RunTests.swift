@@ -12177,5 +12177,192 @@ enum RunTests {
             expectClose(HorizontalEdgeFade.fadeWidth(preferred: 34, viewportWidth: 100), 22.0, accuracy: 1e-9)
             expectClose(HorizontalEdgeFade.fadeWidth(preferred: 34, viewportWidth: 0), 0.0, accuracy: 1e-9)
         }
+
+        test("ChartLayout.tooltipVerticalLayout clamps scrubbed tooltips strictly above X-axis bounds for 1, 5, 6, and 7 models") {
+            let clearance = ChartLayout.defaultTooltipBottomClearance
+            // Recommended chart heights keep every model count (1, 5, 6, 7) with Temp/Rain and Wind+Gusts strictly above plotMaxY - clearance
+            for modelCount in [1, 5, 6, 7] {
+                let chartH = ChartLayout.recommendedChartHeight(modelCount: modelCount)
+                let plotMaxY = chartH - 20.0 // ChartGeometry: y = 10, height = size.height - 30 -> maxY = size.height - 20
+                let hasSpread = modelCount >= 2
+
+                let tempLayout = ChartLayout.tooltipVerticalLayout(
+                    plotMinY: 10,
+                    plotMaxY: plotMaxY,
+                    modelCount: modelCount,
+                    hasSpreadRow: hasSpread,
+                    hasGustRow: false
+                )
+                expect(tempLayout.y >= 0)
+                expect(tempLayout.maxHeight > 0)
+                expect(tempLayout.estimatedHeight <= tempLayout.maxHeight + 1e-6)
+                expect(tempLayout.bottomY <= plotMaxY - clearance + 1e-6)
+                expect(tempLayout.maxBottomY <= plotMaxY - clearance + 1e-6)
+                expect(tempLayout.rowFontSize >= 9.5)
+
+                // Rain metric displays agreement badge inline on the header (same row count as Temp)
+                let rainLayout = ChartLayout.tooltipVerticalLayout(
+                    plotMinY: 10,
+                    plotMaxY: plotMaxY,
+                    modelCount: modelCount,
+                    hasSpreadRow: hasSpread,
+                    hasGustRow: false
+                )
+                expectEqual(rainLayout, tempLayout)
+
+                // Wind metric with Gusts adds an extra row yet stays strictly inside plot bounds
+                let windGustLayout = ChartLayout.tooltipVerticalLayout(
+                    plotMinY: 10,
+                    plotMaxY: plotMaxY,
+                    modelCount: modelCount,
+                    hasSpreadRow: hasSpread,
+                    hasGustRow: true
+                )
+                expect(windGustLayout.y >= 0)
+                expect(windGustLayout.estimatedHeight <= windGustLayout.maxHeight + 1e-6)
+                expect(windGustLayout.bottomY <= plotMaxY - clearance + 1e-6)
+                expect(windGustLayout.maxBottomY <= plotMaxY - clearance + 1e-6)
+                expect(windGustLayout.rowFontSize >= 9.5)
+            }
+
+            // Even on a tight fixed 162pt container (plotMaxY = 142), 6 and 7 models (including Wind + Gusts)
+            // adaptively tighten and NEVER spill over plotMaxY - clearance
+            for modelCount in [1, 5, 6, 7] {
+                for hasGust in [false, true] {
+                    let tight = ChartLayout.tooltipVerticalLayout(
+                        plotMinY: 10,
+                        plotMaxY: 142,
+                        modelCount: modelCount,
+                        hasSpreadRow: modelCount >= 2,
+                        hasGustRow: hasGust
+                    )
+                    expect(tight.y >= 0)
+                    expect(tight.bottomY <= 142 - clearance + 1e-6)
+                    expect(tight.maxBottomY <= 142 - clearance + 1e-6)
+                    expect(tight.estimatedHeight <= tight.maxHeight + 1e-6)
+                }
+            }
+
+            // Accuracy trend tooltip (no divider/Consensus/Spread/Gusts) stays strictly above X-axis date labels for 1, 5, 6, and 7 ranked models
+            for rankedCount in [1, 5, 6, 7] {
+                let accH = ChartLayout.recommendedAccuracyPlotHeight(modelCount: rankedCount)
+                let accLayout = ChartLayout.tooltipVerticalLayout(
+                    plotMinY: 6,
+                    plotMaxY: accH,
+                    modelCount: rankedCount,
+                    hasConsensusRow: false,
+                    hasSpreadRow: false,
+                    hasGustRow: false,
+                    includeDivider: false,
+                    topMargin: 2,
+                    bottomClearance: 4
+                )
+                expect(accLayout.y >= 0)
+                expect(accLayout.estimatedHeight <= accLayout.maxHeight + 1e-6)
+                expect(accLayout.bottomY <= accH - 4 + 1e-6)
+                expect(accLayout.maxBottomY <= accH - 4 + 1e-6)
+            }
+
+            // Non-finite and degenerate plot bounds clamp safely to zero without crashing or NaN
+            let nanLayout = ChartLayout.tooltipVerticalLayout(plotMinY: .nan, plotMaxY: .nan, modelCount: 7)
+            expectEqual(nanLayout.y, 0)
+            expectEqual(nanLayout.maxHeight, 0)
+            expectEqual(nanLayout.bottomY, 0)
+            let tinyLayout = ChartLayout.tooltipVerticalLayout(plotMinY: 0, plotMaxY: 3, modelCount: 6, bottomClearance: 4)
+            expectEqual(tinyLayout.y, 0)
+            expectEqual(tinyLayout.maxHeight, 0)
+        }
+
+        test("Word-boundary advisory truncation never cuts mid-word or leaves dangling prepositions/punctuation before Until") {
+            let nbsp = "\u{00A0}"
+            let labels24 = TimeLabels(timeZone: TimeZone(identifier: "Europe/Madrid")!, clockFormat: .h24)
+            let labels12 = TimeLabels(timeZone: TimeZone(identifier: "America/Chicago")!, clockFormat: .h12)
+            let now = Date(timeIntervalSince1970: 1_798_444_800)
+
+            // Exact Pass #24 defect case: "Sub-zero air −14.2° to −9.2° across Madrid sierra · Until 21:00"
+            let madridAdvisory = WeatherAdvisory(
+                id: "test:aemet:cold",
+                kind: .official,
+                severity: .extreme,
+                title: "Extreme Cold & Wind Chill Warning",
+                summary: "Sub-zero air −14.2° to −9.2° across Madrid sierra · Until 21:00",
+                description: nil,
+                source: "AEMET",
+                onset: now,
+                expires: now.addingTimeInterval(12 * 3600),
+                peakHourIndex: 0,
+                isOfficial: true
+            )
+
+            // Tight budget that previously caused "across Madrid sier..." -> trims cleanly to complete word "Madrid…"
+            let fit44 = SevereWeatherEngine.collapsedSummary(madridAdvisory, timeLabels: labels24, maxBodyCharacters: 44)
+            expectEqual(fit44.body, "Sub-zero air −14.2° to −9.2° across Madrid…")
+            expectEqual(fit44.expiry, "Until 21:00")
+            expect(!fit44.body.contains("sier"))
+
+            // Tighter budget where "Madrid" no longer fits -> strips dangling preposition "across" cleanly
+            let fit38 = SevereWeatherEngine.collapsedSummary(madridAdvisory, timeLabels: labels24, maxBodyCharacters: 38)
+            expectEqual(fit38.body, "Sub-zero air −14.2° to −9.2°…")
+            expect(!fit38.body.contains("across"))
+
+            // Full budget returns verbatim without ellipsis
+            let fitFull = SevereWeatherEngine.collapsedSummary(madridAdvisory, timeLabels: labels24, maxBodyCharacters: 60)
+            expectEqual(fitFull.body, "Sub-zero air −14.2° to −9.2° across Madrid sierra")
+            expectEqual(fitFull.expiry, "Until 21:00")
+
+            // Imperial advisory with comma + unit: strips trailing comma and keeps "58\u{00A0}mph" atomic
+            let nwsAdvisory = WeatherAdvisory(
+                id: "test:nws:cold",
+                kind: .official,
+                severity: .extreme,
+                title: "Extreme Cold & Wind Warning",
+                summary: "Arctic air −21.6° to −14.4°, gusts 58 mph · Until 9:00 PM",
+                description: nil,
+                source: "NWS",
+                onset: now,
+                expires: now.addingTimeInterval(9 * 3600),
+                peakHourIndex: 0,
+                isOfficial: true
+            )
+            let nwsTight = SevereWeatherEngine.collapsedSummary(nwsAdvisory, timeLabels: labels12, maxBodyCharacters: 32)
+            expectEqual(nwsTight.body, "Arctic air −21.6° to −14.4°…")
+            expectEqual(nwsTight.expiry, "Until 9:00\(nbsp)PM")
+            expect(!nwsTight.body.hasSuffix(",…"))
+
+            // Official wind advisory with dangling preposition "along" & indivisible unit "82\u{00A0}km/h"
+            expectEqual(
+                UnitFormatter.truncateAtWordBoundary("Gusts up to 82 km/h expected along exposed ridges", maxCharacters: 40),
+                "Gusts up to 82\(nbsp)km/h expected…"
+            )
+            expectEqual(
+                UnitFormatter.truncateAtWordBoundary("Gusts up to 82 km/h expected along exposed ridges", maxCharacters: 18),
+                "Gusts…"
+            )
+
+            // Trailing articles, conjunctions, and punctuation are stripped cleanly
+            expectEqual(
+                UnitFormatter.truncateAtWordBoundary("Heavy rain across the coastal mountains, valleys, and lowlands", maxCharacters: 45),
+                "Heavy rain across the coastal mountains…"
+            )
+            expectEqual(
+                UnitFormatter.truncateAtWordBoundary("Heavy rain across the coastal mountains, valleys, and lowlands", maxCharacters: 23),
+                "Heavy rain…"
+            )
+
+            // Multi-line whitespace normalizes cleanly
+            expectEqual(
+                UnitFormatter.truncateAtWordBoundary("Snow   squalls\n  across   highland passes", maxCharacters: 100),
+                "Snow squalls across highland passes"
+            )
+
+            // Single oversized unbroken word falls back cleanly without empty output or overflow
+            let longWord = UnitFormatter.truncateAtWordBoundary("Donaudampfschifffahrtsgesellschaft", maxCharacters: 12)
+            expectEqual(longWord.count, 12)
+            expect(longWord.hasSuffix("…"))
+
+            // Empty string & zero budget edge cases
+            expectEqual(UnitFormatter.truncateAtWordBoundary("", maxCharacters: 20), "")
+            expectEqual(UnitFormatter.truncateAtWordBoundary("Wind advisory", maxCharacters: 0), "")
+        }
     }
 }
