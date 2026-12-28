@@ -62,6 +62,8 @@ struct SnapshotOptions {
     var hasAccuracyEmptyDemo = false
     /// Forces the Radar load-failure overlay state for visual QA.
     var hasRadarErrorDemo = false
+    /// Highlights deterministic keyboard focus rings for visual QA (`--focus-demo` or `--focus-demo <preset>`).
+    var focusDemo: String?
 
     /// - Returns: nil when the app is launched normally.
     init?(arguments: [String]) {
@@ -104,6 +106,14 @@ struct SnapshotOptions {
         hasOfflineStaleDemo = arguments.contains("--offline-stale-demo")
         hasAccuracyEmptyDemo = arguments.contains("--accuracy-empty-demo")
         hasRadarErrorDemo = arguments.contains("--radar-error-demo")
+        if arguments.contains("--focus-demo") {
+            let candidate = value(of: "--focus-demo")
+            if let candidate, !candidate.hasPrefix("--") {
+                focusDemo = candidate
+            } else {
+                focusDemo = "auto"
+            }
+        }
     }
 }
 
@@ -357,6 +367,10 @@ enum Snapshot {
         let a11yOverride: DisplayAccessibility? = options.increaseContrast
             ? DisplayAccessibility(reduceTransparency: true, increaseContrast: true)
             : nil
+        let focusTargets = resolvedFocusDemoTargets(for: options)
+        let searchHighlightIndex: Int? = (options.searchQuery != nil && options.focusDemo != nil)
+            ? (options.hasCitiesDemo ? 2 : 1)
+            : nil
         if options.searchQuery != nil, options.hasOfflineDemo {
             store.demoSearchFailure = .offline
         }
@@ -366,10 +380,16 @@ enum Snapshot {
         let hosting: NSView
         if let query = options.searchQuery {
             hosting = NSHostingView(
-                rootView: CitySearchView(store: store, isPresented: .constant(true), query: query)
+                rootView: CitySearchView(
+                    store: store,
+                    isPresented: .constant(true),
+                    query: query,
+                    initialHighlightedIndex: searchHighlightIndex
+                )
                     .frame(width: size.width, height: size.height)
                     .background(background)
                     .environment(\.displayAccessibility, a11yOverride)
+                    .environment(\.focusDemoTargets, focusTargets)
                     .environment(\.controlActiveState, .key)
             )
         } else {
@@ -383,6 +403,7 @@ enum Snapshot {
                 )
                 .background(background)
                 .environment(\.displayAccessibility, a11yOverride)
+                .environment(\.focusDemoTargets, focusTargets)
                 .environment(\.controlActiveState, .key)
             )
         }
@@ -479,6 +500,52 @@ enum Snapshot {
         }
 
         return write(hosting, frame: frame, to: options.output)
+    }
+
+    private static func resolvedFocusDemoTargets(for options: SnapshotOptions) -> Set<FocusDemoTarget> {
+        guard let raw = options.focusDemo else { return [] }
+        let preset = raw.lowercased()
+        switch preset {
+        case "auto":
+            if options.searchQuery != nil {
+                return [.searchField]
+            }
+            if options.hasDiagnosticsDemo {
+                return [.tabModels, .diagnosticsToggle, .diagnosticsRefresh]
+            }
+            switch options.tab ?? .models {
+            case .models:
+                return [
+                    options.hasCitiesDemo ? .cityPagerNext : .headerRefresh,
+                    .tabModels,
+                    .modelLegendFirst,
+                ]
+            case .radar:
+                return [.tabRadar, .radarWindToggle, .radarPlay]
+            case .accuracy:
+                return [.tabAccuracy, .accuracyExport]
+            }
+        case "header":
+            return [options.hasCitiesDemo ? .cityPagerNext : .headerRefresh, .headerCityMenu]
+        case "tabs":
+            switch options.tab ?? .models {
+            case .models: return [.tabModels, .metricSegment]
+            case .radar: return [.tabRadar]
+            case .accuracy: return [.tabAccuracy]
+            }
+        case "diagnostics":
+            return [.diagnosticsToggle, .diagnosticsRefresh]
+        case "search":
+            return [.searchField]
+        case "radar":
+            return [.radarWindToggle, .radarPlay]
+        case "accuracy":
+            return [.accuracySegment, .accuracyExport, .accuracyWeightedToggle]
+        default:
+            let tokens = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            let parsed = Set(tokens.compactMap(FocusDemoTarget.init(rawValue:)))
+            return parsed.isEmpty ? [.tabModels] : parsed
+        }
     }
 
     private static func seedDemoAEMETIfNeeded(into store: WeatherStore) {

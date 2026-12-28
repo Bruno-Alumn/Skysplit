@@ -191,7 +191,9 @@ private struct RadarMap: View {
     }
 
     private var overlays: some View {
-        ZStack {
+        let _ = radar.revision
+        let showAttribution = RadarOverlayVisibility.showsAttribution(hasLoadedMapTiles: radar.hasLoadedMapTiles)
+        return ZStack {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top) {
                     TopLeftHudBar(
@@ -212,7 +214,9 @@ private struct RadarMap: View {
                 }
                 Spacer(minLength: 0)
                 HStack(alignment: .bottom) {
-                    Attribution()
+                    if showAttribution {
+                        Attribution()
+                    }
                     Spacer(minLength: 8)
                     MapButtons(store: store, radar: radar)
                 }
@@ -245,6 +249,7 @@ private struct RadarMap: View {
                 .accessibilityElement(children: .combine)
                 Button("Try Again") { radar.retry() }
                     .controlSize(.small)
+                    .keyboardFocusRing(cornerRadius: 5)
                     .accessibilityHint("Retry loading the precipitation radar")
             } else {
                 ProgressView().controlSize(.small)
@@ -341,7 +346,11 @@ private struct RadarCanvas: View, Animatable {
             }
 
             let hasLoadedMapTiles = radar.mapTiles.contains { radar.mapImage($0.id) != nil }
-            let hideCenterOverlays = radar.timeline == nil && radar.hasFailed && !hasLoadedMapTiles
+            let hideCenterOverlays = RadarOverlayVisibility.hidesCenterOverlays(
+                hasTimeline: radar.timeline != nil,
+                hasFailed: radar.hasFailed,
+                hasLoadedMapTiles: hasLoadedMapTiles
+            )
             if let location = radar.location, !hideCenterOverlays {
                 let offset = radar.camera.offset(of: location, tileSize: radar.tileSize)
                 let pin = CGPoint(x: size.width / 2 + offset.x, y: size.height / 2 + offset.y)
@@ -825,7 +834,8 @@ private struct MapButtons: View {
                     symbol: "wind",
                     help: radar.showWindOverlay ? "Hide wind overlay" : "Show wind overlay",
                     isActive: radar.showWindOverlay,
-                    isToggle: true
+                    isToggle: true,
+                    demoTarget: .radarWindToggle
                 ) {
                     radar.showWindOverlay.toggle()
                 }
@@ -945,6 +955,7 @@ private struct MapPillSegment: View {
     var isActive = false
     /// Toggle layers mute their glyph when off; navigation buttons stay crisp primary when enabled.
     var isToggle = false
+    var demoTarget: FocusDemoTarget? = nil
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -992,6 +1003,7 @@ private struct MapPillSegment: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .keyboardFocusRing(cornerRadius: 5.5, inset: 2.5, demoTarget: demoTarget)
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : 0.38)
         .onHover { isHovered = $0 && isEnabled }
@@ -1119,6 +1131,7 @@ private struct RadarCityPinsLayer: View, Equatable {
                     .shadow(color: MapGlass.shadow(scheme), radius: 3, y: 1)
                 }
                 .buttonStyle(.plain)
+                .keyboardFocusRing(isCapsule: true)
                 .position(x: CGFloat(pin.x), y: CGFloat(pin.y))
                 .help("Switch radar to \(payload.city.name)\(payload.tempText.map { " · \($0)" } ?? "")")
                 .accessibilityLabel("Switch radar to \(payload.city.name)\(payload.tempText.map { ", \($0)" } ?? "")")
@@ -1166,6 +1179,7 @@ private struct PlaybackPanel: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: .radarPlay)
             .disabled(!isAvailable)
             .onHover { isPlayHovered = $0 && isAvailable }
             .help(radar.isPlaying ? "Pause (Space)" : "Play the last two hours (Space)")
@@ -1204,6 +1218,7 @@ private struct PlaybackPanel: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .keyboardFocusRing(cornerRadius: Theme.controlRadius)
             .disabled(!isAvailable)
             .onHover { isSpeedHovered = $0 && isAvailable }
             .help("Speed of the animation")
@@ -1527,9 +1542,12 @@ private struct RadarLegend: View {
                             .font(.system(size: 9.5, weight: .medium))
                             .monospacedDigit()
                             .foregroundStyle(isUnitHovered ? .primary : .secondary)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .keyboardFocusRing(cornerRadius: 4)
                     .onHover { isUnitHovered = $0 }
                     .help("Click to toggle calibrated radar intensity scale between \(rateSymbol) and dBZ")
                     .accessibilityLabel("Switch radar intensity unit to \(showDbz ? rateSpoken : "decibels")")

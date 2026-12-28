@@ -326,42 +326,52 @@ private struct InsightCell<HeaderAccessory: View>: View {
                 headerAccessory
             }
 
-            Button {
-                if let hour { store.toggleInsightHour(hour) }
-            } label: {
-                VStack(alignment: .leading, spacing: 1.5) {
-                    Text(value)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(isSelected ? Theme.accent(scheme) : .primary)
-                    Text(detail)
-                        .font(.system(size: 10.5))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+            if let hour {
+                Button {
+                    store.toggleInsightHour(hour)
+                } label: {
+                    insightBody
                 }
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 2)
-                .padding(.horizontal, 4)
-                .padding(.horizontal, -4)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
-                        .fill(
-                            isSelected
-                                ? Theme.accent(scheme).opacity(scheme == .dark ? 0.16 : 0.09)
-                                : (isHovered ? Theme.innerWash(scheme) : Color.clear)
-                        )
-                )
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .keyboardFocusRing(cornerRadius: Theme.controlRadius)
+                .onHover { isHovered = $0 }
+                .accessibilityLabel(AccessibilityFormatting.insightPillLabel(title: title, value: value, detail: detail))
+                .accessibilityHint(isSelected ? "Click to unpin this hour" : "Click to inspect this hour on the chart")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            } else {
+                insightBody
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(AccessibilityFormatting.insightPillLabel(title: title, value: value, detail: detail))
             }
-            .buttonStyle(.plain)
-            .allowsHitTesting(hour != nil)
-            .onHover { isHovered = $0 && hour != nil }
-            .accessibilityLabel(AccessibilityFormatting.insightPillLabel(title: title, value: value, detail: detail))
-            .accessibilityHint(hour != nil ? (isSelected ? "Click to unpin this hour" : "Click to inspect this hour on the chart") : "")
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
+    }
+
+    private var insightBody: some View {
+        VStack(alignment: .leading, spacing: 1.5) {
+            Text(value)
+                .font(.system(size: 12.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(isSelected ? Theme.accent(scheme) : .primary)
+            Text(detail)
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 2)
+        .padding(.horizontal, 4)
+        .padding(.horizontal, -4)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                .fill(
+                    isSelected
+                        ? Theme.accent(scheme).opacity(scheme == .dark ? 0.16 : 0.09)
+                        : (isHovered ? Theme.innerWash(scheme) : Color.clear)
+                )
+        )
+        .contentShape(Rectangle())
     }
 
     private var isSelected: Bool {
@@ -416,6 +426,7 @@ private struct OutdoorPresetMenu: View {
                     .foregroundStyle(store.outdoorPreset == .general ? .secondary : Theme.accent(scheme))
             }
             .menuStyle(.borderlessButton)
+            .keyboardFocusRing(cornerRadius: 4, inset: -2)
             .fixedSize()
             .help("Choose outdoor activity preset (synced via Tailscale)")
             .accessibilityLabel("Outdoor preset: \(store.outdoorPreset.label)")
@@ -429,6 +440,7 @@ private struct OutdoorPresetMenu: View {
                         .foregroundStyle(Theme.accent(scheme))
                 }
                 .buttonStyle(.plain)
+                .keyboardFocusRing(cornerRadius: 4)
                 .help(isEditingCustom ? "Hide custom thresholds" : "Edit custom thresholds")
                 .accessibilityLabel(isEditingCustom ? "Hide custom thresholds" : "Edit custom thresholds")
             }
@@ -501,6 +513,7 @@ private struct RainApproachingChip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
         .onHover { isHovered = $0 }
         .help("Open live precipitation radar")
         .accessibilityLabel("Rain approaching \(countdown), \(detail). Open radar.")
@@ -650,6 +663,7 @@ private struct CustomOutdoorThresholdsPanel: View {
                 )
         }
         .buttonStyle(.plain)
+        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
         .accessibilityLabel(accessibilityLabel ?? title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

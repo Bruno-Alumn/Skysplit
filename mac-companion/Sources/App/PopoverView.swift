@@ -32,47 +32,74 @@ struct PopoverView: View {
                 Rectangle()
                     .fill(Theme.border(scheme, contrast: effectiveContrast))
                     .frame(height: effectiveContrast == .increased ? 1 : 0.5)
-                UnderlineTabBar(items: PopoverTab.allCases, selection: $store.tab, title: \.title)
+                UnderlineTabBar(
+                    items: PopoverTab.allCases,
+                    selection: $store.tab,
+                    focusTarget: Self.tabFocusTarget,
+                    title: \.title
+                )
                     .help("Press 1, 2 or 3 to switch")
                 NoticeBar(store: store, updates: updates, loginItem: loginItem)
 
                 switch store.tab {
                 case .models:
-                    ScrollView(.vertical) {
-                        VStack(spacing: 8) {
-                            if let active = store.activeComparison, let summary = store.summary {
-                                if store.isShowingStaleForecasts && !store.isRefreshing {
-                                    OfflineStaleBanner(
-                                        lastUpdated: store.lastUpdated,
-                                        timeLabels: store.localTimeLabels,
-                                        isOffline: store.isOffline,
-                                        onRetry: { store.refresh(force: true) }
-                                    )
+                    ScrollViewReader { scrollProxy in
+                        ScrollView(.vertical) {
+                            VStack(spacing: 8) {
+                                if let active = store.activeComparison, let summary = store.summary {
+                                    if store.isShowingStaleForecasts && !store.isRefreshing {
+                                        OfflineStaleBanner(
+                                            lastUpdated: store.lastUpdated,
+                                            timeLabels: store.localTimeLabels,
+                                            isOffline: store.isOffline,
+                                            onRetry: { store.refresh(force: true) }
+                                        )
+                                    }
+                                    let advisories = store.severeAdvisories
+                                    if !advisories.isEmpty {
+                                        SevereAdvisoryStrip(
+                                            advisories: advisories,
+                                            timeLabels: store.timeLabels,
+                                            onJumpToHour: { hour in store.toggleInsightHour(hour) }
+                                        )
+                                    }
+                                    HeroCard(store: store, summary: summary)
+                                    ModelChips(store: store, openSync: openSyncForAEMETKey)
+                                    ChartSection(store: store, comparison: active)
+                                    AtmosphereSolarSection(store: store, scrubber: store.scrubber, comparison: active)
+                                    DailyOutlookSection(store: store)
+                                    RainTimelineSection(store: store)
+                                    MatrixSection(store: store, comparison: active)
+                                } else {
+                                    StatusCard(store: store, openSync: openSyncForAEMETKey)
+                                    ModelChips(store: store, openSync: openSyncForAEMETKey)
                                 }
-                                let advisories = store.severeAdvisories
-                                if !advisories.isEmpty {
-                                    SevereAdvisoryStrip(
-                                        advisories: advisories,
-                                        timeLabels: store.timeLabels,
-                                        onJumpToHour: { hour in store.toggleInsightHour(hour) }
-                                    )
-                                }
-                                HeroCard(store: store, summary: summary)
-                                ModelChips(store: store, openSync: openSyncForAEMETKey)
-                                ChartSection(store: store, comparison: active)
-                                AtmosphereSolarSection(store: store, scrubber: store.scrubber, comparison: active)
-                                DailyOutlookSection(store: store)
-                                RainTimelineSection(store: store)
-                                MatrixSection(store: store, comparison: active)
-                            } else {
-                                StatusCard(store: store, openSync: openSyncForAEMETKey)
-                                ModelChips(store: store, openSync: openSyncForAEMETKey)
+                                FooterView(store: store)
+                                    .id("models_footer_diagnostics")
                             }
-                            FooterView(store: store)
+                            .padding(.horizontal, Theme.margin)
+                            .padding(.top, 8)
+                            .padding(.bottom, Theme.margin)
                         }
-                        .padding(.horizontal, Theme.margin)
-                        .padding(.top, 8)
-                        .padding(.bottom, Theme.margin)
+                        .onAppear {
+                            if store.showDiagnostics {
+                                scrollProxy.scrollTo("models_footer_diagnostics", anchor: .bottom)
+                            }
+                        }
+                        .onValueChange(of: store.showDiagnostics) { expanded in
+                            guard expanded else { return }
+                            if reduceMotion {
+                                scrollProxy.scrollTo("models_footer_diagnostics", anchor: .bottom)
+                            } else {
+                                withAnimation(.easeOut(duration: 0.18)) {
+                                    scrollProxy.scrollTo("models_footer_diagnostics", anchor: .bottom)
+                                }
+                            }
+                        }
+                        .onValueChange(of: store.cacheDiagnostics != nil) { hasDiagnostics in
+                            guard hasDiagnostics, store.showDiagnostics else { return }
+                            scrollProxy.scrollTo("models_footer_diagnostics", anchor: .bottom)
+                        }
                     }
                 case .radar:
                     RadarSection(store: store, radar: store.radar)
@@ -85,8 +112,17 @@ struct PopoverView: View {
         .frame(height: height)
         .frame(maxHeight: height == nil ? .infinity : nil)
         .environment(\.displayAccessibility, appearance.accessibility ?? displayAccessibility)
+        .onAppear { store.onOpenSync = openSync }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: scheme)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: appearance.accessibility)
+    }
+
+    private static func tabFocusTarget(for tab: PopoverTab) -> FocusDemoTarget {
+        switch tab {
+        case .models: return .tabModels
+        case .radar: return .tabRadar
+        case .accuracy: return .tabAccuracy
+        }
     }
 
     private func openSyncForAEMETKey() {
@@ -317,7 +353,8 @@ private struct HeaderBar: View {
                     }
                 }
                 .menuStyle(.borderlessButton)
-                .help("Choose a city (⌘K, ⌘1–⌘9, ⌘[ / ⌘])")
+                .keyboardFocusRing(cornerRadius: Theme.controlRadius, inset: -2, demoTarget: .headerCityMenu)
+                .help("Choose a city (⌘K, ⌘0–⌘9, ⌘[ / ⌘] or [ / ])")
                 .accessibilityLabel(cityMenuAccessibilityLabel(switchable: switchable, activeIndex: activeIdx))
                 .accessibilityHint("Switch saved cities or search for a new city")
 
@@ -363,6 +400,7 @@ private struct HeaderBar: View {
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: .headerShare)
             .disabled(store.activeComparison == nil)
             .fixedSize()
             .layoutPriority(1)
@@ -386,6 +424,7 @@ private struct HeaderBar: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: .headerRefresh)
             .disabled(store.isRefreshing)
             .fixedSize()
             .layoutPriority(1)
@@ -509,6 +548,7 @@ private struct HeaderBar: View {
                     SyncQuickMenuItems(sync: sync, store: store, openSync: openSync)
                 } else {
                     Button("Tailscale Sync…", action: openSync)
+                        .keyboardShortcut(",", modifiers: .command)
                 }
                 if let release = updates.availableRelease {
                     Button("Update to Skysplit \(release.version)") { Task { await updates.install(release) } }
@@ -529,6 +569,7 @@ private struct HeaderBar: View {
                     .monospacedDigit()
             }
             .menuStyle(.borderlessButton)
+            .keyboardFocusRing(cornerRadius: Theme.controlRadius, inset: -2, demoTarget: .headerUnits)
             .fixedSize()
             .layoutPriority(1)
             .help("Units and settings")
@@ -664,8 +705,9 @@ private struct CityPagerControl: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .keyboardFocusRing(cornerRadius: 4, demoTarget: .cityPagerPrevious)
             .onHover { hoveredPrev = $0 }
-            .help("Previous saved city (⌘[)")
+            .help("Previous saved city (⌘[ or [)")
             .accessibilityLabel("Previous saved city")
 
             Text("\(index + 1) of \(total)")
@@ -687,8 +729,9 @@ private struct CityPagerControl: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .keyboardFocusRing(cornerRadius: 4, demoTarget: .cityPagerNext)
             .onHover { hoveredNext = $0 }
-            .help("Next saved city (⌘])")
+            .help("Next saved city (⌘] or ])")
             .accessibilityLabel("Next saved city")
         }
         .padding(.horizontal, 2)
@@ -881,9 +924,12 @@ private struct FooterView: View {
                             .accessibilityHidden(true)
                     }
                     .foregroundStyle(isDiagnosticsHovered ? Color.primary : mutedTint)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .keyboardFocusRing(cornerRadius: 4, demoTarget: .diagnosticsToggle)
                 .onHover { isDiagnosticsHovered = $0 }
                 .help("Show model freshness & cache diagnostics")
                 .accessibilityLabel("Model freshness and cache diagnostics")
@@ -928,6 +974,7 @@ private struct SyncQuickMenuItems: View {
         }
         .disabled(sync.isSyncingAll)
         Button("Tailscale Sync…", action: openSync)
+            .keyboardShortcut(",", modifiers: .command)
     }
 }
 
@@ -1003,10 +1050,12 @@ private struct DiagnosticsCard: View {
             HStack(spacing: 8) {
                 Button("Clear Tile Cache", action: onClearTiles)
                     .controlSize(.small)
+                    .keyboardFocusRing(cornerRadius: 5, demoTarget: .diagnosticsClearCache)
                     .disabled(diagnostics.radarTileCount == 0 && diagnostics.radarTileBytes == 0)
                 Spacer()
                 Button("Refresh", action: onRefresh)
                     .controlSize(.small)
+                    .keyboardFocusRing(cornerRadius: 5, demoTarget: .diagnosticsRefresh)
             }
         }
         .padding(Theme.cardPadding)

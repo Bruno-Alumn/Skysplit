@@ -682,6 +682,7 @@ struct TailscaleSyncView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .keyboardFocusRing(cornerRadius: 4)
                 .help(isVisible.wrappedValue ? "Hide \(targetName)" : "Show \(targetName)")
                 .accessibilityLabel(isVisible.wrappedValue ? "Hide \(targetName)" : "Show \(targetName)")
             }

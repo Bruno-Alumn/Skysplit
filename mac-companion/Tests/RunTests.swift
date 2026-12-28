@@ -11715,5 +11715,46 @@ enum RunTests {
             expectClose(uniformMid, 0.5, accuracy: 1e-9)
             expectEqual(RadarScrubberLayout.frameIndex(for: 0.5, count: 13, latestPast: 12, hasForecast: false), 6)
         }
+
+        test("RadarOverlayVisibility suppresses basemap attribution and center overlays on empty error canvas") {
+            expectEqual(RadarOverlayVisibility.showsAttribution(hasLoadedMapTiles: false), false)
+            expectEqual(RadarOverlayVisibility.showsAttribution(hasLoadedMapTiles: true), true)
+
+            expectEqual(
+                RadarOverlayVisibility.hidesCenterOverlays(hasTimeline: false, hasFailed: true, hasLoadedMapTiles: false),
+                true
+            )
+            expectEqual(
+                RadarOverlayVisibility.hidesCenterOverlays(hasTimeline: false, hasFailed: true, hasLoadedMapTiles: true),
+                false
+            )
+            expectEqual(
+                RadarOverlayVisibility.hidesCenterOverlays(hasTimeline: true, hasFailed: false, hasLoadedMapTiles: false),
+                false
+            )
+            expectEqual(
+                RadarOverlayVisibility.hidesCenterOverlays(hasTimeline: false, hasFailed: false, hasLoadedMapTiles: false),
+                false
+            )
+        }
+
+        test("PopoverShortcuts maps ⌘, to Sync and [ / ] to city stepping without conflicting with City Search text entry") {
+            expectEqual(PopoverShortcuts.command(for: .character(","), tab: .models, isCommandDown: true), .openSync)
+            expectEqual(PopoverShortcuts.command(for: .character(","), tab: .radar, isCommandDown: true), .openSync)
+            expectEqual(PopoverShortcuts.command(for: .character(","), tab: .accuracy, isCommandDown: true), .openSync)
+            expectEqual(PopoverShortcuts.command(for: .character(","), tab: .models, isCommandDown: false), nil)
+            expectEqual(PopoverShortcuts.command(for: .character(","), tab: .models, isCommandDown: true, hasOtherModifiers: true), nil)
+
+            expectEqual(PopoverShortcuts.command(for: .character("["), tab: .models, isCommandDown: false), .stepCity(-1))
+            expectEqual(PopoverShortcuts.command(for: .character("]"), tab: .radar, isCommandDown: false), .stepCity(1))
+            expectEqual(PopoverShortcuts.command(for: .character("["), tab: .accuracy, isCommandDown: false), .stepCity(-1))
+            expectEqual(PopoverShortcuts.command(for: .character("["), tab: .models, hasOtherModifiers: true), nil)
+
+            // Must never hijack typing in City Search
+            expectEqual(PopoverShortcuts.searchCommand(for: .character(","), isCommandDown: true), nil)
+            expectEqual(PopoverShortcuts.searchCommand(for: .character(","), isCommandDown: false), nil)
+            expectEqual(PopoverShortcuts.searchCommand(for: .character("["), isCommandDown: false), nil)
+            expectEqual(PopoverShortcuts.searchCommand(for: .character("]"), isCommandDown: false), nil)
+        }
     }
 }

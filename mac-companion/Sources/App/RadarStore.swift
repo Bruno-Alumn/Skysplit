@@ -631,6 +631,14 @@ final class RadarStore: ObservableObject {
         return nil
     }
 
+    /// Whether at least one visible basemap tile is currently decoded and ready to display.
+    var hasLoadedMapTiles: Bool {
+        mapTiles.contains { tile in
+            if case .image? = tiles.peek(MapTiles.url(for: tile.id)) { return true }
+            return false
+        }
+    }
+
     /// Exact tile lookup for a specific frame, distinguishing "decoded as empty" from "not loaded yet".
     func exactRadarTile(_ tile: TileID, for frame: Int) -> RadarTile? {
         guard let timeline, timeline.frames.indices.contains(frame) else { return nil }
@@ -658,6 +666,12 @@ final class RadarStore: ObservableObject {
         pause()
         retryTask?.cancel()
         retryTask = nil
+        settleTask?.cancel()
+        settleTask = nil
+        downloads.values.forEach { $0.cancel() }
+        downloads = [:]
+        queue = []
+        tiles.removeAll()
         timeline = nil
         isLoadingTimeline = false
         self.isCaptivePortal = isCaptivePortal
@@ -861,7 +875,7 @@ final class RadarStore: ObservableObject {
     /// - Parameter delay: lets a gesture settle, so that images of the radar are not downloaded for places the map
     ///   only goes through.
     private func scheduleLoading(delay: TimeInterval = 0) {
-        guard isActive, viewSize.width > 0, viewSize.height > 0 else { return }
+        guard isActive, !demoFailureActive, viewSize.width > 0, viewSize.height > 0 else { return }
         // What is on screen comes first, and is asked for at once.
         enqueue(neededAddresses(allFrames: false), isComplete: false)
         settleTask?.cancel()

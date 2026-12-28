@@ -336,6 +336,7 @@ struct AtmosphereSolarSection: View {
                     content.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                 .help(isChartExpanded ? "Hide 48-hour pressure curve" : "Show 48-hour barometric pressure curve")
                 .accessibilityLabel(
                     AccessibilityFormatting.pressureLabel(
@@ -464,6 +465,7 @@ struct AtmosphereSolarSection: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                     .help("Switch between European AQI and US AQI")
                     .accessibilityLabel("AQI scale: \(resolvedScale.displayName). Switch scale")
                 } else {
@@ -1388,6 +1390,7 @@ private struct BarometricPressureChartView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .keyboardFocusRing(cornerRadius: 4)
                             .help("Jump to \(labels.dayTime(marker.time)) in the forecast chart")
                             .accessibilityLabel("\(markerLabel) around \(labels.dayTime(marker.time))")
                             .accessibilityHint("Click to jump to this hour in the forecast chart")

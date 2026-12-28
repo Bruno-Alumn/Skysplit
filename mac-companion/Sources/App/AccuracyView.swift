@@ -20,7 +20,11 @@ struct AccuracySection: View {
                 let canExport = !report.models.isEmpty || report.pendingCount > 0
 
                 HStack(spacing: 8) {
-                    SegmentedBar(items: AccuracyMetric.allCases, selection: $metric) {
+                    SegmentedBar(
+                        items: AccuracyMetric.allCases,
+                        selection: $metric,
+                        focusTarget: { $0 == .overall ? .accuracySegment : nil }
+                    ) {
                         AccuracyLabels.title(of: $0)
                     }
 
@@ -71,6 +75,7 @@ struct AccuracySection: View {
                             )
                     )
                     .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .keyboardFocusRing(cornerRadius: 9, demoTarget: .accuracyExport)
                     .disabled(!canExport)
                     .opacity(canExport ? 1 : (effectiveContrast == .increased ? 0.6 : 0.45))
                     .fixedSize()
@@ -565,7 +570,7 @@ private struct WeightedConsensusRow: View {
             Spacer(minLength: 8)
             Toggle("", isOn: $store.weightConsensusByAccuracy)
                 .labelsHidden()
-                .toggleStyle(InstrumentSwitchStyle())
+                .toggleStyle(InstrumentSwitchStyle(demoTarget: .accuracyWeightedToggle))
                 .accessibilityLabel("Weight consensus by accuracy")
                 .accessibilityHint(subtitle)
         }

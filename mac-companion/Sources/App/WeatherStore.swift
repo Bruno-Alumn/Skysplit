@@ -1840,6 +1840,9 @@ final class WeatherStore: ObservableObject {
         }
     }
 
+    /// Callback wired by `PopoverView` so `⌘,` opens Tailscale Sync without touching `StatusController.swift`.
+    var onOpenSync: (() -> Void)?
+
     // MARK: - Keyboard
 
     func perform(_ command: PopoverCommand) {
@@ -1868,6 +1871,8 @@ final class WeatherStore: ObservableObject {
             stepCity(by: delta)
         case .openCitySearch:
             isSearching = true
+        case .openSync:
+            onOpenSync?()
         case .copyForecastCard:
             copyForecastCard()
         }

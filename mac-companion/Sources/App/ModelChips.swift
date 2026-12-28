@@ -21,13 +21,14 @@ struct ModelChips: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ModelLegendFlow(horizontalSpacing: 4, verticalSpacing: 2) {
-                ForEach(store.visibleModels) { model in
+                ForEach(Array(store.visibleModels.enumerated()), id: \.element.id) { index, model in
                     let isOn = store.isEnabled(model)
                     let status = store.status(of: model)
                     ModelLegendItem(
                         model: model,
                         isOn: isOn,
                         isFocused: isOn && status != .needsKey && focusedModelID == model.id,
+                        demoTarget: index == 0 ? .modelLegendFirst : nil,
                         status: status,
                         value: value(of: model),
                         spokenValue: spokenValue(of: model),
@@ -99,6 +100,7 @@ struct ModelChips: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
         .onHover { isAEMETNoticeHovered = $0 }
         .help(
             isInvalidKey
@@ -208,6 +210,7 @@ private struct ModelLegendItem: View {
     let model: WeatherModel
     let isOn: Bool
     let isFocused: Bool
+    var demoTarget: FocusDemoTarget? = nil
     let status: ModelStatus
     let value: String?
     let spokenValue: String?
@@ -242,6 +245,7 @@ private struct ModelLegendItem: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: demoTarget)
         .onHover { hovering in
             isHovered = hovering
             onHoverModel(hovering)

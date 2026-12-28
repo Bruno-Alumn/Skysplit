@@ -1049,3 +1049,22 @@ enum RadarScrubberLayout {
         return min(max(latestPast + offset, latestPast), last)
     }
 }
+
+/// Pure visibility rules for radar basemap attribution and empty-canvas center overlays.
+enum RadarOverlayVisibility {
+    /// Basemap attribution (`© OpenStreetMap · RainViewer`) only renders when at least one
+    /// basemap tile is actually displayed on the canvas (suppressed on offline/error empty canvas).
+    static func showsAttribution(hasLoadedMapTiles: Bool) -> Bool {
+        hasLoadedMapTiles
+    }
+
+    /// Center city pin, range rings, storm track, and wind vector are suppressed when the radar
+    /// failed to load its timeline and no basemap tiles are visible.
+    static func hidesCenterOverlays(
+        hasTimeline: Bool,
+        hasFailed: Bool,
+        hasLoadedMapTiles: Bool
+    ) -> Bool {
+        !hasTimeline && hasFailed && !hasLoadedMapTiles
+    }
+}

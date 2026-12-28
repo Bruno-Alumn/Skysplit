@@ -54,6 +54,41 @@ extension EnvironmentValues {
         get { self[DisplayAccessibilityKey.self] }
         set { self[DisplayAccessibilityKey.self] = newValue }
     }
+
+    var focusDemoTargets: Set<FocusDemoTarget> {
+        get { self[FocusDemoTargetsKey.self] }
+        set { self[FocusDemoTargetsKey.self] = newValue }
+    }
+}
+
+/// Targets that `--focus-demo` snapshots can highlight to visually verify keyboard focus rings
+/// across Light, Dark, and Increase Contrast without affecting unfocused production rendering.
+enum FocusDemoTarget: String, Hashable, Sendable {
+    case headerCityMenu
+    case cityPagerPrevious
+    case cityPagerNext
+    case headerShare
+    case headerRefresh
+    case headerUnits
+    case tabModels
+    case tabRadar
+    case tabAccuracy
+    case metricSegment
+    case modelLegendFirst
+    case diagnosticsToggle
+    case diagnosticsClearCache
+    case diagnosticsRefresh
+    case searchField
+    case searchFirstSavedRow
+    case radarWindToggle
+    case radarPlay
+    case accuracySegment
+    case accuracyExport
+    case accuracyWeightedToggle
+}
+
+private struct FocusDemoTargetsKey: EnvironmentKey {
+    static let defaultValue: Set<FocusDemoTarget> = []
 }
 
 /// Observes system appearance (Light/Dark) and display accessibility (Reduce Transparency / Increase Contrast)
@@ -370,9 +405,115 @@ struct Card: ViewModifier {
     }
 }
 
+/// Crisp, understated instrument keyboard focus ring for `.buttonStyle(.plain)` and borderless controls.
+/// Zero visual noise when unfocused; renders a `1.5pt` (`2.0pt` in Increase Contrast) accent outline when
+/// focused via macOS Full Keyboard Access or targeted by `--focus-demo`.
+struct KeyboardFocusRing: ViewModifier {
+    var cornerRadius: CGFloat = Theme.controlRadius
+    var isCapsule: Bool = false
+    var inset: CGFloat = 0
+    var isFocusedOverride: Bool? = nil
+    var demoTarget: FocusDemoTarget? = nil
+
+    @FocusState private var isFocused: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+    @Environment(\.focusDemoTargets) private var focusDemoTargets
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    private var showsRing: Bool {
+        let liveFocused = isFocusedOverride ?? isFocused
+        let demoFocused = demoTarget.map { focusDemoTargets.contains($0) } ?? false
+        return liveFocused || demoFocused
+    }
+
+    func body(content: Content) -> some View {
+        let increased = effectiveContrast == .increased
+        let lineWidth: CGFloat = increased ? 2.0 : 1.5
+        let accent = Theme.accent(scheme)
+        let ringColor = accent.opacity(increased ? 1.0 : (scheme == .dark ? 0.95 : 0.92))
+        let glowColor = accent.opacity(increased ? (scheme == .dark ? 0.36 : 0.24) : (scheme == .dark ? 0.24 : 0.16))
+
+        attachedFocus(to: content)
+            .suppressSystemFocusEffect()
+            .overlay {
+                if showsRing {
+                    focusOutline(lineWidth: lineWidth, color: ringColor)
+                        .shadow(color: glowColor, radius: 1.5, y: 0)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+
+    @ViewBuilder
+    private func attachedFocus(to content: Content) -> some View {
+        if isFocusedOverride != nil {
+            content
+        } else {
+            content.focused($isFocused)
+        }
+    }
+
+    @ViewBuilder
+    private func focusOutline(lineWidth: CGFloat, color: Color) -> some View {
+        if isCapsule {
+            if inset < 0 {
+                Capsule(style: .continuous)
+                    .inset(by: inset)
+                    .stroke(color, lineWidth: lineWidth)
+            } else {
+                Capsule(style: .continuous)
+                    .inset(by: inset)
+                    .strokeBorder(color, lineWidth: lineWidth)
+            }
+        } else {
+            if inset < 0 {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .inset(by: inset)
+                    .stroke(color, lineWidth: lineWidth)
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .inset(by: inset)
+                    .strokeBorder(color, lineWidth: lineWidth)
+            }
+        }
+    }
+}
+
 extension View {
     func card(cornerRadius: CGFloat = Theme.cornerRadius) -> some View {
         modifier(Card(cornerRadius: cornerRadius))
+    }
+
+    /// Applies an understated accent keyboard focus ring aligned to the control's shape.
+    func keyboardFocusRing(
+        cornerRadius: CGFloat = Theme.controlRadius,
+        isCapsule: Bool = false,
+        inset: CGFloat = 0,
+        isFocusedOverride: Bool? = nil,
+        demoTarget: FocusDemoTarget? = nil
+    ) -> some View {
+        modifier(KeyboardFocusRing(
+            cornerRadius: cornerRadius,
+            isCapsule: isCapsule,
+            inset: inset,
+            isFocusedOverride: isFocusedOverride,
+            demoTarget: demoTarget
+        ))
+    }
+
+    /// Suppresses macOS 14+ default system focus rectangles where a custom aligned focus ring is drawn.
+    @ViewBuilder
+    func suppressSystemFocusEffect() -> some View {
+        if #available(macOS 14.0, *) {
+            focusEffectDisabled(true)
+        } else {
+            self
+        }
     }
 
     /// Deployment-safe `onChange` supporting macOS 13 Ventura without deprecation warnings on macOS 14–26+.
@@ -406,11 +547,13 @@ extension Text {
 struct UnderlineTabBar<Item: Hashable>: View {
     let items: [Item]
     @Binding var selection: Item
+    var focusTarget: ((Item) -> FocusDemoTarget?)? = nil
     let title: (Item) -> String
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
+    @FocusState private var focusedItem: Item?
     @State private var hovered: Item?
 
     private var effectiveContrast: ColorSchemeContrast {
@@ -430,7 +573,15 @@ struct UnderlineTabBar<Item: Hashable>: View {
                             .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                             .foregroundStyle(labelColor(isSelected: isSelected, isHovered: isHovered))
                             .frame(maxWidth: .infinity)
-                            .frame(height: 31)
+                            .frame(height: 26)
+                            .keyboardFocusRing(
+                                cornerRadius: Theme.controlRadius,
+                                isFocusedOverride: focusedItem == item,
+                                demoTarget: focusTarget?(item)
+                            )
+                            .padding(.horizontal, 2)
+                            .padding(.top, 2)
+                            .padding(.bottom, 3)
                         Rectangle()
                             .fill(isSelected ? Color.primary : Color.clear)
                             .frame(height: effectiveContrast == .increased ? 2.5 : 2)
@@ -439,6 +590,8 @@ struct UnderlineTabBar<Item: Hashable>: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .focused($focusedItem, equals: item)
+                .suppressSystemFocusEffect()
                 .onHover { isHovering in
                     hovered = isHovering ? item : (hovered == item ? nil : hovered)
                 }
@@ -468,6 +621,7 @@ struct SegmentedBar<Item: Hashable>: View {
     let items: [Item]
     @Binding var selection: Item
     var compact = false
+    var focusTarget: ((Item) -> FocusDemoTarget?)? = nil
     let title: (Item) -> String
 
     @Environment(\.colorScheme) private var scheme
@@ -531,6 +685,7 @@ struct SegmentedBar<Item: Hashable>: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .keyboardFocusRing(cornerRadius: radius, demoTarget: focusTarget?(item))
         .onHover { isHovering in
             hovered = isHovering ? item : (hovered == item ? nil : hovered)
         }
@@ -548,6 +703,8 @@ struct SegmentedBar<Item: Hashable>: View {
 /// Crisp native-proportioned switch toggle that always renders its active accent reliably across
 /// macOS 13–26 and inactive/snapshot windows (avoiding grayed-out ON tracks on `NSSwitch`).
 struct InstrumentSwitchStyle: ToggleStyle {
+    var demoTarget: FocusDemoTarget? = nil
+
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
@@ -602,6 +759,7 @@ struct InstrumentSwitchStyle: ToggleStyle {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .keyboardFocusRing(isCapsule: true, inset: -2, demoTarget: demoTarget)
         .opacity(isEnabled ? 1 : 0.45)
         .accessibilityValue(isOn ? "On" : "Off")
     }

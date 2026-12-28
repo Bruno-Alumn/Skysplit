@@ -96,6 +96,7 @@ struct SevereAdvisoryStrip: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .keyboardFocusRing(cornerRadius: 10)
                 .onHover { isHovered = $0 }
                 .accessibilityLabel(ChartLayout.severeAdvisorySummary(advisories: advisories, timeLabels: timeLabels))
                 .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
@@ -180,6 +181,7 @@ struct SevereAdvisoryStrip: View {
                             .foregroundStyle(accent)
                     }
                     .buttonStyle(.plain)
+                    .keyboardFocusRing(cornerRadius: 4)
                     .accessibilityLabel("Inspect peak hour for \(advisory.title)")
                     .accessibilityHint("Jump to this hour in the forecast chart")
                 }

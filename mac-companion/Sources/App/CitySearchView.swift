@@ -40,10 +40,16 @@ struct CitySearchView: View {
     @Environment(\.displayAccessibility) private var displayAccessibility
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(store: WeatherStore, isPresented: Binding<Bool>, query: String = "") {
+    init(
+        store: WeatherStore,
+        isPresented: Binding<Bool>,
+        query: String = "",
+        initialHighlightedIndex: Int? = nil
+    ) {
         self.store = store
         _isPresented = isPresented
         _query = State(initialValue: query)
+        _highlightedIndex = State(initialValue: initialHighlightedIndex)
     }
 
     var body: some View {
@@ -76,6 +82,7 @@ struct CitySearchView: View {
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
+                        .keyboardFocusRing(isCapsule: true)
                         .help("Clear search")
                         .accessibilityLabel("Clear search")
                     }
@@ -92,6 +99,11 @@ struct CitySearchView: View {
                             Theme.border(scheme, contrast: effectiveContrast),
                             lineWidth: effectiveContrast == .increased ? 1 : 0.5
                         )
+                )
+                .keyboardFocusRing(
+                    cornerRadius: Theme.controlRadius,
+                    isFocusedOverride: isFocused,
+                    demoTarget: .searchField
                 )
 
                 if store.city != nil {
@@ -131,7 +143,7 @@ struct CitySearchView: View {
         .task {
             store.refreshCityGlances()
             // Focus the search field when opened fresh; leave pre-filled snapshots without a stale selection highlight.
-            guard query.isEmpty else { return }
+            guard query.isEmpty, highlightedIndex == nil else { return }
             try? await Task.sleep(nanoseconds: 150_000_000)
             isFocused = true
         }
@@ -361,6 +373,7 @@ struct CitySearchView: View {
                         isSelected: isSelected,
                         isSavedResult: false,
                         isHighlighted: highlightedIndex == index + 1,
+                        demoTarget: index == 0 ? .searchFirstSavedRow : nil,
                         glance: store.cityGlances[city.id],
                         formatter: store.formatter,
                         uses24Hours: store.resolvedUses24Hours,
@@ -451,14 +464,17 @@ struct CitySearchView: View {
 
     /// Runs again each time the text changes or Retry is tapped; monotonic generation prevents stale overwrites.
     private func search() async {
-        highlightedIndex = nil
         let generation = searchTracker.begin()
         let text = sanitizedQuery
         // The service only matches names from two letters on.
         guard text.count >= 2 else {
-            phase = .idle
+            if phase != .idle {
+                highlightedIndex = nil
+                phase = .idle
+            }
             return
         }
+        highlightedIndex = nil
         if let demoFailure = store.demoSearchFailure {
             phase = .failed(demoFailure)
             return
@@ -492,6 +508,7 @@ private struct CurrentLocationRow: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var isRowFocused: Bool
     @State private var isHovered = false
 
     var body: some View {
@@ -536,6 +553,8 @@ private struct CurrentLocationRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focused($isRowFocused)
+        .suppressSystemFocusEffect()
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spokenLabel)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -543,12 +562,9 @@ private struct CurrentLocationRow: View {
             RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .fill(rowFill)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
-                .strokeBorder(
-                    isHighlighted ? Theme.accent(scheme).opacity(effectiveContrast == .increased ? 0.85 : 0.55) : Color.clear,
-                    lineWidth: effectiveContrast == .increased ? 1.5 : 1
-                )
+        .keyboardFocusRing(
+            cornerRadius: Theme.controlRadius,
+            isFocusedOverride: isRowFocused || isHighlighted
         )
         .onHover { isHovered = $0 }
     }
@@ -578,6 +594,7 @@ private struct CityRow: View {
     let isSelected: Bool
     let isSavedResult: Bool
     let isHighlighted: Bool
+    var demoTarget: FocusDemoTarget? = nil
     let glance: CityGlance?
     let formatter: UnitFormatter
     let uses24Hours: Bool
@@ -592,6 +609,7 @@ private struct CityRow: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var isRowFocused: Bool
     @State private var isHovered = false
 
     var body: some View {
@@ -635,6 +653,8 @@ private struct CityRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focused($isRowFocused)
+            .suppressSystemFocusEffect()
             .accessibilityElement(children: .combine)
             .accessibilityLabel(spokenLabel)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -652,6 +672,7 @@ private struct CityRow: View {
                         .opacity(0.85)
                 }
                 .buttonStyle(.plain)
+                .keyboardFocusRing(isCapsule: true)
                 .frame(width: 22)
                 .help("Remove \(city.name)")
                 .accessibilityLabel("Remove \(city.name)")
@@ -665,12 +686,10 @@ private struct CityRow: View {
             RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .fill(rowFill)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
-                .strokeBorder(
-                    isHighlighted ? Theme.accent(scheme).opacity(effectiveContrast == .increased ? 0.85 : 0.55) : Color.clear,
-                    lineWidth: effectiveContrast == .increased ? 1.5 : 1
-                )
+        .keyboardFocusRing(
+            cornerRadius: Theme.controlRadius,
+            isFocusedOverride: isRowFocused || isHighlighted,
+            demoTarget: demoTarget
         )
         .contextMenu {
             if let onMoveUp {

@@ -152,6 +152,7 @@ private struct DayRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
         .onHover { isHovered = $0 }
         .help(([dayName] + details + [isExpanded ? "Click to collapse" : "Click to expand multi-model sparkline"]).joined(separator: "\n"))
         .accessibilityLabel(([dayName] + details).joined(separator: ", "))
@@ -327,6 +328,7 @@ private struct DayExpandedEnvelopePanel: View {
                         )
                 }
                 .buttonStyle(.plain)
+                .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                 .help(isChartFocused ? "Return main chart to next 48 hours" : "Focus main chart and hourly table on this day")
                 .accessibilityLabel(isChartFocused ? "Return main chart to next 48 hours" : "Focus main chart on \(fullTitle)")
             }

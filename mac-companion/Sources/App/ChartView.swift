@@ -26,7 +26,12 @@ struct ChartSection: View {
             store.comparedModels.contains(where: { $0.id == id }) ? id : nil
         }
         VStack(spacing: 8) {
-            SegmentedBar(items: Metric.allCases, selection: $store.metric, title: \.title)
+            SegmentedBar(
+                items: Metric.allCases,
+                selection: $store.metric,
+                focusTarget: { $0 == .temperature ? .metricSegment : nil },
+                title: \.title
+            )
 
             ChartPlotCard(
                 comparison: comparison,
@@ -151,6 +156,7 @@ private struct ChartPlotCard: View, Equatable {
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
+            .keyboardFocusRing(isCapsule: true)
             .help("Return the chart and hourly table to the next 48 hours")
             .accessibilityLabel("Back to 48 hour view")
         }
@@ -276,6 +282,7 @@ private struct FocusedModelBanner: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .keyboardFocusRing(isCapsule: true)
                 .help("Clear model comparison")
                 .accessibilityLabel("Clear model comparison")
             }

@@ -48,6 +48,8 @@ enum PopoverCommand: Equatable, Sendable {
     case stepCity(Int)
     /// Opens the city search & glance sheet (`⌘K` / `⌘F`).
     case openCitySearch
+    /// Opens the Tailscale Sync & Settings window (`⌘,`).
+    case openSync
     /// Copies the minimalist PNG forecast card to the clipboard (`⌘C`).
     case copyForecastCard
 }
@@ -79,6 +81,7 @@ enum PopoverShortcuts {
             case "r": return .refresh
             case "c": return .copyForecastCard
             case "k", "f": return .openCitySearch
+            case ",": return .openSync
             case "[": return .stepCity(-1)
             case "]": return .stepCity(1)
             case "0": return .selectCurrentLocation
@@ -90,6 +93,8 @@ enum PopoverShortcuts {
         }
         switch key {
         case let .character(character):
+            if character == "[" { return .stepCity(-1) }
+            if character == "]" { return .stepCity(1) }
             return PopoverTab.allCases.first { $0.key == character }.map(PopoverCommand.select)
         case .leftArrow:
             return tab == .accuracy ? nil : .step(-1)
