@@ -79,9 +79,23 @@ enum FocusDemoTarget: String, Hashable, Sendable {
     case diagnosticsClearCache
     case diagnosticsRefresh
     case searchField
+    case searchClear
+    case searchDone
+    case searchCurrentLocation
     case searchFirstSavedRow
+    case searchRemoveCity
+    case searchFirstResultRow
     case radarWindToggle
+    case radarRingsToggle
+    case radarCityPinsToggle
+    case radarZoomIn
+    case radarZoomOut
+    case radarRecenter
+    case radarCurrentLocation
     case radarPlay
+    case radarScrubber
+    case radarSpeed
+    case radarRetry
     case accuracySegment
     case accuracyExport
     case accuracyWeightedToggle
@@ -545,6 +559,86 @@ extension View {
         } else {
             onChange(of: value, perform: action)
         }
+    }
+
+    /// Deployment-safe Space key press handler for focused non-button controls on macOS 14+.
+    /// On macOS 13 Ventura, `StatusController`'s key monitor handles Space for the Radar tab.
+    @ViewBuilder
+    func onSpaceKeyPress(perform action: @escaping () -> Void) -> some View {
+        if #available(macOS 14.0, *) {
+            onKeyPress(.space) {
+                action()
+                return .handled
+            }
+        } else {
+            self
+        }
+    }
+}
+
+/// Compact bordered instrument button with deterministic `Theme.controlRadius` geometry and
+/// Increase Contrast legibility across macOS 13–26+ (keeps custom `keyboardFocusRing` concentric).
+struct InstrumentButtonStyle: ButtonStyle {
+    var minHeight: CGFloat = 24
+    var horizontalPadding: CGFloat = 10
+
+    func makeBody(configuration: Configuration) -> some View {
+        InstrumentButtonBody(
+            configuration: configuration,
+            minHeight: minHeight,
+            horizontalPadding: horizontalPadding
+        )
+    }
+}
+
+private struct InstrumentButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let minHeight: CGFloat
+    let horizontalPadding: CGFloat
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    var body: some View {
+        let increased = effectiveContrast == .increased
+        let shape = RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+        let fill: Color = {
+            if configuration.isPressed {
+                return scheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.10)
+            }
+            if scheme == .dark {
+                return Color.white.opacity(isHovered ? 0.14 : (increased ? 0.12 : 0.085))
+            }
+            return Color.white.opacity(isHovered ? 1.0 : 0.94)
+        }()
+
+        configuration.label
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, horizontalPadding)
+            .frame(minHeight: minHeight)
+            .background(shape.fill(fill))
+            .overlay(
+                shape.strokeBorder(
+                    Theme.border(scheme, contrast: effectiveContrast),
+                    lineWidth: increased ? 1 : 0.5
+                )
+            )
+            .shadow(
+                color: scheme == .light ? Color.black.opacity(0.06) : Color.clear,
+                radius: 1,
+                y: 0.5
+            )
+            .contentShape(shape)
+            .opacity(isEnabled ? 1 : (increased ? 0.55 : 0.45))
+            .onHover { isHovered = $0 && isEnabled }
     }
 }
 

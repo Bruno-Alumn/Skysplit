@@ -345,7 +345,7 @@ private struct HeaderBar: View {
                     HStack(spacing: 5) {
                         Image(systemName: store.city?.isCurrentLocation == true ? "location.fill" : "mappin.and.ellipse")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.85) : Color.secondary)
                         Text(store.city?.name ?? "")
                             .font(.system(size: 14, weight: .semibold))
                             .lineLimit(1)
@@ -394,7 +394,7 @@ private struct HeaderBar: View {
             } label: {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(store.activeComparison == nil ? Color.primary.opacity(0.32) : iconTint)
+                    .foregroundStyle(store.activeComparison == nil ? Color.primary.opacity(effectiveContrast == .increased ? 0.45 : 0.32) : iconTint)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }

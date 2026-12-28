@@ -249,6 +249,7 @@ private struct RadarMap: View {
 
     private var status: some View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let secondaryTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary
         return VStack(spacing: 10) {
             if radar.hasFailed {
                 Image(systemName: radar.isCaptivePortal ? "wifi.exclamationmark" : "icloud.slash")
@@ -265,19 +266,19 @@ private struct RadarMap: View {
                             : "Check your connection and try again."
                     )
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryTint)
                         .multilineTextAlignment(.center)
                 }
                 .accessibilityElement(children: .combine)
                 Button("Try Again") { radar.retry() }
-                    .controlSize(.small)
-                    .keyboardFocusRing(cornerRadius: 5)
+                    .buttonStyle(InstrumentButtonStyle())
+                    .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: .radarRetry)
                     .accessibilityHint("Retry loading the precipitation radar")
             } else {
                 ProgressView().controlSize(.small)
                 Text("Loading radar…")
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryTint)
             }
         }
         .accessibilityElement(children: .contain)
@@ -714,12 +715,13 @@ private struct TopLeftHudBar: View {
                 if let timeline, let frame {
                     let clamped = timeline.clampedIndex(frameIndex)
                     let isNow = !frame.isForecast && clamped == timeline.latestPastIndex && timeline.isLive(now: Date())
+                    let secondaryTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary
                     let dotColor: Color = if frame.isForecast {
                         Theme.warning(scheme)
                     } else if isNow {
                         Theme.color(for: .high, scheme: scheme)
                     } else {
-                        Color.secondary.opacity(0.65)
+                        effectiveContrast == .increased ? Color.primary.opacity(0.74) : Color.secondary.opacity(0.65)
                     }
                     HStack(spacing: 5) {
                         Circle()
@@ -735,10 +737,10 @@ private struct TopLeftHudBar: View {
                             .font(.system(size: 11, weight: .medium))
                         Text("·")
                             .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryTint)
                         Text(labels.time(frame.time))
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryTint)
                     }
                     .monospacedDigit()
                     .lineLimit(1)
@@ -866,7 +868,8 @@ private struct MapButtons: View {
                     symbol: "circle.dashed",
                     help: radar.showRangeRings ? "Hide range rings and storm track" : "Show range rings and storm track",
                     isActive: radar.showRangeRings,
-                    isToggle: true
+                    isToggle: true,
+                    demoTarget: .radarRingsToggle
                 ) {
                     radar.showRangeRings.toggle()
                 }
@@ -876,7 +879,8 @@ private struct MapButtons: View {
                         symbol: "mappin.and.ellipse",
                         help: radar.showCityPins ? "Hide saved city pins" : "Show saved city pins",
                         isActive: radar.showCityPins,
-                        isToggle: true
+                        isToggle: true,
+                        demoTarget: .radarCityPinsToggle
                     ) {
                         store.toggleRadarCityPins()
                     }
@@ -887,7 +891,8 @@ private struct MapButtons: View {
                 MapPillSegment(
                     symbol: "plus",
                     help: "Zoom in",
-                    isEnabled: radar.canZoomIn
+                    isEnabled: radar.canZoomIn,
+                    demoTarget: radar.canZoomIn ? .radarZoomIn : nil
                 ) {
                     radar.zoomStep(1)
                 }
@@ -895,7 +900,8 @@ private struct MapButtons: View {
                 MapPillSegment(
                     symbol: "minus",
                     help: "Zoom out",
-                    isEnabled: radar.canZoomOut
+                    isEnabled: radar.canZoomOut,
+                    demoTarget: radar.canZoomOut ? .radarZoomOut : nil
                 ) {
                     radar.zoomStep(-1)
                 }
@@ -904,7 +910,8 @@ private struct MapButtons: View {
                     MapPillSegment(
                         symbol: radar.isCenteredOnLocation ? "location.fill" : "location",
                         help: "Center on your location",
-                        isActive: radar.isCenteredOnLocation
+                        isActive: radar.isCenteredOnLocation,
+                        demoTarget: .radarRecenter
                     ) {
                         radar.centerOnLocation()
                     }
@@ -912,14 +919,16 @@ private struct MapButtons: View {
                     MapPillSegment(
                         symbol: "scope",
                         help: "Center on \(store.city?.name ?? "the city")",
-                        isActive: radar.isCenteredOnLocation
+                        isActive: radar.isCenteredOnLocation,
+                        demoTarget: .radarRecenter
                     ) {
                         radar.centerOnLocation()
                     }
                     MapPillDivider()
                     MapPillSegment(
                         symbol: "location",
-                        help: "Show the radar where you are"
+                        help: "Show the radar where you are",
+                        demoTarget: .radarCurrentLocation
                     ) {
                         store.useCurrentLocation()
                     }
@@ -990,7 +999,7 @@ private struct MapPillSegment: View {
         let increased = effectiveContrast == .increased
         let iconColor: Color = {
             if isToggle && !isActive {
-                return increased ? Color.primary.opacity(0.62) : Color.secondary.opacity(0.8)
+                return increased ? Color.primary.opacity(0.76) : Color.secondary.opacity(0.8)
             }
             return .primary
         }()
@@ -1027,7 +1036,7 @@ private struct MapPillSegment: View {
         .buttonStyle(.plain)
         .keyboardFocusRing(cornerRadius: 5.5, inset: 2.5, demoTarget: demoTarget)
         .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : 0.38)
+        .opacity(isEnabled ? 1 : (increased ? 0.45 : 0.38))
         .onHover { isHovered = $0 && isEnabled }
         .help(help)
         .accessibilityLabel(help)
@@ -1048,8 +1057,10 @@ private struct Attribution: View {
         let textTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.85) : Color.secondary
         HStack(spacing: 3) {
             Link("© OpenStreetMap", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
+                .keyboardFocusRing(cornerRadius: 3)
             Text("·")
             Link("RainViewer", destination: URL(string: "https://www.rainviewer.com/")!)
+                .keyboardFocusRing(cornerRadius: 3)
         }
         .font(.system(size: 9.5))
         .foregroundStyle(textTint)
@@ -1201,15 +1212,15 @@ private struct PlaybackPanel: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: .radarPlay)
+            .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: isAvailable ? .radarPlay : nil)
             .disabled(!isAvailable)
             .onHover { isPlayHovered = $0 && isAvailable }
             .help(radar.isPlaying ? "Pause (Space)" : "Play the last two hours (Space)")
             .accessibilityLabel(radar.isPlaying ? "Pause" : "Play")
 
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 FrameScrubber(radar: radar)
-                    .frame(height: 18)
+                    .frame(height: 20)
                 ScrubberAxisLabels(
                     timeline: radar.timeline,
                     firstLabel: firstLabel,
@@ -1240,7 +1251,7 @@ private struct PlaybackPanel: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .keyboardFocusRing(cornerRadius: Theme.controlRadius)
+            .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: isAvailable ? .radarSpeed : nil)
             .disabled(!isAvailable)
             .onHover { isSpeedHovered = $0 && isAvailable }
             .help("Speed of the animation")
@@ -1277,13 +1288,17 @@ private struct ScrubberAxisLabels: View {
     let lastLabel: String
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let mutedTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.80) : .secondary
         let hasForecast = timeline?.hasForecast == true
         let count = timeline?.frames.count ?? 0
         let latestPast = timeline?.latestPastIndex ?? max(count - 1, 0)
-        let thumbInset: CGFloat = 7
-        let edgeInset: CGFloat = thumbInset - 2
+        let thumbInset: CGFloat = 10
+        let edgeInset: CGFloat = 4
 
         Canvas { context, size in
             guard size.width > 20 else { return }
@@ -1292,13 +1307,13 @@ private struct ScrubberAxisLabels: View {
                 Text(firstLabel)
                     .font(.system(size: 9.5))
                     .monospacedDigit()
-                    .styled(.secondary)
+                    .styled(mutedTint)
             )
             let last = context.resolve(
                 Text(lastLabel)
                     .font(.system(size: 9.5, weight: hasForecast ? .medium : .regular))
                     .monospacedDigit()
-                    .styled(hasForecast ? Theme.warning(scheme) : .secondary)
+                    .styled(hasForecast ? Theme.warning(scheme) : mutedTint)
             )
             let firstW = first.measure(in: CGSize(width: 140, height: 20)).width
             let lastW = last.measure(in: CGSize(width: 140, height: 20)).width
@@ -1333,7 +1348,7 @@ private struct ScrubberAxisLabels: View {
                 let hint = context.resolve(
                     Text("← → to step")
                         .font(.system(size: 9.5))
-                        .styled(.secondary)
+                        .styled(mutedTint)
                 )
                 let hintW = hint.measure(in: CGSize(width: 100, height: 20)).width
                 if leftEdge + firstW + lastW + hintW + 16 < rightEdge {
@@ -1350,15 +1365,20 @@ private struct ScrubberAxisLabels: View {
 private struct FrameScrubber: View {
     @ObservedObject var radar: RadarStore
 
+    @FocusState private var isScrubberFocused: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
 
     private static let thumbSize: CGFloat = 14
+    private static let trackPadding: CGFloat = 3
 
     var body: some View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         let increased = effectiveContrast == .increased
+        let frameCount = radar.timeline?.frames.count ?? 0
+        let isInteractive = frameCount > 1
+
         GeometryReader { proxy in
             let accent = Theme.accent(scheme)
             let forecastTint = Theme.warning(scheme)
@@ -1369,8 +1389,8 @@ private struct FrameScrubber: View {
             let hasForecast = timeline?.hasForecast == true
             let safeIndex = timeline?.clampedIndex(radar.frameIndex) ?? 0
             let isInForecast = timeline?.frame(at: safeIndex)?.isForecast ?? false
-            let inset = Self.thumbSize / 2
-            let width = max(proxy.size.width - Self.thumbSize, 1)
+            let inset = Self.thumbSize / 2 + Self.trackPadding
+            let width = max(proxy.size.width - Self.thumbSize - Self.trackPadding * 2, 1)
             let x: (Int) -> CGFloat = { index in
                 let frac = RadarScrubberLayout.fraction(
                     for: index,
@@ -1456,7 +1476,7 @@ private struct FrameScrubber: View {
                                     lineWidth: 1.1
                                 )
                             } else {
-                                context.fill(dot, with: .color(markColor(index)))
+                                context.fill(dot, with: .color(markColor(index, increased: increased)))
                             }
                         }
                     }
@@ -1466,16 +1486,16 @@ private struct FrameScrubber: View {
                     Circle()
                         .fill(Color.white)
                         .overlay(
-                            Circle().strokeBorder(isInForecast ? forecastTint : accent, lineWidth: 2.25)
+                            Circle().strokeBorder(isInForecast ? forecastTint : accent, lineWidth: increased ? 2.5 : 2.25)
                         )
                         .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
                         .frame(width: Self.thumbSize, height: Self.thumbSize)
-                        .offset(x: x(safeIndex) - inset)
+                        .offset(x: x(safeIndex) - Self.thumbSize / 2)
                 }
             }
             .environment(\.layoutDirection, .leftToRight)
             .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
+            .contentShape(Capsule(style: .circular))
             .gesture(
                 DragGesture(minimumDistance: 0).onChanged { value in
                     guard count > 1 else { return }
@@ -1490,17 +1510,39 @@ private struct FrameScrubber: View {
                 }
             )
         }
+        .focusable(isInteractive)
+        .focused($isScrubberFocused)
+        .keyboardFocusRing(
+            isCapsule: true,
+            inset: 0,
+            isFocusedOverride: isScrubberFocused,
+            demoTarget: isInteractive ? .radarScrubber : nil
+        )
+        .onMoveCommand { direction in
+            switch direction {
+            case .left:
+                radar.step(-1)
+            case .right:
+                radar.step(1)
+            default:
+                break
+            }
+        }
+        .onSpaceKeyPress {
+            radar.togglePlayback()
+        }
         .accessibilityElement()
         .accessibilityLabel("Time of the radar image")
         .accessibilityValue(accessibilityValue)
+        .accessibilityHint("Use Left and Right arrows to step frames, Space to play or pause")
         .accessibilityAdjustableAction { direction in
             radar.step(direction == .increment ? 1 : -1)
         }
     }
 
-    private func markColor(_ index: Int) -> Color {
-        if index <= radar.frameIndex { return .white.opacity(0.75) }
-        return Color.primary.opacity(radar.isFrameLoaded(index) ? 0.55 : 0.2)
+    private func markColor(_ index: Int, increased: Bool) -> Color {
+        if index <= radar.frameIndex { return .white.opacity(increased ? 0.90 : 0.75) }
+        return Color.primary.opacity(radar.isFrameLoaded(index) ? (increased ? 0.72 : 0.55) : (increased ? 0.36 : 0.2))
     }
 
     private var accessibilityValue: String {
@@ -1547,13 +1589,14 @@ private struct RadarLegend: View {
                         )
                 )
 
+                let mutedTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.80) : .secondary
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     ForEach(RadarIntensityScale.stops, id: \.label) { stop in
                         let tick = showDbz ? stop.dbzLabel : stop.rateLabel(for: precipitationUnit)
                         Text("\(stop.label) \(tick)")
                             .font(.system(size: 9.5))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(mutedTint)
                         Spacer(minLength: 4)
                     }
 
@@ -1563,7 +1606,7 @@ private struct RadarLegend: View {
                         Text(showDbz ? "dBZ" : rateSymbol)
                             .font(.system(size: 9.5, weight: .medium))
                             .monospacedDigit()
-                            .foregroundStyle(isUnitHovered ? .primary : .secondary)
+                            .foregroundStyle(isUnitHovered ? .primary : (effectiveContrast == .increased ? Color.primary.opacity(0.84) : .secondary))
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .contentShape(Rectangle())
@@ -1588,6 +1631,7 @@ private struct RadarLegend: View {
                                 Button("Refresh", action: onRetry)
                                     .buttonStyle(.link)
                                     .font(.system(size: 9.5, weight: .semibold))
+                                    .keyboardFocusRing(cornerRadius: 4)
                                     .accessibilityLabel("Refresh expired radar frames")
                             }
                         }
@@ -1599,6 +1643,7 @@ private struct RadarLegend: View {
                                 Button("Retry", action: onRetry)
                                     .buttonStyle(.link)
                                     .font(.system(size: 9.5, weight: .semibold))
+                                    .keyboardFocusRing(cornerRadius: 4)
                                     .accessibilityLabel("Retry loading missing radar tiles")
                             }
                         }
@@ -1607,7 +1652,7 @@ private struct RadarLegend: View {
                 }
                 .font(.system(size: 9.5))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.80) : .secondary)
                 .lineLimit(1)
             }
         }

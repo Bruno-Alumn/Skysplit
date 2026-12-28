@@ -370,9 +370,11 @@ enum Snapshot {
             ? DisplayAccessibility(reduceTransparency: true, increaseContrast: true)
             : nil
         let focusTargets = resolvedFocusDemoTargets(for: options)
-        let searchHighlightIndex: Int? = (options.searchQuery != nil && options.focusDemo != nil)
-            ? (options.hasCitiesDemo ? 2 : 1)
-            : nil
+        let searchHighlightIndex: Int? = {
+            guard let query = options.searchQuery, options.focusDemo != nil else { return nil }
+            if !query.isEmpty { return 0 }
+            return nil
+        }()
         if options.searchQuery != nil, options.hasOfflineDemo {
             store.demoSearchFailure = .offline
         }
@@ -386,7 +388,8 @@ enum Snapshot {
                     store: store,
                     isPresented: .constant(true),
                     query: query,
-                    initialHighlightedIndex: searchHighlightIndex
+                    initialHighlightedIndex: searchHighlightIndex,
+                    autoFocus: false
                 )
                     .frame(width: size.width, height: size.height)
                     .background(background)
@@ -520,8 +523,11 @@ enum Snapshot {
                     .syncAddPeerField,
                 ]
             }
-            if options.searchQuery != nil {
-                return [.searchField]
+            if let query = options.searchQuery {
+                if query.isEmpty {
+                    return [.searchField, .searchDone, .searchCurrentLocation, .searchFirstSavedRow, .searchRemoveCity]
+                }
+                return [.searchField, .searchClear, .searchDone, .searchFirstResultRow]
             }
             if options.hasDiagnosticsDemo {
                 return [.tabModels, .diagnosticsToggle, .diagnosticsRefresh]
@@ -534,7 +540,10 @@ enum Snapshot {
                     .modelLegendFirst,
                 ]
             case .radar:
-                return [.tabRadar, .radarWindToggle, .radarPlay]
+                if options.hasRadarErrorDemo {
+                    return [.tabRadar, .radarRetry]
+                }
+                return [.headerCityMenu, .tabRadar, .radarWindToggle, .radarZoomIn, .radarPlay, .radarScrubber, .radarSpeed]
             case .accuracy:
                 return [.accuracySegment, .accuracyExport, .accuracyWeightedToggle, .accuracyTrendChart]
             }
@@ -549,9 +558,15 @@ enum Snapshot {
         case "diagnostics":
             return [.diagnosticsToggle, .diagnosticsRefresh]
         case "search":
-            return [.searchField]
+            if let query = options.searchQuery, !query.isEmpty {
+                return [.searchField, .searchClear, .searchDone, .searchFirstResultRow]
+            }
+            return [.searchField, .searchDone, .searchCurrentLocation, .searchFirstSavedRow, .searchRemoveCity]
         case "radar":
-            return [.radarWindToggle, .radarPlay]
+            if options.hasRadarErrorDemo {
+                return [.radarRetry]
+            }
+            return [.radarWindToggle, .radarZoomIn, .radarPlay, .radarScrubber, .radarSpeed]
         case "accuracy":
             return [.accuracySegment, .accuracyExport, .accuracyWeightedToggle, .accuracyTrendChart]
         case "sync":
