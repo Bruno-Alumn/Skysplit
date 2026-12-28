@@ -14,9 +14,11 @@ struct SettingsSyncSheet: View {
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var sync: IOSTailscaleSyncService
     var initialDestination: Destination? = nil
+    var demoScrollTarget: String? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var path: [Destination]
@@ -24,11 +26,13 @@ struct SettingsSyncSheet: View {
     init(
         store: IOSWeatherStore,
         sync: IOSTailscaleSyncService,
-        initialDestination: Destination? = nil
+        initialDestination: Destination? = nil,
+        demoScrollTarget: String? = nil
     ) {
         self.store = store
         self.sync = sync
         self.initialDestination = initialDestination
+        self.demoScrollTarget = demoScrollTarget
         _path = State(initialValue: initialDestination.map { [$0] } ?? [])
     }
 
@@ -42,12 +46,18 @@ struct SettingsSyncSheet: View {
                 featuresSection
                 integrationsSection
             }
+            .listRowSeparatorTint(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : nil)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: Destination.self) { destination in
                 switch destination {
                 case .tailscaleSync:
-                    TailscaleSyncDetailView(store: store, sync: sync, onDismissSheet: { dismiss() })
+                    TailscaleSyncDetailView(
+                        store: store,
+                        sync: sync,
+                        demoScrollTarget: demoScrollTarget,
+                        onDismissSheet: { dismiss() }
+                    )
                 case .homeAssistant:
                     HomeAssistantDetailView(sync: sync, onDismissSheet: { dismiss() })
                 }
@@ -65,7 +75,7 @@ struct SettingsSyncSheet: View {
                 sync.endDiscovery()
             }
         }
-        .tint(IOSTheme.accent(scheme))
+        .tint(IOSTheme.accent(scheme, contrast: contrast))
         .pageSheetSizing()
     }
 
@@ -95,10 +105,11 @@ struct SettingsSyncSheet: View {
             }
             Picker("Clock", selection: $store.clockFormat) {
                 Text("System").tag(ClockFormat.system)
-                Text("24-hour").tag(ClockFormat.h24)
-                Text("12-hour").tag(ClockFormat.h12)
+                Text("24-hour").monospacedDigit().tag(ClockFormat.h24)
+                Text("12-hour").monospacedDigit().tag(ClockFormat.h12)
             }
         }
+        .listRowSeparatorTint(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : nil)
     }
 
     private var featuresSection: some View {
@@ -109,10 +120,13 @@ struct SettingsSyncSheet: View {
                 }
             }
             Toggle("Show Air Quality & Pollen", isOn: $store.showAirQuality)
-                .tint(IOSTheme.accent(scheme))
+                .tint(IOSTheme.accent(scheme, contrast: contrast))
+                .contrastAwareToggleStyle()
             Toggle("Saved City Pins on Radar", isOn: $store.radarCityPins)
-                .tint(IOSTheme.accent(scheme))
+                .tint(IOSTheme.accent(scheme, contrast: contrast))
+                .contrastAwareToggleStyle()
         }
+        .listRowSeparatorTint(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : nil)
     }
 
     // MARK: - Sync & Integrations (Clean NavigationLinks + Unified Status Style)
@@ -124,7 +138,7 @@ struct SettingsSyncSheet: View {
                     title: "Tailscale & LAN Sync",
                     status: tailscaleSummaryText,
                     dotColor: tailscaleStatusDotColor,
-                    textColor: tailscaleStatusTextColor
+                    isWarning: sync.isLocalNetworkDenied
                 )
             }
 
@@ -133,7 +147,7 @@ struct SettingsSyncSheet: View {
                     title: "Home Assistant API",
                     status: homeAssistantSummaryText,
                     dotColor: homeAssistantStatusDotColor,
-                    textColor: homeAssistantStatusTextColor
+                    isWarning: sync.isLocalNetworkDenied
                 )
             }
         } header: {
@@ -141,7 +155,9 @@ struct SettingsSyncSheet: View {
         } footer: {
             Text("Sync cities, units, and 30-day accuracy across devices, or connect Home Assistant on your private network.")
                 .monospacedDigit()
+                .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
         }
+        .listRowSeparatorTint(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : nil)
     }
 
     @ViewBuilder
@@ -149,13 +165,14 @@ struct SettingsSyncSheet: View {
         title: String,
         status: String,
         dotColor: Color,
-        textColor: Color
+        isWarning: Bool
     ) -> some View {
-        let badge = SettingsStatusBadge(text: status, dotColor: dotColor, textColor: textColor)
+        let badge = SettingsStatusBadge(text: status, dotColor: dotColor, isWarning: isWarning)
         if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(title)
                     .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                 badge
             }
             .padding(.vertical, 2)
@@ -172,6 +189,7 @@ struct SettingsSyncSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
                         .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
                     badge
                 }
                 .padding(.vertical, 2)
@@ -199,17 +217,12 @@ struct SettingsSyncSheet: View {
 
     private var tailscaleStatusDotColor: Color {
         if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
-        guard sync.isEnabled else { return .secondary.opacity(0.45) }
+        guard sync.isEnabled else { return IOSTheme.secondaryInk(scheme, contrast: contrast).opacity(0.55) }
         switch sync.listener {
         case .listening: return IOSTheme.color(for: .high, scheme: scheme)
         case .failed: return IOSTheme.warning(scheme)
-        case .starting, .off: return .secondary.opacity(0.45)
+        case .starting, .off: return IOSTheme.secondaryInk(scheme, contrast: contrast).opacity(0.55)
         }
-    }
-
-    private var tailscaleStatusTextColor: Color {
-        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
-        return .secondary
     }
 
     private var homeAssistantSummaryText: String {
@@ -227,13 +240,8 @@ struct SettingsSyncSheet: View {
         switch sync.homeAssistantListener {
         case .listening: return IOSTheme.color(for: .high, scheme: scheme)
         case .failed: return IOSTheme.warning(scheme)
-        case .starting, .off: return .secondary.opacity(0.45)
+        case .starting, .off: return IOSTheme.secondaryInk(scheme, contrast: contrast).opacity(0.55)
         }
-    }
-
-    private var homeAssistantStatusTextColor: Color {
-        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
-        return .secondary
     }
 }
 
@@ -242,10 +250,12 @@ struct SettingsSyncSheet: View {
 private struct LocalNetworkDeniedSection: View {
     @ObservedObject var sync: IOSTailscaleSyncService
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let tint = IOSTheme.warning(scheme)
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         Section {
             VStack(alignment: .leading, spacing: 12) {
                 if dynamicTypeSize.isAccessibilitySize {
@@ -257,10 +267,11 @@ private struct LocalNetworkDeniedSection: View {
                         Text("Local Network Access Needed")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                             .accessibilityAddTraits(.isHeader)
                         Text("Allow Local Network access in Settings → Privacy & Security → Local Network to sync devices and serve Home Assistant.")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryInk)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
@@ -276,7 +287,7 @@ private struct LocalNetworkDeniedSection: View {
                                 .accessibilityAddTraits(.isHeader)
                             Text("Allow Local Network access in Settings → Privacy & Security → Local Network to sync devices and serve Home Assistant.")
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryInk)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -293,22 +304,29 @@ private struct LocalNetworkDeniedSection: View {
                             .accessibilityHidden(true)
                         Text("Open Settings")
                             .font(.footnote.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
+                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minHeight: 32)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(IOSTheme.accent(scheme))
+                .tint(IOSTheme.accent(scheme, contrast: contrast))
                 .controlSize(.regular)
+                .frame(minHeight: 44)
 
                 let retryButton = Button {
                     sync.retryLocalNetwork()
                 } label: {
                     Text("Retry")
                         .font(.footnote.weight(.semibold))
-                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minHeight: 32)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
+                .contrastBorderedControl(border: tint)
+                .frame(minHeight: 44)
 
                 if dynamicTypeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 8) {
@@ -325,7 +343,12 @@ private struct LocalNetworkDeniedSection: View {
             .padding(.vertical, 6)
         }
         .listRowBackground(
-            tint.opacity(scheme == .dark ? 0.14 : 0.08)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(tint.opacity(scheme == .dark ? (contrast == .increased ? 0.20 : 0.14) : (contrast == .increased ? 0.13 : 0.08)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(contrast == .increased ? tint.opacity(0.75) : Color.clear, lineWidth: 1)
+                )
         )
     }
 }
@@ -335,23 +358,44 @@ private struct LocalNetworkDeniedSection: View {
 private struct SettingsStatusBadge: View {
     let text: String
     let dotColor: Color
-    var textColor: Color = .secondary
+    var isWarning: Bool = false
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .subheadline) private var scaledDotSize: CGFloat = 7
 
     var body: some View {
-        HStack(alignment: .center, spacing: 6) {
+        let dotSize = min(max(scaledDotSize, 7), 11)
+        let resolvedTextColor = isWarning
+            ? IOSTheme.warning(scheme)
+            : IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let increasedBorder = isWarning
+            ? IOSTheme.warning(scheme)
+            : IOSTheme.controlBorder(scheme, contrast: contrast)
+
+        HStack(alignment: .center, spacing: dynamicTypeSize.isAccessibilitySize ? 8 : 6) {
             Circle()
                 .fill(dotColor)
-                .frame(width: 7, height: 7)
+                .frame(width: dotSize, height: dotSize)
                 .accessibilityHidden(true)
             Text(text)
-                .font(.subheadline)
+                .font(.subheadline.weight(contrast == .increased ? .medium : .regular))
                 .monospacedDigit()
-                .foregroundStyle(textColor)
+                .foregroundStyle(resolvedTextColor)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(.horizontal, contrast == .increased ? 10 : 0)
+        .padding(.vertical, contrast == .increased ? 4 : 0)
+        .background(
+            Capsule()
+                .fill(contrast == .increased ? IOSTheme.subtleFill(scheme, contrast: contrast) : Color.clear)
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(contrast == .increased ? increasedBorder : Color.clear, lineWidth: 1)
+        )
     }
 }
 
@@ -365,9 +409,10 @@ private struct AdaptiveSettingsRow<Value: View>: View {
 
     var body: some View {
         if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(title)
                     .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                 value()
             }
             .padding(.vertical, 2)
@@ -385,6 +430,7 @@ private struct AdaptiveSettingsRow<Value: View>: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
                         .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
                     value()
                 }
                 .padding(.vertical, 2)
@@ -397,20 +443,21 @@ private struct AdaptiveSettingsRow<Value: View>: View {
 
 private struct SettingsInputFrame: ViewModifier {
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.effectiveContrast) private var contrast
 
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
+            .frame(minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(IOSTheme.subtleFill(scheme))
+                    .fill(IOSTheme.subtleFill(scheme, contrast: contrast))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
-                        contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear,
+                        IOSTheme.controlBorder(scheme, contrast: contrast),
                         lineWidth: 1
                     )
             )
@@ -422,228 +469,298 @@ private struct SettingsInputFrame: ViewModifier {
 private struct TailscaleSyncDetailView: View {
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var sync: IOSTailscaleSyncService
+    var demoScrollTarget: String? = nil
     var onDismissSheet: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .subheadline) private var scaledIPFontSize: CGFloat = 15
 
     @State private var passphraseDraft = ""
     @State private var aemetKeyDraft = ""
     @State private var newPeerHost = ""
     @State private var savedConfirmation: String?
+    @State private var hasAppliedDemoScroll = false
 
     var body: some View {
-        Form {
-            if sync.isLocalNetworkDenied {
-                LocalNetworkDeniedSection(sync: sync)
-            }
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
 
-            Section {
-                Toggle(
-                    "Enable Sync",
-                    isOn: Binding(
-                        get: { sync.isEnabled },
-                        set: { sync.setEnabled($0) }
-                    )
-                )
-                .tint(IOSTheme.accent(scheme))
-
-                AdaptiveSettingsRow(title: "Status") {
-                    SettingsStatusBadge(
-                        text: listenerText,
-                        dotColor: listenerDotColor,
-                        textColor: sync.isLocalNetworkDenied ? IOSTheme.warning(scheme) : .secondary
-                    )
+        ScrollViewReader { proxy in
+            Form {
+                if sync.isLocalNetworkDenied {
+                    LocalNetworkDeniedSection(sync: sync)
                 }
 
-                if let addr = sync.localAddress {
-                    AdaptiveSettingsRow(title: "Device IP") {
-                        Text(addr)
-                            .font(.system(.subheadline, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                            .truncationMode(.middle)
+                Section {
+                    Toggle(
+                        "Enable Sync",
+                        isOn: Binding(
+                            get: { sync.isEnabled },
+                            set: { sync.setEnabled($0) }
+                        )
+                    )
+                    .tint(accent)
+                    .contrastAwareToggleStyle()
+
+                    AdaptiveSettingsRow(title: "Status") {
+                        SettingsStatusBadge(
+                            text: listenerText,
+                            dotColor: listenerDotColor,
+                            isWarning: sync.isLocalNetworkDenied
+                        )
+                    }
+
+                    if let addr = sync.localAddress {
+                        AdaptiveSettingsRow(title: "Device IP") {
+                            let ipSize = dynamicTypeSize.isAccessibilitySize ? min(scaledIPFontSize, 28) : scaledIPFontSize
+                            Text(addr)
+                                .font(.system(size: ipSize, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(secondaryInk)
+                                .lineLimit(addr.count > 18 ? 2 : 1)
+                                .minimumScaleFactor(0.82)
+                                .truncationMode(.middle)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+
+                    if let failure = sync.failure {
+                        Text(failure)
+                            .font(.caption)
+                            .foregroundStyle(IOSTheme.color(for: .low, scheme: scheme))
                             .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
                     }
+                } footer: {
+                    Text("Encrypted device-to-device sync over your Tailscale network or Wi-Fi.")
+                        .foregroundStyle(secondaryInk)
                 }
+                .listRowSeparatorTint(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : nil)
 
-                if let failure = sync.failure {
-                    Text(failure)
-                        .font(.caption)
-                        .foregroundStyle(IOSTheme.color(for: .low, scheme: scheme))
-                }
-            } footer: {
-                Text("Encrypted device-to-device sync over your Tailscale network or Wi-Fi.")
-            }
-
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    let passphraseTitle = Text("Sync Passphrase")
-                        .font(.subheadline.weight(.medium))
-                    let generateButton = Button("Generate") {
-                        sync.generatePassphrase()
-                        passphraseDraft = sync.passphrase
-                        showSaved("Passphrase updated")
-                    }
-                    .font(.caption.weight(.semibold))
-
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            passphraseTitle.fixedSize(horizontal: true, vertical: false)
-                            Spacer(minLength: 8)
-                            generateButton.fixedSize(horizontal: true, vertical: false)
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        let passphraseTitle = Text("Sync Passphrase")
+                            .font(.subheadline.weight(.medium))
+                            .fixedSize(horizontal: false, vertical: true)
+                        let generateButton = Button("Generate") {
+                            sync.generatePassphrase()
+                            passphraseDraft = sync.passphrase
+                            showSaved("Passphrase updated")
                         }
+                        .font(.footnote.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(dynamicTypeSize.isAccessibilitySize ? .regular : .small)
+                        .contrastBorderedControl()
+                        .frame(minHeight: 44)
 
-                        VStack(alignment: .leading, spacing: 4) {
-                            passphraseTitle.fixedSize(horizontal: false, vertical: true)
-                            generateButton
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 4) {
+                                passphraseTitle
+                                generateButton
+                            }
+                        } else {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 8) {
+                                    passphraseTitle.fixedSize(horizontal: true, vertical: false)
+                                    Spacer(minLength: 8)
+                                    generateButton.fixedSize(horizontal: true, vertical: false)
+                                }
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    passphraseTitle
+                                    generateButton
+                                }
+                            }
                         }
+                        SecureField("Optional passphrase", text: $passphraseDraft)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .onSubmit { commitPassphrase() }
+                            .modifier(SettingsInputFrame())
                     }
-                    SecureField("Default tailnet encryption", text: $passphraseDraft)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        .onSubmit { commitPassphrase() }
-                        .modifier(SettingsInputFrame())
-                }
-                .padding(.vertical, 2)
+                    .padding(.vertical, 2)
+                    .id("encryption")
 
-                Toggle(
-                    "Sync Private API Keys (AEMET)",
-                    isOn: Binding(
-                        get: { sync.syncsAPIKeys },
-                        set: { sync.setSyncsAPIKeys($0) }
+                    Toggle(
+                        "Sync Private API Keys (AEMET)",
+                        isOn: Binding(
+                            get: { sync.syncsAPIKeys },
+                            set: { sync.setSyncsAPIKeys($0) }
+                        )
                     )
-                )
-                .tint(IOSTheme.accent(scheme))
+                    .tint(accent)
+                    .contrastAwareToggleStyle()
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("AEMET OpenData Key (Spain)")
-                        .font(.subheadline.weight(.medium))
-                    SecureField("Optional — synced from Mac or Android", text: $aemetKeyDraft)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("AEMET OpenData Key (Spain)")
+                            .font(.subheadline.weight(.medium))
+                            .fixedSize(horizontal: false, vertical: true)
+                        SecureField("Optional API key", text: $aemetKeyDraft)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .onSubmit { commitAEMETKey() }
+                            .modifier(SettingsInputFrame())
+                    }
+                    .padding(.vertical, 2)
+
+                    if let savedConfirmation {
+                        Label(savedConfirmation, systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(IOSTheme.color(for: .high, scheme: scheme))
+                    }
+                } header: {
+                    Text("Encryption & Regional Keys")
+                } footer: {
+                    Text("Changes save automatically.")
+                        .foregroundStyle(secondaryInk)
+                }
+                .listRowSeparatorTint(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : nil)
+
+                Section("Devices") {
+                    let peerField = TextField("IP or hostname", text: $newPeerHost)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .submitLabel(.done)
-                        .onSubmit { commitAEMETKey() }
+                        .onSubmit { addPeer() }
                         .modifier(SettingsInputFrame())
-                }
-                .padding(.vertical, 2)
-
-                if let savedConfirmation {
-                    Label(savedConfirmation, systemImage: "checkmark.circle.fill")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(IOSTheme.color(for: .high, scheme: scheme))
-                }
-            } header: {
-                Text("Encryption & Regional Keys")
-            } footer: {
-                Text("Changes save automatically.")
-            }
-
-            Section("Devices") {
-                let peerField = TextField("Tailscale IP or hostname", text: $newPeerHost)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.done)
-                    .onSubmit { addPeer() }
-                    .modifier(SettingsInputFrame())
-                let addButton = Button("Add") { addPeer() }
-                    .font(.subheadline.weight(.semibold))
-                    .disabled(newPeerHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    let isAddDisabled = newPeerHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let addButton = Button {
+                        addPeer()
+                    } label: {
+                        Text("Add")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil, minHeight: 32)
+                    }
+                    .disabled(isAddDisabled)
                     .accessibilityLabel("Add manual peer")
 
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: 8) {
-                            peerField
-                            addButton
-                                .buttonStyle(.bordered)
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 8) {
+                                peerField
+                                addButton
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.regular)
+                                    .contrastBorderedControl()
+                                    .frame(minHeight: 44)
+                            }
+                        } else {
+                            HStack(spacing: 8) {
+                                peerField
+                                addButton
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.regular)
+                                    .contrastBorderedControl()
+                                    .frame(minWidth: 44, minHeight: 44)
+                            }
                         }
+                    }
+                    .id("devices")
+                    .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
+
+                    if sync.peers.isEmpty {
+                        Text("No devices found yet. Enter a Tailscale IP or open Skysplit on the same Wi-Fi.")
+                            .font(.caption)
+                            .foregroundStyle(secondaryInk)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
-                        HStack(spacing: 8) {
-                            peerField
-                            addButton
-                                .buttonStyle(.borderless)
-                                .padding(.horizontal, 4)
-                                .frame(minHeight: 44)
+                        ForEach(sync.peers) { peer in
+                            let syncButton = Button {
+                                Task { await sync.sync(peer) }
+                            } label: {
+                                Group {
+                                    if case .syncing = sync.activity[peer.id] {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Text("Sync")
+                                            .font(.footnote.weight(.semibold))
+                                    }
+                                }
+                                .frame(minWidth: 44, minHeight: 30)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.regular)
+                            .contrastBorderedControl()
+                            .frame(minWidth: 44, minHeight: 44)
+                            .disabled(!sync.isEnabled)
+                            .accessibilityLabel("Sync with \(peer.name)")
+
+                            Group {
+                                if dynamicTypeSize.isAccessibilitySize {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text(peer.name)
+                                            .font(.body.weight(.medium))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Text(peerSubtitle(peer))
+                                            .font(.footnote)
+                                            .monospacedDigit()
+                                            .foregroundStyle(secondaryInk)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        syncButton
+                                    }
+                                    .padding(.vertical, 2)
+                                } else {
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(peer.name)
+                                                .font(.subheadline.weight(.medium))
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            Text(peerSubtitle(peer))
+                                                .font(.caption)
+                                                .monospacedDigit()
+                                                .foregroundStyle(secondaryInk)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                        Spacer(minLength: 8)
+                                        syncButton
+                                    }
+                                }
+                            }
+                            .swipeActions(edge: .trailing) {
+                                if let manual = peer.manualEntry {
+                                    Button(role: .destructive) {
+                                        sync.removeManualPeer(manual)
+                                    } label: {
+                                        Label("Remove", systemImage: "trash")
+                                    }
+                                }
+                            }
                         }
+
+                        Button {
+                            sync.syncAll()
+                        } label: {
+                            HStack {
+                                Spacer(minLength: 0)
+                                if sync.isSyncingAll {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Text("Sync All Devices Now")
+                                        .fontWeight(.semibold)
+                                        .multilineTextAlignment(.center)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .frame(minHeight: 44)
+                        }
+                        .disabled(!sync.isEnabled || sync.isSyncingAll)
                     }
                 }
-                .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
-
-                if sync.peers.isEmpty {
-                    Text("No devices found yet. Enter a Tailscale IP or open Skysplit on the same Wi-Fi.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(sync.peers) { peer in
-                        let syncButton = Button {
-                            Task { await sync.sync(peer) }
-                        } label: {
-                            if case .syncing = sync.activity[peer.id] {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text("Sync")
-                                    .font(.caption.weight(.semibold))
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(!sync.isEnabled)
-                        .accessibilityLabel("Sync with \(peer.name)")
-
-                        Group {
-                            if dynamicTypeSize.isAccessibilitySize {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(peer.name)
-                                        .font(.body.weight(.medium))
-                                    Text(peerSubtitle(peer))
-                                        .font(.caption)
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                    syncButton
-                                }
-                            } else {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(peer.name)
-                                            .font(.subheadline.weight(.medium))
-                                        Text(peerSubtitle(peer))
-                                            .font(.caption)
-                                            .monospacedDigit()
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    syncButton
-                                }
-                            }
-                        }
-                        .swipeActions(edge: .trailing) {
-                            if let manual = peer.manualEntry {
-                                Button(role: .destructive) {
-                                    sync.removeManualPeer(manual)
-                                } label: {
-                                    Label("Remove", systemImage: "trash")
-                                }
-                            }
-                        }
+                .listRowSeparatorTint(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : nil)
+            }
+            .onAppear {
+                passphraseDraft = sync.passphrase
+                aemetKeyDraft = sync.aemetKey
+                if !hasAppliedDemoScroll, let target = demoScrollTarget, !target.isEmpty {
+                    hasAppliedDemoScroll = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        proxy.scrollTo(target, anchor: .top)
                     }
-
-                    Button {
-                        sync.syncAll()
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if sync.isSyncingAll {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text("Sync All Devices Now")
-                                    .fontWeight(.semibold)
-                            }
-                            Spacer()
-                        }
-                    }
-                    .disabled(!sync.isEnabled || sync.isSyncingAll)
                 }
             }
         }
@@ -657,10 +774,6 @@ private struct TailscaleSyncDetailView: View {
                 }
                 .fontWeight(.semibold)
             }
-        }
-        .onAppear {
-            passphraseDraft = sync.passphrase
-            aemetKeyDraft = sync.aemetKey
         }
         .onDisappear {
             commitPendingDrafts()
@@ -747,10 +860,14 @@ private struct HomeAssistantDetailView: View {
     var onDismissSheet: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .subheadline) private var scaledEndpointFontSize: CGFloat = 15
     @State private var hasCopiedEndpoint = false
 
     var body: some View {
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+
         Form {
             if sync.isLocalNetworkDenied {
                 LocalNetworkDeniedSection(sync: sync)
@@ -761,7 +878,7 @@ private struct HomeAssistantDetailView: View {
                     SettingsStatusBadge(
                         text: listenerText,
                         dotColor: listenerDotColor,
-                        textColor: sync.isLocalNetworkDenied ? IOSTheme.warning(scheme) : .secondary
+                        isWarning: sync.isLocalNetworkDenied
                     )
                 }
 
@@ -769,7 +886,7 @@ private struct HomeAssistantDetailView: View {
                     SettingsStatusBadge(
                         text: meshText,
                         dotColor: meshDotColor,
-                        textColor: sync.isLocalNetworkDenied ? IOSTheme.warning(scheme) : .secondary
+                        isWarning: sync.isLocalNetworkDenied
                     )
                 }
 
@@ -777,14 +894,20 @@ private struct HomeAssistantDetailView: View {
                     let isBlocked = sync.isLocalNetworkDenied
                     let endpointHeader = Text(isBlocked ? "Endpoint URL · Unavailable" : "Endpoint URL")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)
-                    let copyButton = Button(hasCopiedEndpoint ? "Copied" : "Copy") {
+                    let copyButton = Button {
                         UIPasteboard.general.string = endpoint
                         hasCopiedEndpoint = true
+                    } label: {
+                        Text(hasCopiedEndpoint ? "Copied" : "Copy")
+                            .font(.footnote.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 30)
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(.regular)
+                    .contrastBorderedControl()
+                    .frame(minWidth: 44, minHeight: 44)
                     .disabled(isBlocked)
                     .opacity(isBlocked ? 0.45 : 1.0)
                     .accessibilityLabel(
@@ -794,22 +917,26 @@ private struct HomeAssistantDetailView: View {
                     )
 
                     if dynamicTypeSize.isAccessibilitySize {
+                        let endpointSize = min(scaledEndpointFontSize, 22)
                         VStack(alignment: .leading, spacing: 8) {
                             endpointHeader
                             Text(endpoint)
-                                .font(.system(.subheadline, design: .monospaced))
-                                .foregroundStyle(isBlocked ? .tertiary : .primary)
+                                .font(.system(size: endpointSize, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(isBlocked ? secondaryInk : .primary)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)
                             copyButton
                         }
+                        .padding(.vertical, 2)
                     } else {
                         HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
                                 endpointHeader
                                 Text(endpoint)
                                     .font(.system(.subheadline, design: .monospaced))
-                                    .foregroundStyle(isBlocked ? .tertiary : .primary)
+                                    .monospacedDigit()
+                                    .foregroundStyle(isBlocked ? secondaryInk : .primary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                     .textSelection(.enabled)
@@ -821,7 +948,10 @@ private struct HomeAssistantDetailView: View {
                 }
             } footer: {
                 Text(footerText)
+                    .monospacedDigit()
+                    .foregroundStyle(secondaryInk)
             }
+            .listRowSeparatorTint(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : nil)
         }
         .navigationTitle("Home Assistant API")
         .navigationBarTitleDisplayMode(.inline)

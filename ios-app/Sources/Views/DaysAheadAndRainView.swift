@@ -6,7 +6,7 @@ struct DaysAheadAndRainView: View {
     @ObservedObject var store: IOSWeatherStore
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .footnote) private var scaledDayLabelWidth: CGFloat = 76
     @ScaledMetric(relativeTo: .footnote) private var scaledTempWidth: CGFloat = 46
@@ -82,7 +82,7 @@ struct DaysAheadAndRainView: View {
             }
 
             if !rain.isDry, let comparison = store.comparison {
-                let trackFill = IOSTheme.subtleFill(scheme)
+                let trackFill = IOSTheme.subtleFill(scheme, contrast: contrast)
                 VStack(spacing: 6) {
                     ForEach(rain.rows, id: \.modelID) { row in
                         if let model = WeatherModel.named(row.modelID) {
@@ -329,7 +329,11 @@ struct DaysAheadAndRainView: View {
             let highStop = IOSTheme.temperatureGradientColor(safeHigh, scheme: scheme)
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(IOSTheme.subtleFill(scheme))
+                    .fill(IOSTheme.subtleFill(scheme, contrast: contrast))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear, lineWidth: 0.75)
+                    )
                     .frame(height: 5)
                 Capsule()
                     .fill(
@@ -576,7 +580,10 @@ struct DaysAheadAndRainView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(
-                                    Capsule().fill(IOSTheme.subtleFill(scheme))
+                                    Capsule().fill(IOSTheme.subtleFill(scheme, contrast: contrast))
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(IOSTheme.controlBorder(scheme, contrast: contrast), lineWidth: 1)
                                 )
                                 .accessibilityElement(children: .combine)
                             }
@@ -588,7 +595,11 @@ struct DaysAheadAndRainView: View {
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(IOSTheme.elevated(scheme))
+                .fill(IOSTheme.elevated(scheme, contrast: contrast))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(IOSTheme.controlBorder(scheme, contrast: contrast), lineWidth: 1)
         )
     }
 

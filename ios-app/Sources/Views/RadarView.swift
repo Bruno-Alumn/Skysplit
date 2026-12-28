@@ -11,7 +11,7 @@ struct RadarView: View {
     let isRegularWidth: Bool
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption2) private var scaledTickFontSize: CGFloat = 10
@@ -71,13 +71,16 @@ struct RadarView: View {
 
     private var hudStroke: Color {
         if contrast == .increased {
-            return scheme == .dark ? Color.white.opacity(0.42) : Color(hex: 0x0D1014).opacity(0.36)
+            return scheme == .dark ? Color.white.opacity(0.50) : Color(hex: 0x0D1014).opacity(0.42)
         }
         return scheme == .dark ? Color.white.opacity(0.18) : Color(hex: 0x0D1014).opacity(0.14)
     }
 
     private var hudDivider: Color {
-        scheme == .dark ? Color.white.opacity(0.14) : Color(hex: 0x0D1014).opacity(0.11)
+        if contrast == .increased {
+            return scheme == .dark ? Color.white.opacity(0.38) : Color(hex: 0x0D1014).opacity(0.32)
+        }
+        return scheme == .dark ? Color.white.opacity(0.14) : Color(hex: 0x0D1014).opacity(0.11)
     }
 
     private var hudShadow: Color {
@@ -347,8 +350,12 @@ struct RadarView: View {
         )
         context.stroke(
             pillPath,
-            with: .color(isDark ? Color.white.opacity(0.28) : Color(hex: 0x0D1014).opacity(0.22)),
-            lineWidth: contrast == .increased ? 1.1 : 0.85
+            with: .color(
+                contrast == .increased
+                    ? (isDark ? Color.white.opacity(0.52) : Color(hex: 0x0D1014).opacity(0.46))
+                    : (isDark ? Color.white.opacity(0.28) : Color(hex: 0x0D1014).opacity(0.22))
+            ),
+            lineWidth: contrast == .increased ? 1.2 : 0.85
         )
         context.draw(resolvedCity, at: pillCenter, anchor: .center)
     }
@@ -396,8 +403,12 @@ struct RadarView: View {
             )
             context.stroke(
                 pillPath,
-                with: .color(isDark ? Color.white.opacity(0.22) : Color(hex: 0x0D1014).opacity(0.18)),
-                lineWidth: 0.8
+                with: .color(
+                    contrast == .increased
+                        ? (isDark ? Color.white.opacity(0.46) : Color(hex: 0x0D1014).opacity(0.40))
+                        : (isDark ? Color.white.opacity(0.22) : Color(hex: 0x0D1014).opacity(0.18))
+                ),
+                lineWidth: contrast == .increased ? 1.1 : 0.8
             )
             context.draw(resolved, at: pt, anchor: .center)
         }
@@ -661,7 +672,7 @@ struct RadarView: View {
     // MARK: - Unified Frosted Map HUD & Floating Controls
 
     private var overlayControls: some View {
-        let strokeWidth: CGFloat = contrast == .increased ? 1.0 : 0.75
+        let strokeWidth: CGFloat = contrast == .increased ? 1.25 : 0.75
 
         return VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 10) {
@@ -698,7 +709,7 @@ struct RadarView: View {
 
                         Rectangle()
                             .fill(hudDivider)
-                            .frame(width: 26, height: 0.5)
+                            .frame(width: 26, height: IOSTheme.hairlineWidth(contrast))
 
                         Button { radar.zoomStep(-1) } label: {
                             Image(systemName: "minus")
@@ -808,7 +819,7 @@ struct RadarView: View {
                 GridRow {
                     Rectangle()
                         .fill(hudDivider)
-                        .frame(height: 0.5)
+                        .frame(height: IOSTheme.hairlineWidth(contrast))
                         .gridCellUnsizedAxes(.horizontal)
                 }
 
@@ -980,7 +991,7 @@ struct RadarView: View {
                 .foregroundStyle(.primary)
                 .frame(width: 44, height: 44)
                 .background(Circle().fill(buttonFill))
-                .overlay(Circle().strokeBorder(hudDivider, lineWidth: 0.75))
+                .overlay(Circle().strokeBorder(hudDivider, lineWidth: contrast == .increased ? 1.0 : 0.75))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -1001,7 +1012,7 @@ struct RadarView: View {
                 .padding(.horizontal, 6)
                 .frame(minWidth: 44, minHeight: 44)
                 .background(Capsule().fill(buttonFill))
-                .overlay(Capsule().strokeBorder(hudDivider, lineWidth: 0.75))
+                .overlay(Capsule().strokeBorder(hudDivider, lineWidth: contrast == .increased ? 1.0 : 0.75))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1126,7 +1137,7 @@ private struct RadarInstrumentScrubber: View {
     let onSelectFrame: (Int) -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.effectiveContrast) private var contrast
     @State private var isDragging = false
 
     private static let thumbDiameter: CGFloat = 15

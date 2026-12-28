@@ -14,6 +14,24 @@ extension Color {
     }
 }
 
+/// Custom environment key enabling deterministic `-demo-increase-contrast` previews while
+/// always honoring the real iOS Accessibility Increase Contrast setting (`colorSchemeContrast`).
+private struct IncreaseContrastOverrideKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var increaseContrastOverride: Bool {
+        get { self[IncreaseContrastOverrideKey.self] }
+        set { self[IncreaseContrastOverrideKey.self] = newValue }
+    }
+
+    /// Effective contrast combining system Increase Contrast with the optional demo launch override.
+    var effectiveContrast: ColorSchemeContrast {
+        (colorSchemeContrast == .increased || increaseContrastOverride) ? .increased : .standard
+    }
+}
+
 /// Skysplit's minimalist visual tokens for iOS & iPadOS:
 /// pure white in light mode, OLED true black in dark mode, crisp tabular typography,
 /// and restrained color reserved strictly for weather data and model curves.
@@ -32,26 +50,53 @@ enum IOSTheme {
     }
 
     /// Subtle elevated wash for inset surfaces (sidebar, sheets, grouped bars).
-    static func elevated(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x101216) : Color(hex: 0xF7F8FA)
+    static func elevated(_ scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+        if contrast == .increased {
+            return scheme == .dark ? Color(hex: 0x161A22) : Color(hex: 0xF0F2F6)
+        }
+        return scheme == .dark ? Color(hex: 0x101216) : Color(hex: 0xF7F8FA)
     }
 
     /// Subtle surface for active pills or compact controls.
-    static func subtleFill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045)
+    static func subtleFill(_ scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+        if contrast == .increased {
+            return scheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.075)
+        }
+        return scheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045)
     }
 
     /// Crisp hairline rule that adapts cleanly to Increase Contrast.
     static func hairline(_ scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
         let increased = contrast == .increased
         if scheme == .dark {
-            return Color.white.opacity(increased ? 0.30 : 0.12)
+            return Color.white.opacity(increased ? 0.38 : 0.12)
         }
-        return Color.black.opacity(increased ? 0.25 : 0.09)
+        return Color.black.opacity(increased ? 0.32 : 0.09)
     }
 
-    static func accent(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(hex: 0x52A8FF) : Color(hex: 0x155FE6)
+    /// Canonical hairline stroke width (`0.5pt` standard, `1pt` crisp hairline under Increase Contrast).
+    static func hairlineWidth(_ contrast: ColorSchemeContrast) -> CGFloat {
+        contrast == .increased ? 1.0 : 0.5
+    }
+
+    /// Crisp 1pt border token for inputs, segmented rails, badges, and secondary controls under Increase Contrast.
+    static func controlBorder(_ scheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
+        guard contrast == .increased else { return .clear }
+        return scheme == .dark ? Color.white.opacity(0.48) : Color.black.opacity(0.38)
+    }
+
+    /// Secondary ink that stays calm native `.secondary` at standard contrast and steps up to
+    /// high-legibility slate/silver under Increase Contrast.
+    static func secondaryInk(_ scheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
+        guard contrast == .increased else { return .secondary }
+        return scheme == .dark ? Color(hex: 0xCDD3DC) : Color(hex: 0x363C45)
+    }
+
+    static func accent(_ scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+        if contrast == .increased {
+            return scheme == .dark ? Color(hex: 0x6EBCFF) : Color(hex: 0x0B46BA)
+        }
+        return scheme == .dark ? Color(hex: 0x52A8FF) : Color(hex: 0x155FE6)
     }
 
     static func canvasHalo(_ scheme: ColorScheme) -> Color {
@@ -311,12 +356,97 @@ extension Metric {
 /// Hairline horizontal rule separating minimalist sections without card clutter.
 struct HairlineDivider: View {
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.effectiveContrast) private var contrast
 
     var body: some View {
         Rectangle()
             .fill(IOSTheme.hairline(scheme, contrast: contrast))
-            .frame(height: contrast == .increased ? 1 : 0.5)
+            .frame(height: IOSTheme.hairlineWidth(contrast))
+    }
+}
+
+/// High-contrast switch style used ONLY when Increase Contrast is active;
+/// standard contrast uses the 100% native iOS `.switch` toggle untouched.
+private struct HighContrastSwitchToggleStyle: ToggleStyle {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.effectiveContrast) private var contrast
+
+    func makeBody(configuration: Configuration) -> some View {
+        let onFill = IOSTheme.accent(scheme, contrast: contrast)
+        let offFill = IOSTheme.elevated(scheme, contrast: contrast)
+        let trackBorder = configuration.isOn
+            ? (scheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.55))
+            : IOSTheme.controlBorder(scheme, contrast: contrast)
+        let thumbBorder = scheme == .dark ? Color.black.opacity(0.45) : Color.black.opacity(0.38)
+
+        HStack(alignment: .center, spacing: 12) {
+            configuration.label
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    configuration.isOn.toggle()
+                }
+            } label: {
+                ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                    Capsule()
+                        .fill(configuration.isOn ? onFill : offFill)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(trackBorder, lineWidth: 1.5)
+                        )
+                        .frame(width: 51, height: 31)
+
+                    Circle()
+                        .fill(Color.white)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(thumbBorder, lineWidth: 1.0)
+                        )
+                        .frame(width: 25, height: 25)
+                        .padding(3)
+                }
+                .frame(minWidth: 51, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(configuration.isOn ? "On" : "Off")
+        }
+    }
+}
+
+private struct ContrastAwareToggleModifier: ViewModifier {
+    @Environment(\.effectiveContrast) private var contrast
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if contrast == .increased {
+            content.toggleStyle(HighContrastSwitchToggleStyle())
+        } else {
+            content.toggleStyle(.switch)
+        }
+    }
+}
+
+private struct ContrastBorderedCapsuleModifier: ViewModifier {
+    let customBorder: Color?
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.effectiveContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        content
+            .buttonBorderShape(.capsule)
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        contrast == .increased
+                            ? (customBorder ?? IOSTheme.controlBorder(scheme, contrast: contrast))
+                            : Color.clear,
+                        lineWidth: 1
+                    )
+                    .allowsHitTesting(false)
+            )
     }
 }
 
@@ -331,7 +461,7 @@ struct IOSSegmentedBar<Item: Hashable>: View {
     let title: (Item) -> String
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var compactHeight: CGFloat = 32
     @ScaledMetric(relativeTo: .footnote) private var regularHeight: CGFloat = 34
@@ -343,6 +473,8 @@ struct IOSSegmentedBar<Item: Hashable>: View {
             ? min(compactHeight, dynamicTypeSize.isAccessibilitySize ? 54 : 44)
             : min(regularHeight, dynamicTypeSize.isAccessibilitySize ? 60 : 50)
         let adaptiveScroll = !compact && dynamicTypeSize >= .xxLarge && items.count >= 3
+        let trackFill = IOSTheme.subtleFill(scheme, contrast: contrast)
+        let trackBorder = IOSTheme.controlBorder(scheme, contrast: contrast)
 
         if adaptiveScroll {
             ViewThatFits(in: .horizontal) {
@@ -352,14 +484,18 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                     visualSegmentHeight: visualSegmentHeight,
                     scrolling: false,
                     strictNoShrink: true,
-                    includeTrackBackground: true
+                    includeTrackBackground: true,
+                    trackFill: trackFill,
+                    trackBorder: trackBorder
                 )
 
                 ScrollableSegmentedTrack(
                     selection: selection,
                     trackRadius: trackRadius,
                     trackHeight: visualSegmentHeight + 6,
-                    trackFill: IOSTheme.subtleFill(scheme)
+                    trackFill: trackFill,
+                    trackBorder: trackBorder,
+                    trackBorderWidth: contrast == .increased ? 1 : 0
                 ) {
                     segmentsRow(
                         radius: radius,
@@ -367,7 +503,9 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                         visualSegmentHeight: visualSegmentHeight,
                         scrolling: true,
                         strictNoShrink: true,
-                        includeTrackBackground: false
+                        includeTrackBackground: false,
+                        trackFill: trackFill,
+                        trackBorder: trackBorder
                     )
                 }
             }
@@ -378,7 +516,9 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                 visualSegmentHeight: visualSegmentHeight,
                 scrolling: false,
                 strictNoShrink: false,
-                includeTrackBackground: true
+                includeTrackBackground: true,
+                trackFill: trackFill,
+                trackBorder: trackBorder
             )
         }
     }
@@ -389,9 +529,26 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         visualSegmentHeight: CGFloat,
         scrolling: Bool,
         strictNoShrink: Bool,
-        includeTrackBackground: Bool
+        includeTrackBackground: Bool,
+        trackFill: Color,
+        trackBorder: Color
     ) -> some View {
-        HStack(spacing: 2) {
+        let thumbFill: Color = {
+            if scheme == .dark {
+                return contrast == .increased ? Color(hex: 0x2A303B) : Color(hex: 0x22252B)
+            }
+            return Color.white
+        }()
+        let thumbBorder: Color = {
+            if contrast == .increased {
+                return scheme == .dark ? Color.white.opacity(0.76) : Color.black.opacity(0.62)
+            }
+            return IOSTheme.hairline(scheme, contrast: contrast)
+        }()
+        let thumbBorderWidth: CGFloat = contrast == .increased ? 1.25 : 0.5
+        let inactiveInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+
+        return HStack(spacing: 2) {
             ForEach(items, id: \.self) { item in
                 let isSelected = selection == item
                 Button {
@@ -405,7 +562,7 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                         .lineLimit(1)
                         .minimumScaleFactor(strictNoShrink ? 1.0 : 0.78)
                         .fixedSize(horizontal: strictNoShrink, vertical: false)
-                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                        .foregroundStyle(isSelected ? Color.primary : inactiveInk)
                         .padding(.horizontal, scrolling ? 11 : (compact ? 11 : 8))
                         .frame(
                             minWidth: 44,
@@ -414,13 +571,13 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                         )
                         .background(
                             RoundedRectangle(cornerRadius: radius, style: .continuous)
-                                .fill(isSelected ? (scheme == .dark ? Color(hex: 0x22252B) : Color.white) : Color.clear)
+                                .fill(isSelected ? thumbFill : Color.clear)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: radius, style: .continuous)
                                 .strokeBorder(
-                                    isSelected ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear,
-                                    lineWidth: contrast == .increased ? 1 : 0.5
+                                    isSelected ? thumbBorder : Color.clear,
+                                    lineWidth: thumbBorderWidth
                                 )
                         )
                         .shadow(
@@ -440,7 +597,11 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         .background {
             if includeTrackBackground {
                 RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
-                    .fill(IOSTheme.subtleFill(scheme))
+                    .fill(trackFill)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
+                            .strokeBorder(trackBorder, lineWidth: contrast == .increased ? 1 : 0)
+                    )
                     .frame(height: visualSegmentHeight + 6)
             }
         }
@@ -455,6 +616,8 @@ private struct ScrollableSegmentedTrack<Item: Hashable, Content: View>: View {
     let trackRadius: CGFloat
     let trackHeight: CGFloat
     let trackFill: Color
+    var trackBorder: Color = .clear
+    var trackBorderWidth: CGFloat = 0
     @ViewBuilder let content: () -> Content
 
     private struct EdgeFadeState: Equatable {
@@ -499,6 +662,12 @@ private struct ScrollableSegmentedTrack<Item: Hashable, Content: View>: View {
             trackShape
                 .fill(trackFill)
                 .frame(height: trackHeight)
+        )
+        .overlay(
+            trackShape
+                .strokeBorder(trackBorder, lineWidth: trackBorderWidth)
+                .frame(height: trackHeight)
+                .allowsHitTesting(false)
         )
         .clipShape(trackShape)
     }
@@ -659,6 +828,18 @@ extension View {
         } else {
             self
         }
+    }
+
+    /// Applies crisp high-contrast switch outlines only when Increase Contrast is active;
+    /// keeps standard contrast 100% native `.switch`.
+    func contrastAwareToggleStyle() -> some View {
+        modifier(ContrastAwareToggleModifier())
+    }
+
+    /// Adds a crisp concentric 1pt capsule hairline border around `.bordered` controls
+    /// ONLY when Increase Contrast is active (zero change at standard contrast).
+    func contrastBorderedControl(border: Color? = nil) -> some View {
+        modifier(ContrastBorderedCapsuleModifier(customBorder: border))
     }
 
     /// Applies native iOS 26+ soft scroll-edge fade at the bottom so scrolling content

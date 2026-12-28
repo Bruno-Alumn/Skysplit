@@ -74,7 +74,7 @@ private struct HourlyMatrixGridView: View {
     @ObservedObject var scrubber: IOSScrubber
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var scaledLabelWidth: CGFloat = 86
     @ScaledMetric(relativeTo: .caption) private var scaledCellWidth: CGFloat = 45
@@ -235,8 +235,10 @@ private struct HourlyMatrixGridView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(
-                            isConsensus ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear,
-                            lineWidth: 0.5
+                            isConsensus
+                                ? IOSTheme.hairline(scheme, contrast: contrast)
+                                : (contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast).opacity(0.6) : Color.clear),
+                            lineWidth: isConsensus ? IOSTheme.hairlineWidth(contrast) : (contrast == .increased ? 0.5 : 0)
                         )
                 )
 

@@ -12,7 +12,7 @@ struct ModelsView: View {
     var onOpenCities: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var scaledCompactHero: CGFloat = 56
     @ScaledMetric(relativeTo: .largeTitle) private var scaledRegularHero: CGFloat = 64
@@ -161,14 +161,16 @@ struct ModelsView: View {
     // MARK: - Inline Spain AEMET Notice (Calm, Borderless Typography)
 
     private func aemetInlineNotice(isInvalidKey: Bool) -> some View {
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
         let messageText: Text = {
             let lead = Text(isInvalidKey ? "AEMET key rejected " : "AEMET 1 h Spain model ")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
             let sep = Text("· ")
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(secondaryInk)
             let action = Text(isInvalidKey ? "Fix key…" : "Set key…")
                 .fontWeight(.semibold)
-                .foregroundStyle(IOSTheme.accent(scheme))
+                .foregroundStyle(accent)
             return lead + sep + action
         }()
 
@@ -176,7 +178,7 @@ struct ModelsView: View {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Image(systemName: isInvalidKey ? "exclamationmark.triangle.fill" : "key.fill")
                     .font(.caption2)
-                    .foregroundStyle(isInvalidKey ? IOSTheme.warning(scheme) : .secondary)
+                    .foregroundStyle(isInvalidKey ? IOSTheme.warning(scheme) : secondaryInk)
                     .accessibilityHidden(true)
                 messageText
                     .font(.caption)
@@ -203,6 +205,7 @@ struct ModelsView: View {
 
     @ViewBuilder
     private var metricHeaderRow: some View {
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
         if let dayIdx = store.selectedDayIndex, store.days.indices.contains(dayIdx) {
             let dayPill = Button {
                 store.toggleDaySelection(at: dayIdx)
@@ -216,8 +219,12 @@ struct ModelsView: View {
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(Capsule().fill(IOSTheme.accent(scheme).opacity(0.14)))
-                .foregroundStyle(IOSTheme.accent(scheme))
+                .background(Capsule().fill(accent.opacity(contrast == .increased ? 0.18 : 0.14)))
+                .overlay(
+                    Capsule()
+                        .strokeBorder(contrast == .increased ? accent : Color.clear, lineWidth: 1)
+                )
+                .foregroundStyle(accent)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
@@ -276,17 +283,18 @@ struct ModelsView: View {
                 }
 
                 if let hi = todayHigh, let lo = todayLow, hi.isFinite, lo.isFinite {
+                    let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
                     let hlText = Text("H \(store.formatter.temperature(hi))  L \(store.formatter.temperature(lo))")
                         .font(.subheadline)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                         .lineLimit(1)
 
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
                             conditionLead
                             Text("·")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryInk)
                                 .accessibilityHidden(true)
                             hlText
                         }
@@ -331,17 +339,30 @@ struct ModelsView: View {
     @ViewBuilder
     private func heroMetadataLine(_ summary: ConsensusSummary) -> some View {
         let isWeighted = store.weightConsensusByAccuracy && store.comparison?.isAccuracyWeighted == true
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
         let confView = Group {
             if let conf = summary.confidence {
+                let confColor = IOSTheme.color(for: conf, scheme: scheme)
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(IOSTheme.color(for: conf, scheme: scheme))
+                        .fill(confColor)
                         .frame(width: 6.5, height: 6.5)
                         .accessibilityHidden(true)
                     Text("\(conf.label) agreement")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(IOSTheme.color(for: conf, scheme: scheme))
+                        .foregroundStyle(confColor)
                 }
+                .padding(.horizontal, contrast == .increased ? 8 : 0)
+                .padding(.vertical, contrast == .increased ? 2 : 0)
+                .background(
+                    Capsule()
+                        .fill(contrast == .increased ? confColor.opacity(scheme == .dark ? 0.16 : 0.10) : Color.clear)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(contrast == .increased ? confColor : Color.clear, lineWidth: 1)
+                )
             }
         }
 
@@ -353,17 +374,17 @@ struct ModelsView: View {
                     confView
                     if summary.confidence != nil {
                         Text("·")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryInk)
                             .accessibilityHidden(true)
                     }
                     Text("\(rangeText) · \(countText)")
                         .font(.footnote.weight(.medium))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                     if isWeighted {
                         Text("· Weighted")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(IOSTheme.accent(scheme))
+                            .foregroundStyle(accent)
                     }
                 }
                 .fixedSize(horizontal: true, vertical: false)
@@ -373,7 +394,7 @@ struct ModelsView: View {
                     Text("\(rangeText) · \(countText)\(isWeighted ? " · Weighted" : "")")
                         .font(.footnote.weight(.medium))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                 }
             }
         } else {
@@ -382,7 +403,7 @@ struct ModelsView: View {
                 if isWeighted {
                     Text("Weighted by local accuracy")
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(IOSTheme.accent(scheme))
+                        .foregroundStyle(accent)
                 }
             }
         }
@@ -476,7 +497,8 @@ struct ModelsView: View {
     }
 
     private func biggestSplitRow(split: PeakDivergence, high: WeatherModel, low: WeatherModel) -> some View {
-        Button {
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        return Button {
             store.scrubber.scrubbedHour = split.index
         } label: {
             HStack(spacing: 10) {
@@ -488,7 +510,7 @@ struct ModelsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Biggest split · \(store.timeLabels.dayTime(split.time))")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                         .monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                     Text("\(high.shortName) vs \(low.shortName) · \(store.formatter.delta(split.spread, metric: split.metric))")
@@ -500,7 +522,7 @@ struct ModelsView: View {
                 Spacer(minLength: 8)
                 Image(systemName: "scope")
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
                     .accessibilityHidden(true)
             }
             .padding(.vertical, 10)
@@ -514,6 +536,7 @@ struct ModelsView: View {
     }
 
     private func outdoorWindowRow(_ window: OutdoorWindow) -> some View {
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let presetMenu = Menu {
             ForEach(OutdoorPreset.allCases, id: \.self) { preset in
                 Button {
@@ -526,16 +549,25 @@ struct ModelsView: View {
             HStack(spacing: 4) {
                 Text(store.outdoorPreset.label)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption2.weight(.semibold))
                     .imageScale(.small)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, contrast == .increased ? 10 : 6)
+            .padding(.vertical, contrast == .increased ? 5 : 0)
+            .background(
+                Capsule()
+                    .fill(contrast == .increased ? IOSTheme.subtleFill(scheme, contrast: contrast) : Color.clear)
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(IOSTheme.controlBorder(scheme, contrast: contrast), lineWidth: 1)
+            )
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -552,7 +584,7 @@ struct ModelsView: View {
 
         let titleText = Text(window.preset.windowTitle)
             .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(secondaryInk)
         let rangeText = Text(store.timeLabels.range(from: window.start, to: window.end))
             .font(.subheadline.weight(.semibold))
             .monospacedDigit()
@@ -624,6 +656,10 @@ struct ModelsView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(Capsule().fill(tint.opacity(scheme == .dark ? 0.22 : 0.14)))
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(contrast == .increased ? tint : Color.clear, lineWidth: 1)
+                            )
                     }
                 }
                 Text(advisory.summary)
@@ -738,7 +774,9 @@ struct ModelsView: View {
                             .frame(minHeight: 36)
                     }
                     .buttonStyle(.bordered)
-                    .tint(IOSTheme.accent(scheme))
+                    .tint(IOSTheme.accent(scheme, contrast: contrast))
+                    .contrastBorderedControl()
+                    .frame(minHeight: 44)
                     .accessibilityHint("Retry fetching weather forecasts")
                 }
             }
@@ -786,15 +824,16 @@ private struct ModelChipsBar: View {
     var onOpenAEMETSettings: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let hour = scrubber.scrubbedHour ?? 0
         let hasFocus = scrubber.focusedModelID != nil
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         WrappingFlowLayout(
-            horizontalSpacing: 12,
-            verticalSpacing: dynamicTypeSize.isAccessibilitySize ? 2 : -10
+            horizontalSpacing: contrast == .increased ? 8 : 12,
+            verticalSpacing: dynamicTypeSize.isAccessibilitySize ? 2 : (contrast == .increased ? -4 : -10)
         ) {
             ForEach(store.applicableModels) { model in
                 let isEnabled = store.isModelEnabled(model.id)
@@ -825,7 +864,7 @@ private struct ModelChipsBar: View {
                             .accessibilityHidden(true)
                         Text(model.shortName)
                             .font(.caption.weight(isFocused ? .semibold : .medium))
-                            .foregroundStyle(isFocused ? .primary : .secondary)
+                            .foregroundStyle(isFocused ? Color.primary : secondaryInk)
                             .fixedSize(horizontal: true, vertical: false)
                         if let val = currentValue, val.isFinite, isEnabled {
                             Text(store.formatter.chipValue(val, metric: store.metric))
@@ -836,7 +875,7 @@ private struct ModelChipsBar: View {
                         } else if case .needsKey = status {
                             Image(systemName: "key.fill")
                                 .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryInk)
                                 .accessibilityHidden(true)
                         } else if case .failed(.invalidKey) = status {
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -848,23 +887,23 @@ private struct ModelChipsBar: View {
                                 .controlSize(.mini)
                         }
                     }
-                    .padding(.horizontal, isFocused ? 8 : 2)
+                    .padding(.horizontal, isFocused ? 8 : (contrast == .increased ? 7 : 2))
                     .padding(.vertical, 4)
                     .background(
                         Capsule()
                             .fill(
                                 isFocused
-                                    ? model.color(scheme).opacity(scheme == .dark ? 0.20 : 0.12)
-                                    : Color.clear
+                                    ? model.color(scheme).opacity(scheme == .dark ? 0.22 : 0.14)
+                                    : (contrast == .increased ? IOSTheme.subtleFill(scheme, contrast: contrast) : Color.clear)
                             )
                     )
                     .overlay(
                         Capsule()
                             .strokeBorder(
                                 isFocused
-                                    ? model.color(scheme).opacity(contrast == .increased ? 0.85 : (scheme == .dark ? 0.50 : 0.35))
-                                    : Color.clear,
-                                lineWidth: contrast == .increased ? 1.2 : 0.75
+                                    ? model.color(scheme).opacity(contrast == .increased ? 0.92 : (scheme == .dark ? 0.50 : 0.35))
+                                    : IOSTheme.controlBorder(scheme, contrast: contrast),
+                                lineWidth: isFocused ? (contrast == .increased ? 1.25 : 0.75) : (contrast == .increased ? 1 : 0)
                             )
                     )
                     .frame(minHeight: 44)

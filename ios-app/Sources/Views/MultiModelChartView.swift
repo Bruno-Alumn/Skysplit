@@ -109,7 +109,7 @@ struct MultiModelChartView: View {
     @ObservedObject var scrubber: IOSScrubber
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var chartWidth: CGFloat = 340
@@ -251,9 +251,10 @@ struct MultiModelChartView: View {
             return AnyView(EmptyView())
         }()
 
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let timeText = Text(isScrubbing ? labels.dayTime(time) : "Now · \(labels.time(time))")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(isScrubbing ? IOSTheme.accent(scheme) : .secondary)
+            .foregroundStyle(isScrubbing ? IOSTheme.accent(scheme, contrast: contrast) : secondaryInk)
             .monospacedDigit()
             .lineLimit(1)
 
@@ -267,7 +268,7 @@ struct MultiModelChartView: View {
                     if env.count >= 2 && env.spread.isFinite && env.spread > 0.05 {
                         Text(formatter.rangeText(min: env.min, max: env.max, metric: metric))
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryInk)
                             .monospacedDigit()
                             .lineLimit(1)
                     }
@@ -410,7 +411,7 @@ struct MultiModelChartView: View {
             }
         }
         .font(.caption2)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
         .accessibilityHidden(true)
     }
 
@@ -483,6 +484,7 @@ private struct MultiModelStaticCanvas: View, Equatable {
         let halo = IOSTheme.canvasHalo(scheme)
         let ruleColor = IOSTheme.hairline(scheme, contrast: contrast)
         let rainColor = IOSTheme.rain(scheme)
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
 
         Canvas { context, size in
             let plotRect = model.plotRect(for: size)
@@ -538,7 +540,7 @@ private struct MultiModelStaticCanvas: View, Equatable {
             let unitResolved = context.resolve(
                 Text(formatter.unitLabel(for: metric))
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
             )
             context.draw(unitResolved, at: CGPoint(x: plotRect.minX - 6, y: 7), anchor: .trailing)
 
@@ -547,13 +549,13 @@ private struct MultiModelStaticCanvas: View, Equatable {
                 var line = Path()
                 line.move(to: CGPoint(x: plotRect.minX, y: y))
                 line.addLine(to: CGPoint(x: plotRect.maxX, y: y))
-                context.stroke(line, with: .color(ruleColor), style: StrokeStyle(lineWidth: contrast == .increased ? 0.75 : 0.5, dash: [2, 3]))
+                context.stroke(line, with: .color(ruleColor), style: StrokeStyle(lineWidth: contrast == .increased ? 0.9 : 0.5, dash: [2, 3]))
 
                 let labelText = UnitFormatter.fixed(tick, currentScale.decimals)
                 let resolved = context.resolve(
                     Text(labelText)
                         .font(.system(size: 10, weight: .regular).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                 )
                 context.draw(resolved, at: CGPoint(x: plotRect.minX - 6, y: y), anchor: .trailing)
             }

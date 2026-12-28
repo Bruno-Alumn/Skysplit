@@ -20,7 +20,7 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.effectiveContrast) private var contrast
 
     private struct SettingsSheetRequest: Identifiable {
         let id = UUID()
@@ -77,7 +77,8 @@ struct RootView: View {
             SettingsSyncSheet(
                 store: store,
                 sync: sync,
-                initialDestination: request.destination
+                initialDestination: request.destination,
+                demoScrollTarget: store.isDemoMode ? initialDemoScrollTarget : nil
             )
             .pageSheetSizing()
         }
@@ -99,7 +100,9 @@ struct RootView: View {
     /// Demo-only full-bleed preview of the rendered `@2x` (`1200×1400`) PNG Share Card `UIImage`.
     private var demoShareCardPreview: some View {
         let backdrop = scheme == .dark ? Color(hex: 0x0B0D11) : Color(hex: 0xEDEFF3)
-        let cardBorder = scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+        let cardBorder = contrast == .increased
+            ? IOSTheme.controlBorder(scheme, contrast: contrast)
+            : (scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10))
         return ZStack {
             backdrop.ignoresSafeArea()
             if let snapshot = store.buildShareCardSnapshot() {
@@ -111,7 +114,7 @@ struct RootView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(cardBorder, lineWidth: 1)
+                            .strokeBorder(cardBorder, lineWidth: contrast == .increased ? 1.5 : 1)
                     )
                     .shadow(color: Color.black.opacity(scheme == .dark ? 0.55 : 0.14), radius: 18, y: 6)
                     .padding(.horizontal, 14)
@@ -278,7 +281,17 @@ struct RootView: View {
         }
         .foregroundStyle(IOSTheme.warning(scheme))
         .fixedSize(horizontal: true, vertical: false)
-        .padding(.leading, 4)
+        .padding(.horizontal, contrast == .increased ? 8 : 0)
+        .padding(.vertical, contrast == .increased ? 3 : 0)
+        .padding(.leading, contrast == .increased ? 0 : 4)
+        .background(
+            Capsule()
+                .fill(contrast == .increased ? IOSTheme.warning(scheme).opacity(scheme == .dark ? 0.18 : 0.12) : Color.clear)
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(contrast == .increased ? IOSTheme.warning(scheme) : Color.clear, lineWidth: 1)
+        )
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Offline mode")
     }
@@ -451,13 +464,13 @@ struct RootView: View {
                                 .frame(minHeight: 52)
                                 .background(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(isSelected ? IOSTheme.subtleFill(scheme) : Color.clear)
+                                        .fill(isSelected ? IOSTheme.subtleFill(scheme, contrast: contrast) : Color.clear)
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .strokeBorder(
                                             isSelected ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear,
-                                            lineWidth: 0.5
+                                            lineWidth: IOSTheme.hairlineWidth(contrast)
                                         )
                                 )
                                 .contentShape(Rectangle())
