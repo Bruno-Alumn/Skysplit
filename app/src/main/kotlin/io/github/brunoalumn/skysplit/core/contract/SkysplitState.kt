@@ -21,6 +21,7 @@ import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.PressureUnit
 import io.github.brunoalumn.skysplit.core.model.RadarState
+import io.github.brunoalumn.skysplit.core.model.SettingsScrollTarget
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.SyncState
 import io.github.brunoalumn.skysplit.core.model.TempUnit
@@ -61,6 +62,7 @@ data class SkysplitUiState(
     val updateState: UpdateState = UpdateState(),
     val activeTab: SkysplitTab = SkysplitTab.MODELS,
     val activeSheet: ActiveSheet = ActiveSheet.NONE,
+    val settingsScrollTarget: SettingsScrollTarget? = null,
     val citySearchQuery: String = "",
     val citySearchResults: List<City> = emptyList(),
     val isSearchingCities: Boolean = false,
@@ -75,6 +77,7 @@ interface SkysplitActions {
     // Navigation & sheets
     fun selectTab(tab: SkysplitTab)
     fun openSheet(sheet: ActiveSheet)
+    fun openAemetSettings()
     fun dismissSheet()
 
     // Forecast & comparison
@@ -166,6 +169,7 @@ interface SkysplitActions {
 object NoOpSkysplitActions : SkysplitActions {
     override fun selectTab(tab: SkysplitTab) = Unit
     override fun openSheet(sheet: ActiveSheet) = Unit
+    override fun openAemetSettings() = Unit
     override fun dismissSheet() = Unit
     override fun refresh() = Unit
     override fun selectDay(dayIndex: Int) = Unit

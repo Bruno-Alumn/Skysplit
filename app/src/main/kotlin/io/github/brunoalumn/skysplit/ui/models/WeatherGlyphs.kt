@@ -1139,3 +1139,99 @@ fun ChevronDisclosureGlyph(
             },
     )
 }
+
+/**
+ * Crisp geometric key glyph for the calm inline Spain AEMET key CTA.
+ */
+@Composable
+fun KeyGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 13.dp,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.11f).coerceAtLeast(1.25f)
+                val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    // Key bow (ring on left)
+                    val bowCenter = Offset(w * 0.31f, h * 0.50f)
+                    val bowRadius = w * 0.19f
+                    drawCircle(color = color, radius = bowRadius, center = bowCenter, style = stroke)
+                    // Key shaft extending right
+                    val shaftStart = bowCenter.x + bowRadius
+                    val shaftEnd = w * 0.90f
+                    drawLine(
+                        color = color,
+                        start = Offset(shaftStart, h * 0.50f),
+                        end = Offset(shaftEnd, h * 0.50f),
+                        strokeWidth = strokePx,
+                        cap = StrokeCap.Round,
+                    )
+                    // Two crisp key teeth
+                    drawLine(
+                        color = color,
+                        start = Offset(w * 0.72f, h * 0.50f),
+                        end = Offset(w * 0.72f, h * 0.69f),
+                        strokeWidth = strokePx,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = color,
+                        start = Offset(w * 0.88f, h * 0.50f),
+                        end = Offset(w * 0.88f, h * 0.66f),
+                        strokeWidth = strokePx,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            },
+    )
+}
+
+/**
+ * Crisp geometric warning triangle glyph for rejected API key inline notices.
+ */
+@Composable
+fun AlertTriangleGlyph(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 13.dp,
+) {
+    val path = remember { Path() }
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val w = this.size.width
+                val h = this.size.height
+                val strokePx = (w * 0.11f).coerceAtLeast(1.25f)
+                val stroke = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                onDrawBehind {
+                    if (w <= 0f || h <= 0f) return@onDrawBehind
+                    path.rewind()
+                    path.moveTo(w * 0.50f, h * 0.14f)
+                    path.lineTo(w * 0.88f, h * 0.84f)
+                    path.lineTo(w * 0.12f, h * 0.84f)
+                    path.close()
+                    drawPath(path = path, color = color, style = stroke)
+                    drawLine(
+                        color = color,
+                        start = Offset(w * 0.50f, h * 0.42f),
+                        end = Offset(w * 0.50f, h * 0.61f),
+                        strokeWidth = strokePx,
+                        cap = StrokeCap.Round,
+                    )
+                    drawCircle(
+                        color = color,
+                        radius = strokePx * 0.55f,
+                        center = Offset(w * 0.50f, h * 0.73f),
+                    )
+                }
+            },
+    )
+}

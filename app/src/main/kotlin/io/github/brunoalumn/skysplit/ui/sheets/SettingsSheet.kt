@@ -29,7 +29,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +38,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,6 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -62,6 +64,7 @@ import kotlinx.coroutines.delay
 import io.github.brunoalumn.skysplit.ui.models.ChevronDisclosureGlyph
 import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.models.VisibilityGlyph
+import io.github.brunoalumn.skysplit.ui.models.isAemetInvalidKeyError
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.Formatters
@@ -72,9 +75,11 @@ import io.github.brunoalumn.skysplit.core.model.ModelFreshnessEntry
 import io.github.brunoalumn.skysplit.core.model.ModelFreshnessStatus
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.PressureUnit
+import io.github.brunoalumn.skysplit.core.model.SettingsScrollTarget
 import io.github.brunoalumn.skysplit.core.model.SyncPeer
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import kotlin.math.roundToInt
@@ -140,6 +145,19 @@ fun SettingsSheet(
     var aemetFeedback by remember { mutableStateOf<String?>(null) }
     var peerHostDraft by rememberSaveable { mutableStateOf("") }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+    var aemetSectionTopPx by remember { mutableIntStateOf(-1) }
+    var didAutoScrollToAemet by remember(state.settingsScrollTarget) { mutableStateOf(false) }
+
+    LaunchedEffect(state.settingsScrollTarget, aemetSectionTopPx) {
+        if (state.settingsScrollTarget == SettingsScrollTarget.AEMET_KEY &&
+            aemetSectionTopPx >= 0 &&
+            !didAutoScrollToAemet
+        ) {
+            didAutoScrollToAemet = true
+            scrollState.animateScrollTo((aemetSectionTopPx - 16).coerceAtLeast(0))
+        }
+    }
 
     LaunchedEffect(copiedNotice) {
         if (copiedNotice) {
@@ -271,6 +289,7 @@ fun SettingsSheet(
         onDismiss = onDismiss,
         bodySpacing = 20.dp,
         bottomPadding = 28.dp,
+        scrollState = scrollState,
     ) {
             // 1. APPEARANCE
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -337,14 +356,14 @@ fun SettingsSheet(
 
                 SettingsToggleRow(
                     title = "Weight consensus by accuracy",
-                    subtitle = "Weights models by 30-day local verification once 2+ models are ranked",
+                    subtitle = "Weight models by 30-day local verification",
                     checked = settings.weightConsensusByAccuracy,
                     onCheckedChange = onSetWeightByAccuracy,
                 )
 
                 SettingsToggleRow(
                     title = "Air quality & pollen",
-                    subtitle = "On-demand Open-Meteo AQI, PM2.5, ozone & pollen in Atmosphere",
+                    subtitle = "Open-Meteo AQI, PM2.5, ozone & pollen",
                     checked = settings.showAirQuality,
                     onCheckedChange = onSetShowAirQuality,
                 )
@@ -531,15 +550,12 @@ fun SettingsSheet(
                         formatTailnetLastSyncSummary(syncState.peers, syncNowMillis)
                     }
 
-                    // Live Tailscale status card (wraps cleanly at 2x font, with 1-tap IP copy)
+                    // Live Tailscale status flattened directly onto sheetSurface (zero wash-in-wash box)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.wash)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         FlowRow(
                             modifier = Modifier
@@ -557,6 +573,7 @@ fun SettingsSheet(
                                 },
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -564,7 +581,7 @@ fun SettingsSheet(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(7.dp)
                                         .clip(CircleShape)
                                         .background(if (isTailscaleConnected) colors.positive else colors.softInk),
                                 )
@@ -583,23 +600,25 @@ fun SettingsSheet(
 
                         if (!isTailscaleConnected) {
                             Text(
-                                text = "Open Tailscale and connect to your tailnet to sync automatically.",
+                                text = "Open Tailscale and connect to your tailnet to sync.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.softInk,
                             )
                         } else {
-                            FlowRow(
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = lastSyncSummary ?: "Ready to pair with your other devices",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.softInk,
-                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
                                 )
-                                MinimalOutlineButton(
+                                InlineActionTextButton(
                                     label = if (copiedAddressNotice) "Copied IP" else "Copy IP",
                                     onClick = {
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -630,45 +649,33 @@ fun SettingsSheet(
 
                     // Calm Sync Tailnet Now CTA: demoted to disabled outline while offline
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (isTailscaleConnected) {
-                            MinimalOutlineButton(
-                                label = if (syncState.isSyncing) "Syncing tailnet…" else "Sync Tailnet Now",
-                                enabled = !syncState.isSyncing,
-                                onClick = onSyncNow,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else {
-                            MinimalOutlineButton(
-                                label = "Sync Tailnet Now",
-                                enabled = false,
-                                onClick = onSyncNow,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                        MinimalOutlineButton(
+                            label = if (isTailscaleConnected && syncState.isSyncing) "Syncing tailnet…" else "Sync Tailnet Now",
+                            enabled = isTailscaleConnected && !syncState.isSyncing,
+                            onClick = onSyncNow,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         val syncErr = syncState.lastError?.takeIf { it.isNotBlank() }
                         val syncSummary = syncState.lastSummary?.takeIf { it.isNotBlank() }
                         if (syncErr != null) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(colors.danger.copy(alpha = if (colors.isDark) 0.14f else 0.08f))
-                                    .border(1.dp, colors.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                                     .semantics(mergeDescendants = true) {}
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    .padding(vertical = 2.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(7.dp)
+                                        .size(6.5.dp)
                                         .clip(CircleShape)
                                         .background(colors.danger),
                                 )
                                 Text(
                                     text = humanizeSyncError(syncErr),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = colors.ink,
+                                    color = colors.danger,
                                 )
                             }
                         } else if (syncSummary != null) {
@@ -682,12 +689,12 @@ fun SettingsSheet(
 
                     SettingsToggleRow(
                         title = "Share API keys on Tailnet",
-                        subtitle = "Freely share AEMET key with devices on your Tailscale network",
+                        subtitle = "Sync AEMET key across your tailnet",
                         checked = syncState.syncApiKeys,
                         onCheckedChange = onSetSyncApiKeys,
                     )
 
-                    // Discovered nearby peers not yet saved
+                    // Discovered nearby peers not yet saved (hairline-editorial rows)
                     val configuredHosts = remember(syncState.peers) {
                         syncState.peers.map { it.host.lowercase() }.toSet()
                     }
@@ -696,25 +703,31 @@ fun SettingsSheet(
                     }
 
                     if (unaddedNearby.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = "Discovered on tailnet",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.softInk,
+                                modifier = Modifier.padding(bottom = 4.dp),
                             )
-                            unaddedNearby.forEach { peer ->
+                            unaddedNearby.forEachIndexed { idx, peer ->
                                 key(peer.host) {
+                                    if (idx > 0) {
+                                        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(colors.wash)
-                                            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-                                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                            .sizeIn(minHeight = 52.dp)
+                                            .padding(vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 8.dp),
+                                        ) {
                                             Text(
                                                 text = peer.deviceName.ifBlank { peer.host },
                                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
@@ -730,7 +743,7 @@ fun SettingsSheet(
                                                 )
                                             }
                                         }
-                                        MinimalOutlineButton(
+                                        InlineActionTextButton(
                                             label = "Add",
                                             onClick = { actions.addSyncPeer(peer.host) },
                                         )
@@ -740,16 +753,20 @@ fun SettingsSheet(
                         }
                     }
 
-                    // Remembered & configured peers list
+                    // Remembered & configured peers list (hairline-divided editorial rows)
                     if (syncState.peers.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = "Tailnet devices",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.softInk,
+                                modifier = Modifier.padding(bottom = 4.dp),
                             )
-                            syncState.peers.forEach { peer ->
+                            syncState.peers.forEachIndexed { idx, peer ->
                                 key(peer.host) {
+                                    if (idx > 0) {
+                                        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                                    }
                                     val onPingPeer = remember(actions, peer.host) { { actions.pingSyncPeer(peer.host) } }
                                     val onRemovePeer = remember(actions, peer.host) { { actions.removeSyncPeer(peer.host) } }
                                     SyncPeerRow(
@@ -927,7 +944,7 @@ fun SettingsSheet(
 
                 SettingsToggleRow(
                     title = "Local & Tailscale JSON API",
-                    subtitle = "Read-only weather & accuracy API on port ${syncState.homeAssistantApiPort} (Tailscale & LAN only)",
+                    subtitle = "Read-only JSON API on port ${syncState.homeAssistantApiPort}",
                     checked = settings.homeAssistantApiEnabled,
                     onCheckedChange = onSetHomeAssistantApiEnabled,
                 )
@@ -942,16 +959,14 @@ fun SettingsSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.wash)
-                            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -959,7 +974,7 @@ fun SettingsSheet(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(7.dp)
                                         .clip(CircleShape)
                                         .background(if (syncState.isHomeAssistantApiRunning) colors.positive else colors.softInk),
                                 )
@@ -976,22 +991,24 @@ fun SettingsSheet(
                             )
                         }
 
-                        FlowRow(
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
                                 text = if (tailscaleHost != null) {
-                                    "Add this URL in Home Assistant's Skysplit integration"
+                                    "Add in Home Assistant's Skysplit integration"
                                 } else {
                                     "Connect Tailscale for tailnet access (loopback active)"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.softInk,
-                                modifier = Modifier.align(Alignment.CenterVertically),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
                             )
-                            MinimalOutlineButton(
+                            InlineActionTextButton(
                                 label = if (copiedHaUrlNotice) "Copied URL" else "Copy URL",
                                 onClick = {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -1011,7 +1028,18 @@ fun SettingsSheet(
             HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
             // 5. AEMET API KEY (flattened directly onto sheetSurface — zero wash-in-wash box)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val aemetError = state.comparisonData?.forecasts?.get(WeatherModel.AEMET)?.error
+            val isAemetKeyRejected = syncState.hasAemetKey &&
+                !aemetError.isNullOrBlank() &&
+                isAemetInvalidKeyError(aemetError)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        aemetSectionTopPx = coords.positionInParent().y.roundToInt()
+                    },
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 SheetSectionLabel(text = "AEMET Spain")
 
                 FlowRow(
@@ -1042,8 +1070,14 @@ fun SettingsSheet(
                     val syncedFrom = syncState.aemetKeySyncedFromPeer?.trim()?.takeIf { it.isNotEmpty() }
                     val statusText = when {
                         !syncState.hasAemetKey -> "Not set"
+                        isAemetKeyRejected -> "Key rejected"
                         syncedFrom != null -> "Synced · $syncedFrom"
                         else -> "Saved"
+                    }
+                    val statusTint = when {
+                        !syncState.hasAemetKey -> colors.softInk
+                        isAemetKeyRejected -> colors.caution
+                        else -> colors.positive
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1054,7 +1088,7 @@ fun SettingsSheet(
                                 modifier = Modifier
                                     .size(6.dp)
                                     .clip(CircleShape)
-                                    .background(colors.positive),
+                                    .background(statusTint),
                             )
                         }
                         Text(
@@ -1062,7 +1096,7 @@ fun SettingsSheet(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = if (syncState.hasAemetKey) FontWeight.Medium else FontWeight.Normal,
                             ),
-                            color = if (syncState.hasAemetKey) colors.positive else colors.softInk,
+                            color = statusTint,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1388,10 +1422,7 @@ private fun CacheDiagnosticsSection(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.wash)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(top = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (diagnostics.activeCityName.isNotBlank()) {
@@ -1755,6 +1786,30 @@ private fun SettingsToggleRow(
     }
 }
 
+@Composable
+private fun InlineActionTextButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    Box(
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.ink,
+            maxLines = 1,
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SyncPeerRow(
@@ -1775,20 +1830,17 @@ private fun SyncPeerRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.wash)
-            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        FlowRow(
+        Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(
                 modifier = Modifier
+                    .weight(1f)
                     .padding(end = 8.dp)
                     .semantics(mergeDescendants = true) {
                         contentDescription = status.contentDescription
@@ -1825,7 +1877,7 @@ private fun SyncPeerRow(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                MinimalOutlineButton(
+                InlineActionTextButton(
                     label = "Ping",
                     onClick = onPing,
                     modifier = Modifier.semantics {
@@ -1872,7 +1924,6 @@ private fun SyncPeerRow(
                 text = status.errorDetail,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.danger,
-                modifier = Modifier.padding(end = 8.dp),
             )
         }
     }

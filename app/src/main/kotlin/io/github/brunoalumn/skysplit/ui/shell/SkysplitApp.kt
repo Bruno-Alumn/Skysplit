@@ -98,6 +98,7 @@ fun SkysplitApp(
     actions: SkysplitActions,
     modifier: Modifier = Modifier,
     isTabletop: Boolean = false,
+    demoAccuracyScrubIndex: Int? = null,
 ) {
     val colors = LocalSkysplitColors.current
     val backdrop = rememberOptionalGlassBackdrop()
@@ -184,6 +185,7 @@ fun SkysplitApp(
                             SkysplitTab.ACCURACY -> AccuracyTab(
                                 state = state,
                                 actions = actions,
+                                demoScrubIndex = demoAccuracyScrubIndex,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(start = sideRailInset),

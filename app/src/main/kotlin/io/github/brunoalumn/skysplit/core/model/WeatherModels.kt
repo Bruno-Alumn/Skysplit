@@ -1349,3 +1349,8 @@ enum class ActiveSheet {
     MODELS,
     SETTINGS,
 }
+
+@Immutable
+enum class SettingsScrollTarget {
+    AEMET_KEY,
+}

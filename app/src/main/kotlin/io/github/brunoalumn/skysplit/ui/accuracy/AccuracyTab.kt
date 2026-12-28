@@ -5,8 +5,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -17,9 +20,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
@@ -33,31 +38,42 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.AccuracyExportFormat
@@ -70,10 +86,13 @@ import io.github.brunoalumn.skysplit.core.model.ClockFormat
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore
 import io.github.brunoalumn.skysplit.core.model.TempUnit
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
+import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.models.ShareGlyph
 import io.github.brunoalumn.skysplit.ui.sheets.MinimalSwitch
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.sheetSurface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -82,6 +101,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 private const val MIN_CHECKS_FOR_RANKING = 6
 private const val MIN_CHECKS_FOR_LEADER = 12
@@ -151,6 +171,7 @@ fun AccuracyTab(
     state: SkysplitUiState,
     actions: SkysplitActions,
     modifier: Modifier = Modifier,
+    demoScrubIndex: Int? = null,
 ) {
     val colors = LocalSkysplitColors.current
     val context = LocalContext.current
@@ -430,12 +451,35 @@ fun AccuracyTab(
                 )
             }
 
-            // Per-city accuracy history trend sparkline (shown once 2+ verified days exist)
-            val trend = summary?.trend
-            if (trend != null && trend.days.size >= 2 && trend.series.isNotEmpty()) {
+            // Per-city accuracy history trend sparkline (shown once 2+ verified days exist for ranked models)
+            val rawTrend = summary?.trend
+            val rankedIds = remember(rankedEntries) {
+                rankedEntries.mapNotNull { entry -> if (entry.displayRank != null) entry.score.model else null }.toSet()
+            }
+            val headlineScores = remember(rankedEntries, selectedMetric) {
+                buildMap<WeatherModel, String>(rankedEntries.size) {
+                    rankedEntries.forEach { entry ->
+                        if (entry.displayRank != null) {
+                            entry.score.scoreFor(selectedMetric)?.takeIf { it.isFinite() }?.let { s ->
+                                put(entry.score.model, s.roundToInt().toString())
+                            }
+                        }
+                    }
+                }
+            }
+            val filteredTrend = remember(rawTrend, rankedIds) {
+                if (rawTrend == null) {
+                    null
+                } else {
+                    rawTrend.copy(series = rawTrend.series.filter { it.model in rankedIds })
+                }
+            }
+            if (filteredTrend != null && filteredTrend.days.size >= 2 && filteredTrend.series.isNotEmpty()) {
                 AccuracyTrendSparklineCard(
-                    trend = trend,
+                    trend = filteredTrend,
                     selectedMetric = selectedMetric,
+                    headlineScores = headlineScores,
+                    demoScrubIndex = demoScrubIndex,
                 )
             }
 
@@ -1001,37 +1045,239 @@ private fun AccuracyWeightedConsensusRow(
     }
 }
 
+internal data class MonotoneCubicSegment(
+    val cp1: Offset,
+    val cp2: Offset,
+    val end: Offset,
+)
+
+/**
+ * Fritsch–Carlson monotone cubic Hermite spline segments for an ordered list of plot points.
+ * Guarantees organic curvature passing through every verified daily point with zero vertical
+ * overshoot (works identically in both LTR and RTL X directions).
+ */
+internal fun computeMonotoneCubicSegments(points: List<Offset>): List<MonotoneCubicSegment> {
+    val n = points.size
+    if (n < 2) return emptyList()
+    if (n == 2) {
+        val p0 = points[0]
+        val p1 = points[1]
+        val h = p1.x - p0.x
+        val dy = p1.y - p0.y
+        return listOf(
+            MonotoneCubicSegment(
+                cp1 = Offset(p0.x + h / 3f, p0.y + dy / 3f),
+                cp2 = Offset(p1.x - h / 3f, p1.y - dy / 3f),
+                end = p1,
+            ),
+        )
+    }
+
+    val d = FloatArray(n - 1)
+    for (k in 0 until n - 1) {
+        val dx = points[k + 1].x - points[k].x
+        d[k] = if (abs(dx) > 1e-6f) (points[k + 1].y - points[k].y) / dx else 0f
+    }
+
+    val m = FloatArray(n)
+    m[0] = d[0]
+    m[n - 1] = d[n - 2]
+    for (k in 1 until n - 1) {
+        m[k] = if (d[k - 1] * d[k] <= 0f) 0f else (d[k - 1] + d[k]) * 0.5f
+    }
+
+    for (k in 0 until n - 1) {
+        if (abs(d[k]) < 1e-6f) {
+            m[k] = 0f
+            m[k + 1] = 0f
+        } else {
+            val a = m[k] / d[k]
+            val b = m[k + 1] / d[k]
+            val r2 = a * a + b * b
+            if (r2 > 9f) {
+                val tau = 3f / sqrt(r2)
+                m[k] = tau * a * d[k]
+                m[k + 1] = tau * b * d[k]
+            }
+        }
+    }
+
+    val segments = ArrayList<MonotoneCubicSegment>(n - 1)
+    for (k in 0 until n - 1) {
+        val p0 = points[k]
+        val p1 = points[k + 1]
+        val h = p1.x - p0.x
+        val cp1 = Offset(p0.x + h / 3f, p0.y + m[k] * h / 3f)
+        val cp2 = Offset(p1.x - h / 3f, p1.y - m[k + 1] * h / 3f)
+        segments.add(MonotoneCubicSegment(cp1 = cp1, cp2 = cp2, end = p1))
+    }
+    return segments
+}
+
+/**
+ * Clean 3-tick Y-axis domain matching macOS `AccuracyView.domain`:
+ * keeps span an even multiple of 20 so the midpoint tick is always a clean multiple of 10
+ * (e.g. `60 / 80 / 100`, `40 / 70 / 100`, `20 / 60 / 100`).
+ */
+internal fun computeAccuracyTrendDomain(scores: List<Double>): Pair<Double, Double> {
+    val finite = scores.filter { it.isFinite() }
+    val rawMin = (finite.minOrNull() ?: 50.0).coerceIn(0.0, 100.0)
+    val rawMax = (finite.maxOrNull() ?: 100.0).coerceIn(0.0, 100.0)
+    var low = (floor((rawMin - 4.0) / 10.0) * 10.0).coerceAtLeast(0.0)
+    var high = (ceil((rawMax + 3.0) / 10.0) * 10.0).coerceAtMost(100.0)
+    if (high - low < 20.0) {
+        high = (low + 20.0).coerceAtMost(100.0)
+        if (high - low < 20.0) {
+            low = (high - 20.0).coerceAtLeast(0.0)
+        }
+    }
+    if ((high - low).roundToInt() % 20 != 0) {
+        if (high <= 90.0) {
+            high += 10.0
+        } else if (low >= 10.0) {
+            low -= 10.0
+        }
+    }
+    return low to maxOf(low + 20.0, high)
+}
+
+internal fun clampedAccuracyScrubIndex(rawIndex: Int?, dayCount: Int): Int? {
+    if (rawIndex == null || dayCount <= 0) return null
+    return rawIndex.coerceIn(0, dayCount - 1)
+}
+
+internal fun nearestAccuracyDayIndex(
+    xPx: Float,
+    days: List<Int>,
+    firstDay: Int,
+    spanDays: Int,
+    padX: Float,
+    plotWidth: Float,
+    isRtl: Boolean = false,
+): Int? {
+    if (days.isEmpty() || !xPx.isFinite()) return null
+    val usable = plotWidth.coerceAtLeast(1f)
+    val rawFrac = ((xPx - padX) / usable).coerceIn(0f, 1f)
+    val frac = if (isRtl) 1f - rawFrac else rawFrac
+    val targetDay = firstDay.toDouble() + frac.toDouble() * spanDays.coerceAtLeast(1).toDouble()
+    var bestIdx = 0
+    var bestDist = Double.POSITIVE_INFINITY
+    for (i in days.indices) {
+        val dist = abs(days[i].toDouble() - targetDay)
+        if (dist < bestDist) {
+            bestDist = dist
+            bestIdx = i
+        }
+    }
+    return bestIdx
+}
+
+/**
+ * Computes the horizontal offset of the floating accuracy tooltip card inside the plot bounds,
+ * placing it away from the scrub rule and strictly clamping inside `[edgeInsetPx, plotWidthPx - tooltipWidthPx - edgeInsetPx]`
+ * so it is never clipped at left/right edges on narrow phones or `701dp` foldables.
+ */
+internal fun computeAccuracyTooltipX(
+    anchorXPx: Float,
+    plotWidthPx: Float,
+    tooltipWidthPx: Float,
+    gapPx: Float,
+    edgeInsetPx: Float = 2f,
+): Float {
+    val safePlotW = if (plotWidthPx.isFinite()) plotWidthPx.coerceAtLeast(0f) else 0f
+    val safeTipW = if (tooltipWidthPx.isFinite()) tooltipWidthPx.coerceAtLeast(0f) else 0f
+    val safeInset = if (edgeInsetPx.isFinite()) edgeInsetPx.coerceAtLeast(0f) else 0f
+    val maxLeft = (safePlotW - safeTipW - safeInset).coerceAtLeast(safeInset)
+    if (!anchorXPx.isFinite()) return safeInset
+    val safeGap = if (gapPx.isFinite()) gapPx.coerceAtLeast(0f) else 0f
+    val rightCandidate = anchorXPx + safeGap
+    val leftCandidate = anchorXPx - safeGap - safeTipW
+    val preferred = if (anchorXPx <= safePlotW * 0.5f) {
+        if (rightCandidate + safeTipW <= safePlotW - safeInset) rightCandidate else leftCandidate
+    } else {
+        if (leftCandidate >= safeInset) leftCandidate else rightCandidate
+    }
+    return preferred.coerceIn(safeInset, maxLeft)
+}
+
+private data class AccuracyScrubRow(
+    val model: WeatherModel,
+    val score: Double,
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccuracyTrendSparklineCard(
     trend: AccuracyTrend,
     selectedMetric: AccuracyMetric,
+    headlineScores: Map<WeatherModel, String> = emptyMap(),
+    demoScrubIndex: Int? = null,
 ) {
     val colors = LocalSkysplitColors.current
-    val firstDay = remember(trend.days) { trend.days.minOrNull() ?: 0 }
-    val lastDay = remember(trend.days) { trend.days.maxOrNull() ?: firstDay }
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+
+    val sortedDays = remember(trend.days) { trend.days.sorted() }
+    val firstDay = remember(sortedDays) { sortedDays.firstOrNull() ?: 0 }
+    val lastDay = remember(sortedDays) { sortedDays.lastOrNull() ?: firstDay }
     val spanDays = (lastDay - firstDay).coerceAtLeast(1)
 
     val allScores = remember(trend) {
         trend.series.flatMap { s -> s.points.mapNotNull { pt -> pt.score.takeIf { it.isFinite() } } }
     }
-    val domainMin = remember(allScores) {
-        val raw = (allScores.minOrNull() ?: 50.0) - 5.0
-        (floor(raw / 5.0) * 5.0).coerceIn(0.0, 90.0)
+    val (domainMin, domainMax) = remember(allScores) {
+        computeAccuracyTrendDomain(allScores)
     }
-    val domainMax = remember(allScores, domainMin) {
-        val raw = (allScores.maxOrNull() ?: 100.0) + 3.0
-        (ceil(raw / 5.0) * 5.0).coerceIn(domainMin + 10.0, 100.0)
+
+    var dragDayIndex by remember { mutableStateOf<Int?>(null) }
+    var pinnedDayIndex by remember { mutableStateOf<Int?>(null) }
+    var demoDismissed by remember(demoScrubIndex) { mutableStateOf(false) }
+
+    LaunchedEffect(selectedMetric) {
+        dragDayIndex = null
+        pinnedDayIndex = null
+    }
+
+    val resolvedDemoIndex = remember(demoScrubIndex, demoDismissed, sortedDays.size) {
+        if (demoDismissed) null else clampedAccuracyScrubIndex(demoScrubIndex, sortedDays.size)
+    }
+    val activeDayIndex = clampedAccuracyScrubIndex(
+        rawIndex = dragDayIndex ?: pinnedDayIndex ?: resolvedDemoIndex,
+        dayCount = sortedDays.size,
+    )
+    val activeDay = activeDayIndex?.let { sortedDays.getOrNull(it) }
+    val isUserPinned = pinnedDayIndex != null && dragDayIndex == null
+
+    val scrubRows = remember(trend.series, activeDay) {
+        if (activeDay == null) {
+            emptyList()
+        } else {
+            trend.series.mapNotNull { series ->
+                val pt = series.points.firstOrNull { it.utcDay == activeDay } ?: return@mapNotNull null
+                if (!pt.score.isFinite()) return@mapNotNull null
+                AccuracyScrubRow(model = series.model, score = pt.score)
+            }.sortedWith(
+                compareByDescending<AccuracyScrubRow> { it.score }
+                    .thenBy { it.model.shortName },
+            )
+        }
     }
 
     val startLabel = remember(firstDay) { formatUtcDay(firstDay) }
     val endLabel = remember(lastDay) { formatUtcDay(lastDay) }
-    val summaryDescription = remember(trend, startLabel, endLabel, selectedMetric) {
-        val leader = trend.series.firstOrNull()
-        buildString {
-            append("${selectedMetric.label} accuracy trend from $startLabel to $endLabel across ${Formatters.formatCount(trend.days.size, "verified day", "verified days")}.")
-            if (leader != null && leader.latestScore.isFinite()) {
-                append(" ${leader.model.displayName} is latest at ${leader.latestScore.roundToInt()} points.")
+    val activeDayLabel = remember(activeDay) { activeDay?.let(::formatUtcDay) }
+    val summaryDescription = remember(trend, startLabel, endLabel, selectedMetric, activeDayLabel, scrubRows) {
+        if (activeDayLabel != null && scrubRows.isNotEmpty()) {
+            val detail = scrubRows.joinToString(", ") { "${it.model.displayName} ${it.score.roundToInt()}" }
+            "${selectedMetric.label} accuracy on $activeDayLabel: $detail."
+        } else {
+            val leader = trend.series.firstOrNull()
+            buildString {
+                append("${selectedMetric.label} accuracy trend from $startLabel to $endLabel across ${Formatters.formatCount(trend.days.size, "verified day", "verified days")}.")
+                if (leader != null && leader.latestScore.isFinite()) {
+                    append(" ${leader.model.displayName} is latest at ${leader.latestScore.roundToInt()} points.")
+                }
             }
         }
     }
@@ -1043,7 +1289,7 @@ private fun AccuracyTrendSparklineCard(
             .background(colors.paper)
             .border(0.75.dp, colors.hairline, RoundedCornerShape(14.dp))
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -1057,123 +1303,335 @@ private fun AccuracyTrendSparklineCard(
                 color = colors.ink,
                 modifier = Modifier.semantics { heading() },
             )
-            Text(
-                text = "$startLabel – $endLabel",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.softInk,
-            )
+            if (activeDayLabel != null) {
+                if (isUserPinned) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(role = Role.Button) {
+                                pinnedDayIndex = null
+                                dragDayIndex = null
+                                demoDismissed = true
+                            }
+                            .semantics { contentDescription = "Clear selected day $activeDayLabel" }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = activeDayLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = colors.ink,
+                        )
+                        CloseGlyph(color = colors.softInk, size = 10.dp)
+                    }
+                } else {
+                    Text(
+                        text = activeDayLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = colors.ink,
+                    )
+                }
+            } else {
+                Text(
+                    text = "$startLabel – $endLabel",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.softInk,
+                )
+            }
         }
 
-        // Custom geometric multi-model Canvas sparkline
-        val sparklineHeight = 92.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)
+        // Interactive multi-model monotone cubic Canvas + clamped floating tabular tooltip
+        val sparklineHeight = 136.dp * density.fontScale.coerceIn(1f, 1.35f)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(sparklineHeight)
-                .semantics { contentDescription = summaryDescription },
+                .semantics {
+                    contentDescription = summaryDescription
+                    val a11yActions = ArrayList<CustomAccessibilityAction>(3)
+                    if (sortedDays.isNotEmpty()) {
+                        a11yActions.add(
+                            CustomAccessibilityAction("Previous verified day") {
+                                val current = activeDayIndex ?: sortedDays.size
+                                pinnedDayIndex = (current - 1).coerceIn(0, sortedDays.lastIndex)
+                                true
+                            },
+                        )
+                        a11yActions.add(
+                            CustomAccessibilityAction("Next verified day") {
+                                val current = activeDayIndex ?: -1
+                                pinnedDayIndex = (current + 1).coerceIn(0, sortedDays.lastIndex)
+                                true
+                            },
+                        )
+                        if (activeDayIndex != null) {
+                            a11yActions.add(
+                                CustomAccessibilityAction("Clear selected day") {
+                                    pinnedDayIndex = null
+                                    dragDayIndex = null
+                                    demoDismissed = true
+                                    true
+                                },
+                            )
+                        }
+                    }
+                    customActions = a11yActions
+                },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Column(
-                modifier = Modifier.fillMaxHeight(),
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(min = 24.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.End,
             ) {
                 Text(
                     text = domainMax.roundToInt().toString(),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.softInk,
+                    maxLines = 1,
                 )
                 Text(
                     text = ((domainMin + domainMax) / 2.0).roundToInt().toString(),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.softInk,
+                    maxLines = 1,
                 )
                 Text(
                     text = domainMin.roundToInt().toString(),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.softInk,
+                    maxLines = 1,
                 )
             }
 
             val gridColor = colors.hairline
-            val density = LocalDensity.current
-            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val ruleColor = colors.ink.copy(alpha = if (colors.isDark) 0.50f else 0.42f)
+            val haloColor = colors.paper
             val modelColors = remember(trend.series, colors) { trend.series.map { colors.modelColor(it.model) } }
             val sparkPath = remember { Path() }
             val pathStroke = remember(density) {
                 with(density) { Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round) }
             }
-            Canvas(
+            val haloStroke = remember(density) {
+                with(density) { Stroke(width = 1.4.dp.toPx()) }
+            }
+
+            val latestSortedDays by rememberUpdatedState(sortedDays)
+            val latestFirstDay by rememberUpdatedState(firstDay)
+            val latestSpanDays by rememberUpdatedState(spanDays)
+            val latestIsRtl by rememberUpdatedState(isRtl)
+            val latestPinnedIdx by rememberUpdatedState(pinnedDayIndex)
+
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight(),
+                    .fillMaxHeight()
+                    .pointerInput(sortedDays, isRtl) {
+                        val padXPx = 5.dp.toPx().coerceAtMost(size.width * 0.25f)
+                        val plotW = (size.width - padXPx * 2f).coerceAtLeast(1f)
+                        detectTapGestures { offset ->
+                            val tapped = nearestAccuracyDayIndex(
+                                xPx = offset.x,
+                                days = latestSortedDays,
+                                firstDay = latestFirstDay,
+                                spanDays = latestSpanDays,
+                                padX = padXPx,
+                                plotWidth = plotW,
+                                isRtl = latestIsRtl,
+                            ) ?: return@detectTapGestures
+                            dragDayIndex = null
+                            if (latestPinnedIdx == tapped) {
+                                pinnedDayIndex = null
+                                demoDismissed = true
+                            } else {
+                                pinnedDayIndex = tapped
+                                demoDismissed = true
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                    }
+                    .pointerInput(sortedDays, isRtl) {
+                        val padXPx = 5.dp.toPx().coerceAtMost(size.width * 0.25f)
+                        val plotW = (size.width - padXPx * 2f).coerceAtLeast(1f)
+                        detectHorizontalDragGestures(
+                            onDragStart = { startOffset ->
+                                val idx = nearestAccuracyDayIndex(
+                                    xPx = startOffset.x,
+                                    days = latestSortedDays,
+                                    firstDay = latestFirstDay,
+                                    spanDays = latestSpanDays,
+                                    padX = padXPx,
+                                    plotWidth = plotW,
+                                    isRtl = latestIsRtl,
+                                )
+                                if (idx != null) {
+                                    demoDismissed = true
+                                    if (dragDayIndex != idx) {
+                                        dragDayIndex = idx
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                val idx = nearestAccuracyDayIndex(
+                                    xPx = change.position.x,
+                                    days = latestSortedDays,
+                                    firstDay = latestFirstDay,
+                                    spanDays = latestSpanDays,
+                                    padX = padXPx,
+                                    plotWidth = plotW,
+                                    isRtl = latestIsRtl,
+                                )
+                                if (idx != null && dragDayIndex != idx) {
+                                    dragDayIndex = idx
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            },
+                            onDragEnd = {
+                                dragDayIndex?.let { pinnedDayIndex = it }
+                                dragDayIndex = null
+                            },
+                            onDragCancel = {
+                                dragDayIndex = null
+                            },
+                        )
+                    },
             ) {
-                if (size.width <= 1f || size.height <= 1f) return@Canvas
-                val padY = 6.dp.toPx().coerceAtMost(size.height * 0.25f)
-                val padX = 4.dp.toPx().coerceAtMost(size.width * 0.25f)
-                val w = (size.width - padX * 2f).coerceAtLeast(1f)
-                val h = (size.height - padY * 2f).coerceAtLeast(1f)
-                val scoreSpan = (domainMax - domainMin).coerceAtLeast(1.0)
+                val plotWidthPx = with(density) { maxWidth.toPx() }
+                val padXPx = with(density) { 5.dp.toPx().coerceAtMost(plotWidthPx * 0.25f) }
+                val usablePlotW = (plotWidthPx - padXPx * 2f).coerceAtLeast(1f)
 
-                // Three horizontal hairline reference guides
-                for (step in 0..2) {
-                    val y = padY + h * (step / 2f)
-                    drawLine(
-                        color = gridColor,
-                        start = Offset(0f, y),
-                        end = Offset(size.width, y),
-                        strokeWidth = 1.dp.toPx(),
-                    )
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    if (size.width <= 1f || size.height <= 1f) return@Canvas
+                    val padY = 6.dp.toPx().coerceAtMost(size.height * 0.25f)
+                    val padX = 5.dp.toPx().coerceAtMost(size.width * 0.25f)
+                    val w = (size.width - padX * 2f).coerceAtLeast(1f)
+                    val h = (size.height - padY * 2f).coerceAtLeast(1f)
+                    val scoreSpan = (domainMax - domainMin).coerceAtLeast(1.0)
+
+                    // Three horizontal hairline reference guides
+                    for (step in 0..2) {
+                        val y = padY + h * (step / 2f)
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 0.75.dp.toPx(),
+                        )
+                    }
+
+                    val endDotRadius = 2.5.dp.toPx()
+                    val runPoints = ArrayList<Offset>(sortedDays.size)
+                    fun flushRun(lineColor: Color) {
+                        if (runPoints.isEmpty()) return
+                        if (runPoints.size == 1) {
+                            drawCircle(color = lineColor, radius = endDotRadius, center = runPoints[0])
+                        } else {
+                            sparkPath.rewind()
+                            sparkPath.moveTo(runPoints[0].x, runPoints[0].y)
+                            val segments = computeMonotoneCubicSegments(runPoints)
+                            for (seg in segments) {
+                                sparkPath.cubicTo(
+                                    seg.cp1.x,
+                                    seg.cp1.y,
+                                    seg.cp2.x,
+                                    seg.cp2.y,
+                                    seg.end.x,
+                                    seg.end.y,
+                                )
+                            }
+                            drawPath(
+                                path = sparkPath,
+                                color = lineColor,
+                                style = pathStroke,
+                            )
+                        }
+                        runPoints.clear()
+                    }
+
+                    for (idx in trend.series.indices) {
+                        val modelTrend = trend.series[idx]
+                        val lineColor = modelColors[idx]
+                        runPoints.clear()
+                        var lastOffset: Offset? = null
+                        for (ptIdx in modelTrend.points.indices) {
+                            val pt = modelTrend.points[ptIdx]
+                            if (!pt.score.isFinite()) {
+                                flushRun(lineColor)
+                                continue
+                            }
+                            val x = accuracySparklineXForDay(pt.utcDay, firstDay, spanDays, padX, w, isRtl)
+                            val normY = ((pt.score - domainMin) / scoreSpan).toFloat().coerceIn(0f, 1f)
+                            val y = padY + (1f - normY) * h
+                            val offset = Offset(x, y)
+                            runPoints.add(offset)
+                            lastOffset = offset
+                        }
+                        flushRun(lineColor)
+                        if (activeDay == null && lastOffset != null) {
+                            drawCircle(color = lineColor, radius = endDotRadius, center = lastOffset)
+                        }
+                    }
+
+                    // Active scrub vertical hairline rule + haloed dots on every ranked model curve
+                    if (activeDay != null) {
+                        val ruleX = accuracySparklineXForDay(activeDay, firstDay, spanDays, padX, w, isRtl)
+                        drawLine(
+                            color = ruleColor,
+                            start = Offset(ruleX, padY),
+                            end = Offset(ruleX, size.height - padY),
+                            strokeWidth = 1.dp.toPx(),
+                        )
+
+                        val scrubDotR = 3.6.dp.toPx()
+                        for (idx in trend.series.indices) {
+                            val modelTrend = trend.series[idx]
+                            val pt = modelTrend.points.firstOrNull { it.utcDay == activeDay } ?: continue
+                            if (!pt.score.isFinite()) continue
+                            val normY = ((pt.score - domainMin) / scoreSpan).toFloat().coerceIn(0f, 1f)
+                            val y = padY + (1f - normY) * h
+                            val center = Offset(ruleX, y)
+                            drawCircle(color = modelColors[idx], radius = scrubDotR, center = center)
+                            drawCircle(color = haloColor, radius = scrubDotR, center = center, style = haloStroke)
+                        }
+                    }
                 }
 
-                val dotRadius = 2.6.dp.toPx()
-                for (idx in trend.series.indices) {
-                    val modelTrend = trend.series[idx]
-                    val lineColor = modelColors[idx]
-                    sparkPath.rewind()
-                    var lastOffset: Offset? = null
-                    var segRunLen = 0
-                    var segStartOffset: Offset? = null
-                    var hasPathSegment = false
-                    for (ptIdx in modelTrend.points.indices) {
-                        val pt = modelTrend.points[ptIdx]
-                        if (!pt.score.isFinite()) {
-                            if (segRunLen == 1 && segStartOffset != null) {
-                                drawCircle(color = lineColor, radius = dotRadius, center = segStartOffset)
-                            }
-                            segRunLen = 0
-                            segStartOffset = null
-                            continue
-                        }
-                        val x = accuracySparklineXForDay(pt.utcDay, firstDay, spanDays, padX, w, isRtl)
-                        val normY = ((pt.score - domainMin) / scoreSpan).toFloat().coerceIn(0f, 1f)
-                        val y = padY + (1f - normY) * h
-                        val offset = Offset(x, y)
-                        if (segRunLen == 0) {
-                            sparkPath.moveTo(x, y)
-                            segStartOffset = offset
-                            segRunLen = 1
-                        } else {
-                            sparkPath.lineTo(x, y)
-                            segRunLen++
-                            hasPathSegment = true
-                        }
-                        lastOffset = offset
-                    }
-                    if (segRunLen == 1 && segStartOffset != null) {
-                        drawCircle(color = lineColor, radius = dotRadius, center = segStartOffset)
-                    }
-                    if (hasPathSegment) {
-                        drawPath(
-                            path = sparkPath,
-                            color = lineColor,
-                            style = pathStroke,
-                        )
-                        lastOffset?.let { end ->
-                            drawCircle(color = lineColor, radius = dotRadius, center = end)
-                        }
-                    }
+                // Clamped floating tabular tooltip card
+                if (activeDay != null && activeDayLabel != null && scrubRows.isNotEmpty() && plotWidthPx > 1f) {
+                    val preferredTipDp = 136.dp * density.fontScale.coerceIn(1f, 1.25f)
+                    val tipWidthDp = preferredTipDp.coerceAtMost((maxWidth - 4.dp).coerceAtLeast(96.dp))
+                    val tipWidthPx = with(density) { tipWidthDp.toPx() }
+                    val gapPx = with(density) { 10.dp.toPx() }
+                    val insetPx = with(density) { 2.dp.toPx() }
+                    val ruleXPx = accuracySparklineXForDay(activeDay, firstDay, spanDays, padXPx, usablePlotW, isRtl)
+                    val tipXPx = computeAccuracyTooltipX(
+                        anchorXPx = ruleXPx,
+                        plotWidthPx = plotWidthPx,
+                        tooltipWidthPx = tipWidthPx,
+                        gapPx = gapPx,
+                        edgeInsetPx = insetPx,
+                    )
+                    val tipYPx = with(density) { 2.dp.roundToPx() }
+
+                    AccuracyTrendTooltipCard(
+                        dateLabel = activeDayLabel,
+                        rows = scrubRows,
+                        modifier = Modifier
+                            .offset { IntOffset(tipXPx.roundToInt(), tipYPx) }
+                            .width(tipWidthDp),
+                    )
                 }
             }
         }
@@ -1198,31 +1656,141 @@ private fun AccuracyTrendSparklineCard(
                         delta > 0 -> colors.positive
                         else -> colors.caution
                     }
-                    val latestLabel = series.latestScore.takeIf { it.isFinite() }?.roundToInt()?.toString() ?: "—"
+                    val latestLabel = headlineScores[series.model]
+                        ?: series.latestScore.takeIf { it.isFinite() }?.roundToInt()?.toString()
+                        ?: "—"
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(6.5.dp)
                                 .clip(CircleShape)
                                 .background(dotColor),
                         )
                         Text(
-                            text = "${series.model.shortName} $latestLabel",
+                            text = series.model.shortName,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = colors.softInk,
+                        )
+                        Text(
+                            text = latestLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum",
+                            ),
                             color = colors.ink,
                         )
                         if (deltaText != null) {
                             Text(
                                 text = deltaText,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum",
+                                ),
                                 color = deltaColor,
                             )
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccuracyTrendTooltipCard(
+    dateLabel: String,
+    rows: List<AccuracyScrubRow>,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val shape = RoundedCornerShape(9.dp)
+    val bgColor = if (colors.isDark) colors.sheetSurface.copy(alpha = 0.96f) else colors.paper.copy(alpha = 0.97f)
+    val borderColor = if (colors.isDark) colors.strongLine.copy(alpha = 0.72f) else colors.hairline
+    val rowSpacing = if (rows.size > 5) 1.5.dp else 2.5.dp
+
+    Column(
+        modifier = modifier
+            .shadow(
+                elevation = if (colors.isDark) 6.dp else 4.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.55f else 0.16f),
+                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.55f else 0.16f),
+            )
+            .clip(shape)
+            .background(bgColor)
+            .border(0.75.dp, borderColor, shape)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(rowSpacing),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 1.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = dateLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "pts",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = colors.softInk,
+                maxLines = 1,
+            )
+        }
+
+        rows.forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(colors.modelColor(row.model)),
+                )
+                Text(
+                    text = row.model.shortName,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = colors.softInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = row.score.roundToInt().toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = colors.ink,
+                    maxLines = 1,
+                )
             }
         }
     }

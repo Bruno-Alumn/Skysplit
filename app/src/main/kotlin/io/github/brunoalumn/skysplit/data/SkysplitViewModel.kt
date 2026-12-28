@@ -52,6 +52,7 @@ import io.github.brunoalumn.skysplit.core.model.ModelFreshnessStatus
 import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.PressureUnit
+import io.github.brunoalumn.skysplit.core.model.SettingsScrollTarget
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.StormTrackInfo
 import io.github.brunoalumn.skysplit.core.model.TempUnit
@@ -804,6 +805,8 @@ class SkysplitViewModel(
     private var radarManifestFetchedAtMillis: Long = 0L
     private var lastStormTrackKey: String? = null
     private var pendingDeepLink: DeepLinkRequest? = null
+    private var pendingDebugDemoConfig: DebugDemoLaunchConfig? = null
+    private var debugDemoAccuracyOverride: AccuracyHistoryFile? = null
     @Volatile
     private var cachedAemetApiKey: String = ""
     private val connectivityRecoveryGate = ConnectivityRecoveryGate(CONNECTIVITY_RECOVERY_DEBOUNCE_MILLIS)
@@ -1049,6 +1052,15 @@ class SkysplitViewModel(
             // Start Tailscale Sync ONLY if previously enabled by the user.
             syncManager.initialize()
 
+            // Debug-only demo launch hook (100% no-op in release builds).
+            if (BuildConfig.DEBUG) {
+                val demo = pendingDebugDemoConfig
+                if (demo != null) {
+                    pendingDebugDemoConfig = null
+                    applyDebugDemoConfigNow(demo)
+                }
+            }
+
             // Start Home Assistant Local HTTP API ONLY if enabled in settings.
             if (persisted.settings.homeAssistantApiEnabled) {
                 startHomeAssistantServer()
@@ -1164,7 +1176,7 @@ class SkysplitViewModel(
     }
 
     override fun openSheet(sheet: ActiveSheet) {
-        _uiState.update { it.copy(activeSheet = sheet) }
+        _uiState.update { it.copy(activeSheet = sheet, settingsScrollTarget = null) }
         persistNavState()
         if (sheet == ActiveSheet.CITY) {
             refreshCityGlancesFromCache()
@@ -1173,12 +1185,24 @@ class SkysplitViewModel(
         }
     }
 
+    override fun openAemetSettings() {
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveSheet.SETTINGS,
+                settingsScrollTarget = SettingsScrollTarget.AEMET_KEY,
+            )
+        }
+        persistNavState()
+        refreshCacheDiagnostics()
+    }
+
     override fun dismissSheet() {
         searchGenerationGuard.invalidate()
         citySearchJob?.cancel()
         _uiState.update {
             it.copy(
                 activeSheet = ActiveSheet.NONE,
+                settingsScrollTarget = null,
                 citySearchQuery = "",
                 citySearchResults = emptyList(),
                 isSearchingCities = false,
@@ -1186,6 +1210,136 @@ class SkysplitViewModel(
             )
         }
         persistNavState()
+    }
+
+    /**
+     * Debug-only launch extra hook for deterministic visual verification of populated Accuracy
+     * trends, scrubbed tooltips, Spain AEMET CTA states, secondary sheets, and Share Cards.
+     * Strictly gated by [BuildConfig.DEBUG] so release APKs are 100% untouched.
+     */
+    internal fun applyDebugDemoConfig(config: DebugDemoLaunchConfig) {
+        if (!BuildConfig.DEBUG) return
+        if (!_uiState.value.isHydrated) {
+            pendingDebugDemoConfig = config
+            return
+        }
+        applyDebugDemoConfigNow(config)
+    }
+
+    private fun applyDebugDemoConfigNow(config: DebugDemoLaunchConfig) {
+        if (!BuildConfig.DEBUG) return
+        config.themeMode?.let(::setThemeMode)
+
+        if (config.cityPreset.equals("madrid", ignoreCase = true)) {
+            val madrid = DebugDemoSeeding.MADRID
+            val demoSaved = listOf(madrid, DebugDemoSeeding.LONDON, DebugDemoSeeding.TOKYO)
+            val mergedSaved = (demoSaved + _uiState.value.savedCities).distinctBy { it.id }
+            _uiState.update { state ->
+                state.copy(savedCities = mergedSaved)
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                appStore.updateSettings { persisted ->
+                    persisted.copy(
+                        savedCities = (demoSaved + persisted.savedCities).distinctBy { it.id },
+                        activeCityId = madrid.id,
+                        isUsingCurrentLocation = false,
+                    )
+                }
+            }
+            if (_uiState.value.activeCity?.id != madrid.id) {
+                selectCity(madrid)
+            }
+        }
+
+        if (config.seedAccuracy) {
+            val targetCity = if (config.cityPreset.equals("madrid", ignoreCase = true)) {
+                DebugDemoSeeding.MADRID
+            } else {
+                _uiState.value.activeCity ?: DebugDemoSeeding.MADRID
+            }
+            val nowMillis = System.currentTimeMillis()
+            val history = DebugDemoSeeding.buildOrganicAccuracyHistory(
+                cityId = targetCity.id,
+                nowMillis = nowMillis,
+                includeAemet = AemetCoverage.isInSpain(targetCity) && _uiState.value.syncState.hasAemetKey,
+            )
+            debugDemoAccuracyOverride = history
+            cityMemory.updateAccuracyHistory(targetCity.id, history)
+            val summary = summarizeAccuracy(
+                history = history,
+                cityName = targetCity.name,
+                metric = _uiState.value.selectedAccuracyMetric,
+                settings = _uiState.value.settings,
+            )
+            _uiState.update { it.copy(accuracySummary = summary) }
+        } else {
+            debugDemoAccuracyOverride = null
+        }
+
+        if (config.aemetInvalidKey) {
+            viewModelScope.launch {
+                repeat(20) {
+                    if (_uiState.value.comparisonData != null) return@repeat
+                    delay(250L)
+                }
+                _uiState.update { state ->
+                    val comp = state.comparisonData ?: return@update state
+                    val rejectedForecast = ModelForecast(
+                        model = WeatherModel.AEMET,
+                        fetchedAtMillis = System.currentTimeMillis(),
+                        points = emptyList(),
+                        error = "Invalid AEMET API key",
+                    )
+                    state.copy(
+                        syncState = state.syncState.copy(
+                            hasAemetKey = true,
+                            aemetApiKeyPreview = "eyJhbG••••rejected",
+                        ),
+                        comparisonData = comp.copy(
+                            forecasts = comp.forecasts + (WeatherModel.AEMET to rejectedForecast),
+                            failedModels = comp.failedModels + WeatherModel.AEMET,
+                        ),
+                    )
+                }
+            }
+        }
+
+        config.targetTab?.let(::selectTab)
+
+        when (config.targetSheet?.trim()?.uppercase(Locale.ROOT)) {
+            "CITY" -> openSheet(ActiveSheet.CITY)
+            "MODELS" -> openSheet(ActiveSheet.MODELS)
+            "SETTINGS" -> openSheet(ActiveSheet.SETTINGS)
+            "SETTINGS_AEMET" -> openAemetSettings()
+            "NONE" -> dismissSheet()
+        }
+
+        if (config.renderShareCards) {
+            viewModelScope.launch(Dispatchers.IO) {
+                repeat(30) {
+                    if (_uiState.value.comparisonData != null) return@repeat
+                    delay(250L)
+                }
+                val state = _uiState.value
+                val comp = state.comparisonData ?: return@launch
+                val outDir = java.io.File(appContext.cacheDir, "shares").apply { mkdirs() }
+                for ((name, dark) in listOf("demo-share-light.png" to false, "demo-share-dark.png" to true)) {
+                    val bmp = io.github.brunoalumn.skysplit.ui.models.ShareCardRenderer.renderBitmap(
+                        context = appContext,
+                        comparison = comp,
+                        metric = state.selectedMetric,
+                        selectedDayIndex = state.selectedDayIndex,
+                        settings = state.settings,
+                        isDark = dark,
+                        use24Hour = true,
+                    )
+                    java.io.FileOutputStream(java.io.File(outDir, name)).use { out ->
+                        bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                    }
+                    bmp.recycle()
+                }
+            }
+        }
     }
 
     // MARK: - Forecast & Comparison
@@ -3336,13 +3490,20 @@ class SkysplitViewModel(
         cityName: String,
         metric: AccuracyMetric,
         settings: AppSettings,
-    ) = AccuracyEngine.summarize(
-        history = history,
-        cityName = cityName,
-        metric = metric,
-        tempUnit = settings.tempUnit,
-        windUnit = settings.windUnit,
-    )
+    ): io.github.brunoalumn.skysplit.core.model.AccuracySummary {
+        val effectiveHistory = if (BuildConfig.DEBUG) {
+            debugDemoAccuracyOverride ?: history
+        } else {
+            history
+        }
+        return AccuracyEngine.summarize(
+            history = effectiveHistory,
+            cityName = cityName,
+            metric = metric,
+            tempUnit = settings.tempUnit,
+            windUnit = settings.windUnit,
+        )
+    }
 
     private fun scheduleTileVersionBump() {
         if (tileVersionBumpJob?.isActive == true) return

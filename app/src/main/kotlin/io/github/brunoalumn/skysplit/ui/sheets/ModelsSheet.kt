@@ -42,8 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
-import io.github.brunoalumn.skysplit.core.model.ActiveSheet
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.ui.models.KeyGlyph
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -146,23 +146,14 @@ fun ModelsSheet(
                                             color = colors.ink,
                                         )
                                         if (model == WeatherModel.AEMET) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .background(colors.wash)
-                                                    .border(0.75.dp, colors.hairline, CircleShape)
-                                                    .padding(horizontal = 7.dp, vertical = 1.dp),
-                                            ) {
-                                                Text(
-                                                    text = "Spain",
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontSize = 10.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                    ),
-                                                    color = colors.softInk,
-                                                    maxLines = 1,
-                                                )
-                                            }
+                                            Text(
+                                                text = "· Spain",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.Medium,
+                                                ),
+                                                color = colors.softInk,
+                                                maxLines = 1,
+                                            )
                                         }
                                     }
                                     Text(
@@ -197,25 +188,24 @@ fun ModelsSheet(
                             }
 
                             if (aemetStatus != null && aemetStatus.showConfigureKeyAction) {
-                                Box(
+                                Row(
                                     modifier = Modifier
-                                        .padding(start = 22.dp, bottom = 10.dp)
+                                        .fillMaxWidth()
+                                        .padding(start = 22.dp, bottom = 4.dp)
                                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(colors.wash)
-                                        .border(1.dp, colors.caution.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                                         .clickable(role = Role.Button) {
-                                            actions.openSheet(ActiveSheet.SETTINGS)
+                                            actions.openAemetSettings()
                                         }
-                                        .semantics {
-                                            contentDescription = "Add AEMET API key in Settings"
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    contentAlignment = Alignment.Center,
+                                        .semantics(mergeDescendants = true) {
+                                            contentDescription = "Set AEMET API key in Settings"
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
+                                    KeyGlyph(color = colors.softInk, size = 13.dp)
                                     Text(
-                                        text = "Add AEMET key in Settings",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        text = "Set AEMET key in Settings…",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.ink,
                                     )
                                 }

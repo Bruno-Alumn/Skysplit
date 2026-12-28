@@ -29,7 +29,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Offscreen editorial poster renderer for sharing a crisp Skysplit multi-model comparison PNG
@@ -114,16 +116,20 @@ object ShareCardRenderer {
         canvas.drawColor(colors.paper.toArgb())
 
         val baseTypeface = loadTypeface(context)
-        val boldTypeface = Typeface.create(baseTypeface, Typeface.BOLD)
+        val lightTypeface = createWeightedTypeface(baseTypeface, weight = 300, boldFallback = false)
+        val mediumTypeface = createWeightedTypeface(baseTypeface, weight = 500, boldFallback = false)
+        val boldTypeface = createWeightedTypeface(baseTypeface, weight = 600, boldFallback = true)
         val pad = 72f
 
         val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.ink.toArgb()
             typeface = boldTypeface
+            fontFeatureSettings = "tnum"
         }
         val softPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.softInk.toArgb()
             typeface = baseTypeface
+            fontFeatureSettings = "tnum"
         }
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.hairline.toArgb()
@@ -131,26 +137,34 @@ object ShareCardRenderer {
             style = Paint.Style.STROKE
         }
 
-        // Header: City (ellipsized cleanly to never collide with wordmark) + Skysplit wordmark
-        softPaint.textSize = 28f
+        // Header: City (ellipsized cleanly to never collide with wordmark) + tracked Skysplit wordmark
+        softPaint.textSize = 24f
+        softPaint.typeface = mediumTypeface
+        softPaint.letterSpacing = 0.14f
         val wordmarkWidth = softPaint.measureText("SKYSPLIT")
-        val maxCityWidth = (WIDTH - pad * 2f - wordmarkWidth - 32f).coerceAtLeast(160f)
+        softPaint.textAlign = Paint.Align.RIGHT
+        canvas.drawText("SKYSPLIT", WIDTH - pad, 108f, softPaint)
+        softPaint.textAlign = Paint.Align.LEFT
+        softPaint.letterSpacing = 0f
+
+        val maxCityWidth = (WIDTH - pad * 2f - wordmarkWidth - 36f).coerceAtLeast(160f)
         inkPaint.textSize = 52f
+        inkPaint.typeface = boldTypeface
         val fittedCity = ellipsizeToWidth(comparison.city.name, inkPaint, maxCityWidth)
         canvas.drawText(fittedCity, pad, 118f, inkPaint)
 
         val tzId = comparison.city.timeZoneId
         val updatedLabel = formatDayAndTime(comparison.lastUpdatedMillis, tzId, use24Hour)
+        val weightedSuffix = if (comparison.isAccuracyWeighted) " · Accuracy-weighted" else ""
+        softPaint.typeface = baseTypeface
+        softPaint.textSize = 26f
+        val subtitleRaw = "${metric.label} · ${unitLabel(metric, settings)} · $updatedLabel$weightedSuffix"
         canvas.drawText(
-            "${metric.label} · ${unitLabel(metric, settings)} · $updatedLabel",
+            ellipsizeToWidth(subtitleRaw, softPaint, WIDTH - pad * 2f),
             pad,
             162f,
             softPaint,
         )
-
-        softPaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText("SKYSPLIT", WIDTH - pad, 112f, softPaint)
-        softPaint.textAlign = Paint.Align.LEFT
 
         canvas.drawLine(pad, 200f, WIDTH - pad, 200f, linePaint)
 
@@ -162,85 +176,104 @@ object ShareCardRenderer {
             val agrColor = colors.agreementColor(current.agreement).toArgb()
             val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = agrColor }
 
-            inkPaint.textSize = 32f
+            inkPaint.textSize = 30f
             inkPaint.typeface = boldTypeface
             val agrText = "${agreementLabel(current.agreement)} agreement"
             val agrWidth = inkPaint.measureText(agrText)
             inkPaint.textAlign = Paint.Align.RIGHT
-            canvas.drawText(agrText, rightEdge, 290f, inkPaint)
+            canvas.drawText(agrText, rightEdge, 288f, inkPaint)
             inkPaint.textAlign = Paint.Align.LEFT
 
-            val dotCenterX = (rightEdge - agrWidth - 22f).coerceAtLeast(WIDTH * 0.48f)
-            canvas.drawCircle(dotCenterX, 279f, 10f, dotPaint)
+            val dotCenterX = (rightEdge - agrWidth - 20f).coerceAtLeast(WIDTH * 0.48f)
+            canvas.drawCircle(dotCenterX, 278f, 9f, dotPaint)
             rightColumnLeft = minOf(rightColumnLeft, dotCenterX - 18f)
 
-            val tempEnv = current.temperatureC
+            val activeEnv = current.envelopeFor(metric) ?: current.temperatureC
+            val spreadMetric = if (current.envelopeFor(metric) != null) metric else MetricKind.TEMP
             val spreadStr = when {
-                tempEnv != null && tempEnv.count >= 2 && tempEnv.spread.isFinite() ->
-                    "${formatHalfSpread(tempEnv, MetricKind.TEMP, settings)} across ${Formatters.formatCount(tempEnv.count, "model", "models")}"
+                activeEnv != null && activeEnv.count >= 2 && activeEnv.spread.isFinite() ->
+                    "${formatHalfSpread(activeEnv, spreadMetric, settings)} across ${Formatters.formatCount(activeEnv.count, "model", "models")}"
                 comparison.models.size == 1 -> "Single model"
                 else -> null
             }
             if (spreadStr != null) {
-                softPaint.textSize = 26f
+                softPaint.textSize = 25f
                 val maxSpreadW = (WIDTH * 0.52f)
                 val fittedSpread = ellipsizeToWidth(spreadStr, softPaint, maxSpreadW)
                 val spreadW = softPaint.measureText(fittedSpread)
                 softPaint.textAlign = Paint.Align.RIGHT
-                canvas.drawText(fittedSpread, rightEdge, 336f, softPaint)
+                canvas.drawText(fittedSpread, rightEdge, 334f, softPaint)
                 softPaint.textAlign = Paint.Align.LEFT
                 rightColumnLeft = minOf(rightColumnLeft, rightEdge - spreadW)
             }
         }
 
-        val currentTemp = current?.temperatureC?.median?.takeIf { it.isFinite() }
-        val heroTemp = currentTemp?.let { formatTemperature(it, settings.tempUnit) } ?: "--°"
+        val heroValue = current?.envelopeFor(metric)?.median?.takeIf { it.isFinite() }
+            ?.let { formatMetricValue(it, metric, settings) }
+            ?: current?.temperatureC?.median?.takeIf { it.isFinite() }
+                ?.let { formatTemperature(it, settings.tempUnit) }
+            ?: "--°"
         val maxHeroWidth = (rightColumnLeft - pad - 24f).coerceAtLeast(220f)
-        inkPaint.typeface = boldTypeface
-        inkPaint.textSize = 140f
-        while (inkPaint.textSize > 88f && inkPaint.measureText(heroTemp) > maxHeroWidth) {
+        inkPaint.typeface = lightTypeface
+        inkPaint.textSize = 136f
+        while (inkPaint.textSize > 78f && inkPaint.measureText(heroValue) > maxHeroWidth) {
             inkPaint.textSize -= 6f
         }
-        canvas.drawText(heroTemp, pad, 344f, inkPaint)
+        canvas.drawText(heroValue, pad, 344f, inkPaint)
 
         // Multi-model chart panel (slightly tighter when 7+ models are shown so all rows fit cleanly)
         val hasFourModelRows = comparison.models.size > 6
         val chartBottom = if (hasFourModelRows) 836f else 860f
-        val chartRect = RectF(pad, 410f, WIDTH - pad, chartBottom)
-        drawPosterChart(canvas, chartRect, comparison, metric, selectedDayIndex, settings, colors, baseTypeface)
+        val chartRect = RectF(pad, 404f, WIDTH - pad, chartBottom)
+        drawPosterChart(
+            canvas = canvas,
+            rect = chartRect,
+            comparison = comparison,
+            metric = metric,
+            selectedDayIndex = selectedDayIndex,
+            settings = settings,
+            colors = colors,
+            typeface = baseTypeface,
+            use24Hour = use24Hour,
+        )
 
         val dividerY = chartBottom + 36f
         canvas.drawLine(pad, dividerY, WIDTH - pad, dividerY, linePaint)
 
-        // Active models snapshot grid (renders all models, including 7th model AEMET)
-        softPaint.textSize = 24f
+        // Active models snapshot grid (renders all 7 canonical models cleanly)
+        softPaint.textSize = 22f
+        softPaint.typeface = mediumTypeface
+        softPaint.letterSpacing = 0.08f
         canvas.drawText("MODELS COMPARED", pad, dividerY + 46f, softPaint)
+        softPaint.letterSpacing = 0f
+        softPaint.typeface = baseTypeface
 
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         val colWidth = (WIDTH - pad * 2) / 2f
-        val rowPitch = if (hasFourModelRows) 56f else 68f
-        val firstRowY = dividerY + 96f
+        val rowPitch = if (hasFourModelRows) 56f else 66f
+        val firstRowY = dividerY + 98f
         comparison.models.take(8).forEachIndexed { idx, model ->
             val col = idx % 2
             val row = idx / 2
             val x = pad + col * colWidth
             val y = firstRowY + row * rowPitch
             dotPaint.color = colors.modelColor(model).toArgb()
-            canvas.drawCircle(x + 12f, y - 10f, 9f, dotPaint)
+            canvas.drawCircle(x + 11f, y - 9f, 8.5f, dotPaint)
 
             val valText = current?.modelValues?.get(model)?.valueFor(metric)
                 ?.takeIf { it.isFinite() }
                 ?.let { formatMetricValue(it, metric, settings) } ?: "–"
-            inkPaint.textSize = if (hasFourModelRows) 28f else 30f
+            inkPaint.textSize = if (hasFourModelRows) 27f else 29f
             inkPaint.typeface = boldTypeface
             val valWidth = inkPaint.measureText(valText)
+            val colRight = if (col == 0) x + colWidth - 40f else WIDTH - pad
             inkPaint.textAlign = Paint.Align.RIGHT
-            canvas.drawText(valText, x + colWidth - 36f, y, inkPaint)
+            canvas.drawText(valText, colRight, y, inkPaint)
             inkPaint.textAlign = Paint.Align.LEFT
 
             inkPaint.typeface = baseTypeface
-            val maxNameW = (colWidth - 72f - valWidth - 16f).coerceAtLeast(80f)
-            canvas.drawText(ellipsizeToWidth(model.displayName, inkPaint, maxNameW), x + 36f, y, inkPaint)
+            val maxNameW = (colRight - (x + 34f) - valWidth - 16f).coerceAtLeast(80f)
+            canvas.drawText(ellipsizeToWidth(model.displayName, inkPaint, maxNameW), x + 34f, y, inkPaint)
         }
 
         // Footer insights (clock-aware)
@@ -367,6 +400,7 @@ object ShareCardRenderer {
         settings: AppSettings,
         colors: SkysplitColors,
         typeface: Typeface,
+        use24Hour: Boolean,
     ) {
         val data = buildPosterChartData(comparison, metric, selectedDayIndex, settings)
         val n = data.count
@@ -383,8 +417,9 @@ object ShareCardRenderer {
         }
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.softInk.toArgb()
-            textSize = 24f
+            textSize = 23f
             this.typeface = typeface
+            fontFeatureSettings = "tnum"
             textAlign = Paint.Align.RIGHT
         }
 
@@ -516,7 +551,7 @@ object ShareCardRenderer {
         }
         flushPosterBand(n)
 
-        // Segmented curve helper (breaks across missing/NaN/time gaps + renders dots for isolated points)
+        // Segmented monotone-cubic curve helper (breaks across missing/NaN/time gaps + dots for isolated points)
         val curvePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
@@ -534,13 +569,18 @@ object ShareCardRenderer {
             path.rewind()
             val runs = segmentChartSeries(series, data.epochMillis)
             for (run in runs) {
-                if (run.first == run.last) {
+                val count = run.last - run.first + 1
+                if (count == 1) {
                     canvas.drawCircle(xFor(run.first), yFor(series[run.first]), dotRadius, dotPaint)
                 } else {
-                    path.moveTo(xFor(run.first), yFor(series[run.first]))
-                    for (k in (run.first + 1)..run.last) {
-                        path.lineTo(xFor(k), yFor(series[k]))
+                    val xs = FloatArray(count)
+                    val ys = FloatArray(count)
+                    for (j in 0 until count) {
+                        val idx = run.first + j
+                        xs[j] = xFor(idx)
+                        ys[j] = yFor(series[idx])
                     }
+                    appendMonotoneCubicToPath(path, xs, ys)
                 }
             }
             canvas.drawPath(path, curvePaint)
@@ -551,7 +591,7 @@ object ShareCardRenderer {
             drawPosterSeries(
                 series = data.modelSeries[mIdx],
                 argb = colors.modelColor(comparison.models[mIdx]).toArgb(),
-                strokeWidth = 4f,
+                strokeWidth = 3.8f,
                 dotRadius = 5f,
             )
         }
@@ -560,9 +600,100 @@ object ShareCardRenderer {
         drawPosterSeries(
             series = data.consensusMedian,
             argb = colors.ink.toArgb(),
-            strokeWidth = 6f,
-            dotRadius = 7.5f,
+            strokeWidth = 5.6f,
+            dotRadius = 7f,
         )
+
+        // Clean X-axis time ticks along the reserved bottom gutter
+        val xLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.softInk.toArgb()
+            textSize = 22f
+            this.typeface = typeface
+            fontFeatureSettings = "tnum"
+        }
+        val tzId = comparison.city.timeZoneId
+        val tickIndices = if (n >= 4) {
+            listOf(0, n / 3, (2 * n) / 3, n - 1).distinct()
+        } else if (n >= 2) {
+            listOf(0, n - 1)
+        } else {
+            listOf(0)
+        }
+        val xBaselineY = rect.bottom - 2f
+        tickIndices.forEachIndexed { pos, idx ->
+            val label = if (selectedDayIndex == 0 && idx == 0) {
+                "Now"
+            } else {
+                formatClockTime(data.epochMillis[idx], tzId, use24Hour)
+            }
+            val cx = xFor(idx)
+            xLabelPaint.textAlign = when {
+                pos == 0 -> Paint.Align.LEFT
+                pos == tickIndices.lastIndex -> Paint.Align.RIGHT
+                else -> Paint.Align.CENTER
+            }
+            val drawX = when {
+                pos == 0 -> plot.left
+                pos == tickIndices.lastIndex -> plot.right
+                else -> cx
+            }
+            canvas.drawText(label, drawX, xBaselineY, xLabelPaint)
+        }
+    }
+
+    private fun appendMonotoneCubicToPath(path: Path, xs: FloatArray, ys: FloatArray) {
+        val n = xs.size
+        if (n == 0) return
+        path.moveTo(xs[0], ys[0])
+        if (n == 2) {
+            path.lineTo(xs[1], ys[1])
+            return
+        }
+        val d = FloatArray(n - 1)
+        for (k in 0 until n - 1) {
+            val dx = xs[k + 1] - xs[k]
+            d[k] = if (abs(dx) > 1e-6f) (ys[k + 1] - ys[k]) / dx else 0f
+        }
+        val m = FloatArray(n)
+        m[0] = d[0]
+        m[n - 1] = d[n - 2]
+        for (k in 1 until n - 1) {
+            m[k] = if (d[k - 1] * d[k] <= 0f) 0f else (d[k - 1] + d[k]) * 0.5f
+        }
+        for (k in 0 until n - 1) {
+            if (abs(d[k]) < 1e-6f) {
+                m[k] = 0f
+                m[k + 1] = 0f
+            } else {
+                val a = m[k] / d[k]
+                val b = m[k + 1] / d[k]
+                val r2 = a * a + b * b
+                if (r2 > 9f) {
+                    val tau = 3f / sqrt(r2)
+                    m[k] = tau * a * d[k]
+                    m[k + 1] = tau * b * d[k]
+                }
+            }
+        }
+        for (k in 0 until n - 1) {
+            val h = xs[k + 1] - xs[k]
+            path.cubicTo(
+                xs[k] + h / 3f,
+                ys[k] + m[k] * h / 3f,
+                xs[k + 1] - h / 3f,
+                ys[k + 1] - m[k + 1] * h / 3f,
+                xs[k + 1],
+                ys[k + 1],
+            )
+        }
+    }
+
+    private fun createWeightedTypeface(base: Typeface, weight: Int, boldFallback: Boolean): Typeface {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Typeface.create(base, weight, false)
+        } else {
+            Typeface.create(base, if (boldFallback) Typeface.BOLD else Typeface.NORMAL)
+        }
     }
 
     private fun loadTypeface(context: Context): Typeface {

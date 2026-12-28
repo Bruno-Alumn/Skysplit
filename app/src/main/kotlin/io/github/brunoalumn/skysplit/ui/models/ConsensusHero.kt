@@ -38,22 +38,63 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.Formatters
+import io.github.brunoalumn.skysplit.core.model.AemetCoverage
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
 import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
 import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
+import java.util.Locale
 import kotlin.math.roundToInt
+
+enum class AemetInlineCtaState {
+    MISSING_KEY,
+    INVALID_KEY,
+}
+
+internal fun isAemetInvalidKeyError(error: String): Boolean {
+    val lower = error.lowercase(Locale.ROOT)
+    return ("invalid" in lower && "key" in lower) ||
+        ("rejected" in lower && "key" in lower) ||
+        "401" in lower ||
+        "403" in lower
+}
+
+/**
+ * Pure visibility resolver for the calm inline Spain AEMET key CTA beneath [ModelValuesStrip].
+ * Shows only for Spanish cities when [WeatherModel.AEMET] is enabled and either no key is saved
+ * or the configured key was rejected by AEMET OpenData.
+ */
+internal fun resolveAemetInlineCtaState(
+    city: City?,
+    enabledModels: Set<WeatherModel>,
+    hasAemetKey: Boolean,
+    aemetForecastError: String?,
+): AemetInlineCtaState? {
+    if (city == null) return null
+    if (WeatherModel.AEMET !in enabledModels) return null
+    if (!AemetCoverage.isInSpain(city)) return null
+    if (!hasAemetKey) return AemetInlineCtaState.MISSING_KEY
+    val err = aemetForecastError?.trim().orEmpty()
+    if (err.isNotEmpty() && isAemetInvalidKeyError(err)) {
+        return AemetInlineCtaState.INVALID_KEY
+    }
+    return null
+}
 
 /**
  * Ergonomic hero & pinned scrub readout positioned ALWAYS ABOVE the multi-model chart so your
@@ -72,6 +113,8 @@ fun ConsensusHero(
     compact: Boolean = false,
     focusedModel: WeatherModel? = null,
     onToggleFocusedModel: (WeatherModel) -> Unit = {},
+    aemetCtaState: AemetInlineCtaState? = null,
+    onConfigureAemetKey: () -> Unit = {},
 ) {
     AnimatedContent(
         targetState = scrubbedHour != null,
@@ -105,6 +148,8 @@ fun ConsensusHero(
                 compact = compact,
                 focusedModel = focusedModel,
                 onToggleFocusedModel = onToggleFocusedModel,
+                aemetCtaState = aemetCtaState,
+                onConfigureAemetKey = onConfigureAemetKey,
             )
         }
     }
@@ -119,6 +164,8 @@ private fun IdleConsensusHero(
     compact: Boolean,
     focusedModel: WeatherModel?,
     onToggleFocusedModel: (WeatherModel) -> Unit,
+    aemetCtaState: AemetInlineCtaState?,
+    onConfigureAemetKey: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
@@ -321,15 +368,86 @@ private fun IdleConsensusHero(
                     onClear = { onToggleFocusedModel(focusedModel) },
                 )
             }
-            ModelValuesStrip(
-                comparison = comparison,
-                hour = current,
-                metric = metric,
-                settings = settings,
-                focusedModel = focusedModel,
-                onToggleFocusedModel = onToggleFocusedModel,
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(if (aemetCtaState != null) (-16).dp else 0.dp),
+            ) {
+                ModelValuesStrip(
+                    comparison = comparison,
+                    hour = current,
+                    metric = metric,
+                    settings = settings,
+                    focusedModel = focusedModel,
+                    onToggleFocusedModel = onToggleFocusedModel,
+                )
+                if (aemetCtaState != null) {
+                    AemetInlineKeyCta(
+                        state = aemetCtaState,
+                        onClick = onConfigureAemetKey,
+                    )
+                }
+            }
+        } else if (aemetCtaState != null) {
+            AemetInlineKeyCta(
+                state = aemetCtaState,
+                onClick = onConfigureAemetKey,
             )
         }
+    }
+}
+
+/**
+ * Calm, borderless single-line inline Spain AEMET key CTA positioned directly beneath [ModelValuesStrip].
+ * Uses an invisible >= 48dp touch target with zero promo boxes, fills, or alert banners.
+ */
+@Composable
+private fun AemetInlineKeyCta(
+    state: AemetInlineCtaState,
+    onClick: () -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    val isInvalid = state == AemetInlineCtaState.INVALID_KEY
+    val spokenLabel = if (isInvalid) {
+        "AEMET API key rejected. Fix key in Settings."
+    } else {
+        "AEMET 1-hour Spain model requires an API key. Set key in Settings."
+    }
+    val annotated = remember(isInvalid, colors) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = colors.softInk, fontWeight = FontWeight.Normal)) {
+                append(if (isInvalid) "AEMET key rejected " else "AEMET 1 h Spain model ")
+            }
+            withStyle(SpanStyle(color = colors.softInk.copy(alpha = 0.6f))) {
+                append("· ")
+            }
+            withStyle(SpanStyle(color = colors.ink, fontWeight = FontWeight.SemiBold)) {
+                append(if (isInvalid) "Fix key…" else "Set key…")
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = spokenLabel
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (isInvalid) {
+            AlertTriangleGlyph(color = colors.caution, size = 13.dp)
+        } else {
+            KeyGlyph(color = colors.softInk, size = 13.dp)
+        }
+        Text(
+            text = annotated,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

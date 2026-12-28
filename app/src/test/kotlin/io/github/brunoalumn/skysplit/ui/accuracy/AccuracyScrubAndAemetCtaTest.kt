@@ -1,0 +1,219 @@
+package io.github.brunoalumn.skysplit.ui.accuracy
+
+import androidx.compose.ui.geometry.Offset
+import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
+import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
+import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.data.DebugDemoSeeding
+import io.github.brunoalumn.skysplit.ui.models.AemetInlineCtaState
+import io.github.brunoalumn.skysplit.ui.models.isAemetInvalidKeyError
+import io.github.brunoalumn.skysplit.ui.models.resolveAemetInlineCtaState
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import kotlin.math.roundToInt
+
+class AccuracyScrubAndAemetCtaTest {
+
+    @Test
+    fun `computeMonotoneCubicSegments preserves monotonicity with zero vertical overshoot in LTR and RTL`() {
+        // Step-like flat plateau followed by steep drop and flat floor (classic Runge overshoot trap)
+        val ltrPoints = listOf(
+            Offset(0f, 100f),
+            Offset(40f, 100f),
+            Offset(80f, 100f),
+            Offset(120f, 20f),
+            Offset(160f, 20f),
+            Offset(200f, 20f),
+        )
+        val ltrSegments = computeMonotoneCubicSegments(ltrPoints)
+        assertEquals(ltrPoints.size - 1, ltrSegments.size)
+
+        for (i in ltrSegments.indices) {
+            val p0 = ltrPoints[i]
+            val p1 = ltrPoints[i + 1]
+            val seg = ltrSegments[i]
+            val minY = minOf(p0.y, p1.y) - 1e-3f
+            val maxY = maxOf(p0.y, p1.y) + 1e-3f
+            // Sample cubic Bezier at 20 points and assert zero vertical overshoot
+            for (step in 0..20) {
+                val t = step / 20f
+                val u = 1f - t
+                val y = u * u * u * p0.y +
+                    3f * u * u * t * seg.cp1.y +
+                    3f * u * t * t * seg.cp2.y +
+                    t * t * t * seg.end.y
+                assertTrue(y in minY..maxY, "LTR overshoot at segment $i t=$t: y=$y not in [$minY, $maxY]")
+            }
+        }
+
+        // Mirror horizontally for RTL (decreasing X)
+        val rtlPoints = ltrPoints.map { Offset(200f - it.x, it.y) }
+        val rtlSegments = computeMonotoneCubicSegments(rtlPoints)
+        assertEquals(rtlPoints.size - 1, rtlSegments.size)
+        for (i in rtlSegments.indices) {
+            val p0 = rtlPoints[i]
+            val p1 = rtlPoints[i + 1]
+            val seg = rtlSegments[i]
+            val minY = minOf(p0.y, p1.y) - 1e-3f
+            val maxY = maxOf(p0.y, p1.y) + 1e-3f
+            for (step in 0..20) {
+                val t = step / 20f
+                val u = 1f - t
+                val y = u * u * u * p0.y +
+                    3f * u * u * t * seg.cp1.y +
+                    3f * u * t * t * seg.cp2.y +
+                    t * t * t * seg.end.y
+                assertTrue(y in minY..maxY, "RTL overshoot at segment $i t=$t: y=$y not in [$minY, $maxY]")
+            }
+        }
+
+        // Edge cases: empty, single point, two points
+        assertTrue(computeMonotoneCubicSegments(emptyList()).isEmpty())
+        assertTrue(computeMonotoneCubicSegments(listOf(Offset(5f, 10f))).isEmpty())
+        val twoSeg = computeMonotoneCubicSegments(listOf(Offset(0f, 10f), Offset(50f, 40f)))
+        assertEquals(1, twoSeg.size)
+        assertEquals(Offset(50f, 40f), twoSeg[0].end)
+    }
+
+    @Test
+    fun `computeAccuracyTrendDomain always yields clean even-20 span ticks like 60 80 100`() {
+        val (lo1, hi1) = computeAccuracyTrendDomain(listOf(66.0, 74.0, 88.0, 92.0))
+        assertEquals(60.0, lo1, 1e-9)
+        assertEquals(100.0, hi1, 1e-9)
+        assertEquals(80, ((lo1 + hi1) / 2.0).roundToInt())
+
+        val (lo2, hi2) = computeAccuracyTrendDomain(listOf(48.0, 62.0, 85.0))
+        assertEquals(0, (hi2 - lo2).roundToInt() % 20)
+        assertEquals(0, ((lo2 + hi2) / 2.0).roundToInt() % 10)
+        assertTrue(lo2 <= 48.0 && hi2 >= 85.0)
+
+        // Flat single-value or non-finite inputs remain valid
+        val (loFlat, hiFlat) = computeAccuracyTrendDomain(listOf(96.0, 96.0))
+        assertEquals(80.0, loFlat, 1e-9)
+        assertEquals(100.0, hiFlat, 1e-9)
+
+        val (loNan, hiNan) = computeAccuracyTrendDomain(listOf(Double.NaN, Double.POSITIVE_INFINITY))
+        assertTrue(loNan.isFinite() && hiNan.isFinite() && hiNan - loNan >= 20.0)
+        assertEquals(0, (hiNan - loNan).roundToInt() % 20)
+    }
+
+    @Test
+    fun `scrub index clamping nearest day lookup and tooltip X clamping stay inside bounds`() {
+        assertNull(clampedAccuracyScrubIndex(null, 14))
+        assertNull(clampedAccuracyScrubIndex(3, 0))
+        assertEquals(0, clampedAccuracyScrubIndex(-5, 14))
+        assertEquals(13, clampedAccuracyScrubIndex(99, 14))
+        assertEquals(7, clampedAccuracyScrubIndex(7, 14))
+
+        val days = (20_000..20_013).toList()
+        val padX = 5f
+        val plotW = 300f
+        assertEquals(0, nearestAccuracyDayIndex(0f, days, days.first(), 13, padX, plotW, isRtl = false))
+        assertEquals(13, nearestAccuracyDayIndex(320f, days, days.first(), 13, padX, plotW, isRtl = false))
+        assertEquals(13, nearestAccuracyDayIndex(0f, days, days.first(), 13, padX, plotW, isRtl = true))
+        assertEquals(0, nearestAccuracyDayIndex(320f, days, days.first(), 13, padX, plotW, isRtl = true))
+        assertNull(nearestAccuracyDayIndex(Float.NaN, days, days.first(), 13, padX, plotW))
+
+        // Tooltip X clamping across narrow phone (280px) and wide 701dp foldable (560px)
+        for (width in listOf(240f, 320f, 560f)) {
+            val tipW = 136f
+            val gap = 10f
+            val inset = 2f
+            for (anchor in listOf(0f, 8f, width * 0.25f, width * 0.5f, width * 0.75f, width - 4f, width)) {
+                val tipX = computeAccuracyTooltipX(anchor, width, tipW, gap, inset)
+                assertTrue(tipX >= inset - 1e-3f, "Left clip on width=$width anchor=$anchor -> tipX=$tipX")
+                assertTrue(
+                    tipX + tipW <= width - inset + 1e-3f,
+                    "Right clip on width=$width anchor=$anchor -> tipX=$tipX tipW=$tipW",
+                )
+            }
+            // Left anchor flips to right of rule; right anchor flips to left of rule
+            val leftAnchorTip = computeAccuracyTooltipX(20f, width, tipW, gap, inset)
+            assertTrue(leftAnchorTip >= 20f + gap - 1e-3f)
+            val rightAnchorTip = computeAccuracyTooltipX(width - 20f, width, tipW, gap, inset)
+            assertTrue(rightAnchorTip + tipW <= width - 20f - gap + 1e-3f)
+        }
+    }
+
+    @Test
+    fun `resolveAemetInlineCtaState matches Spain coverage, enabled model, and key status rules`() {
+        val madrid = DebugDemoSeeding.MADRID
+        val canaries = City(
+            id = "es-las-palmas",
+            name = "Las Palmas",
+            country = "Spain",
+            countryCode = "ES",
+            latitude = 28.1235,
+            longitude = -15.4363,
+            timeZoneId = "Atlantic/Canary",
+        )
+        val london = DebugDemoSeeding.LONDON
+        val andorra = City(
+            id = "ad-andorra",
+            name = "Andorra la Vella",
+            country = "Andorra",
+            countryCode = "AD",
+            latitude = 42.5063,
+            longitude = 1.5218,
+            timeZoneId = "Europe/Andorra",
+        )
+        val withAemet = WeatherModel.defaultEnabled
+        val withoutAemet = WeatherModel.defaultEnabled - WeatherModel.AEMET
+
+        // Spanish city + AEMET enabled + no key -> MISSING_KEY
+        assertEquals(
+            AemetInlineCtaState.MISSING_KEY,
+            resolveAemetInlineCtaState(madrid, withAemet, hasAemetKey = false, aemetForecastError = null),
+        )
+        assertEquals(
+            AemetInlineCtaState.MISSING_KEY,
+            resolveAemetInlineCtaState(canaries, withAemet, hasAemetKey = false, aemetForecastError = null),
+        )
+
+        // Spanish city + AEMET enabled + rejected key -> INVALID_KEY
+        assertEquals(
+            AemetInlineCtaState.INVALID_KEY,
+            resolveAemetInlineCtaState(madrid, withAemet, hasAemetKey = true, aemetForecastError = "Invalid AEMET API key"),
+        )
+        assertTrue(isAemetInvalidKeyError("HTTP 401 unauthorized"))
+        assertTrue(isAemetInvalidKeyError("HTTP 403 forbidden"))
+        assertFalse(isAemetInvalidKeyError("AEMET rate limited"))
+        assertFalse(isAemetInvalidKeyError("Network error"))
+
+        // Spanish city + valid key (no error or transient error) -> hidden
+        assertNull(resolveAemetInlineCtaState(madrid, withAemet, hasAemetKey = true, aemetForecastError = null))
+        assertNull(resolveAemetInlineCtaState(madrid, withAemet, hasAemetKey = true, aemetForecastError = "AEMET rate limited"))
+
+        // Spanish city + AEMET disabled -> hidden
+        assertNull(resolveAemetInlineCtaState(madrid, withoutAemet, hasAemetKey = false, aemetForecastError = null))
+
+        // Outside Spain -> hidden
+        assertNull(resolveAemetInlineCtaState(london, withAemet, hasAemetKey = false, aemetForecastError = null))
+        assertNull(resolveAemetInlineCtaState(andorra, withAemet, hasAemetKey = false, aemetForecastError = null))
+        assertNull(resolveAemetInlineCtaState(null, withAemet, hasAemetKey = false, aemetForecastError = null))
+    }
+
+    @Test
+    fun `organic demo accuracy fixture summarizes cleanly across 14 days with ranked models and trend`() {
+        val nowMillis = 1_798_329_600_000L
+        val history = DebugDemoSeeding.buildOrganicAccuracyHistory(
+            cityId = DebugDemoSeeding.MADRID.id,
+            nowMillis = nowMillis,
+            includeAemet = false,
+        )
+        val summary = AccuracyEngine.summarize(
+            history = history,
+            cityName = "Madrid",
+            metric = AccuracyMetric.OVERALL,
+            nowMillis = nowMillis,
+        )
+        assertEquals(14, summary.trend.days.size)
+        assertTrue(summary.trend.series.size >= 5)
+        assertTrue(summary.scores.count { it.rank != null } >= 5)
+        assertTrue(summary.trend.series.all { s -> s.points.all { it.score.isFinite() } })
+    }
+}

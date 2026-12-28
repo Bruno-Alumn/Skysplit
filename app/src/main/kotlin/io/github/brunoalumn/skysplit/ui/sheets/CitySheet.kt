@@ -246,7 +246,7 @@ fun CitySheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = activeLocName ?: "Use device GPS or network location",
+                            text = activeLocName ?: "Use device location",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.softInk,
                             maxLines = 2,
@@ -308,11 +308,8 @@ fun CitySheet(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(colors.wash)
-                                .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                .padding(vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 text = state.citySearchError,
@@ -425,11 +422,7 @@ fun CitySheet(
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 }
                 Text(
-                    text = if (activeFallbackCity != null) {
-                        "Search above to add more cities. Swipe the city name in the top bar anytime to switch."
-                    } else {
-                        "Search above to add cities and compare models side by side."
-                    },
+                    text = "Search above to add cities.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.softInk,
                     modifier = Modifier.padding(top = 2.dp),

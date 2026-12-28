@@ -11,11 +11,14 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
+import io.github.brunoalumn.skysplit.data.DebugDemoLaunchConfig
 import io.github.brunoalumn.skysplit.data.DeepLinkParser
 import io.github.brunoalumn.skysplit.data.DeepLinkRequest
 import io.github.brunoalumn.skysplit.data.SkysplitViewModel
@@ -27,6 +30,7 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
 
     private val viewModel: SkysplitViewModel by viewModels()
+    private var debugDemoAccuracyScrubIndex by mutableStateOf<Int?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
@@ -36,6 +40,12 @@ class MainActivity : ComponentActivity() {
 
         if (savedInstanceState == null) {
             consumeDeepLinkIntent(intent)?.let(viewModel::handleDeepLink)
+            if (BuildConfig.DEBUG) {
+                consumeDebugDemoConfig(intent)?.let { config ->
+                    debugDemoAccuracyScrubIndex = config.accuracyScrubIndex
+                    viewModel.applyDebugDemoConfig(config)
+                }
+            }
         } else {
             // Strip any stale extras carried over by the platform across config changes.
             clearDeepLinkExtras(intent)
@@ -71,6 +81,7 @@ class MainActivity : ComponentActivity() {
                 SkysplitApp(
                     state = uiState,
                     actions = viewModel.actions,
+                    demoAccuracyScrubIndex = if (BuildConfig.DEBUG) debugDemoAccuracyScrubIndex else null,
                 )
             }
         }
@@ -80,12 +91,66 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeDeepLinkIntent(intent)?.let(viewModel::handleDeepLink)
+        if (BuildConfig.DEBUG) {
+            consumeDebugDemoConfig(intent)?.let { config ->
+                debugDemoAccuracyScrubIndex = config.accuracyScrubIndex
+                viewModel.applyDebugDemoConfig(config)
+            }
+        }
     }
 
     companion object {
         const val EXTRA_CITY_ID: String = "io.github.brunoalumn.skysplit.extra.CITY_ID"
         const val EXTRA_TARGET_TAB: String = "io.github.brunoalumn.skysplit.extra.TARGET_TAB"
         const val EXTRA_DEEP_LINK_SOURCE: String = "io.github.brunoalumn.skysplit.extra.DEEP_LINK_SOURCE"
+
+        private const val DEBUG_EXTRA_DEMO_ACCURACY: String = "skysplit_demo_accuracy"
+        private const val DEBUG_EXTRA_DEMO_ACCURACY_SCRUB: String = "skysplit_demo_accuracy_scrub"
+        private const val DEBUG_EXTRA_DEMO_TAB: String = "skysplit_demo_tab"
+        private const val DEBUG_EXTRA_DEMO_SHEET: String = "skysplit_demo_sheet"
+        private const val DEBUG_EXTRA_DEMO_THEME: String = "skysplit_demo_theme"
+        private const val DEBUG_EXTRA_DEMO_CITY: String = "skysplit_demo_city"
+        private const val DEBUG_EXTRA_DEMO_AEMET_INVALID: String = "skysplit_demo_aemet_invalid_key"
+        private const val DEBUG_EXTRA_DEMO_SHARE_CARDS: String = "skysplit_demo_render_share_card"
+
+        internal fun consumeDebugDemoConfig(intent: Intent?): DebugDemoLaunchConfig? {
+            if (!BuildConfig.DEBUG || intent == null) return null
+            val seedAccuracy = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_ACCURACY, false) }.getOrDefault(false)
+            val scrubRaw = runCatching { intent.getIntExtra(DEBUG_EXTRA_DEMO_ACCURACY_SCRUB, -1) }.getOrDefault(-1)
+            val scrubIndex = scrubRaw.takeIf { it >= 0 }
+            val tabName = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_TAB) }.getOrNull()
+            val targetTab = tabName?.trim()?.uppercase(Locale.ROOT)?.let { raw ->
+                SkysplitTab.entries.firstOrNull { it.name == raw }
+            }
+            val targetSheet = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_SHEET) }.getOrNull()
+            val themeName = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_THEME) }.getOrNull()
+            val themeMode = themeName?.trim()?.uppercase(Locale.ROOT)?.let { raw ->
+                ThemeMode.entries.firstOrNull { it.name == raw }
+            }
+            val cityPreset = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_CITY) }.getOrNull()
+            val aemetInvalid = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_AEMET_INVALID, false) }.getOrDefault(false)
+            val renderShareCards = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_SHARE_CARDS, false) }.getOrDefault(false)
+
+            val hasAny = seedAccuracy ||
+                scrubIndex != null ||
+                targetTab != null ||
+                !targetSheet.isNullOrBlank() ||
+                themeMode != null ||
+                !cityPreset.isNullOrBlank() ||
+                aemetInvalid ||
+                renderShareCards
+            if (!hasAny) return null
+            return DebugDemoLaunchConfig(
+                seedAccuracy = seedAccuracy,
+                accuracyScrubIndex = scrubIndex,
+                targetTab = targetTab,
+                targetSheet = targetSheet,
+                themeMode = themeMode,
+                cityPreset = cityPreset,
+                aemetInvalidKey = aemetInvalid,
+                renderShareCards = renderShareCards,
+            )
+        }
 
         internal const val MAX_DEEP_LINK_CITY_ID_LENGTH: Int = 128
         private val ALLOWED_DEEP_LINK_SOURCES: Set<String> = setOf(

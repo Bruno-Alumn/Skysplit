@@ -206,6 +206,7 @@ fun ModelsTab(
     val onClearPinnedHour: () -> Unit = remember(actions) { { actions.selectHour(null) } }
     val onBackTo48h: () -> Unit = remember(actions) { { actions.selectDay(0) } }
     val onOpenModels: () -> Unit = remember(actions) { { actions.openSheet(ActiveSheet.MODELS) } }
+    val onOpenAemetSettings: () -> Unit = remember(actions) { actions::openAemetSettings }
     val onOpenCities: () -> Unit = remember(actions) { { actions.openSheet(ActiveSheet.CITY) } }
     val onOpenRadar: () -> Unit = remember(actions) { { actions.selectTab(SkysplitTab.RADAR) } }
     val onJumpToHour: (Int) -> Unit = remember(actions) {
@@ -241,6 +242,20 @@ fun ModelsTab(
                 actions.shareComparison()
             }
         }
+    }
+
+    val aemetCtaState = remember(
+        comparison?.city,
+        state.settings.enabledModels,
+        state.syncState.hasAemetKey,
+        comparison?.forecasts,
+    ) {
+        resolveAemetInlineCtaState(
+            city = comparison?.city,
+            enabledModels = state.settings.enabledModels,
+            hasAemetKey = state.syncState.hasAemetKey,
+            aemetForecastError = comparison?.forecasts?.get(WeatherModel.AEMET)?.error,
+        )
     }
 
     val stableCallbacks = remember(
@@ -317,6 +332,8 @@ fun ModelsTab(
                         isScrubbingActively = isScrubbingActively,
                         focusedModel = activeFocusedModel,
                         onToggleFocusedModel = onToggleFocusedModel,
+                        aemetCtaState = aemetCtaState,
+                        onConfigureAemetKey = onOpenAemetSettings,
                         onScrubLocalIndex = onScrubLocalIndex,
                         onScrubActiveChange = onScrubActiveChange,
                         onClearPinnedHour = onClearPinnedHour,
@@ -342,6 +359,8 @@ fun ModelsTab(
                         isScrubbingActively = isScrubbingActively,
                         focusedModel = activeFocusedModel,
                         onToggleFocusedModel = onToggleFocusedModel,
+                        aemetCtaState = aemetCtaState,
+                        onConfigureAemetKey = onOpenAemetSettings,
                         onScrubLocalIndex = onScrubLocalIndex,
                         onScrubActiveChange = onScrubActiveChange,
                         onClearPinnedHour = onClearPinnedHour,
@@ -368,6 +387,8 @@ fun ModelsTab(
                         isScrubbingActively = isScrubbingActively,
                         focusedModel = activeFocusedModel,
                         onToggleFocusedModel = onToggleFocusedModel,
+                        aemetCtaState = aemetCtaState,
+                        onConfigureAemetKey = onOpenAemetSettings,
                         onScrubLocalIndex = onScrubLocalIndex,
                         onScrubActiveChange = onScrubActiveChange,
                         onClearPinnedHour = onClearPinnedHour,
@@ -410,6 +431,8 @@ private fun CompactModelsContent(
     isScrubbingActively: Boolean,
     focusedModel: WeatherModel?,
     onToggleFocusedModel: (WeatherModel) -> Unit,
+    aemetCtaState: AemetInlineCtaState?,
+    onConfigureAemetKey: () -> Unit,
     onScrubLocalIndex: (Int?) -> Unit,
     onScrubActiveChange: (Boolean) -> Unit,
     onClearPinnedHour: () -> Unit,
@@ -444,6 +467,7 @@ private fun CompactModelsContent(
                 OfflineOrPartialBanner(
                     comparison = comparison,
                     errorMessage = state.errorMessage,
+                    suppressAemetFailure = aemetCtaState != null,
                     onRetry = callbacks.onRefresh,
                 )
             }
@@ -471,6 +495,8 @@ private fun CompactModelsContent(
                     use24Hour = use24Hour,
                     focusedModel = focusedModel,
                     onToggleFocusedModel = onToggleFocusedModel,
+                    aemetCtaState = aemetCtaState,
+                    onConfigureAemetKey = onConfigureAemetKey,
                 )
                 if (rainNowcast != null && scrubbedHour == null) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -618,6 +644,8 @@ private fun WideSplitModelsContent(
     isScrubbingActively: Boolean,
     focusedModel: WeatherModel?,
     onToggleFocusedModel: (WeatherModel) -> Unit,
+    aemetCtaState: AemetInlineCtaState?,
+    onConfigureAemetKey: () -> Unit,
     onScrubLocalIndex: (Int?) -> Unit,
     onScrubActiveChange: (Boolean) -> Unit,
     onClearPinnedHour: () -> Unit,
@@ -651,6 +679,7 @@ private fun WideSplitModelsContent(
             OfflineOrPartialBanner(
                 comparison = comparison,
                 errorMessage = state.errorMessage,
+                suppressAemetFailure = aemetCtaState != null,
                 onRetry = callbacks.onRefresh,
             )
 
@@ -674,6 +703,8 @@ private fun WideSplitModelsContent(
                 use24Hour = use24Hour,
                 focusedModel = focusedModel,
                 onToggleFocusedModel = onToggleFocusedModel,
+                aemetCtaState = aemetCtaState,
+                onConfigureAemetKey = onConfigureAemetKey,
             )
 
             if (rainNowcast != null && scrubbedHour == null) {
@@ -841,6 +872,8 @@ private fun TabletopModelsContent(
     isScrubbingActively: Boolean,
     focusedModel: WeatherModel?,
     onToggleFocusedModel: (WeatherModel) -> Unit,
+    aemetCtaState: AemetInlineCtaState?,
+    onConfigureAemetKey: () -> Unit,
     onScrubLocalIndex: (Int?) -> Unit,
     onScrubActiveChange: (Boolean) -> Unit,
     onClearPinnedHour: () -> Unit,
@@ -887,6 +920,8 @@ private fun TabletopModelsContent(
                     compact = true,
                     focusedModel = focusedModel,
                     onToggleFocusedModel = onToggleFocusedModel,
+                    aemetCtaState = aemetCtaState,
+                    onConfigureAemetKey = onConfigureAemetKey,
                 )
             }
 
@@ -946,6 +981,7 @@ private fun TabletopModelsContent(
                 OfflineOrPartialBanner(
                     comparison = comparison,
                     errorMessage = state.errorMessage,
+                    suppressAemetFailure = aemetCtaState != null,
                     onRetry = callbacks.onRefresh,
                 )
                 if (severeAdvisories.isNotEmpty() && scrubbedHour == null) {
@@ -1152,11 +1188,18 @@ private fun OfflineOrPartialBanner(
     comparison: ComparisonData,
     errorMessage: String?,
     onRetry: () -> Unit,
+    suppressAemetFailure: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
     val nowMillis = remember(comparison.lastUpdatedMillis, errorMessage) { System.currentTimeMillis() }
     val isStale = comparison.lastUpdatedMillis > 0L && (nowMillis - comparison.lastUpdatedMillis) > STALE_CACHE_MILLIS
-    val failed = comparison.failedModels
+    val failed = remember(comparison.failedModels, suppressAemetFailure) {
+        if (suppressAemetFailure) {
+            comparison.failedModels.filter { it != WeatherModel.AEMET }
+        } else {
+            comparison.failedModels.toList()
+        }
+    }
     val failedSummary = remember(failed) {
         if (failed.isEmpty()) "" else "${failed.joinToString(", ") { it.shortName }} unavailable"
     }
