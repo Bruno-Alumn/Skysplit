@@ -4528,6 +4528,97 @@ enum RunTests {
             expect(overcast < clear * 0.4)
         }
 
+        test("Solar.hourIndex maps LTR and RTL solar-arc fractions across single-day and multi-day grids") {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = utc
+            let dayStart = cal.date(from: DateComponents(year: 2026, month: 6, day: 21, hour: 0))!
+            let dayEnd = cal.date(from: DateComponents(year: 2026, month: 6, day: 22, hour: 0))!
+            let day2End = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 0))!
+            let day3End = cal.date(from: DateComponents(year: 2026, month: 6, day: 24, hour: 0))!
+
+            // Full 24h single-day grid (00:00..23:00 UTC)
+            let singleDay = TimeGrid(start: dayStart, size: 24)
+            expectEqual(Solar.hourIndex(forFraction: 0.0, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay), 0)
+            expectEqual(Solar.hourIndex(forFraction: 0.25, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay), 6)
+            expectEqual(Solar.hourIndex(forFraction: 0.5, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay), 12)
+            expectEqual(Solar.hourIndex(forFraction: 18.0 / 24.0, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay), 18)
+            expectEqual(Solar.hourIndex(forFraction: 23.0 / 24.0, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay), 23)
+            expectEqual(Solar.hourIndex(forFraction: 1.0, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay), 23)
+
+            // Out-of-bounds finite fractions clamp cleanly in LTR
+            expectEqual(Solar.hourIndex(forFraction: -0.5, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay), 0)
+            expectEqual(Solar.hourIndex(forFraction: 1.8, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay), 23)
+
+            // RTL reverses horizontal fraction (0.0 -> end of day, 1.0 -> start of day)
+            expectEqual(Solar.hourIndex(forFraction: 0.0, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay, isRTL: true), 23)
+            expectEqual(Solar.hourIndex(forFraction: 1.0, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay, isRTL: true), 0)
+            expectEqual(Solar.hourIndex(forFraction: 0.25, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay, isRTL: true), 18)
+            expectEqual(Solar.hourIndex(forFraction: 0.75, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay, isRTL: true), 6)
+            expectEqual(Solar.hourIndex(forFraction: -0.3, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay, isRTL: true), 23)
+            expectEqual(Solar.hourIndex(forFraction: 1.4, dayStart: dayStart, dayEnd: dayEnd, grid: singleDay, isRTL: true), 0)
+
+            // 48h multi-day grid starting midday (14:00 Day 1 .. 13:00 Day 3)
+            let midday = cal.date(from: DateComponents(year: 2026, month: 6, day: 21, hour: 14))!
+            let multiDay = TimeGrid(start: midday, size: 48)
+            // Scrubbing Day 1 clamps morning fractions to index 0 (14:00) and stays in Day 1 at fraction 1.0 (index 9 = 23:00, never jumping to Day 2!)
+            expectEqual(Solar.hourIndex(forFraction: 0.0, dayStart: dayStart, dayEnd: dayEnd, grid: multiDay), 0)
+            expectEqual(Solar.hourIndex(forFraction: 0.25, dayStart: dayStart, dayEnd: dayEnd, grid: multiDay), 0)
+            expectEqual(Solar.hourIndex(forFraction: 18.0 / 24.0, dayStart: dayStart, dayEnd: dayEnd, grid: multiDay), 4)
+            expectEqual(Solar.hourIndex(forFraction: 1.0, dayStart: dayStart, dayEnd: dayEnd, grid: multiDay), 9)
+            // Scrubbing Day 2 covers all 24 hours (indices 10..33) without leaking into Day 1 or Day 3
+            expectEqual(Solar.hourIndex(forFraction: 0.0, dayStart: dayEnd, dayEnd: day2End, grid: multiDay), 10)
+            expectEqual(Solar.hourIndex(forFraction: 0.5, dayStart: dayEnd, dayEnd: day2End, grid: multiDay), 22)
+            expectEqual(Solar.hourIndex(forFraction: 1.0, dayStart: dayEnd, dayEnd: day2End, grid: multiDay), 33)
+            // Scrubbing Day 3 covers indices 34..47 (00:00..13:00) and clamps afternoon to index 47
+            expectEqual(Solar.hourIndex(forFraction: 0.0, dayStart: day2End, dayEnd: day3End, grid: multiDay), 34)
+            expectEqual(Solar.hourIndex(forFraction: 0.25, dayStart: day2End, dayEnd: day3End, grid: multiDay), 40)
+            expectEqual(Solar.hourIndex(forFraction: 1.0, dayStart: day2End, dayEnd: day3End, grid: multiDay), 47)
+        }
+
+        test("Solar.hourIndex handles half-hour timezones, DST spans, and degenerate edge cases") {
+            // Half-hour timezone (Asia/Kolkata, UTC+5:30): UTC hour grid aligns to :30 local times
+            let india = TimeZone(identifier: "Asia/Kolkata")!
+            var indiaCal = Calendar(identifier: .gregorian)
+            indiaCal.timeZone = india
+            let indiaRef = indiaCal.date(from: DateComponents(year: 2026, month: 6, day: 21, hour: 12))!
+            let indiaDay = Solar.day(at: indiaRef, latitude: 28.6139, longitude: 77.2090, timeZone: india)
+            let indiaGrid = TimeGrid.starting(at: indiaDay.dayStart, hours: 25)
+            let middayIdx = Solar.hourIndex(forFraction: 0.5, dayStart: indiaDay.dayStart, dayEnd: indiaDay.dayEnd, grid: indiaGrid)
+            expect(middayIdx != nil)
+            if let middayIdx {
+                let delta = abs(indiaGrid.time(at: middayIdx).timeIntervalSince(indiaDay.dayStart.addingTimeInterval(12 * 3600)))
+                expect(delta <= 1800)
+            }
+
+            // 23-hour spring-forward DST day in Europe/Paris (29 March 2026)
+            let paris = TimeZone(identifier: "Europe/Paris")!
+            var parisCal = Calendar(identifier: .gregorian)
+            parisCal.timeZone = paris
+            let dstRef = parisCal.date(from: DateComponents(year: 2026, month: 3, day: 29, hour: 12))!
+            let dstDay = Solar.day(at: dstRef, latitude: 48.8566, longitude: 2.3522, timeZone: paris)
+            expectClose(dstDay.dayEnd.timeIntervalSince(dstDay.dayStart), 23 * 3600, accuracy: 1)
+            let dstGrid = TimeGrid(start: dstDay.dayStart, size: 48)
+            expectEqual(Solar.hourIndex(forFraction: 0.0, dayStart: dstDay.dayStart, dayEnd: dstDay.dayEnd, grid: dstGrid), 0)
+            expectEqual(Solar.hourIndex(forFraction: 1.0, dayStart: dstDay.dayStart, dayEnd: dstDay.dayEnd, grid: dstGrid), 22)
+
+            // Edge cases: empty grid, single-hour grid, non-finite fractions, inverted span, disjoint grid fallback
+            let dayStart = dstDay.dayStart
+            let dayEnd = dstDay.dayEnd
+            expectEqual(Solar.hourIndex(forFraction: 0.5, dayStart: dayStart, dayEnd: dayEnd, grid: TimeGrid(start: dayStart, size: 0)), nil)
+            expectEqual(Solar.hourIndex(forFraction: .nan, dayStart: dayStart, dayEnd: dayEnd, grid: dstGrid), nil)
+            expectEqual(Solar.hourIndex(forFraction: .infinity, dayStart: dayStart, dayEnd: dayEnd, grid: dstGrid), nil)
+            expectEqual(Solar.hourIndex(forFraction: -.infinity, dayStart: dayStart, dayEnd: dayEnd, grid: dstGrid), nil)
+            expectEqual(Solar.hourIndex(forFraction: 0.5, dayStart: dayEnd, dayEnd: dayStart, grid: dstGrid), nil)
+            expectEqual(Solar.hourIndex(forFraction: 0.5, dayStart: dayStart, dayEnd: dayStart, grid: dstGrid), nil)
+            expectEqual(Solar.hourIndex(forFraction: 0.7, dayStart: dayStart, dayEnd: dayEnd, grid: TimeGrid(start: dayStart, size: 1)), 0)
+
+            // Disjoint grid completely after dayEnd falls back to earliest hour (0); before dayStart falls back to last hour
+            let futureGrid = TimeGrid(start: dayEnd.addingTimeInterval(3600), size: 6)
+            expectEqual(Solar.hourIndex(forFraction: 0.5, dayStart: dayStart, dayEnd: dayEnd, grid: futureGrid), 0)
+            let pastGrid = TimeGrid(start: dayStart.addingTimeInterval(-10 * 3600), size: 6)
+            expectEqual(Solar.hourIndex(forFraction: 0.5, dayStart: dayStart, dayEnd: dayEnd, grid: pastGrid), 5)
+        }
+
         test("Open-Meteo and MET Norway parse feels-like, dew point, pressure, and UV") {
             let omJSON = """
             {"hourly":{

@@ -22,7 +22,7 @@ struct AtmosphereSolarSection: View {
     var body: some View {
         let count = comparison.consensus.count
         if count > 0, let city = store.city {
-            let activeHour = scrubber.hour.flatMap { $0 < count ? $0 : nil }
+            let activeHour = scrubber.hour.flatMap { $0 >= 0 && $0 < count ? $0 : nil }
             let index = activeHour ?? 0
             let consensus = comparison.consensus[index]
             let isInspecting = activeHour != nil
@@ -89,7 +89,11 @@ struct AtmosphereSolarSection: View {
                     solarDay: solarDay,
                     moonPhase: moonPhase,
                     elevationCurve: elevationCurve,
-                    labels: store.timeLabels
+                    labels: store.timeLabels,
+                    comparison: comparison,
+                    scrubber: scrubber,
+                    isInspecting: isInspecting,
+                    contrast: effectiveContrast
                 )
 
                 Rectangle()
@@ -158,7 +162,19 @@ struct AtmosphereSolarSection: View {
                         labels: store.timeLabels,
                         scheme: scheme,
                         contrast: effectiveContrast,
-                        onSelectHour: { hour in store.toggleInsightHour(hour) }
+                        onSelectHour: { hour in store.toggleInsightHour(hour) },
+                        onPinHour: { hour, allowToggleOff in
+                            scrubber.isHoveringMatrix = false
+                            if store.selectedDayIndex != nil {
+                                store.toggleInsightHour(hour)
+                            } else if allowToggleOff && scrubber.pinned == hour {
+                                scrubber.pinned = nil
+                                scrubber.hovered = nil
+                            } else {
+                                scrubber.pinned = hour
+                                scrubber.hovered = nil
+                            }
+                        }
                     )
                     .transition(.opacity)
                 }
@@ -722,9 +738,19 @@ private struct SolarDaylightArcView: View {
     let moonPhase: MoonPhase
     let elevationCurve: [Double]
     let labels: TimeLabels
+    let comparison: Comparison
+    @ObservedObject var scrubber: Scrubber
+    let isInspecting: Bool
+    let contrast: ColorSchemeContrast
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.layoutDirection) private var layoutDirection
+    @FocusState private var isArcFocused: Bool
+    @State private var isDragging = false
+    @State private var dragStartHour: Int?
+    @State private var didDragAcrossHours = false
+
+    private static let arcPadX: CGFloat = 6
 
     private var sunColor: Color {
         scheme == .dark ? Color(hex: 0xF5BE41) : Color(hex: 0xD98B00)
@@ -785,8 +811,58 @@ private struct SolarDaylightArcView: View {
         }()
 
         VStack(spacing: 6) {
-            Canvas { context, size in
-                drawSolarArc(&context, size: size)
+            GeometryReader { proxy in
+                Canvas { context, size in
+                    drawSolarArc(&context, size: size)
+                }
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case let .active(location):
+                        hover(hour(at: location.x, width: proxy.size.width))
+                    case .ended:
+                        if !isDragging {
+                            hover(nil)
+                        }
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard let target = hour(at: value.location.x, width: proxy.size.width) else { return }
+                            if !isDragging {
+                                isDragging = true
+                                dragStartHour = target
+                                didDragAcrossHours = false
+                            } else if dragStartHour != target {
+                                didDragAcrossHours = true
+                            }
+                            if abs(value.translation.width) >= 4 || abs(value.translation.height) >= 4 {
+                                didDragAcrossHours = true
+                            }
+                            hover(target)
+                        }
+                        .onEnded { value in
+                            let wasDrag = didDragAcrossHours
+                                || abs(value.translation.width) >= 4
+                                || abs(value.translation.height) >= 4
+                            isDragging = false
+                            dragStartHour = nil
+                            didDragAcrossHours = false
+                            guard let target = hour(at: value.location.x, width: proxy.size.width) else {
+                                hover(nil)
+                                return
+                            }
+                            scrubber.isHoveringMatrix = false
+                            if !wasDrag && scrubber.pinned == target {
+                                scrubber.pinned = nil
+                                scrubber.hovered = nil
+                            } else {
+                                scrubber.pinned = target
+                                scrubber.hovered = nil
+                            }
+                        }
+                )
             }
             .frame(height: 62)
 
@@ -874,8 +950,77 @@ private struct SolarDaylightArcView: View {
             }
             .padding(.top, 1)
         }
+        .focusable(true)
+        .focused($isArcFocused)
+        .keyboardFocusRing(cornerRadius: Theme.controlRadius, inset: -2, isFocusedOverride: isArcFocused)
+        .onMoveCommand { direction in
+            switch direction {
+            case .left:
+                stepHour(by: layoutDirection == .rightToLeft ? 1 : -1)
+            case .right:
+                stepHour(by: layoutDirection == .rightToLeft ? -1 : 1)
+            default:
+                break
+            }
+        }
+        .onExitCommand {
+            scrubber.hovered = nil
+            scrubber.pinned = nil
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(a11ySummary)
+        .accessibilityValue(scrubAccessibilityValue)
+        .accessibilityHint("Hover, drag, or use left and right arrow keys to inspect hour by hour")
+        .accessibilityAdjustableAction { direction in
+            stepHour(by: direction == .increment ? 1 : -1)
+        }
+        .accessibilityAction(named: Text("Next solar hour")) {
+            stepHour(by: 1)
+        }
+        .accessibilityAction(named: Text("Previous solar hour")) {
+            stepHour(by: -1)
+        }
+    }
+
+    private var scrubAccessibilityValue: String {
+        let count = comparison.grid.size
+        guard count > 0 else { return "" }
+        let idx = min(max(scrubber.hour ?? 0, 0), count - 1)
+        let when = labels.dayTime(comparison.grid.time(at: idx))
+        let phase = solarDay.activeLightPhase?.label ?? (solarDay.isDaylight ? "Daylight" : "Night")
+        return "\(when), \(phase)"
+    }
+
+    private func hour(at x: CGFloat, width: CGFloat) -> Int? {
+        let plotW = max(width - Self.arcPadX * 2, 1)
+        let fraction = Double((x - Self.arcPadX) / plotW)
+        return Solar.hourIndex(
+            forFraction: fraction,
+            dayStart: solarDay.dayStart,
+            dayEnd: solarDay.dayEnd,
+            grid: comparison.grid,
+            isRTL: layoutDirection == .rightToLeft
+        )
+    }
+
+    private func hover(_ hour: Int?) {
+        if hour != nil && scrubber.isHoveringMatrix {
+            scrubber.isHoveringMatrix = false
+        }
+        if scrubber.hovered != hour {
+            scrubber.hovered = hour
+        }
+    }
+
+    private func stepHour(by delta: Int) {
+        let count = comparison.grid.size
+        guard count > 0 else { return }
+        let maxHour = count - 1
+        let current = scrubber.hour ?? (delta > 0 ? -1 : maxHour + 1)
+        let next = min(max(current + delta, 0), maxHour)
+        scrubber.isHoveringMatrix = false
+        scrubber.pinned = next
+        scrubber.hovered = nil
     }
 
     private func drawSolarArc(_ context: inout GraphicsContext, size: CGSize) {
@@ -1044,9 +1189,17 @@ private struct SolarDaylightArcView: View {
             context.stroke(tick, with: .color(sunColor), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
         }
 
-        // Active sun marker
+        // Active sun marker (+ crisp vertical hairline rule while scrubbing or inspecting)
         let cx = xFor(solarDay.dayFraction)
         let cy = yFor(solarDay.currentElevation)
+        if isInspecting {
+            var rule = Path()
+            rule.move(to: CGPoint(x: cx, y: padTop))
+            rule.addLine(to: CGPoint(x: cx, y: size.height - padBottom))
+            let ruleOpacity = contrast == .increased ? 0.55 : 0.34
+            let ruleWidth: CGFloat = contrast == .increased ? 1.1 : 0.9
+            context.stroke(rule, with: .color(.primary.opacity(ruleOpacity)), lineWidth: ruleWidth)
+        }
         if solarDay.isDaylight {
             let glow = Path(ellipseIn: CGRect(x: cx - 7.5, y: cy - 7.5, width: 15, height: 15))
             context.fill(glow, with: .color(sunColor.opacity(scheme == .dark ? 0.30 : 0.24)))
@@ -1247,6 +1400,15 @@ private struct BarometricPressureChartView: View {
     let scheme: ColorScheme
     let contrast: ColorSchemeContrast
     let onSelectHour: (Int) -> Void
+    let onPinHour: (Int, Bool) -> Void
+
+    @FocusState private var isPressureFocused: Bool
+    @State private var isDragging = false
+    @State private var dragStartHour: Int?
+    @State private var didDragAcrossHours = false
+
+    private static let padRight: CGFloat = 4
+    private static let axisGap: CGFloat = 6
 
     private var lineColor: Color {
         scheme == .dark ? Color(hex: 0x5BD4DF) : Color(hex: 0x147D8B)
@@ -1309,16 +1471,24 @@ private struct BarometricPressureChartView: View {
                         .lineLimit(1)
                 }
 
+                let activeIdx: Int = {
+                    if let h = scrubber.hour {
+                        if let exact = points.firstIndex(where: { $0.hourIndex == h }) {
+                            return exact
+                        }
+                        if let nearest = points.indices.min(by: {
+                            abs(points[$0].hourIndex - h) < abs(points[$1].hourIndex - h)
+                        }) {
+                            return nearest
+                        }
+                    }
+                    return 0
+                }()
+                let activePoint = points[min(max(activeIdx, 0), points.count - 1)]
+                let pressureA11yValue = "\(labels.dayTime(activePoint.time)), \(formatter.pressure(activePoint.medianHpa))"
+
                 GeometryReader { proxy in
                     let clampedAxisW = min(axisW, max(proxy.size.width * 0.28, 28))
-                    let activeIdx: Int = {
-                        if let h = scrubber.hour, let match = points.firstIndex(where: { $0.hourIndex == h }) {
-                            return match
-                        }
-                        return 0
-                    }()
-                    let firstHour = points.first?.hourIndex ?? 0
-                    let lastHour = max(points.last?.hourIndex ?? (points.count - 1), firstHour + 1)
 
                     Canvas { context, size in
                         drawPressureCurve(
@@ -1328,39 +1498,93 @@ private struct BarometricPressureChartView: View {
                             axisLabelW: clampedAxisW,
                             paddedMin: paddedMin,
                             paddedMax: paddedMax,
-                            activeIdx: activeIdx
+                            activeIdx: activeIdx,
+                            isInspecting: scrubber.hour != nil
                         )
                     }
                     .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case let .active(location):
+                            hover(nearestHourIndex(
+                                at: location.x,
+                                width: proxy.size.width,
+                                axisLabelW: clampedAxisW,
+                                points: points
+                            ))
+                        case .ended:
+                            if !isDragging {
+                                hover(nil)
+                            }
+                        }
+                    }
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
-                                let padRight: CGFloat = 4
-                                let plotW = max(proxy.size.width - clampedAxisW - padRight, 1)
-                                let frac = min(max((value.location.x - clampedAxisW) / plotW, 0), 1)
-                                let targetHour = Double(firstHour) + Double(frac) * Double(lastHour - firstHour)
-                                if let nearest = points.min(by: { abs(Double($0.hourIndex) - targetHour) < abs(Double($1.hourIndex) - targetHour) }) {
-                                    if scrubber.hovered != nearest.hourIndex {
-                                        scrubber.hovered = nearest.hourIndex
-                                    }
+                                guard let target = nearestHourIndex(
+                                    at: value.location.x,
+                                    width: proxy.size.width,
+                                    axisLabelW: clampedAxisW,
+                                    points: points
+                                ) else { return }
+                                if !isDragging {
+                                    isDragging = true
+                                    dragStartHour = target
+                                    didDragAcrossHours = false
+                                } else if dragStartHour != target {
+                                    didDragAcrossHours = true
                                 }
+                                if abs(value.translation.width) >= 4 || abs(value.translation.height) >= 4 {
+                                    didDragAcrossHours = true
+                                }
+                                hover(target)
                             }
                             .onEnded { value in
-                                scrubber.hovered = nil
-                                let padRight: CGFloat = 4
-                                let plotW = max(proxy.size.width - clampedAxisW - padRight, 1)
-                                let frac = min(max((value.location.x - clampedAxisW) / plotW, 0), 1)
-                                let targetHour = Double(firstHour) + Double(frac) * Double(lastHour - firstHour)
-                                if let nearest = points.min(by: { abs(Double($0.hourIndex) - targetHour) < abs(Double($1.hourIndex) - targetHour) }) {
-                                    onSelectHour(nearest.hourIndex)
+                                let wasDrag = didDragAcrossHours
+                                    || abs(value.translation.width) >= 4
+                                    || abs(value.translation.height) >= 4
+                                isDragging = false
+                                dragStartHour = nil
+                                didDragAcrossHours = false
+                                guard let target = nearestHourIndex(
+                                    at: value.location.x,
+                                    width: proxy.size.width,
+                                    axisLabelW: clampedAxisW,
+                                    points: points
+                                ) else {
+                                    hover(nil)
+                                    return
                                 }
+                                onPinHour(target, !wasDrag)
                             }
                     )
                 }
                 .environment(\.layoutDirection, .leftToRight)
                 .frame(height: 80)
+                .focusable(true)
+                .focused($isPressureFocused)
+                .keyboardFocusRing(cornerRadius: Theme.controlRadius, inset: -2, isFocusedOverride: isPressureFocused)
+                .onMoveCommand { direction in
+                    switch direction {
+                    case .left:
+                        stepPressurePoint(in: points, by: -1)
+                    case .right:
+                        stepPressurePoint(in: points, by: 1)
+                    default:
+                        break
+                    }
+                }
+                .onExitCommand {
+                    scrubber.hovered = nil
+                    scrubber.pinned = nil
+                }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(spoken)
+                .accessibilityValue(pressureA11yValue)
+                .accessibilityHint("Hover, drag, or use left and right arrow keys to inspect pressure hour by hour")
+                .accessibilityAdjustableAction { direction in
+                    stepPressurePoint(in: points, by: direction == .increment ? 1 : -1)
+                }
 
                 if !history.frontMarkers.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
@@ -1401,6 +1625,50 @@ private struct BarometricPressureChartView: View {
         }
     }
 
+    private func hover(_ hour: Int?) {
+        if hour != nil && scrubber.isHoveringMatrix {
+            scrubber.isHoveringMatrix = false
+        }
+        if scrubber.hovered != hour {
+            scrubber.hovered = hour
+        }
+    }
+
+    private func nearestHourIndex(
+        at x: CGFloat,
+        width: CGFloat,
+        axisLabelW: CGFloat,
+        points: [PressureHistoryPoint]
+    ) -> Int? {
+        guard let first = points.first, let last = points.last else { return nil }
+        let plotLeft = axisLabelW + Self.axisGap
+        let plotW = max(width - plotLeft - Self.padRight, 10)
+        let frac = min(max((x - plotLeft) / plotW, 0), 1)
+        let hourSpan = max(last.hourIndex - first.hourIndex, 1)
+        let targetHour = Double(first.hourIndex) + Double(frac) * Double(hourSpan)
+        return points.min(by: {
+            abs(Double($0.hourIndex) - targetHour) < abs(Double($1.hourIndex) - targetHour)
+        })?.hourIndex
+    }
+
+    private func stepPressurePoint(in points: [PressureHistoryPoint], by delta: Int) {
+        guard !points.isEmpty else { return }
+        let lastIdx = points.count - 1
+        let currentIdx: Int = {
+            guard let h = scrubber.hour else {
+                return delta > 0 ? -1 : lastIdx + 1
+            }
+            if let exact = points.firstIndex(where: { $0.hourIndex == h }) {
+                return exact
+            }
+            return points.indices.min(by: {
+                abs(points[$0].hourIndex - h) < abs(points[$1].hourIndex - h)
+            }) ?? 0
+        }()
+        let nextIdx = min(max(currentIdx + delta, 0), lastIdx)
+        onPinHour(points[nextIdx].hourIndex, false)
+    }
+
     private func drawPressureCurve(
         _ context: inout GraphicsContext,
         size: CGSize,
@@ -1408,14 +1676,15 @@ private struct BarometricPressureChartView: View {
         axisLabelW: CGFloat,
         paddedMin: Double,
         paddedMax: Double,
-        activeIdx: Int
+        activeIdx: Int,
+        isInspecting: Bool
     ) {
         guard size.width > 24, size.height > 24, points.count >= 2 else { return }
 
-        let padRight: CGFloat = 4
+        let padRight = Self.padRight
         let padTop: CGFloat = 7
         let axisBottomH: CGFloat = 13
-        let plotLeft = axisLabelW + 6
+        let plotLeft = axisLabelW + Self.axisGap
         let plotW = max(size.width - plotLeft - padRight, 10)
         let plotBottom = max(size.height - axisBottomH, padTop + 12)
         let plotH = max(plotBottom - padTop, 12)
@@ -1550,7 +1819,13 @@ private struct BarometricPressureChartView: View {
         var guide = Path()
         guide.move(to: CGPoint(x: ax, y: padTop))
         guide.addLine(to: CGPoint(x: ax, y: plotBottom))
-        context.stroke(guide, with: .color(.primary.opacity(0.32)), lineWidth: 0.9)
+        let guideOpacity: Double = {
+            if isInspecting {
+                return contrast == .increased ? 0.58 : 0.42
+            }
+            return contrast == .increased ? 0.36 : 0.26
+        }()
+        context.stroke(guide, with: .color(.primary.opacity(guideOpacity)), lineWidth: contrast == .increased ? 1.1 : 0.9)
         context.fill(Path(ellipseIn: CGRect(x: ax - 4.2, y: ay - 4.2, width: 8.4, height: 8.4)), with: .color(Theme.canvasHalo(scheme)))
         context.fill(Path(ellipseIn: CGRect(x: ax - 2.6, y: ay - 2.6, width: 5.2, height: 5.2)), with: .color(.primary))
 

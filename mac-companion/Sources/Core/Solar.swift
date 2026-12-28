@@ -455,6 +455,51 @@ enum Solar {
         }
     }
 
+    /// Maps a normalized horizontal position (`fraction` in `[0, 1]`, left-to-right on screen) across
+    /// `[dayStart, dayEnd]` to the nearest valid hour index in `grid`.
+    ///
+    /// When `isRTL` is `true`, `fraction = 0` corresponds to `dayEnd` and `fraction = 1` corresponds to `dayStart`,
+    /// matching the RTL-flipped solar arc canvas. Finite out-of-range fractions clamp to `[0, 1]`.
+    /// Whenever `grid` contains hours inside `[dayStart, dayEnd)`, selection stays within that solar day so
+    /// scrubbing to the right edge never teleports into the next day's arc; otherwise falls back to the nearest
+    /// valid hour in `grid`.
+    static func hourIndex(
+        forFraction fraction: Double,
+        dayStart: Date,
+        dayEnd: Date,
+        grid: TimeGrid,
+        isRTL: Bool = false
+    ) -> Int? {
+        guard grid.size > 0, fraction.isFinite else { return nil }
+        let span = dayEnd.timeIntervalSince(dayStart)
+        guard span.isFinite, span > 0 else { return nil }
+
+        let clamped = min(max(fraction, 0), 1)
+        let timeFraction = isRTL ? (1.0 - clamped) : clamped
+        let target = dayStart.addingTimeInterval(span * timeFraction)
+
+        var bestInDay: Int?
+        var bestInDayDistance = Double.infinity
+        var bestAny = 0
+        var bestAnyDistance = Double.infinity
+
+        for i in grid.indices {
+            let t = grid.time(at: i)
+            let dist = abs(t.timeIntervalSince(target))
+            if dist < bestAnyDistance {
+                bestAnyDistance = dist
+                bestAny = i
+            }
+            if t >= dayStart && t < dayEnd {
+                if dist < bestInDayDistance {
+                    bestInDayDistance = dist
+                    bestInDay = i
+                }
+            }
+        }
+        return bestInDay ?? bestAny
+    }
+
     /// Magnus-Tetens dew point approximation (°C) from air temperature (°C) and relative humidity (%).
     static func dewPoint(temperature: Double, humidity: Double) -> Double? {
         guard temperature.isFinite, humidity.isFinite else { return nil }
