@@ -80,20 +80,11 @@ fun rememberFoldPosture(
     }
 
     return remember(layoutInfo, windowWidthDp, windowHeightDp, forceTabletop, density) {
-        if (forceTabletop) {
-            return@remember FoldPostureState(
-                posture = LayoutPosture.TABLETOP,
-                splitRatio = 0.48f,
-            )
-        }
-
         val foldingFeature = layoutInfo?.displayFeatures
             ?.filterIsInstance<FoldingFeature>()
             ?.firstOrNull()
-
-        if (foldingFeature != null) {
-            val bounds = foldingFeature.bounds
-            val hingeDp = with(density) {
+        val hingeDp = foldingFeature?.bounds?.let { bounds ->
+            with(density) {
                 DpRect(
                     left = bounds.left.toDp(),
                     top = bounds.top.toDp(),
@@ -101,53 +92,81 @@ fun rememberFoldPosture(
                     bottom = bounds.bottom.toDp(),
                 )
             }
-            val isSeparatingOrHalfOpen =
-                foldingFeature.state == FoldingFeature.State.HALF_OPENED || foldingFeature.isSeparating
+        }
+        val isSeparatingOrHalfOpen = foldingFeature != null &&
+            (foldingFeature.state == FoldingFeature.State.HALF_OPENED || foldingFeature.isSeparating)
 
-            if (isSeparatingOrHalfOpen &&
-                foldingFeature.orientation == FoldingFeature.Orientation.HORIZONTAL &&
-                windowHeightDp >= 420.dp
-            ) {
-                val ratio = if (windowHeightDp > 0.dp) {
-                    (hingeDp.top / windowHeightDp).coerceIn(0.32f, 0.68f)
-                } else {
-                    0.5f
-                }
-                return@remember FoldPostureState(
-                    posture = LayoutPosture.TABLETOP,
-                    hingeBoundsDp = hingeDp,
-                    splitRatio = ratio,
-                )
-            }
+        resolveWindowPosture(
+            windowWidthDp = windowWidthDp,
+            windowHeightDp = windowHeightDp,
+            forceTabletop = forceTabletop,
+            hingeBoundsDp = hingeDp,
+            isSeparatingOrHalfOpen = isSeparatingOrHalfOpen,
+            isHorizontalHinge = foldingFeature?.orientation == FoldingFeature.Orientation.HORIZONTAL,
+            isVerticalHinge = foldingFeature?.orientation == FoldingFeature.Orientation.VERTICAL,
+        )
+    }
+}
 
-            if (isSeparatingOrHalfOpen &&
-                foldingFeature.orientation == FoldingFeature.Orientation.VERTICAL &&
-                windowWidthDp >= 560.dp
-            ) {
-                val ratio = if (windowWidthDp > 0.dp) {
-                    (hingeDp.left / windowWidthDp).coerceIn(0.35f, 0.65f)
-                } else {
-                    0.5f
-                }
-                return@remember FoldPostureState(
-                    posture = LayoutPosture.WIDE_SPLIT,
-                    hingeBoundsDp = hingeDp,
-                    splitRatio = ratio,
-                    isBookPosture = true,
-                )
+/**
+ * Pure, unit-testable adaptive layout posture classifier.
+ * Standard Material unfolded-foldable threshold (`width >= 600.dp && height >= 480.dp`) enters
+ * balanced 0.46 / 0.54 two-pane `WIDE_SPLIT` so 701dp unfolded foldables render side-by-side.
+ */
+internal fun resolveWindowPosture(
+    windowWidthDp: Dp,
+    windowHeightDp: Dp,
+    forceTabletop: Boolean = false,
+    hingeBoundsDp: DpRect? = null,
+    isSeparatingOrHalfOpen: Boolean = false,
+    isHorizontalHinge: Boolean = false,
+    isVerticalHinge: Boolean = false,
+): FoldPostureState {
+    if (forceTabletop) {
+        return FoldPostureState(
+            posture = LayoutPosture.TABLETOP,
+            splitRatio = 0.48f,
+        )
+    }
+
+    if (hingeBoundsDp != null && isSeparatingOrHalfOpen) {
+        if (isHorizontalHinge && windowHeightDp >= 420.dp) {
+            val ratio = if (windowHeightDp > 0.dp) {
+                (hingeBoundsDp.top / windowHeightDp).coerceIn(0.32f, 0.68f)
+            } else {
+                0.5f
             }
+            return FoldPostureState(
+                posture = LayoutPosture.TABLETOP,
+                hingeBoundsDp = hingeBoundsDp,
+                splitRatio = ratio,
+            )
         }
 
-        when {
-            windowWidthDp >= 720.dp && windowHeightDp >= 480.dp -> FoldPostureState(
+        if (isVerticalHinge && windowWidthDp >= 560.dp) {
+            val ratio = if (windowWidthDp > 0.dp) {
+                (hingeBoundsDp.left / windowWidthDp).coerceIn(0.35f, 0.65f)
+            } else {
+                0.5f
+            }
+            return FoldPostureState(
                 posture = LayoutPosture.WIDE_SPLIT,
-                splitRatio = 0.48f,
+                hingeBoundsDp = hingeBoundsDp,
+                splitRatio = ratio,
+                isBookPosture = true,
             )
-            windowWidthDp >= 500.dp && windowHeightDp < 480.dp -> FoldPostureState(
-                posture = LayoutPosture.COMPACT_LANDSCAPE,
-            )
-            else -> FoldPostureState(posture = LayoutPosture.COMPACT)
         }
+    }
+
+    return when {
+        windowWidthDp >= 600.dp && windowHeightDp >= 480.dp -> FoldPostureState(
+            posture = LayoutPosture.WIDE_SPLIT,
+            splitRatio = 0.46f,
+        )
+        windowWidthDp >= 500.dp && windowHeightDp < 480.dp -> FoldPostureState(
+            posture = LayoutPosture.COMPACT_LANDSCAPE,
+        )
+        else -> FoldPostureState(posture = LayoutPosture.COMPACT)
     }
 }
 

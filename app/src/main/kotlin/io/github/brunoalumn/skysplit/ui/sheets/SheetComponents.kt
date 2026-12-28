@@ -3,6 +3,7 @@ package io.github.brunoalumn.skysplit.ui.sheets
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,11 +15,14 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +35,8 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
@@ -45,8 +51,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -56,13 +68,17 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.sheetSurface
 
 /**
  * Shared calm minimalist bottom sheet container capped at 600.dp for foldables and tablets.
+ * Uses elevated [sheetSurface] (`#0C0E11` in Dark) with a crisp 1.dp top rim hairline in Dark mode
+ * so OLED sheets never dissolve into the pure-black scrim.
  */
 @Composable
 internal fun SkysplitBottomSheet(
@@ -74,26 +90,110 @@ internal fun SkysplitBottomSheet(
         initialValue = SheetValue.Hidden,
         setOf(SheetValue.Hidden, SheetValue.Expanded),
     )
+    val sheetCornerRadius = 28.dp
+    val sheetShape = RoundedCornerShape(topStart = sheetCornerRadius, topEnd = sheetCornerRadius)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         sheetMaxWidth = 600.dp,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = colors.paper,
+        shape = sheetShape,
+        containerColor = colors.sheetSurface,
         contentColor = colors.ink,
         scrimColor = Color.Black.copy(alpha = if (colors.isDark) 0.72f else 0.36f),
-        dragHandle = {
+        dragHandle = null,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(sheetShape)
+                .then(
+                    if (colors.isDark) {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            val strokePx = 1.dp.toPx()
+                            val r = sheetCornerRadius.toPx().coerceAtMost(size.width / 2f)
+                            val half = strokePx / 2f
+                            val rimPath = Path().apply {
+                                moveTo(half, r)
+                                arcTo(
+                                    rect = Rect(half, half, 2f * r - half, 2f * r - half),
+                                    startAngleDegrees = 180f,
+                                    sweepAngleDegrees = 90f,
+                                    forceMoveTo = false,
+                                )
+                                lineTo(size.width - r, half)
+                                arcTo(
+                                    rect = Rect(size.width - 2f * r + half, half, size.width - half, 2f * r - half),
+                                    startAngleDegrees = 270f,
+                                    sweepAngleDegrees = 90f,
+                                    forceMoveTo = false,
+                                )
+                            }
+                            drawPath(
+                                path = rimPath,
+                                color = colors.hairline,
+                                style = Stroke(width = strokePx),
+                            )
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Box(
                 modifier = Modifier
-                    .padding(top = 12.dp, bottom = 6.dp)
+                    .padding(top = 12.dp, bottom = 4.dp)
                     .size(width = 36.dp, height = 3.dp)
                     .clip(CircleShape)
                     .background(colors.strongLine),
             )
-        },
-        content = content,
-    )
+            content()
+        }
+    }
+}
+
+/**
+ * Scrollable bottom sheet scaffold that pins [SheetHeader] directly beneath the drag handle with a
+ * scroll-triggered hairline divider so scrolled content never collides with the drag handle or title.
+ */
+@Composable
+internal fun SkysplitScrollableSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    subtitle: String? = null,
+    bodySpacing: Dp = 16.dp,
+    bottomPadding: Dp = 24.dp,
+    scrollState: ScrollState = rememberScrollState(),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    SkysplitBottomSheet(onDismiss = onDismiss) {
+        SheetHeader(
+            title = title,
+            subtitle = subtitle,
+            onDismiss = onDismiss,
+            modifier = Modifier.padding(start = 24.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
+        )
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = colors.hairline,
+            modifier = Modifier.graphicsLayer {
+                alpha = (scrollState.value / 16f).coerceIn(0f, 1f)
+            },
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(scrollState)
+                .navigationBarsPadding()
+                .padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = bottomPadding),
+            verticalArrangement = Arrangement.spacedBy(bodySpacing),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -231,9 +331,9 @@ internal fun MinimalSwitch(
 }
 
 /**
- * Compact minimalist segmented word strip with 1.dp hairlines and >= 48dp touch height.
- * Automatically wraps 3+ options into a clean 2-column grid on narrow screens or large font scales
- * (e.g. 2x accessibility scaling) so labels never clip or crush.
+ * Calm minimalist segmented word strip with a 38dp visual track inside a >= 48dp touch row.
+ * Uses a crisp elevated paper/strongWash thumb instead of heavy solid-black blocks.
+ * Automatically wraps 3+ options into a clean 2-column grid on narrow screens or large font scales.
  */
 @Composable
 internal fun <T> MinimalSegmentedStrip(
@@ -245,6 +345,8 @@ internal fun <T> MinimalSegmentedStrip(
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
+    val activeThumbBg = if (colors.isDark) colors.strongWash else colors.paper
+    val activeThumbBorder = if (colors.isDark) colors.strongLine else colors.hairline
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val minPerOption = 68.dp * density.fontScale.coerceIn(1f, 2f)
@@ -255,9 +357,9 @@ internal fun <T> MinimalSegmentedStrip(
                 modifier = Modifier
                     .fillMaxWidth()
                     .alpha(if (enabled) 1f else 0.45f)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(colors.wash)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+                    .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
                     .padding(3.dp)
                     .selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -274,64 +376,104 @@ internal fun <T> MinimalSegmentedStrip(
                                 modifier = Modifier
                                     .weight(1f)
                                     .sizeIn(minHeight = 48.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(if (isSelected) colors.ink else Color.Transparent)
                                     .semantics { this.selected = isSelected }
-                                    .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) }
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-                                    ),
-                                    color = if (isSelected) colors.paper else colors.softInk,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 34.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (isSelected) activeThumbBg else Color.Transparent)
+                                        .then(
+                                            if (isSelected) {
+                                                Modifier.border(0.75.dp, activeThumbBorder, RoundedCornerShape(9.dp))
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        ),
+                                        color = if (isSelected) colors.ink else colors.softInk,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         } else {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .alpha(if (enabled) 1f else 0.45f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.wash)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-                    .padding(3.dp)
-                    .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .alpha(if (enabled) 1f else 0.45f),
+                contentAlignment = Alignment.Center,
             ) {
-                options.forEach { (value, label) ->
-                    val isSelected = value == selected
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .sizeIn(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(if (isSelected) colors.ink else Color.Transparent)
-                            .semantics { this.selected = isSelected }
-                            .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) }
-                            .padding(horizontal = 6.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
-                            ),
-                            color = if (isSelected) colors.paper else colors.softInk,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                // Visual 38dp segmented track centered behind the 48dp accessible touch targets
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .padding(vertical = 5.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.wash)
+                        .border(1.dp, colors.hairline, RoundedCornerShape(12.dp)),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 3.dp)
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    options.forEach { (value, label) ->
+                        val isSelected = value == selected
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .sizeIn(minHeight = 48.dp)
+                                .semantics { this.selected = isSelected }
+                                .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 32.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (isSelected) activeThumbBg else Color.Transparent)
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier.border(0.75.dp, activeThumbBorder, RoundedCornerShape(9.dp))
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (isSelected) colors.ink else colors.softInk,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -372,13 +514,15 @@ internal fun MinimalTextField(
         }
     }
 
+    val fieldBg = if (colors.isDark) colors.strongWash else colors.wash
+    val fieldBorder = if (colors.isDark) colors.strongLine.copy(alpha = 0.65f) else colors.hairline
     Row(
         modifier = modifier
             .fillMaxWidth()
             .sizeIn(minHeight = 48.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(colors.wash)
-            .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
+            .background(fieldBg)
+            .border(1.dp, fieldBorder, RoundedCornerShape(14.dp))
             .padding(start = 14.dp, end = if (trailing != null) 4.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

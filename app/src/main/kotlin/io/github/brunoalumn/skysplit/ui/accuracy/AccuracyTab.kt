@@ -244,33 +244,38 @@ fun AccuracyTab(
                     }
                 }
 
-                val canExport = summary != null && (summary.scores.isNotEmpty() || summary.pendingCount > 0)
+                val canExport = summary != null && summary.scores.any { it.sampleCount > 0 }
                 if (!isWarming || canExport) {
                     var exportMenuExpanded by remember { mutableStateOf(false) }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (canExport) {
                             Box {
-                                Row(
+                                Box(
                                     modifier = Modifier
                                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                        .clip(CircleShape)
-                                        .border(1.dp, colors.strongLine, CircleShape)
                                         .clickable(role = Role.Button) { exportMenuExpanded = true }
-                                        .semantics { contentDescription = "Export accuracy verification as CSV or JSON" }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                        .semantics { contentDescription = "Export accuracy verification as CSV or JSON" },
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    ShareGlyph(color = colors.ink, size = 15.dp)
-                                    Text(
-                                        text = "Export",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.ink,
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .border(0.75.dp, colors.strongLine, CircleShape)
+                                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        ShareGlyph(color = colors.ink, size = 13.dp)
+                                        Text(
+                                            text = "Export",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.ink,
+                                        )
+                                    }
                                 }
                                 DropdownMenu(
                                     expanded = exportMenuExpanded,
@@ -307,22 +312,27 @@ fun AccuracyTab(
                             }
                         }
 
-                        // In warming state, AccuracyWarmingCard already renders the single primary "Verify now" CTA.
+                        // In warming state, AccuracyWarmingSection already renders the single "Verify now" action.
                         if (!isWarming) {
                             Box(
                                 modifier = Modifier
                                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clip(CircleShape)
-                                    .border(1.dp, colors.strongLine, CircleShape)
-                                    .clickable(role = Role.Button, onClick = actions::verifyAccuracyNow)
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    .clickable(role = Role.Button, onClick = actions::verifyAccuracyNow),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = "Verify now",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .border(0.75.dp, colors.strongLine, CircleShape)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Verify now",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.ink,
+                                    )
+                                }
                             }
                         }
                     }
@@ -405,17 +415,20 @@ fun AccuracyTab(
                 )
             }
 
-            // Accuracy-weighted consensus toggle + live median vs weighted comparison
+            // Accuracy-weighted consensus hairline row (hidden at 0/6 warming unless already enabled)
             val overallRankedCount = remember(summary) {
                 summary?.scores?.count { it.rank != null } ?: 0
             }
-            AccuracyWeightedConsensusCard(
-                enabled = settings.weightConsensusByAccuracy,
-                rankedCount = overallRankedCount,
-                comparison = state.comparisonData,
-                settings = settings,
-                onToggle = actions::setWeightConsensusByAccuracy,
-            )
+            if (!isWarming || settings.weightConsensusByAccuracy) {
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                AccuracyWeightedConsensusRow(
+                    enabled = settings.weightConsensusByAccuracy,
+                    rankedCount = overallRankedCount,
+                    comparison = state.comparisonData,
+                    settings = settings,
+                    onToggle = actions::setWeightConsensusByAccuracy,
+                )
+            }
 
             // Per-city accuracy history trend sparkline (shown once 2+ verified days exist)
             val trend = summary?.trend
@@ -485,10 +498,7 @@ private fun AccuracyWarmingCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.wash)
-            .border(1.dp, colors.hairline, RoundedCornerShape(16.dp))
-            .padding(18.dp),
+            .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
@@ -506,9 +516,9 @@ private fun AccuracyWarmingCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(4.dp)
+                .height(3.dp)
                 .clip(CircleShape)
-                .background(colors.strongWash),
+                .background(colors.wash),
         ) {
             if (progress > 0f) {
                 Box(
@@ -549,17 +559,27 @@ private fun AccuracyWarmingCard(
         Box(
             modifier = Modifier
                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(CircleShape)
-                .background(if (hasActiveCity) colors.ink else colors.strongWash)
-                .clickable(enabled = hasActiveCity, role = Role.Button, onClick = onVerifyNow)
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            contentAlignment = Alignment.Center,
+                .clickable(enabled = hasActiveCity, role = Role.Button, onClick = onVerifyNow),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Text(
-                text = if (hasActiveCity) "Verify now" else "Select a city first",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                color = if (hasActiveCity) colors.paper else colors.softInk,
-            )
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (hasActiveCity) colors.wash else Color.Transparent)
+                    .border(
+                        width = 1.dp,
+                        color = if (hasActiveCity) colors.strongLine else colors.hairline,
+                        shape = CircleShape,
+                    )
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (hasActiveCity) "Verify now" else "Select a city first",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (hasActiveCity) colors.ink else colors.softInk,
+                )
+            }
         }
     }
 }
@@ -906,7 +926,7 @@ private fun formatShortDate(epochMillis: Long, timeZoneId: String): String {
 }
 
 @Composable
-private fun AccuracyWeightedConsensusCard(
+private fun AccuracyWeightedConsensusRow(
     enabled: Boolean,
     rankedCount: Int,
     comparison: ComparisonData?,
@@ -938,15 +958,12 @@ private fun AccuracyWeightedConsensusCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.wash)
-            .border(1.dp, if (isActive) colors.strongLine else colors.hairline, RoundedCornerShape(16.dp))
             .toggleable(
                 value = enabled,
                 role = Role.Switch,
                 onValueChange = onToggle,
             )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {

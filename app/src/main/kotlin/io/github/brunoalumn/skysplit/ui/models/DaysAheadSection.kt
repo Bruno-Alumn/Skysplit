@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
@@ -122,9 +123,12 @@ fun DaysAheadSection(
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = stringResource(R.string.days_ahead),
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
+                text = stringResource(R.string.days_ahead).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                ),
+                color = colors.softInk,
                 maxLines = 1,
                 modifier = Modifier.semantics { heading() },
             )

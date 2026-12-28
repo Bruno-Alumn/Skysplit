@@ -83,6 +83,7 @@ internal fun RadarMapCanvas(
     onDoubleTapZoom: (focalOffsetFromCenterPxX: Float, focalOffsetFromCenterPxY: Float) -> Unit,
     modifier: Modifier = Modifier,
     isScrubbing: Boolean = false,
+    onBaseTilesReady: (Boolean) -> Unit = {},
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
@@ -144,6 +145,7 @@ internal fun RadarMapCanvas(
     val latestOnDoubleTapZoom by rememberUpdatedState(onDoubleTapZoom)
     val latestGetCachedTile by rememberUpdatedState(getCachedTile)
     val latestOnRequestTiles by rememberUpdatedState(onRequestTiles)
+    val latestOnBaseTilesReady by rememberUpdatedState(onBaseTilesReady)
 
     // Bounded ImageBitmap wrapper cache (capped tightly and pruned to active viewport tiles)
     // so Compose never retains evicted Bitmaps past TileCache's memory limit or background trim.
@@ -363,6 +365,14 @@ internal fun RadarMapCanvas(
 
     val canvasBackground = if (colors.isDark) Color(0xFF0A0D12) else Color(0xFFECEEF1)
     val tileVersionState = rememberUpdatedState(radarState.tileVersion)
+
+    LaunchedEffect(osmVisibleWithUrls, radarState.tileVersion) {
+        val anyLoaded = osmVisibleWithUrls.any { (_, url) ->
+            val bmp = latestGetCachedTile(url)
+            bmp != null && !bmp.isRecycled
+        }
+        latestOnBaseTilesReady(anyLoaded)
+    }
 
     Canvas(
         modifier = modifier

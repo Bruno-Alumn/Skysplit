@@ -417,81 +417,98 @@ fun GlassNavBar(
                 }
             }
 
-            if (useLens && barBackdrop != null) {
-                tabRow(
-                    Modifier
-                        .fillMaxSize()
-                        .layerBackdrop(barBackdrop)
-                        .glassSurfaceModifier(colors, CircleShape, backdrop, elevated = true)
-                )
-                Box(
-                    modifier = Modifier
-                        .padding(BarPadding)
-                        .width(tabWidth)
-                        .fillMaxHeight()
-                        .graphicsLayer {
-                            val dir = if (isRtl) -1f else 1f
-                            translationX = position.value * tabWidthPx * dir
-                        }
-                        .drawBackdrop(
-                            backdrop = barBackdrop,
-                            shape = { CircleShape },
-                            effects = {
-                                lens(
-                                    refractionHeight = 10.dp.toPx() * press.value,
-                                    refractionAmount = 14.dp.toPx() * press.value,
-                                    chromaticAberration = true,
-                                )
-                            },
-                            highlight = {
-                                Highlight.Default.copy(
-                                    alpha = (0.28f + 0.62f * press.value).coerceIn(0f, 1f),
-                                )
-                            },
-                            shadow = {
-                                Shadow(
-                                    radius = 12.dp,
-                                    color = Color.Black.copy(alpha = 0.12f),
-                                    alpha = press.value.coerceIn(0f, 1f),
-                                )
-                            },
-                            layerBlock = {
-                                scaleX = 1f + 0.08f * press.value
-                                scaleY = 1f + 0.14f * press.value
-                            },
-                            onDrawSurface = {
-                                val alpha = (0.09f - 0.05f * press.value).coerceIn(0.02f, 0.12f)
-                                drawRect(colors.ink.copy(alpha = alpha))
-                            },
-                        ),
-                )
-            } else {
-                // API 24–32: bar surface first, sliding capsule behind text so labels are never doubled
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .glassSurfaceModifier(colors, CircleShape, backdrop, elevated = true),
-                )
-                Box(
-                    modifier = Modifier
-                        .padding(BarPadding)
-                        .width(tabWidth)
-                        .fillMaxHeight()
-                        .graphicsLayer {
-                            val dir = if (isRtl) -1f else 1f
-                            translationX = position.value * tabWidthPx * dir
-                            scaleX = 1f + 0.03f * press.value
-                            scaleY = 1f + 0.04f * press.value
-                        }
-                        .clip(CircleShape)
-                        .background(colors.ink.copy(alpha = (0.09f + 0.05f * press.value).coerceIn(0f, 0.2f)))
-                        .border(
-                            width = 0.75.dp,
-                            color = edge.copy(alpha = (edge.alpha * (0.6f + 0.4f * press.value)).coerceIn(0f, 1f)),
-                            shape = CircleShape,
-                        ),
-                )
-                tabRow(Modifier.fillMaxSize())
+            val isPressingLens = useLens && barBackdrop != null && press.value > 0.01f
+
+            // Outer glass surface carries the soft elevation shadow outside the inner clip.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .glassSurfaceModifier(colors, CircleShape, backdrop, elevated = true),
+            )
+
+            // Clip the active pill and AGSL refracting lens strictly inside the outer bar CircleShape
+            // so no halo or lens edge can ever protrude past the bar rim.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape),
+            ) {
+                if (isPressingLens) {
+                    tabRow(
+                        Modifier
+                            .fillMaxSize()
+                            .layerBackdrop(barBackdrop),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .padding(BarPadding)
+                            .width(tabWidth)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                val dir = if (isRtl) -1f else 1f
+                                translationX = position.value * tabWidthPx * dir
+                            }
+                            .drawBackdrop(
+                                backdrop = barBackdrop,
+                                shape = { CircleShape },
+                                effects = {
+                                    lens(
+                                        refractionHeight = 10.dp.toPx() * press.value,
+                                        refractionAmount = 14.dp.toPx() * press.value,
+                                        chromaticAberration = true,
+                                    )
+                                },
+                                highlight = {
+                                    Highlight.Default.copy(
+                                        alpha = (0.72f * press.value).coerceIn(0f, 1f),
+                                    )
+                                },
+                                shadow = {
+                                    Shadow(
+                                        radius = 10.dp,
+                                        color = Color.Black.copy(alpha = 0.10f),
+                                        alpha = press.value.coerceIn(0f, 1f),
+                                    )
+                                },
+                                layerBlock = {
+                                    scaleX = 1f + 0.04f * press.value
+                                    scaleY = 1f + 0.06f * press.value
+                                },
+                                onDrawSurface = {
+                                    val alpha = (0.09f - 0.05f * press.value).coerceIn(0.02f, 0.12f)
+                                    drawRect(colors.ink.copy(alpha = alpha))
+                                },
+                            ),
+                    )
+                } else {
+                    // Idle (press == 0f) and API 24–32: crisp behind-text sliding capsule with zero
+                    // idle AGSL refraction/highlight ghost ring.
+                    Box(
+                        modifier = Modifier
+                            .padding(BarPadding)
+                            .width(tabWidth)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                val dir = if (isRtl) -1f else 1f
+                                translationX = position.value * tabWidthPx * dir
+                                scaleX = 1f + 0.03f * press.value
+                                scaleY = 1f + 0.04f * press.value
+                            }
+                            .clip(CircleShape)
+                            .background(
+                                colors.ink.copy(
+                                    alpha = ((if (colors.isDark) 0.14f else 0.085f) + 0.04f * press.value)
+                                        .coerceIn(0f, 0.22f),
+                                ),
+                            )
+                            .border(
+                                width = 0.75.dp,
+                                color = edge.copy(alpha = (edge.alpha * (0.65f + 0.35f * press.value)).coerceIn(0f, 1f)),
+                                shape = CircleShape,
+                            ),
+                    )
+                    tabRow(Modifier.fillMaxSize())
+                }
             }
         }
     }

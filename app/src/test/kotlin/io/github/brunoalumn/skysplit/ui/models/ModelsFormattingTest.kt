@@ -309,4 +309,45 @@ class ModelsFormattingTest {
             Locale.setDefault(originalLocale)
         }
     }
+
+    @Test
+    fun `unified editorial clock grammar matches across chart axis and Insights`() {
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.US)
+            // 2026-12-23T00:00:00Z (Wednesday)
+            val wedMidnight = 1_797_984_000_000L
+            val hourMs = ForecastAligner.HOUR_MILLIS
+
+            assertEquals("6 AM", formatChartAxisHour(wedMidnight + 6 * hourMs, "UTC", use24Hour = false))
+            assertEquals("12 PM", formatChartAxisHour(wedMidnight + 12 * hourMs, "UTC", use24Hour = false))
+            assertEquals("06:00", formatChartAxisHour(wedMidnight + 6 * hourMs, "UTC", use24Hour = true))
+
+            assertEquals("Wed 5 AM", formatEditorialDayAndTime(wedMidnight + 5 * hourMs, "UTC", use24Hour = false))
+            assertEquals("Wed 05:00", formatEditorialDayAndTime(wedMidnight + 5 * hourMs, "UTC", use24Hour = true))
+
+            assertEquals(
+                "Wed 9 AM–6 PM",
+                formatEditorialTimeRange(wedMidnight + 9 * hourMs, wedMidnight + 18 * hourMs, "UTC", use24Hour = false),
+            )
+            assertEquals(
+                "Wed 09:00–18:00",
+                formatEditorialTimeRange(wedMidnight + 9 * hourMs, wedMidnight + 18 * hourMs, "UTC", use24Hour = true),
+            )
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
+    }
+
+    @Test
+    fun `model palette uses distinct cohesive hues across all seven models`() {
+        val lightColors = WeatherModel.entries.map { it.lightColorArgb }.toSet()
+        val darkColors = WeatherModel.entries.map { it.darkColorArgb }.toSet()
+        assertEquals(WeatherModel.entries.size, lightColors.size)
+        assertEquals(WeatherModel.entries.size, darkColors.size)
+        assertEquals(0xFF16A394, WeatherModel.ICON.lightColorArgb)
+        assertEquals(0xFF5C8A3C, WeatherModel.GEM.lightColorArgb)
+        assertEquals(0xFFE05A2B, WeatherModel.GFS.lightColorArgb)
+        assertEquals(0xFFD49B00, WeatherModel.METEO_FRANCE.lightColorArgb)
+    }
 }

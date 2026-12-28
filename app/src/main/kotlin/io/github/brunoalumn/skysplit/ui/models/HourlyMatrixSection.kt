@@ -2,6 +2,7 @@ package io.github.brunoalumn.skysplit.ui.models
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
@@ -362,18 +364,21 @@ fun HourlyMatrixSection(
             .padding(vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Section header + 1 h / 3 h toggle (wraps cleanly at 2x font)
+        // Section header + compact 1 h / 3 h toggle (28dp visual pill inside 48dp touch boxes)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = stringResource(R.string.hourly_matrix),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
+                    text = stringResource(R.string.hourly_matrix).uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                    ),
+                    color = colors.softInk,
                     maxLines = 1,
                     modifier = Modifier.semantics { heading() },
                 )
@@ -385,35 +390,61 @@ fun HourlyMatrixSection(
                 )
             }
 
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(colors.wash)
-                    .padding(3.dp)
-                    .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Box(
+                contentAlignment = Alignment.Center,
             ) {
-                listOf(1, 3).forEach { step ->
-                    val active = stepHours == step
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(CircleShape)
-                            .background(if (active) colors.paper else Color.Transparent)
-                            .semantics { selected = active }
-                            .clickable(role = Role.RadioButton, onClick = { onStepHoursChange(step) })
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "$step h",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = if (active) colors.ink else colors.softInk,
-                            maxLines = 1,
-                        )
+                // Compact 32dp visual pill track centered vertically behind 48dp hit targets
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .padding(vertical = 8.dp)
+                        .clip(CircleShape)
+                        .background(colors.wash)
+                        .border(0.75.dp, colors.hairline, CircleShape),
+                )
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = 2.dp)
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(1, 3).forEach { step ->
+                        val active = stepHours == step
+                        val activeBg = if (colors.isDark) colors.strongWash else colors.paper
+                        val activeBorder = if (colors.isDark) colors.strongLine else colors.hairline
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics { selected = active }
+                                .clickable(role = Role.RadioButton, onClick = { onStepHoursChange(step) }),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 28.dp)
+                                    .clip(CircleShape)
+                                    .background(if (active) activeBg else Color.Transparent)
+                                    .then(
+                                        if (active) {
+                                            Modifier.border(0.75.dp, activeBorder, CircleShape)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "$step h",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (active) colors.ink else colors.softInk,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
             }

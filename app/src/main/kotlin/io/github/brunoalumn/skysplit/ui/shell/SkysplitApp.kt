@@ -47,6 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -134,58 +136,82 @@ fun SkysplitApp(
             val sideRailInset = if (postureState.usesSideRail) 78.dp else 0.dp
 
             // Main content layer captured into the Liquid Glass backdrop on API 31+
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .captureGlassBackdrop(backdrop),
             ) {
-                if (showTopBar) {
-                    SkysplitTopBar(
-                        activeCity = state.activeCity,
-                        currentLocationCity = state.currentLocationCity,
-                        savedCities = state.savedCities,
-                        isUsingCurrentLocation = state.isUsingCurrentLocation,
-                        isRefreshing = state.isRefreshing,
-                        hasUpdate = state.updateState.availableVersion != null,
-                        onOpenCities = onOpenCities,
-                        onStepCity = onStepCity,
-                        onRefresh = onRefresh,
-                        onOpenSettings = onOpenSettings,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = sideRailInset),
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
-                    when (state.activeTab) {
-                        SkysplitTab.MODELS -> ModelsTab(
-                            state = state,
-                            actions = actions,
-                            posture = postureState,
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (showTopBar) {
+                        SkysplitTopBar(
+                            activeCity = state.activeCity,
+                            currentLocationCity = state.currentLocationCity,
+                            savedCities = state.savedCities,
+                            isUsingCurrentLocation = state.isUsingCurrentLocation,
+                            isRefreshing = state.isRefreshing,
+                            hasUpdate = state.updateState.availableVersion != null,
+                            onOpenCities = onOpenCities,
+                            onStepCity = onStepCity,
+                            onRefresh = onRefresh,
+                            onOpenSettings = onOpenSettings,
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(start = sideRailInset),
-                        )
-                        SkysplitTab.RADAR -> RadarTab(
-                            state = state,
-                            actions = actions,
-                            isTabletop = postureState.isTabletop,
-                            usesSideRail = postureState.usesSideRail,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        SkysplitTab.ACCURACY -> AccuracyTab(
-                            state = state,
-                            actions = actions,
-                            modifier = Modifier
-                                .fillMaxSize()
+                                .fillMaxWidth()
                                 .padding(start = sideRailInset),
                         )
                     }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        when (state.activeTab) {
+                            SkysplitTab.MODELS -> ModelsTab(
+                                state = state,
+                                actions = actions,
+                                posture = postureState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = sideRailInset),
+                            )
+                            SkysplitTab.RADAR -> RadarTab(
+                                state = state,
+                                actions = actions,
+                                isTabletop = postureState.isTabletop,
+                                usesSideRail = postureState.usesSideRail,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            SkysplitTab.ACCURACY -> AccuracyTab(
+                                state = state,
+                                actions = actions,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = sideRailInset),
+                            )
+                        }
+                    }
+                }
+
+                // Bottom paper-to-transparent scrim on non-Radar tabs (captured inside backdrop)
+                // so scrolled text & pills fade cleanly before reaching GlassNavBar or the gesture bar.
+                if (!postureState.usesSideRail && state.activeTab != SkysplitTab.RADAR) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color.Transparent,
+                                        0.28f to colors.paper.copy(alpha = 0.88f),
+                                        0.46f to colors.paper,
+                                        1.0f to colors.paper,
+                                    ),
+                                ),
+                            )
+                            .navigationBarsPadding()
+                            .height(106.dp),
+                    )
                 }
             }
 

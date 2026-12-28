@@ -95,8 +95,6 @@ import io.github.brunoalumn.skysplit.core.model.SolarDay
 import io.github.brunoalumn.skysplit.core.model.SolarLightPhase
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.SkysplitColors
-import io.github.brunoalumn.skysplit.ui.theme.humidityColor
-import io.github.brunoalumn.skysplit.ui.theme.thermalColor
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -211,7 +209,9 @@ fun AtmosphereSolarSection(
     ) {
         // Section Eyebrow + context timestamp (wraps cleanly at 2x font)
         FlowRow(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(4.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
@@ -227,7 +227,7 @@ fun AtmosphereSolarSection(
                 modifier = Modifier.semantics { heading() },
             )
             val contextLabel = if (isInspecting) {
-                formatDayAndTime(hour.epochMillis, tzId, use24Hour)
+                formatEditorialDayAndTime(hour.epochMillis, tzId, use24Hour)
             } else {
                 solarDay.solarNoonMillis?.let {
                     "${stringResource(R.string.solar_noon_label)} ${formatClockTime(it, tzId, use24Hour)}"
@@ -1001,36 +1001,28 @@ private fun FeelsLikeCell(
         },
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Text(
-            text = stringResource(R.string.feels_like).uppercase(),
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.6.sp,
-            ),
-            color = colors.softInk,
-            maxLines = 1,
-        )
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = valueText,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
+                text = stringResource(R.string.feels_like).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.6.sp,
+                ),
+                color = colors.softInk,
                 maxLines = 1,
             )
-            if (safeFeels != null) {
-                val thermal = colors.thermalColor(safeFeels)
-                Canvas(modifier = Modifier.size(width = 18.dp, height = 5.dp)) {
-                    drawRoundRect(
-                        color = thermal,
-                        cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
-                        size = size,
-                    )
-                }
-            }
         }
+        Text(
+            text = valueText,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.ink,
+            maxLines = 1,
+        )
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodySmall,
@@ -1079,33 +1071,28 @@ private fun DewPointCell(
         },
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Text(
-            text = stringResource(R.string.dew_point).uppercase(),
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.6.sp,
-            ),
-            color = colors.softInk,
-            maxLines = 1,
-        )
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = valueText,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
+                text = stringResource(R.string.dew_point).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.6.sp,
+                ),
+                color = colors.softInk,
                 maxLines = 1,
             )
-            if (safeDew != null) {
-                DewPointDotGauge(
-                    dewPointC = safeDew,
-                    activeColor = colors.humidityColor,
-                    trackColor = colors.hairline,
-                )
-            }
         }
+        Text(
+            text = valueText,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.ink,
+            maxLines = 1,
+        )
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodySmall,
@@ -1113,33 +1100,6 @@ private fun DewPointCell(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-@Composable
-private fun DewPointDotGauge(
-    dewPointC: Double,
-    activeColor: Color,
-    trackColor: Color,
-) {
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val level = when {
-        dewPointC < 10.0 -> 1
-        dewPointC < 16.0 -> 2
-        dewPointC < 21.0 -> 3
-        else -> 4
-    }
-    Canvas(modifier = Modifier.size(width = 24.dp, height = 6.dp)) {
-        val r = size.height / 2f
-        val step = (size.width - r * 2f) / 3f
-        for (i in 0 until 4) {
-            val visualIdx = if (isRtl) 3 - i else i
-            drawCircle(
-                color = if (i < level) activeColor else trackColor,
-                radius = r * 0.78f,
-                center = Offset(r + visualIdx * step, size.height / 2f),
-            )
-        }
     }
 }
 
@@ -1200,7 +1160,9 @@ private fun PressureCell(
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         FlowRow(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(4.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
@@ -1389,7 +1351,9 @@ private fun BarometricPressureChartBlock(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FlowRow(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(4.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
@@ -1867,15 +1831,22 @@ private fun UvIndexCell(
         },
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Text(
-            text = stringResource(R.string.uv_index).uppercase(),
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.6.sp,
-            ),
-            color = colors.softInk,
-            maxLines = 1,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.uv_index).uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.6.sp,
+                ),
+                color = colors.softInk,
+                maxLines = 1,
+            )
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

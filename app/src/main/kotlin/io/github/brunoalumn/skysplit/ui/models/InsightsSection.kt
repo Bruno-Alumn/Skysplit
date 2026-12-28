@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +32,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -40,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
@@ -110,7 +115,7 @@ fun InsightsSection(
     Column(modifier = modifier.fillMaxWidth()) {
         // Row 1: Biggest Split
         val splitValue = if (split != null) {
-            "${formatDayAndTime(split.epochMillis, tzId, use24Hour)} · ${formatSpread(split.spread, split.metric, settings)}"
+            "${formatEditorialDayAndTime(split.epochMillis, tzId, use24Hour)} · ${formatSpread(split.spread, split.metric, settings)}"
         } else {
             stringResource(R.string.models_agree)
         }
@@ -145,7 +150,7 @@ fun InsightsSection(
 
         // Row 2: Best Outdoor Window
         val windowValue = if (window != null) {
-            formatTimeRange(window.startMillis, window.endMillis, tzId, use24Hour)
+            formatEditorialTimeRange(window.startMillis, window.endMillis, tzId, use24Hour)
         } else {
             stringResource(R.string.no_outdoor_window)
         }
@@ -181,50 +186,89 @@ fun InsightsSection(
             onClick = { windowStartIndex?.let(onJumpToHour) },
         )
 
-        // Subtle OutdoorPreset strip
-        Row(
+        // Compact OutdoorPreset strip: 28dp visual pills inside invisible 48dp touch boxes + soft edge fade
+        val presetScrollState = rememberScrollState()
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .selectableGroup()
-                .padding(top = 2.dp, bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(bottom = 4.dp),
         ) {
-            OutdoorPreset.entries.forEach { preset ->
-                key(preset) {
-                    val active = preset == settings.outdoorPreset
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(CircleShape)
-                            .background(if (active) colors.strongWash else colors.wash.copy(alpha = 0.55f))
-                            .semantics { selected = active }
-                            .clickable(
-                                role = Role.RadioButton,
-                                onClick = {
-                                    if (preset == OutdoorPreset.CUSTOM && active) {
-                                        isEditingCustom = !isEditingCustom
-                                    } else {
-                                        if (preset == OutdoorPreset.CUSTOM) isEditingCustom = true
-                                        onSelectOutdoorPreset(preset)
-                                    }
-                                },
-                            )
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = preset.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = if (active) colors.ink else colors.softInk,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(presetScrollState)
+                    .selectableGroup()
+                    .padding(end = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutdoorPreset.entries.forEach { preset ->
+                    key(preset) {
+                        val active = preset == settings.outdoorPreset
+                        val pillBg = when {
+                            active && colors.isDark -> colors.strongWash
+                            active -> colors.strongWash
+                            else -> Color.Transparent
+                        }
+                        val pillBorder = when {
+                            active -> colors.strongLine
+                            else -> colors.hairline
+                        }
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .semantics { selected = active }
+                                .clickable(
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        if (preset == OutdoorPreset.CUSTOM && active) {
+                                            isEditingCustom = !isEditingCustom
+                                        } else {
+                                            if (preset == OutdoorPreset.CUSTOM) isEditingCustom = true
+                                            onSelectOutdoorPreset(preset)
+                                        }
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 28.dp)
+                                    .clip(CircleShape)
+                                    .background(pillBg)
+                                    .border(0.75.dp, pillBorder, CircleShape)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (active) colors.ink else colors.softInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
                     }
                 }
+            }
+
+            if (presetScrollState.canScrollForward) {
+                val fadeColors = if (isRtl) {
+                    listOf(colors.paper, Color.Transparent)
+                } else {
+                    listOf(Color.Transparent, colors.paper)
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(32.dp)
+                        .heightIn(min = 48.dp)
+                        .background(Brush.horizontalGradient(fadeColors)),
+                )
             }
         }
 
@@ -396,7 +440,7 @@ private fun <T> ThresholdChipGroup(
                 .fillMaxWidth()
                 .selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             options.forEach { (value, text) ->
                 val active = value == selected
@@ -406,26 +450,32 @@ private fun <T> ThresholdChipGroup(
                 Box(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .clip(CircleShape)
-                        .background(if (active) colors.ink else colors.paper)
-                        .border(1.dp, if (active) colors.ink else colors.hairline, CircleShape)
                         .semantics {
                             this.selected = active
                             contentDescription = "$label: $spokenText"
                         }
-                        .clickable(role = Role.RadioButton) { onSelect(value) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .clickable(role = Role.RadioButton) { onSelect(value) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
-                        color = if (active) colors.paper else colors.ink,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 28.dp)
+                            .clip(CircleShape)
+                            .background(if (active) colors.strongWash else colors.paper)
+                            .border(0.75.dp, if (active) colors.strongLine else colors.hairline, CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (active) colors.ink else colors.softInk,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }

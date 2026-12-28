@@ -371,6 +371,45 @@ internal fun formatHourShort(
     clockFormat = if (use24Hour) ClockFormat.H24 else ClockFormat.H12,
 )
 
+/** Unified clock grammar for chart X-axis ticks (`6 AM` / `12 PM` in 12h, `06:00` in 24h). */
+internal fun formatChartAxisHour(
+    epochMillis: Long,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String = Formatters.formatClockTime(
+    epochMillis = epochMillis,
+    timeZone = cityTimeZone(timeZoneId),
+    clockFormat = if (use24Hour) ClockFormat.H24 else ClockFormat.H12,
+)
+
+/** Unified editorial day + clock time (`Tue 5 AM` / `Tue 05:00`, omitting redundant `:00` in 12h). */
+internal fun formatEditorialDayAndTime(
+    epochMillis: Long,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    val day = formatWeekday(epochMillis, timeZoneId, short = true)
+    val clock = Formatters.formatClockTime(
+        epochMillis = epochMillis,
+        timeZone = cityTimeZone(timeZoneId),
+        clockFormat = if (use24Hour) ClockFormat.H24 else ClockFormat.H12,
+    )
+    return "$day $clock"
+}
+
+/** Unified editorial time range (`Mon 9 AM–6 PM` / `Mon 09:00–18:00`, matching chart & Insights). */
+internal fun formatEditorialTimeRange(
+    startMillis: Long,
+    endMillis: Long,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String = Formatters.formatTimeRange(
+    startMillis = startMillis,
+    endMillis = endMillis,
+    timeZone = cityTimeZone(timeZoneId),
+    clockFormat = if (use24Hour) ClockFormat.H24 else ClockFormat.H12,
+)
+
 internal fun formatClockTime(
     epochMillis: Long,
     timeZoneId: String,

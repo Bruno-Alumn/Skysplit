@@ -146,20 +146,12 @@ fun CitySheet(
         ForecastEndpoints.sanitizeGeocodingQuery(state.citySearchQuery)
     }
 
-    SkysplitBottomSheet(onDismiss = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            SheetHeader(
-                title = "Cities",
-                onDismiss = onDismiss,
-            )
-
+    SkysplitScrollableSheet(
+        title = "Cities",
+        onDismiss = onDismiss,
+        bodySpacing = 14.dp,
+        bottomPadding = 24.dp,
+    ) {
             // Instant search input with clear button & progress indicator
             MinimalTextField(
                 value = state.citySearchQuery,
@@ -204,7 +196,7 @@ fun CitySheet(
                 },
             )
 
-            // Prominent one-tap Current Location row
+            // Hairline-editorial Current Location row (matches SavedCityRow — zero wash card stack)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val currentLocationCity = state.currentLocationCity
                     ?: state.activeCity?.takeIf { state.isUsingCurrentLocation }
@@ -226,25 +218,18 @@ fun CitySheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .sizeIn(minHeight = 56.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.wash)
-                        .border(
-                            width = 1.dp,
-                            color = if (state.isUsingCurrentLocation) colors.ink else colors.hairline,
-                            shape = RoundedCornerShape(16.dp),
-                        )
                         .clickable(role = Role.Button, onClick = onRequestOrUseCurrentLocation)
                         .semantics(mergeDescendants = true) {
                             selected = state.isUsingCurrentLocation
                             contentDescription = currentLocCd
                             stateDescription = if (state.isUsingCurrentLocation) "Active" else "Not active"
                         }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TargetLocationGlyph(
-                        color = colors.ink,
+                        color = if (state.isUsingCurrentLocation) colors.ink else colors.softInk,
                         size = 18.dp,
                     )
                     Column(
@@ -253,7 +238,9 @@ fun CitySheet(
                     ) {
                         Text(
                             text = "Current location",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = if (state.isUsingCurrentLocation) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
                             color = colors.ink,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -298,7 +285,7 @@ fun CitySheet(
                         text = "Location permission denied. Grant access in system settings or pick a city below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.caution,
-                        modifier = Modifier.padding(horizontal = 4.dp),
+                        modifier = Modifier.padding(bottom = 4.dp),
                     )
                 }
             }
@@ -375,35 +362,80 @@ fun CitySheet(
                 }
             }
 
-            // Saved cities list or calm empty/onboarding prompt
+            // Saved cities list — reflects active default city cleanly without false empty card-soup
             if (state.savedCities.isEmpty() && state.citySearchQuery.isBlank()) {
+                val activeFallbackCity = state.activeCity?.takeIf { !state.isUsingCurrentLocation }
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.wash)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-                        .semantics(mergeDescendants = true) {}
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "No saved cities yet",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                        color = colors.ink,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    Text(
-                        text = "Search above to add cities and compare models side by side. Swipe the city name in the top bar anytime to switch.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.softInk,
-                    )
-                }
-            } else if (state.savedCities.isNotEmpty()) {
-                if (state.citySearchQuery.isNotBlank()) {
+                if (activeFallbackCity != null) {
+                    SheetSectionLabel(text = "Active")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .sizeIn(minHeight = 56.dp)
+                            .clickable(role = Role.Button) { onDismiss() }
+                            .semantics(mergeDescendants = true) {
+                                selected = true
+                                stateDescription = "Active"
+                            }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier.size(10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.ink),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = activeFallbackCity.name,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.ink,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (activeFallbackCity.subtitle.isNotBlank()) {
+                                Text(
+                                    text = activeFallbackCity.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.softInk,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        state.cityGlances[activeFallbackCity.id]?.let { glance ->
+                            CityGlancePreview(
+                                glance = glance,
+                                timeZoneId = activeFallbackCity.timeZoneId,
+                                tempUnit = tempUnit,
+                                use24Hour = use24Hour,
+                            )
+                        }
+                    }
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 }
+                Text(
+                    text = if (activeFallbackCity != null) {
+                        "Search above to add more cities. Swipe the city name in the top bar anytime to switch."
+                    } else {
+                        "Search above to add cities and compare models side by side."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.softInk,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            } else if (state.savedCities.isNotEmpty()) {
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 SheetSectionLabel(text = "Saved")
                 Column(modifier = Modifier.fillMaxWidth()) {
                     state.savedCities.forEachIndexed { index, city ->
@@ -426,7 +458,6 @@ fun CitySheet(
                     }
                 }
             }
-        }
     }
 }
 

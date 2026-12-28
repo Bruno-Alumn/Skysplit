@@ -2,6 +2,7 @@ package io.github.brunoalumn.skysplit.ui.models
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -35,6 +36,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -614,23 +616,30 @@ fun SelectedDayBanner(
             )
         }
 
-        Row(
+        Box(
             modifier = Modifier
                 .heightIn(min = 48.dp)
-                .clip(CircleShape)
-                .background(colors.wash)
-                .clickable(role = Role.Button, onClick = onBackTo48h)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .clickable(role = Role.Button, onClick = onBackTo48h),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = stringResource(R.string.back_to_48h),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = colors.ink,
-                maxLines = 1,
-            )
-            CloseGlyph(color = colors.softInk, size = 11.dp)
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 28.dp)
+                    .clip(CircleShape)
+                    .background(colors.wash)
+                    .border(0.75.dp, colors.hairline, CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.back_to_48h),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                    maxLines = 1,
+                )
+                CloseGlyph(color = colors.softInk, size = 10.dp)
+            }
         }
     }
 }
@@ -700,12 +709,12 @@ fun MultiModelChart(
     val markerStroke = remember(density) { with(density) { Stroke(width = 1.25.dp.toPx()) } }
     val modelStroke = remember(density) {
         with(density) {
-            Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         }
     }
     val focusedModelStroke = remember(density) {
         with(density) {
-            Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         }
     }
     val consensusStroke = focusedModelStroke
@@ -725,7 +734,14 @@ fun MultiModelChart(
 
     val locale = LocalLocale.current.platformLocale
 
-    // Pre-measure Y-tick TextLayoutResults outside Canvas draw loop (zero per-frame text measurement).
+    // Pre-measure Y-tick TextLayoutResults & Y-axis unit header outside Canvas draw loop.
+    val yUnitStyle = MaterialTheme.typography.labelSmall.copy(
+        fontWeight = FontWeight.Medium,
+        color = colors.softInk,
+    )
+    val measuredYUnit = remember(metric, settings.tempUnit, settings.windUnit, settings.precipUnit, yUnitStyle, density) {
+        textMeasurer.measure(unitLabel(metric, settings), yUnitStyle)
+    }
     val measuredYTicks = remember(axisStyle, density, chartData.scale, locale) {
         chartData.scale.ticks.map { tick ->
             val formatted = formatChartTick(tick, chartData.scale.decimals, locale)
@@ -735,11 +751,13 @@ fun MultiModelChart(
     val axisHeightPx = remember(axisStyle, density) {
         textMeasurer.measure("00", axisStyle).size.height.toFloat()
     }
-    val yAxisWidthPx = remember(measuredYTicks, density) {
-        val widest = measuredYTicks.maxOfOrNull { it.second.size.width } ?: 28
+    val yAxisWidthPx = remember(measuredYTicks, measuredYUnit, density) {
+        val widestTick = measuredYTicks.maxOfOrNull { it.second.size.width } ?: 28
+        val widest = maxOf(widestTick, measuredYUnit.size.width)
         widest.toFloat() + with(density) { 10.dp.toPx() }
     }
-    val topPadPx = (axisHeightPx * 0.55f).coerceAtLeast(with(density) { 8.dp.toPx() })
+    val topPadPx = (measuredYUnit.size.height + axisHeightPx * 0.65f + with(density) { 4.dp.toPx() })
+        .coerceAtLeast(with(density) { 18.dp.toPx() })
     val bottomPadPx = axisHeightPx + with(density) { 10.dp.toPx() }
     val rightPadPx = with(density) { 8.dp.toPx() }
 
@@ -763,8 +781,8 @@ fun MultiModelChart(
             val isMidnight = i > 0 && hourOfDay == 0
             val label = when {
                 isMidnight -> formatWeekday(epoch, tzId, short = true)
-                i == 0 -> if (!window.isSingleDay) "Now" else formatHourShort(epoch, tzId, use24Hour)
-                hourOfDay % step == 0 -> formatHourShort(epoch, tzId, use24Hour)
+                i == 0 -> if (!window.isSingleDay) "Now" else formatChartAxisHour(epoch, tzId, use24Hour)
+                hourOfDay % step == 0 -> formatChartAxisHour(epoch, tzId, use24Hour)
                 else -> null
             }
             val measured = label?.let { textMeasurer.measure(it, if (isMidnight) dayAxisStyle else axisStyle) }
@@ -950,12 +968,24 @@ fun MultiModelChart(
                 )
             }
 
-            // 2. Horizontal hairline grid + pre-measured Y-axis labels (collision-free at 2x font / narrow / RTL)
+            // 2. Horizontal hairline grid + Y-axis unit header + pre-measured Y-axis labels
             val hairlinePx = 1.dp.toPx()
             val yLabelGapPx = 2.dp.toPx()
             val yAxisPadPx = 8.dp.toPx()
             val topTickIdx = measuredYTicks.lastIndex
             var lastDrawnBottom = Float.NEGATIVE_INFINITY
+
+            // Active unit label (°C / °F / km/h / mm / %) pinned cleanly atop the Y-axis column
+            val unitX = if (isRtl) {
+                (bounds.yAxisLeft + yAxisPadPx).coerceIn(0f, (size.width - measuredYUnit.size.width).coerceAtLeast(0f))
+            } else {
+                (bounds.yAxisRight - measuredYUnit.size.width - yAxisPadPx)
+                    .coerceIn(0f, (size.width - measuredYUnit.size.width).coerceAtLeast(0f))
+            }
+            val unitY = 0f
+            drawText(measuredYUnit, topLeft = Offset(unitX, unitY))
+            lastDrawnBottom = unitY + measuredYUnit.size.height
+
             val minBottomTickTop = if (measuredYTicks.size >= 2) {
                 val (bottomTick, bottomMeasured) = measuredYTicks[0]
                 val by = plotBottom - plotHeight * ((bottomTick - scale.lower) / span).toFloat()
@@ -1266,13 +1296,14 @@ fun MultiModelChart(
                 drawPath(linePath, color = color, style = stroke)
             }
 
-            // 6. Thin per-model lines (emphasize focused model & dim peers when comparing against consensus)
-            val modelIsolatedR = 2.2.dp.toPx()
+            // 6. Thin per-model lines (dial unfocused curves to 0.68–0.72 alpha so consensus + spread lead)
+            val modelIsolatedR = 2.dp.toPx()
+            val unfocusedModelAlpha = if (colors.isDark) 0.72f else 0.68f
             for (mIdx in chartData.models.indices) {
                 if (mIdx == focusedModelIdx) continue
                 val model = chartData.models[mIdx]
                 val mColor = colors.modelColor(model).copy(
-                    alpha = if (focusedModelIdx != null) 0.24f else 1f,
+                    alpha = if (focusedModelIdx != null) 0.22f else unfocusedModelAlpha,
                 )
                 drawSegmentedSeries(chartData.modelSeries[mIdx], mColor, modelStroke, modelIsolatedR)
             }
@@ -1466,6 +1497,7 @@ fun ChartThumbControls(
     onOpenModels: () -> Unit,
     onShare: () -> Unit,
     modifier: Modifier = Modifier,
+    activeModelCount: Int = enabledModelCount,
 ) {
     val colors = LocalSkysplitColors.current
     val haptic = LocalHapticFeedback.current
@@ -1474,52 +1506,70 @@ fun ChartThumbControls(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Underline word switcher
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MetricKind.entries.forEach { metric ->
-                val isSelected = metric == selectedMetric
-                Column(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .semantics { selected = isSelected }
-                        .clickable(
-                            role = Role.Tab,
-                            onClick = {
-                                if (!isSelected) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectMetric(metric)
-                                }
-                            },
-                        )
-                        .padding(horizontal = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text(
-                        text = metric.label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        ),
-                        color = if (isSelected) colors.ink else colors.softInk,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    Spacer(modifier = Modifier.weight(1f))
-                    Box(
+        // Underline word switcher (compact spacing + soft trailing fade on narrow split panes)
+        val metricScrollState = rememberScrollState()
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(metricScrollState)
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MetricKind.entries.forEach { metric ->
+                    val isSelected = metric == selectedMetric
+                    Column(
                         modifier = Modifier
-                            .width(24.dp)
-                            .height(2.dp)
-                            .background(if (isSelected) colors.ink else Color.Transparent),
-                    )
+                            .heightIn(min = 48.dp)
+                            .semantics { selected = isSelected }
+                            .clickable(
+                                role = Role.Tab,
+                                onClick = {
+                                    if (!isSelected) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectMetric(metric)
+                                    }
+                                },
+                            )
+                            .padding(horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = metric.label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (isSelected) colors.ink else colors.softInk,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .width(24.dp)
+                                .height(2.dp)
+                                .background(if (isSelected) colors.ink else Color.Transparent),
+                        )
+                    }
                 }
+            }
+            if (metricScrollState.canScrollForward) {
+                val fadeColors = if (isRtl) {
+                    listOf(colors.paper, Color.Transparent)
+                } else {
+                    listOf(Color.Transparent, colors.paper)
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(24.dp)
+                        .heightIn(min = 48.dp)
+                        .background(Brush.horizontalGradient(fadeColors)),
+                )
             }
         }
 
@@ -1542,8 +1592,13 @@ fun ChartThumbControls(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 SlidersGlyph(color = colors.ink, size = 15.dp)
+                val countSuffix = if (activeModelCount in 1 until enabledModelCount) {
+                    "$activeModelCount/$enabledModelCount"
+                } else {
+                    "$enabledModelCount"
+                }
                 Text(
-                    text = "${stringResource(R.string.action_models)} ($enabledModelCount)",
+                    text = "${stringResource(R.string.action_models)} ($countSuffix)",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                     color = colors.ink,
                     maxLines = 1,

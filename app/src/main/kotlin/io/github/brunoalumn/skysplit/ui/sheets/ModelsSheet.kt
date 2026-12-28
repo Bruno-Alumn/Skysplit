@@ -63,21 +63,13 @@ fun ModelsSheet(
         }
     }
 
-    SkysplitBottomSheet(onDismiss = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            SheetHeader(
-                title = "Weather models",
-                subtitle = "${enabledModels.size} of ${WeatherModel.entries.size} enabled",
-                onDismiss = onDismiss,
-            )
-
+    SkysplitScrollableSheet(
+        title = "Weather models",
+        subtitle = "${enabledModels.size} of ${WeatherModel.entries.size} enabled",
+        onDismiss = onDismiss,
+        bodySpacing = 12.dp,
+        bottomPadding = 24.dp,
+    ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 WeatherModel.entries.forEachIndexed { index, model ->
                     key(model) {
@@ -252,6 +244,5 @@ fun ModelsSheet(
                 enabled = enabledModels != WeatherModel.defaultEnabled,
                 modifier = Modifier.fillMaxWidth(),
             )
-        }
     }
 }

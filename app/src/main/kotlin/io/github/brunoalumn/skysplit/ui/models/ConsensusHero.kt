@@ -351,7 +351,7 @@ private fun PinnedScrubReadout(
 ) {
     val colors = LocalSkysplitColors.current
     val tzId = comparison.city.timeZoneId
-    val timeLabel = formatDayAndTime(hour.epochMillis, tzId, use24Hour)
+    val timeLabel = formatEditorialDayAndTime(hour.epochMillis, tzId, use24Hour)
     val envelope = hour.envelopeFor(metric)
     val consensusText = envelope?.median?.let { formatMetricValue(it, metric, settings) } ?: "–"
     val spreadText = envelope?.takeIf { it.count >= 2 }?.let {
@@ -384,23 +384,30 @@ private fun PinnedScrubReadout(
             }
 
             if (showClearChip) {
-                Row(
+                Box(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .clip(CircleShape)
-                        .background(colors.wash)
                         .clickable(role = Role.Button, onClick = onClear)
-                        .semantics { contentDescription = "Clear selected hour" }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        .semantics { contentDescription = "Clear selected hour" },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = stringResource(R.string.action_close),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.softInk,
-                    )
-                    CloseGlyph(color = colors.softInk, size = 11.dp)
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 28.dp)
+                            .clip(CircleShape)
+                            .background(colors.wash)
+                            .border(0.75.dp, colors.hairline, CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_close),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.softInk,
+                        )
+                        CloseGlyph(color = colors.softInk, size = 11.dp)
+                    }
                 }
             }
         }
@@ -537,41 +544,48 @@ private fun FocusedModelDeltaStrip(
         "${model.shortName} · No data at this hour"
     }
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(CircleShape)
-            .background(modelColor.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
-            .border(0.75.dp, modelColor.copy(alpha = if (colors.isDark) 0.42f else 0.28f), CircleShape)
             .clickable(role = Role.Button, onClick = onClear)
             .semantics(mergeDescendants = true) {
                 contentDescription = "$valueSummary. Tap to clear model comparison."
-            }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+            },
+        contentAlignment = Alignment.CenterStart,
     ) {
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 30.dp)
+                .clip(CircleShape)
+                .background(modelColor.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                .border(0.75.dp, modelColor.copy(alpha = if (colors.isDark) 0.42f else 0.28f), CircleShape)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(modelColor),
-            )
-            Text(
-                text = valueSummary,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(modelColor),
+                )
+                Text(
+                    text = valueSummary,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            CloseGlyph(color = colors.softInk, size = 11.dp)
         }
-        CloseGlyph(color = colors.softInk, size = 11.dp)
     }
 }
 
@@ -589,7 +603,7 @@ private fun ModelValuesStrip(
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         comparison.models.forEach { model ->
             key(model) {
@@ -615,12 +629,9 @@ private fun ModelValuesStrip(
                     else -> colors.hairline
                 }
 
-                Row(
+                Box(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .clip(CircleShape)
-                        .background(bgColor)
-                        .border(0.75.dp, borderColor, CircleShape)
                         .clickable(role = Role.Button, onClick = { onToggleFocusedModel(model) })
                         .semantics {
                             selected = isFocused
@@ -630,36 +641,45 @@ private fun ModelValuesStrip(
                                 if (deltaStr != null) append(", $deltaStr versus consensus")
                                 else append(". Tap to compare against consensus")
                             }
-                        }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(7.dp)
+                            .heightIn(min = 28.dp)
                             .clip(CircleShape)
-                            .background(modelColor.copy(alpha = contentAlpha)),
-                    )
-                    Text(
-                        text = model.shortName,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = (if (isFocused) colors.ink else colors.softInk).copy(alpha = contentAlpha),
-                        maxLines = 1,
-                    )
-                    Text(
-                        text = valueStr,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.ink.copy(alpha = contentAlpha),
-                        maxLines = 1,
-                    )
-                    if (deltaStr != null) {
+                            .background(bgColor)
+                            .border(0.75.dp, borderColor, CircleShape)
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.5.dp)
+                                .clip(CircleShape)
+                                .background(modelColor.copy(alpha = contentAlpha)),
+                        )
                         Text(
-                            text = deltaStr,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = modelColor,
+                            text = model.shortName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = (if (isFocused) colors.ink else colors.softInk).copy(alpha = contentAlpha),
                             maxLines = 1,
                         )
+                        Text(
+                            text = valueStr,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.ink.copy(alpha = contentAlpha),
+                            maxLines = 1,
+                        )
+                        if (deltaStr != null) {
+                            Text(
+                                text = deltaStr,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = modelColor,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }

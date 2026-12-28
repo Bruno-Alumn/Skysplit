@@ -515,6 +515,7 @@ private fun CompactModelsContent(
                 ChartThumbControls(
                     selectedMetric = state.selectedMetric,
                     enabledModelCount = state.settings.enabledModels.size,
+                    activeModelCount = comparison.models.size,
                     onSelectMetric = callbacks.onSelectMetric,
                     onOpenModels = onOpenModels,
                     onShare = onShareClick,
@@ -549,7 +550,10 @@ private fun CompactModelsContent(
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
 
-            if (comparison.rainTimeline != null && comparison.rainTimeline.rows.isNotEmpty()) {
+            if (comparison.rainTimeline != null &&
+                comparison.rainTimeline.rows.isNotEmpty() &&
+                !comparison.rainTimeline.isDry
+            ) {
                 item(key = "rain_timeline") {
                     RainTimelineSection(
                         comparison = comparison,
@@ -631,8 +635,8 @@ private fun WideSplitModelsContent(
     val hingeGap = posture.hingeBoundsDp
         ?.let { (it.right - it.left).coerceIn(16.dp, 64.dp) }
         ?: 1.dp
-    val leftWeight = posture.splitRatio.coerceIn(0.40f, 0.56f)
-    val rightWeight = (1f - leftWeight).coerceAtLeast(0.40f)
+    val leftWeight = posture.splitRatio.coerceIn(0.42f, 0.54f)
+    val rightWeight = (1f - leftWeight).coerceAtLeast(0.42f)
 
     Row(modifier = Modifier.fillMaxSize()) {
         // Left pane: Hero + Chart + Thumb Controls
@@ -641,7 +645,7 @@ private fun WideSplitModelsContent(
                 .weight(leftWeight)
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 22.dp, end = 18.dp, top = 16.dp, bottom = 96.dp)
+                .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 108.dp)
                 .navigationBarsPadding(),
         ) {
             OfflineOrPartialBanner(
@@ -715,6 +719,7 @@ private fun WideSplitModelsContent(
             ChartThumbControls(
                 selectedMetric = state.selectedMetric,
                 enabledModelCount = state.settings.enabledModels.size,
+                activeModelCount = comparison.models.size,
                 onSelectMetric = callbacks.onSelectMetric,
                 onOpenModels = onOpenModels,
                 onShare = onShareClick,
@@ -739,10 +744,10 @@ private fun WideSplitModelsContent(
                 .weight(rightWeight)
                 .fillMaxHeight(),
             contentPadding = PaddingValues(
-                start = 18.dp,
-                end = 22.dp,
+                start = 16.dp,
+                end = 20.dp,
                 top = 12.dp,
-                bottom = 96.dp,
+                bottom = 108.dp,
             ),
         ) {
             item(key = "wide_insights") {
@@ -772,7 +777,10 @@ private fun WideSplitModelsContent(
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
 
-            if (comparison.rainTimeline != null && comparison.rainTimeline.rows.isNotEmpty()) {
+            if (comparison.rainTimeline != null &&
+                comparison.rainTimeline.rows.isNotEmpty() &&
+                !comparison.rainTimeline.isDry
+            ) {
                 item(key = "wide_rain") {
                     RainTimelineSection(
                         comparison = comparison,
@@ -961,6 +969,7 @@ private fun TabletopModelsContent(
                 ChartThumbControls(
                     selectedMetric = state.selectedMetric,
                     enabledModelCount = state.settings.enabledModels.size,
+                    activeModelCount = comparison.models.size,
                     onSelectMetric = callbacks.onSelectMetric,
                     onOpenModels = onOpenModels,
                     onShare = onShareClick,
@@ -995,7 +1004,10 @@ private fun TabletopModelsContent(
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
 
-            if (comparison.rainTimeline != null && comparison.rainTimeline.rows.isNotEmpty()) {
+            if (comparison.rainTimeline != null &&
+                comparison.rainTimeline.rows.isNotEmpty() &&
+                !comparison.rainTimeline.isDry
+            ) {
                 item(key = "tabletop_rain") {
                     RainTimelineSection(
                         comparison = comparison,

@@ -16,6 +16,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
@@ -116,8 +117,7 @@ internal fun RadarWindLayer(
     val dirX = dirVector.first
     val dirY = dirVector.second
 
-    val strokeColor = if (colors.isDark) Color(0xFFF4F5F6) else Color(0xFF0D1014)
-    val haloColor = if (colors.isDark) Color.Black else Color.White
+    val strokeColor = if (colors.isDark) Color(0xFFE6ECF5) else Color(0xFF1A222D)
 
     Canvas(modifier = modifier) {
         val w = size.width
@@ -129,16 +129,15 @@ internal fun RadarWindLayer(
         ) ?: return@Canvas
 
         val travelPx = visuals.travelPx
-        val baseStreakPx = visuals.baseStreakPx
+        val baseStreakPx = visuals.baseStreakPx * 0.85f
         val cycleSpeed = visuals.cycleSpeed
-        val maxAlpha = (if (colors.isDark) 0.44f else 0.34f) + visuals.intensityFraction * 0.14f
-        val mainStrokeWidth = (1.6f + visuals.intensityFraction * 0.45f).dp.toPx()
-        val haloStrokeWidth = mainStrokeWidth * 2f
+        val maxAlpha = (if (colors.isDark) 0.28f else 0.22f) + visuals.intensityFraction * 0.12f
+        val mainStrokeWidth = (1.15f + visuals.intensityFraction * 0.35f).dp.toPx()
 
         for (seed in seeds) {
             val progress = (seed.phaseOffset + elapsedSeconds * cycleSpeed) % 1f
             val envelope = sin(progress * PI).toFloat().coerceIn(0f, 1f)
-            val alpha = (envelope * maxAlpha).coerceIn(0f, 0.72f)
+            val alpha = (envelope * maxAlpha).coerceIn(0f, 0.44f)
             if (alpha <= 0.02f) continue
 
             val anchorX = seed.xFrac * w
@@ -148,22 +147,20 @@ internal fun RadarWindLayer(
             val headX = anchorX + dirX * shift
             val headY = anchorY + dirY * shift
             val tailLength = (baseStreakPx * seed.lengthFactor * (0.45f + 0.55f * envelope))
-                .coerceAtMost(minOf(w, h) * 0.30f)
+                .coerceAtMost(minOf(w, h) * 0.22f)
             val tailX = headX - dirX * tailLength
             val tailY = headY - dirY * tailLength
 
             val start = Offset(tailX, tailY)
             val end = Offset(headX, headY)
 
+            // Tapered streak fading smoothly from transparent tail to soft luminous head
             drawLine(
-                color = haloColor.copy(alpha = alpha * 0.48f),
-                start = start,
-                end = end,
-                strokeWidth = haloStrokeWidth,
-                cap = StrokeCap.Round,
-            )
-            drawLine(
-                color = strokeColor.copy(alpha = alpha),
+                brush = Brush.linearGradient(
+                    colors = listOf(Color.Transparent, strokeColor.copy(alpha = alpha)),
+                    start = start,
+                    end = end,
+                ),
                 start = start,
                 end = end,
                 strokeWidth = mainStrokeWidth,

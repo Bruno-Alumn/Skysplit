@@ -42,8 +42,8 @@ enum class WeatherModel(
         provider = "NOAA",
         resolutionLabel = "3–25 km",
         stepHours = 1,
-        lightColorArgb = 0xFFEB6834,
-        darkColorArgb = 0xFFF07846,
+        lightColorArgb = 0xFFE05A2B,
+        darkColorArgb = 0xFFF27549,
     ),
     ICON(
         wireId = "icon",
@@ -53,8 +53,8 @@ enum class WeatherModel(
         provider = "Deutscher Wetterdienst",
         resolutionLabel = "2–11 km",
         stepHours = 1,
-        lightColorArgb = 0xFF1BAF7A,
-        darkColorArgb = 0xFF28C48B,
+        lightColorArgb = 0xFF16A394,
+        darkColorArgb = 0xFF2CC4B4,
     ),
     METEO_FRANCE(
         wireId = "meteofrance",
@@ -64,8 +64,8 @@ enum class WeatherModel(
         provider = "ARPEGE / AROME",
         resolutionLabel = "1.5–25 km",
         stepHours = 1,
-        lightColorArgb = 0xFFD99000,
-        darkColorArgb = 0xFFE8A825,
+        lightColorArgb = 0xFFD49B00,
+        darkColorArgb = 0xFFEBB424,
     ),
     MET_NORWAY(
         wireId = "metno",
@@ -86,8 +86,8 @@ enum class WeatherModel(
         provider = "Environment Canada",
         resolutionLabel = "2.5–15 km",
         stepHours = 1,
-        lightColorArgb = 0xFF1A8F3C,
-        darkColorArgb = 0xFF49C96E,
+        lightColorArgb = 0xFF5C8A3C,
+        darkColorArgb = 0xFF7CB856,
     ),
     AEMET(
         wireId = "aemet",

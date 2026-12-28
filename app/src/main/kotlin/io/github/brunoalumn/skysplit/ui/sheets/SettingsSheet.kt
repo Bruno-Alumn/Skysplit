@@ -266,20 +266,12 @@ fun SettingsSheet(
         }
     }
 
-    SkysplitBottomSheet(onDismiss = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(start = 24.dp, end = 24.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            SheetHeader(
-                title = "Settings",
-                onDismiss = onDismiss,
-            )
-
+    SkysplitScrollableSheet(
+        title = "Settings",
+        onDismiss = onDismiss,
+        bodySpacing = 20.dp,
+        bottomPadding = 28.dp,
+    ) {
             // 1. APPEARANCE
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SheetSectionLabel(text = "Appearance")
@@ -516,8 +508,8 @@ fun SettingsSheet(
                 SheetSectionLabel(text = "Tailscale sync")
 
                 SettingsToggleRow(
-                    title = "Tailscale sync",
-                    subtitle = "Sync cities, models, units, accuracy mesh, and AEMET key across your tailnet",
+                    title = "Sync across devices",
+                    subtitle = "Cities, models, units, accuracy mesh, and AEMET key across your tailnet",
                     checked = syncState.isEnabled,
                     onCheckedChange = onSetSyncEnabled,
                 )
@@ -636,14 +628,23 @@ fun SettingsSheet(
                         }
                     }
 
-                    // Prominent one-tap Sync Tailnet Now button + concise status / actionable error
+                    // Calm Sync Tailnet Now CTA: demoted to disabled outline while offline
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MinimalPrimaryButton(
-                            label = if (syncState.isSyncing) "Syncing tailnet…" else "Sync Tailnet Now",
-                            enabled = !syncState.isSyncing,
-                            onClick = onSyncNow,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        if (isTailscaleConnected) {
+                            MinimalOutlineButton(
+                                label = if (syncState.isSyncing) "Syncing tailnet…" else "Sync Tailnet Now",
+                                enabled = !syncState.isSyncing,
+                                onClick = onSyncNow,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            MinimalOutlineButton(
+                                label = "Sync Tailnet Now",
+                                enabled = false,
+                                onClick = onSyncNow,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         val syncErr = syncState.lastError?.takeIf { it.isNotBlank() }
                         val syncSummary = syncState.lastSummary?.takeIf { it.isNotBlank() }
                         if (syncErr != null) {
@@ -1009,183 +1010,181 @@ fun SettingsSheet(
 
             HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
-            // 5. AEMET API KEY (always accessible even if Tailscale Sync is disabled)
+            // 5. AEMET API KEY (flattened directly onto sheetSurface — zero wash-in-wash box)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SheetSectionLabel(text = "AEMET Spain")
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.wash)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "AEMET OpenData key",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                                color = colors.ink,
-                            )
-                            Text(
-                                text = if (syncState.isEnabled && syncState.syncApiKeys) {
-                                    "Unlocks Spain 1 h model · syncs across your tailnet"
-                                } else {
-                                    "Unlocks Spain 1 h high-resolution model"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.softInk,
-                            )
-                        }
-
-                        val syncedFrom = syncState.aemetKeySyncedFromPeer?.trim()?.takeIf { it.isNotEmpty() }
-                        val badgeText = when {
-                            !syncState.hasAemetKey -> "Not set"
-                            syncedFrom != null -> "Synced · $syncedFrom"
-                            else -> "Saved"
-                        }
-                        val badgeColor = if (syncState.hasAemetKey) colors.positive else colors.softInk
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .border(1.dp, badgeColor.copy(alpha = 0.45f), CircleShape)
-                                .padding(horizontal = 9.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = badgeColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-
-                    if (syncState.hasAemetKey && syncState.aemetApiKeyPreview.isNotBlank()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = syncState.aemetApiKeyPreview,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.softInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp),
-                            )
-                            MinimalOutlineButton(
-                                label = "Clear",
-                                onClick = {
-                                    actions.setAemetApiKey("")
-                                    aemetFeedback = "Key cleared"
-                                },
-                            )
-                        }
-                    }
-
-                    if (useStackedFields) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            MinimalTextField(
-                                value = aemetKeyDraft,
-                                onValueChange = { aemetKeyDraft = it },
-                                placeholder = if (syncState.hasAemetKey) "Replace AEMET API key" else "Paste AEMET OpenData key",
-                                isSecret = true,
-                                revealSecret = showAemetDraft,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                onKeyboardAction = { submitAemetKey() },
-                                modifier = Modifier.fillMaxWidth(),
-                                trailing = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(CircleShape)
-                                            .clickable(role = Role.Button) { showAemetDraft = !showAemetDraft }
-                                            .semantics {
-                                                contentDescription = if (showAemetDraft) "Hide AEMET key" else "Show AEMET key"
-                                                stateDescription = if (showAemetDraft) "Visible" else "Hidden"
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        VisibilityGlyph(
-                                            visible = showAemetDraft,
-                                            color = colors.softInk,
-                                            size = 18.dp,
-                                        )
-                                    }
-                                },
-                            )
-                            MinimalOutlineButton(
-                                label = "Save key",
-                                enabled = aemetKeyDraft.trim().isNotEmpty(),
-                                onClick = ::submitAemetKey,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            MinimalTextField(
-                                value = aemetKeyDraft,
-                                onValueChange = { aemetKeyDraft = it },
-                                placeholder = if (syncState.hasAemetKey) "Replace AEMET API key" else "Paste AEMET OpenData key",
-                                isSecret = true,
-                                revealSecret = showAemetDraft,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                onKeyboardAction = { submitAemetKey() },
-                                modifier = Modifier.weight(1f),
-                                trailing = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(CircleShape)
-                                            .clickable(role = Role.Button) { showAemetDraft = !showAemetDraft }
-                                            .semantics {
-                                                contentDescription = if (showAemetDraft) "Hide AEMET key" else "Show AEMET key"
-                                                stateDescription = if (showAemetDraft) "Visible" else "Hidden"
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        VisibilityGlyph(
-                                            visible = showAemetDraft,
-                                            color = colors.softInk,
-                                            size = 18.dp,
-                                        )
-                                    }
-                                },
-                            )
-                            MinimalOutlineButton(
-                                label = "Save",
-                                enabled = aemetKeyDraft.trim().isNotEmpty(),
-                                onClick = ::submitAemetKey,
-                            )
-                        }
-                    }
-
-                    if (aemetFeedback != null) {
                         Text(
-                            text = aemetFeedback.orEmpty(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.positive,
+                            text = "AEMET OpenData key",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink,
+                        )
+                        Text(
+                            text = if (syncState.isEnabled && syncState.syncApiKeys) {
+                                "Unlocks Spain 1 h model · syncs across your tailnet"
+                            } else {
+                                "Unlocks Spain 1 h high-resolution model"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.softInk,
                         )
                     }
+
+                    val syncedFrom = syncState.aemetKeySyncedFromPeer?.trim()?.takeIf { it.isNotEmpty() }
+                    val statusText = when {
+                        !syncState.hasAemetKey -> "Not set"
+                        syncedFrom != null -> "Synced · $syncedFrom"
+                        else -> "Saved"
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (syncState.hasAemetKey) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.positive),
+                            )
+                        }
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (syncState.hasAemetKey) FontWeight.Medium else FontWeight.Normal,
+                            ),
+                            color = if (syncState.hasAemetKey) colors.positive else colors.softInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (syncState.hasAemetKey && syncState.aemetApiKeyPreview.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = syncState.aemetApiKeyPreview,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.softInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp),
+                        )
+                        MinimalOutlineButton(
+                            label = "Clear",
+                            onClick = {
+                                actions.setAemetApiKey("")
+                                aemetFeedback = "Key cleared"
+                            },
+                        )
+                    }
+                }
+
+                if (useStackedFields) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MinimalTextField(
+                            value = aemetKeyDraft,
+                            onValueChange = { aemetKeyDraft = it },
+                            placeholder = if (syncState.hasAemetKey) "Replace AEMET API key" else "Paste AEMET OpenData key",
+                            isSecret = true,
+                            revealSecret = showAemetDraft,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            onKeyboardAction = { submitAemetKey() },
+                            modifier = Modifier.fillMaxWidth(),
+                            trailing = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) { showAemetDraft = !showAemetDraft }
+                                        .semantics {
+                                            contentDescription = if (showAemetDraft) "Hide AEMET key" else "Show AEMET key"
+                                            stateDescription = if (showAemetDraft) "Visible" else "Hidden"
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    VisibilityGlyph(
+                                        visible = showAemetDraft,
+                                        color = colors.softInk,
+                                        size = 18.dp,
+                                    )
+                                }
+                            },
+                        )
+                        MinimalOutlineButton(
+                            label = "Save key",
+                            enabled = aemetKeyDraft.trim().isNotEmpty(),
+                            onClick = ::submitAemetKey,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MinimalTextField(
+                            value = aemetKeyDraft,
+                            onValueChange = { aemetKeyDraft = it },
+                            placeholder = if (syncState.hasAemetKey) "Replace AEMET API key" else "Paste AEMET OpenData key",
+                            isSecret = true,
+                            revealSecret = showAemetDraft,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            onKeyboardAction = { submitAemetKey() },
+                            modifier = Modifier.weight(1f),
+                            trailing = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) { showAemetDraft = !showAemetDraft }
+                                        .semantics {
+                                            contentDescription = if (showAemetDraft) "Hide AEMET key" else "Show AEMET key"
+                                            stateDescription = if (showAemetDraft) "Visible" else "Hidden"
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    VisibilityGlyph(
+                                        visible = showAemetDraft,
+                                        color = colors.softInk,
+                                        size = 18.dp,
+                                    )
+                                }
+                            },
+                        )
+                        MinimalOutlineButton(
+                            label = "Save",
+                            enabled = aemetKeyDraft.trim().isNotEmpty(),
+                            onClick = ::submitAemetKey,
+                        )
+                    }
+                }
+
+                if (aemetFeedback != null) {
+                    Text(
+                        text = aemetFeedback.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.positive,
+                    )
                 }
             }
 
@@ -1274,12 +1273,24 @@ fun SettingsSheet(
                     )
                 }
 
-                MinimalPrimaryButton(
-                    label = actionLabel,
-                    enabled = actionEnabled,
-                    onClick = onPrimaryUpdateAction,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                val hasActionableUpdate = updateState.readyApkPath != null ||
+                    (updateState.availableVersion != null && !updateState.downloadUrl.isNullOrBlank())
+
+                if (hasActionableUpdate) {
+                    MinimalPrimaryButton(
+                        label = actionLabel,
+                        enabled = actionEnabled,
+                        onClick = onPrimaryUpdateAction,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    MinimalOutlineButton(
+                        label = actionLabel,
+                        enabled = actionEnabled,
+                        onClick = onPrimaryUpdateAction,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
             HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -1314,7 +1325,6 @@ fun SettingsSheet(
                     color = colors.softInk,
                 )
             }
-        }
     }
 }
 
