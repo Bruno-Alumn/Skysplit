@@ -133,6 +133,7 @@ object ConsensusWidgetFormatter {
         val baseTempSp = when {
             isVeryShort || isVeryNarrow -> 24f
             isCompactHeight || isCompactWidth -> 28f
+            minHeightDp in 95 until 122 -> 32f
             else -> 36f
         }
         val baseBadgeSp = if (isVeryNarrow) 11f else 12f
@@ -195,8 +196,8 @@ object ConsensusWidgetFormatter {
         val hasRainContent = base.isPlaceholder ||
             (base.isStale && base.updatedText.isNotBlank()) ||
             !base.rainOutlookText.isNullOrBlank()
-        val chromeWithRain = (20f + headerRowDp + 2f + maxOf(heroTempDp, heroBadgeAndRainDp) + 6f).roundToInt()
-        val chromeWithoutRain = (20f + headerRowDp + 2f + maxOf(heroTempDp, heroBadgeOnlyDp) + 6f).roundToInt()
+        val chromeWithRain = (24f + headerRowDp + 4f + maxOf(heroTempDp, heroBadgeAndRainDp) + 8f).roundToInt()
+        val chromeWithoutRain = (24f + headerRowDp + 4f + maxOf(heroTempDp, heroBadgeOnlyDp) + 8f).roundToInt()
 
         val chartHeightWithRain = safeHeightDp - chromeWithRain
         val chartHeightWithoutRain = safeHeightDp - chromeWithoutRain
@@ -212,7 +213,7 @@ object ConsensusWidgetFormatter {
         }
 
         val rawChartHeight = if (showRainLine) chartHeightWithRain else chartHeightWithoutRain
-        val chartWidthDp = (safeWidthDp - 28).coerceIn(SparklineBitmapRenderer.MIN_WIDTH_DP, SparklineBitmapRenderer.MAX_WIDTH_DP)
+        val chartWidthDp = (safeWidthDp - 32).coerceIn(SparklineBitmapRenderer.MIN_WIDTH_DP, SparklineBitmapRenderer.MAX_WIDTH_DP)
         val showChart = model.hasSparkline && rawChartHeight >= MIN_SPARKLINE_CHART_HEIGHT_DP
         val chartHeightDp = rawChartHeight.coerceIn(
             SparklineBitmapRenderer.MIN_HEIGHT_DP,

@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -476,9 +477,131 @@ private fun OutdoorWindowInsightBlock(
     onClickRow: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val density = LocalDensity.current
     var menuExpanded by remember { mutableStateOf(false) }
     val isNonDefaultPreset = selectedPreset != OutdoorPreset.GENERAL
     val triggerLabel = compactPresetTriggerLabel(selectedPreset)
+    val useReflowHeader = density.fontScale >= 1.35f
+
+    if (useReflowHeader) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(if (isSelected) colors.wash else Color.Transparent)
+                .padding(vertical = 10.dp, horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutdoorGlyph(color = colors.softInk, size = 14.dp)
+                    Text(
+                        text = eyebrow.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.7.sp,
+                        ),
+                        color = colors.softInk,
+                        maxLines = 2,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    if (accentDotColor != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(accentDotColor),
+                        )
+                    }
+                }
+
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.DropdownList) { menuExpanded = true }
+                            .semantics {
+                                contentDescription = "Outdoor activity preset: ${selectedPreset.label}. Tap to change."
+                                stateDescription = selectedPreset.label
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = triggerLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isNonDefaultPreset) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (isNonDefaultPreset) colors.ink else colors.softInk,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        ChevronDownGlyph(
+                            color = if (isNonDefaultPreset) colors.ink else colors.softInk,
+                            size = 11.dp,
+                        )
+                    }
+                    OutdoorPresetDropdownMenu(
+                        expanded = menuExpanded,
+                        selectedPreset = selectedPreset,
+                        isEditingCustom = isEditingCustom,
+                        onDismiss = { menuExpanded = false },
+                        onSelectPreset = onSelectPreset,
+                        onToggleEditCustom = onToggleEditCustom,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onClickRow)
+                    .semantics(mergeDescendants = true) {
+                        selected = isSelected
+                        contentDescription = spokenDescription
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = headline,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.softInk,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (enabled) {
+                    ChevronRightGlyph(
+                        color = if (isSelected) colors.ink else colors.strongLine,
+                        size = 14.dp,
+                    )
+                }
+            }
+        }
+        return
+    }
 
     Box(
         modifier = Modifier
@@ -596,57 +719,77 @@ private fun OutdoorWindowInsightBlock(
                 }
             }
 
-            DropdownMenu(
+            OutdoorPresetDropdownMenu(
                 expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                containerColor = colors.sheetSurface,
-            ) {
-                OutdoorPreset.entries.forEach { preset ->
-                    val active = preset == selectedPreset
-                    DropdownMenuItem(
-                        text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (active) colors.ink else Color.Transparent),
-                                )
-                                Text(
-                                    text = preset.label,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    ),
-                                    color = if (active) colors.ink else colors.softInk,
-                                )
-                            }
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onSelectPreset(preset)
-                        },
+                selectedPreset = selectedPreset,
+                isEditingCustom = isEditingCustom,
+                onDismiss = { menuExpanded = false },
+                onSelectPreset = onSelectPreset,
+                onToggleEditCustom = onToggleEditCustom,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OutdoorPresetDropdownMenu(
+    expanded: Boolean,
+    selectedPreset: OutdoorPreset,
+    isEditingCustom: Boolean,
+    onDismiss: () -> Unit,
+    onSelectPreset: (OutdoorPreset) -> Unit,
+    onToggleEditCustom: () -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = colors.sheetSurface,
+    ) {
+        OutdoorPreset.entries.forEach { preset ->
+            val active = preset == selectedPreset
+            DropdownMenuItem(
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (active) colors.ink else Color.Transparent),
+                        )
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (active) colors.ink else colors.softInk,
+                        )
+                    }
+                },
+                onClick = {
+                    onDismiss()
+                    onSelectPreset(preset)
+                },
+            )
+        }
+        if (selectedPreset == OutdoorPreset.CUSTOM) {
+            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = if (isEditingCustom) "Hide thresholds" else "Edit thresholds…",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
                     )
-                }
-                if (selectedPreset == OutdoorPreset.CUSTOM) {
-                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (isEditingCustom) "Hide thresholds" else "Edit thresholds…",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = colors.ink,
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onToggleEditCustom()
-                        },
-                    )
-                }
-            }
+                },
+                onClick = {
+                    onDismiss()
+                    onToggleEditCustom()
+                },
+            )
         }
     }
 }

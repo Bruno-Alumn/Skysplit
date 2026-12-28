@@ -336,6 +336,21 @@ fun RadarTab(
     val tileDrawSizePx = with(density) { RadarMath.BASE_TILE_DP.dp.toPx() }
     val useImperialDistance = state.settings.windUnit == WindUnit.MPH || state.settings.precipUnit == PrecipUnit.INCHES
 
+    val activePinReadout = remember(
+        activeCity?.name,
+        activeCity?.id,
+        state.comparisonData?.current?.temperatureC?.median,
+        state.cityGlances,
+        state.settings.tempUnit,
+    ) {
+        val tempC = state.comparisonData?.current?.temperatureC?.median?.takeIf { it.isFinite() }
+            ?: activeCity?.id?.let { state.cityGlances[it]?.temperatureC }?.takeIf { it.isFinite() }
+        val tempText = tempC?.let {
+            Formatters.formatTemperature(it, state.settings.tempUnit, decimals = 0, includeUnitSymbol = false)
+        }
+        RadarMath.formatActivePinReadout(activeCity?.name, tempText)
+    }
+
     val otherCityPins = remember(
         state.currentLocationCity,
         state.savedCities,
@@ -429,6 +444,7 @@ fun RadarTab(
                         zoom = cameraZoom,
                         markerPoint = cityGeo,
                         markerLabel = activeCity?.name.orEmpty(),
+                        markerReadout = activePinReadout,
                         radarState = state.radarState,
                         useImperialDistance = useImperialDistance,
                         getCachedTile = actions::getCachedRadarTile,
@@ -616,6 +632,7 @@ fun RadarTab(
                     zoom = cameraZoom,
                     markerPoint = cityGeo,
                     markerLabel = activeCity?.name.orEmpty(),
+                    markerReadout = activePinReadout,
                     radarState = state.radarState,
                     useImperialDistance = useImperialDistance,
                     getCachedTile = actions::getCachedRadarTile,
@@ -659,7 +676,11 @@ fun RadarTab(
 
             // Shared top Row ensures timestamp badge and zoom/wind controls NEVER overlap
             val startOverlayPad = if (usesSideRail) 84.dp else 16.dp
-            val bottomScrubberPad = if (usesSideRail) 16.dp else 86.dp
+            val bottomScrubberPad = if (usesSideRail) {
+                16.dp
+            } else {
+                (86f + ((density.fontScale - 1f).coerceAtLeast(0f) * 28f)).dp
+            }
             RadarTopOverlayRow(
                 timestampLabel = timestampLabel,
                 rainNowcast = rainNowcast,
@@ -998,77 +1019,88 @@ private fun RadarTopOverlayRow(
             }
         }
 
-        // TopEnd compact Liquid Glass map controls (scrollable on short tabletop/landscape screens; each >= 48dp touch target)
-        GlassSurface(
-            backdrop = backdrop,
-            shape = RoundedCornerShape(24.dp),
+        // TopEnd Maps-style 2-pill Liquid Glass controls: Layers pill + 10dp gap + Navigation pill (each >= 48dp touch target)
+        val controlGroups = remember(hasOtherCities) { RadarMath.controlPillGroups(hasOtherCities) }
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(controlGroups.pillGapDp.dp),
         ) {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            // Pill 1: Map Layers (wind, range rings, optional saved city pins)
+            GlassSurface(
+                backdrop = backdrop,
+                shape = RoundedCornerShape(24.dp),
             ) {
-                RadarControlButton(
-                    contentDescription = "Zoom in",
-                    enabled = canZoomIn,
-                    onClick = onZoomIn,
-                ) { tint -> PlusGlyph(color = tint, size = 20.dp) }
-                HorizontalDivider(
-                    modifier = Modifier.width(32.dp),
-                    thickness = 1.dp,
-                    color = colors.hairline,
-                )
-                RadarControlButton(
-                    contentDescription = "Zoom out",
-                    enabled = canZoomOut,
-                    onClick = onZoomOut,
-                ) { tint -> MinusGlyph(color = tint, size = 20.dp) }
-                HorizontalDivider(
-                    modifier = Modifier.width(32.dp),
-                    thickness = 1.dp,
-                    color = colors.hairline,
-                )
-                RadarControlButton(
-                    contentDescription = "Recenter on city",
-                    enabled = canRecenter,
-                    onClick = onRecenter,
-                ) { tint -> TargetLocationGlyph(color = tint, size = 20.dp) }
-                HorizontalDivider(
-                    modifier = Modifier.width(32.dp),
-                    thickness = 1.dp,
-                    color = colors.hairline,
-                )
-                RadarControlButton(
-                    contentDescription = if (showWindOverlay) "Hide wind overlay" else "Show wind overlay",
-                    enabled = true,
-                    active = showWindOverlay,
-                    isToggle = true,
-                    onClick = onToggleWind,
-                ) { tint -> WindFlowGlyph(color = tint, size = 20.dp) }
-                HorizontalDivider(
-                    modifier = Modifier.width(32.dp),
-                    thickness = 1.dp,
-                    color = colors.hairline,
-                )
-                RadarControlButton(
-                    contentDescription = if (showRangeRings) "Hide range rings and storm track" else "Show range rings and storm track",
-                    enabled = true,
-                    active = showRangeRings,
-                    isToggle = true,
-                    onClick = onToggleRangeRings,
-                ) { tint -> RangeRingsGlyph(color = tint, size = 20.dp) }
-                if (hasOtherCities) {
-                    HorizontalDivider(
-                        modifier = Modifier.width(32.dp),
-                        thickness = 1.dp,
-                        color = colors.hairline,
-                    )
-                    RadarControlButton(
-                        contentDescription = if (showCityPins) "Hide saved city pins" else "Show saved city pins",
-                        enabled = true,
-                        active = showCityPins,
-                        isToggle = true,
-                        onClick = onToggleCityPins,
-                    ) { tint -> CityPinsGlyph(color = tint, size = 20.dp) }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    controlGroups.layersPill.forEachIndexed { idx, item ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.width(30.dp),
+                                thickness = 1.dp,
+                                color = colors.hairline,
+                            )
+                        }
+                        when (item) {
+                            RadarControlItem.WIND -> RadarControlButton(
+                                contentDescription = if (showWindOverlay) "Hide wind overlay" else "Show wind overlay",
+                                enabled = true,
+                                active = showWindOverlay,
+                                isToggle = true,
+                                onClick = onToggleWind,
+                            ) { tint -> WindFlowGlyph(color = tint, size = 20.dp) }
+                            RadarControlItem.RANGE_RINGS -> RadarControlButton(
+                                contentDescription = if (showRangeRings) "Hide range rings and storm track" else "Show range rings and storm track",
+                                enabled = true,
+                                active = showRangeRings,
+                                isToggle = true,
+                                onClick = onToggleRangeRings,
+                            ) { tint -> RangeRingsGlyph(color = tint, size = 20.dp) }
+                            RadarControlItem.CITY_PINS -> RadarControlButton(
+                                contentDescription = if (showCityPins) "Hide saved city pins" else "Show saved city pins",
+                                enabled = true,
+                                active = showCityPins,
+                                isToggle = true,
+                                onClick = onToggleCityPins,
+                            ) { tint -> CityPinsGlyph(color = tint, size = 20.dp) }
+                            else -> Unit
+                        }
+                    }
+                }
+            }
+
+            // Pill 2: Map Navigation (+, −, recenter)
+            GlassSurface(
+                backdrop = backdrop,
+                shape = RoundedCornerShape(24.dp),
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    controlGroups.navigationPill.forEachIndexed { idx, item ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.width(30.dp),
+                                thickness = 1.dp,
+                                color = colors.hairline,
+                            )
+                        }
+                        when (item) {
+                            RadarControlItem.ZOOM_IN -> RadarControlButton(
+                                contentDescription = "Zoom in",
+                                enabled = canZoomIn,
+                                onClick = onZoomIn,
+                            ) { tint -> PlusGlyph(color = tint, size = 20.dp) }
+                            RadarControlItem.ZOOM_OUT -> RadarControlButton(
+                                contentDescription = "Zoom out",
+                                enabled = canZoomOut,
+                                onClick = onZoomOut,
+                            ) { tint -> MinusGlyph(color = tint, size = 20.dp) }
+                            RadarControlItem.RECENTER -> RadarControlButton(
+                                contentDescription = "Recenter on city",
+                                enabled = canRecenter,
+                                onClick = onRecenter,
+                            ) { tint -> TargetLocationGlyph(color = tint, size = 20.dp) }
+                            else -> Unit
+                        }
+                    }
                 }
             }
         }
@@ -1227,7 +1259,7 @@ private fun RadarControlButton(
     val colors = LocalSkysplitColors.current
     val tint = when {
         !enabled -> colors.softInk.copy(alpha = 0.35f)
-        active -> colors.ink
+        !isToggle || active -> colors.ink
         else -> colors.softInk
     }
     Box(

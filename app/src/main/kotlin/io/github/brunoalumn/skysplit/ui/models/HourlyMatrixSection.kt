@@ -203,9 +203,10 @@ fun HourlyMatrixSection(
     val tzId = comparison.city.timeZoneId
     val unitStr = unitLabel(metric, settings)
 
-    val fontScaleClamped = density.fontScale.coerceIn(1f, 1.45f)
+    val fontScaleClamped = density.fontScale.coerceIn(1f, 1.55f)
+    val labelFontScale = density.fontScale.coerceIn(1f, 1.85f)
     val verticalFontScale = density.fontScale.coerceIn(1f, 1.65f)
-    val labelWidth = (82.dp * fontScaleClamped).coerceAtMost(108.dp)
+    val labelWidth = (82.dp * labelFontScale).coerceAtMost(148.dp)
     val baseColWidth = 48.dp * fontScaleClamped
     val headerHeight = 36.dp * verticalFontScale
     val baseRowHeight = (if (metric == MetricKind.WIND) 42.dp else 34.dp) * verticalFontScale

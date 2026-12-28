@@ -1275,4 +1275,30 @@ class ConsensusWidgetTest {
         assertFalse(comparison!!.isAccuracyWeighted, "Stale >30d accuracy buckets must not weight widget consensus")
         assertEquals(15.0, comparison.current?.temperatureC?.median!!, 1e-6)
     }
+
+    @Test
+    fun `widget palettes enforce exact canonical Confidence colors and SparklineBitmapRenderer uses monotone splines`() {
+        // Canonical Confidence tokens in Light & Dark
+        assertEquals(0xFF0B7A34.toInt(), WidgetThemePalettes.LIGHT.agreementHigh)
+        assertEquals(0xFF9A6200.toInt(), WidgetThemePalettes.LIGHT.agreementMedium)
+        assertEquals(0xFFC62828.toInt(), WidgetThemePalettes.LIGHT.agreementLow)
+        assertEquals(0xFF3DBE6C.toInt(), WidgetThemePalettes.DARK.agreementHigh)
+        assertEquals(0xFFF2B33D.toInt(), WidgetThemePalettes.DARK.agreementMedium)
+        assertEquals(0xFFFF7B72.toInt(), WidgetThemePalettes.DARK.agreementLow)
+        assertEquals(0xFF000000.toInt(), WidgetThemePalettes.DARK.paper)
+        assertEquals(0xFFFFFFFF.toInt(), WidgetThemePalettes.LIGHT.paper)
+
+        // Monotone Hermite spline segments stay strictly bounded inside plot range
+        val xs = floatArrayOf(10f, 50f, 90f, 130f, 170f)
+        val ys = floatArrayOf(80f, 75f, 20f, 20f, 65f)
+        val segs = SparklineBitmapRenderer.computeSplineSegments(xs, ys, minY = 10f, maxY = 90f)
+        assertEquals(4, segs.size)
+        for (seg in segs) {
+            assertTrue(seg.c1y in 10f..90f && seg.c2y in 10f..90f)
+            val lo = minOf(seg.startY, seg.endY)
+            val hi = maxOf(seg.startY, seg.endY)
+            assertTrue(seg.c1y in (lo - 1e-3f)..(hi + 1e-3f), "Overshoot in sparkline c1y: $seg")
+            assertTrue(seg.c2y in (lo - 1e-3f)..(hi + 1e-3f), "Overshoot in sparkline c2y: $seg")
+        }
+    }
 }

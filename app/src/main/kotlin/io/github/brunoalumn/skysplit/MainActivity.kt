@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
         private const val DEBUG_EXTRA_DEMO_CITY: String = "skysplit_demo_city"
         private const val DEBUG_EXTRA_DEMO_AEMET_INVALID: String = "skysplit_demo_aemet_invalid_key"
         private const val DEBUG_EXTRA_DEMO_SHARE_CARDS: String = "skysplit_demo_render_share_card"
+        private const val DEBUG_EXTRA_DEMO_WIDGETS: String = "skysplit_demo_render_widgets"
 
         internal fun consumeDebugDemoConfig(intent: Intent?): DebugDemoLaunchConfig? {
             if (!BuildConfig.DEBUG || intent == null) return null
@@ -130,6 +131,7 @@ class MainActivity : ComponentActivity() {
             val cityPreset = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_CITY) }.getOrNull()
             val aemetInvalid = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_AEMET_INVALID, false) }.getOrDefault(false)
             val renderShareCards = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_SHARE_CARDS, false) }.getOrDefault(false)
+            val renderWidgets = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_WIDGETS, false) }.getOrDefault(false)
 
             val hasAny = seedAccuracy ||
                 scrubIndex != null ||
@@ -138,7 +140,8 @@ class MainActivity : ComponentActivity() {
                 themeMode != null ||
                 !cityPreset.isNullOrBlank() ||
                 aemetInvalid ||
-                renderShareCards
+                renderShareCards ||
+                renderWidgets
             if (!hasAny) return null
             return DebugDemoLaunchConfig(
                 seedAccuracy = seedAccuracy,
@@ -149,6 +152,7 @@ class MainActivity : ComponentActivity() {
                 cityPreset = cityPreset,
                 aemetInvalidKey = aemetInvalid,
                 renderShareCards = renderShareCards,
+                renderWidgets = renderWidgets,
             )
         }
 

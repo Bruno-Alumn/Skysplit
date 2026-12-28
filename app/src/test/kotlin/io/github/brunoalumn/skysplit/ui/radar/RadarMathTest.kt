@@ -723,4 +723,50 @@ class RadarMathTest {
         // Very early latestPastIndex (e.g. 1/15 = 0.067) clamps to minEdgeFraction 0.24 so it never collides with start label
         assertEquals(0.24f, RadarMath.computeScrubberNowLabelFraction(latestPastIndex = 1, frameCount = 16), 1e-4f)
     }
+
+    @Test
+    fun `radar 2-pill controls, active pin readout, storm-aware placement, and graticule lines behave deterministically`() {
+        // 1. Two Maps-style pills separated by 10dp with >=48dp touch targets
+        val withOtherCities = RadarMath.controlPillGroups(hasOtherCities = true)
+        assertEquals(
+            listOf(RadarControlItem.WIND, RadarControlItem.RANGE_RINGS, RadarControlItem.CITY_PINS),
+            withOtherCities.layersPill,
+        )
+        assertEquals(
+            listOf(RadarControlItem.ZOOM_IN, RadarControlItem.ZOOM_OUT, RadarControlItem.RECENTER),
+            withOtherCities.navigationPill,
+        )
+        assertEquals(10, withOtherCities.pillGapDp)
+        assertTrue(withOtherCities.minTouchTargetDp >= 48)
+
+        val singleCity = RadarMath.controlPillGroups(hasOtherCities = false)
+        assertEquals(listOf(RadarControlItem.WIND, RadarControlItem.RANGE_RINGS), singleCity.layersPill)
+        assertEquals(3, singleCity.navigationPill.size)
+
+        // 2. Haloed active city + temperature pin readout & southward storm arrow avoidance
+        assertEquals("Madrid · 8°", RadarMath.formatActivePinReadout("Madrid", "8°"))
+        assertEquals("Madrid", RadarMath.formatActivePinReadout("Madrid", null))
+        assertEquals("Madrid", RadarMath.formatActivePinReadout("  Madrid ", "   "))
+        assertNull(RadarMath.formatActivePinReadout("   ", "8°"))
+        assertTrue(RadarMath.shouldPlacePinLabelAbove(180.0))
+        assertTrue(RadarMath.shouldPlacePinLabelAbove(150.0))
+        assertFalse(RadarMath.shouldPlacePinLabelAbove(45.0))
+        assertFalse(RadarMath.shouldPlacePinLabelAbove(null))
+        assertFalse(RadarMath.shouldPlacePinLabelAbove(Double.NaN))
+
+        // 3. Cartographic fallback graticule adapts cleanly to zoom and stays finite inside viewport
+        val madrid = GeoPoint(40.4168, -3.7038)
+        val z7 = RadarMath.computeGraticuleLines(madrid, zoom = 7.0, viewportWidthPx = 1080f, viewportHeightPx = 1920f, tileDrawSizePx = 768f)
+        assertEquals(2.0, z7.stepDegrees, 1e-9)
+        assertTrue(z7.meridianXs.isNotEmpty() && z7.parallelYs.isNotEmpty())
+        assertTrue(z7.meridianXs.all { it.isFinite() && it in -2f..1082f })
+        assertTrue(z7.parallelYs.all { it.isFinite() && it in -2f..1922f })
+
+        val z11 = RadarMath.computeGraticuleLines(madrid, zoom = 11.0, viewportWidthPx = 1080f, viewportHeightPx = 1920f, tileDrawSizePx = 768f)
+        assertTrue(z11.stepDegrees < z7.stepDegrees)
+        assertTrue(z11.meridianXs.isNotEmpty() && z11.parallelYs.isNotEmpty())
+
+        val invalid = RadarMath.computeGraticuleLines(madrid, zoom = 7.0, viewportWidthPx = Float.NaN, viewportHeightPx = 1920f, tileDrawSizePx = 768f)
+        assertTrue(invalid.meridianXs.isEmpty() && invalid.parallelYs.isEmpty())
+    }
 }

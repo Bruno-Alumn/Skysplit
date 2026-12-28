@@ -138,7 +138,7 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
         return WidgetSnapshot(model = displayModel, themeMode = cached.settings.themeMode)
     }
 
-    private fun buildRemoteViews(
+    internal fun buildRemoteViews(
         context: Context,
         appWidgetId: Int,
         model: WidgetDisplayModel,

@@ -713,4 +713,63 @@ class ExtremeDataChartCraftTest {
             ),
         )
     }
+
+    @Test
+    fun `ShareCardRenderer enforces OLED black dark canvas, canonical 7-model & Confidence tokens, inline legend, and monotone Hermite splines`() {
+        // 1. Dark canvas must be true OLED #000000 and Light canvas pure #FFFFFF
+        val lightSpec = ShareCardRenderer.paletteSpec(isDark = false)
+        val darkSpec = ShareCardRenderer.paletteSpec(isDark = true)
+        assertEquals(0xFFFFFFFF.toInt(), lightSpec.paperArgb)
+        assertEquals(0xFF000000.toInt(), darkSpec.paperArgb)
+
+        // 2. Canonical Confidence tokens match cross-platform spec exactly
+        assertEquals(0xFF0B7A34.toInt(), lightSpec.highConfidenceArgb)
+        assertEquals(0xFF9A6200.toInt(), lightSpec.mediumConfidenceArgb)
+        assertEquals(0xFFC62828.toInt(), lightSpec.lowConfidenceArgb)
+        assertEquals(0xFF3DBE6C.toInt(), darkSpec.highConfidenceArgb)
+        assertEquals(0xFFF2B33D.toInt(), darkSpec.mediumConfidenceArgb)
+        assertEquals(0xFFFF7B72.toInt(), darkSpec.lowConfidenceArgb)
+
+        // 3. All 7 canonical models present with distinct non-transparent tokens
+        assertEquals(7, lightSpec.modelArgbs.size)
+        assertEquals(7, darkSpec.modelArgbs.size)
+        assertEquals(0xFF2A78D6.toInt(), lightSpec.modelArgbs[WeatherModel.ECMWF])
+        assertEquals(0xFF4DA3FF.toInt(), darkSpec.modelArgbs[WeatherModel.ECMWF])
+        assertEquals(0xFF7C4DFF.toInt(), lightSpec.modelArgbs[WeatherModel.AEMET])
+        assertEquals(0xFFA47CFF.toInt(), darkSpec.modelArgbs[WeatherModel.AEMET])
+
+        // 4. Inline right-aligned `— Consensus  ■ Spread` legend geometry stays ordered & clears MODELS COMPARED
+        assertEquals("MODELS COMPARED", ShareCardRenderer.MODELS_COMPARED_HEADER)
+        assertEquals("Consensus", ShareCardRenderer.LEGEND_CONSENSUS_LABEL)
+        assertEquals("Spread", ShareCardRenderer.LEGEND_SPREAD_LABEL)
+        val layout = ShareCardRenderer.computeCompactLegendLayout(
+            rightEdge = 1008f,
+            consensusLabelWidth = 110f,
+            spreadLabelWidth = 72f,
+        )
+        assertTrue(layout.consensusLineStartX > 400f, "Legend must sit cleanly right of MODELS COMPARED header")
+        assertTrue(layout.consensusLineStartX < layout.consensusLineEndX)
+        assertTrue(layout.consensusLineEndX < layout.consensusLabelRightX)
+        assertTrue(layout.consensusLabelRightX < layout.spreadSwatchLeftX)
+        assertTrue(layout.spreadSwatchLeftX < layout.spreadSwatchRightX)
+        assertTrue(layout.spreadSwatchRightX < layout.spreadLabelRightX)
+        assertEquals(1008f, layout.spreadLabelRightX, 1e-4f)
+
+        // 5. Fritsch–Carlson monotone cubic Hermite spline solver preserves monotonicity with zero overshoot
+        val xs = floatArrayOf(0f, 100f, 200f, 300f, 400f)
+        val stepYs = floatArrayOf(100f, 100f, 20f, 20f, 20f)
+        val segs = io.github.brunoalumn.skysplit.core.engine.MonotoneHermiteSpline.computeSegments(
+            xs = xs,
+            ys = stepYs,
+            minY = 0f,
+            maxY = 120f,
+        )
+        assertEquals(4, segs.size)
+        for (seg in segs) {
+            val segMin = minOf(seg.startY, seg.endY)
+            val segMax = maxOf(seg.startY, seg.endY)
+            assertTrue(seg.c1y in (segMin - 1e-3f)..(segMax + 1e-3f), "Control point c1y overshot: $seg")
+            assertTrue(seg.c2y in (segMin - 1e-3f)..(segMax + 1e-3f), "Control point c2y overshot: $seg")
+        }
+    }
 }

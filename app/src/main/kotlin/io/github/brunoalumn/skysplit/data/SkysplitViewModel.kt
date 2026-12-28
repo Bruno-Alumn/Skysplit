@@ -1340,6 +1340,117 @@ class SkysplitViewModel(
                 }
             }
         }
+
+        if (config.renderWidgets) {
+            viewModelScope.launch(Dispatchers.IO) {
+                repeat(40) {
+                    if (_uiState.value.comparisonData != null) return@repeat
+                    delay(250L)
+                }
+                val state = _uiState.value
+                val comp = state.comparisonData ?: return@launch
+                val city = state.activeCity ?: comp.city
+                val now = System.currentTimeMillis()
+                val outDir = java.io.File(appContext.cacheDir, "shares").apply { mkdirs() }
+                val consensusModel = io.github.brunoalumn.skysplit.widget.ConsensusWidgetFormatter.format(
+                    city = city,
+                    comparison = comp,
+                    settings = state.settings,
+                    nowMillis = now,
+                )
+                val sparklineModel = io.github.brunoalumn.skysplit.widget.SparklineWidgetFormatter.format(
+                    city = city,
+                    comparison = comp,
+                    settings = state.settings,
+                    horizon = io.github.brunoalumn.skysplit.widget.WidgetHorizon.H12,
+                    nowMillis = now,
+                    systemIs24Hour = true,
+                )
+                val consensusProvider = io.github.brunoalumn.skysplit.widget.ConsensusWidgetProvider()
+                val sparklineProvider = io.github.brunoalumn.skysplit.widget.SparklineWidgetProvider()
+
+                val density = appContext.resources.displayMetrics.density
+                val compactW = 264
+                val compactH = 118
+                val wideW = 332
+                val wideH = 166
+                val compactOpts = android.os.Bundle().apply {
+                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, compactW)
+                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, compactW)
+                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, compactH)
+                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, compactH)
+                }
+                val wideOpts = android.os.Bundle().apply {
+                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, wideW)
+                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, wideW)
+                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, wideH)
+                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, wideH)
+                }
+
+                for ((suffix, mode) in listOf("light" to ThemeMode.LIGHT, "dark" to ThemeMode.DARK)) {
+                    val isDarkMode = mode == ThemeMode.DARK
+                    val themedConfig = android.content.res.Configuration(appContext.resources.configuration).apply {
+                        fontScale = 1.0f
+                        uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                            if (isDarkMode) android.content.res.Configuration.UI_MODE_NIGHT_YES else android.content.res.Configuration.UI_MODE_NIGHT_NO
+                    }
+                    val themedContext = appContext.createConfigurationContext(themedConfig)
+                    val consensusRv = consensusProvider.buildRemoteViews(
+                        context = themedContext,
+                        appWidgetId = 9001,
+                        model = consensusModel,
+                        themeMode = mode,
+                        options = compactOpts,
+                    )
+                    val sparklineRv = sparklineProvider.buildRemoteViews(
+                        context = themedContext,
+                        appWidgetId = 9002,
+                        model = sparklineModel,
+                        themeMode = mode,
+                        options = wideOpts,
+                    )
+                    val bitmaps = withContext(Dispatchers.Main) {
+                        fun renderRv(rv: android.widget.RemoteViews, wDp: Int, hDp: Int): Bitmap {
+                            val wPx = (wDp * density).toInt().coerceAtLeast(1)
+                            val hPx = (hDp * density).toInt().coerceAtLeast(1)
+                            val container = android.widget.FrameLayout(themedContext)
+                            val view = rv.apply(themedContext, container)
+                            view.measure(
+                                android.view.View.MeasureSpec.makeMeasureSpec(wPx, android.view.View.MeasureSpec.EXACTLY),
+                                android.view.View.MeasureSpec.makeMeasureSpec(hPx, android.view.View.MeasureSpec.EXACTLY),
+                            )
+                            view.layout(0, 0, wPx, hPx)
+                            val bmp = androidx.core.graphics.createBitmap(wPx, hPx)
+                            val canvas = android.graphics.Canvas(bmp)
+                            view.draw(canvas)
+                            return bmp
+                        }
+                        renderRv(consensusRv, compactW, compactH) to renderRv(sparklineRv, wideW, wideH)
+                    }
+                    val (compactBmp, wideBmp) = bitmaps
+                    val padPx = (24 * density).toInt()
+                    val gapPx = (20 * density).toInt()
+                    val sheetW = wideBmp.width + padPx * 2
+                    val sheetH = compactBmp.height + wideBmp.height + padPx * 2 + gapPx
+                    val sheetBmp = androidx.core.graphics.createBitmap(sheetW, sheetH)
+                    val sheetCanvas = android.graphics.Canvas(sheetBmp)
+                    sheetCanvas.drawColor(if (isDarkMode) 0xFF14171C.toInt() else 0xFFE9ECF0.toInt())
+                    sheetCanvas.drawBitmap(compactBmp, padPx.toFloat(), padPx.toFloat(), null)
+                    sheetCanvas.drawBitmap(wideBmp, padPx.toFloat(), (padPx + compactBmp.height + gapPx).toFloat(), null)
+
+                    for ((fileName, bmp) in listOf(
+                        "demo-widget-consensus-$suffix.png" to compactBmp,
+                        "demo-widget-sparkline-$suffix.png" to wideBmp,
+                        "demo-widgets-$suffix.png" to sheetBmp,
+                    )) {
+                        java.io.FileOutputStream(java.io.File(outDir, fileName)).use { out ->
+                            bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                        }
+                        bmp.recycle()
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Forecast & Comparison

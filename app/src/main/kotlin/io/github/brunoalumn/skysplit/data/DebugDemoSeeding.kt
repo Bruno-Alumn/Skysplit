@@ -21,6 +21,7 @@ internal data class DebugDemoLaunchConfig(
     val cityPreset: String? = null,
     val aemetInvalidKey: Boolean = false,
     val renderShareCards: Boolean = false,
+    val renderWidgets: Boolean = false,
 )
 
 /**

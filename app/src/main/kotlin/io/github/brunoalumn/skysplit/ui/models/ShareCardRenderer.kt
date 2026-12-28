@@ -16,6 +16,7 @@ import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.createBitmap
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.Formatters
+import io.github.brunoalumn.skysplit.core.engine.MonotoneHermiteSpline
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.MetricKind
@@ -30,8 +31,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /**
  * Offscreen editorial poster renderer for sharing a crisp Skysplit multi-model comparison PNG
@@ -240,12 +239,21 @@ object ShareCardRenderer {
         val dividerY = chartBottom + 36f
         canvas.drawLine(pad, dividerY, WIDTH - pad, dividerY, linePaint)
 
-        // Active models snapshot grid (renders all 7 canonical models cleanly)
+        // Active models snapshot grid header + inline right-aligned `— Consensus  ■ Spread` legend
+        val sectionHeaderY = dividerY + 46f
         softPaint.textSize = 22f
         softPaint.typeface = mediumTypeface
         softPaint.letterSpacing = 0.08f
-        canvas.drawText("MODELS COMPARED", pad, dividerY + 46f, softPaint)
+        canvas.drawText(MODELS_COMPARED_HEADER, pad, sectionHeaderY, softPaint)
         softPaint.letterSpacing = 0f
+
+        drawCompactChartLegend(
+            canvas = canvas,
+            rightEdge = WIDTH - pad,
+            baselineY = sectionHeaderY,
+            colors = colors,
+            typeface = mediumTypeface,
+        )
         softPaint.typeface = baseTypeface
 
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -498,7 +506,7 @@ object ShareCardRenderer {
             }
         }
 
-        // Segmented spread band (only when >= 2 models contribute; never bridges across missing hours/time gaps)
+        // Segmented Fritsch–Carlson monotone cubic Hermite spread band (only when >= 2 models contribute; never bridges across missing hours/time gaps)
         val bandPath = Path()
         val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.ink.copy(alpha = if (colors.isDark) 0.12f else 0.08f).toArgb()
@@ -520,20 +528,32 @@ object ShareCardRenderer {
             if (runLen == 1) {
                 val hi = data.envMax[bandStart]
                 val lo = data.envMin[bandStart]
-                if (kotlin.math.abs(hi - lo) > 1e-6) {
+                if (abs(hi - lo) > 1e-6) {
                     val cx = xFor(bandStart)
                     canvas.drawLine(cx, yFor(hi), cx, yFor(lo), bandCapsulePaint)
                 }
                 bandStart = -1
                 return
             }
-            bandPath.rewind()
-            bandPath.moveTo(xFor(bandStart), yFor(data.envMax[bandStart]))
-            for (k in (bandStart + 1) until endExclusive) {
-                bandPath.lineTo(xFor(k), yFor(data.envMax[k]))
+            val xs = FloatArray(runLen)
+            val upperYs = FloatArray(runLen)
+            val lowerYs = FloatArray(runLen)
+            for (j in 0 until runLen) {
+                val idx = bandStart + j
+                xs[j] = xFor(idx)
+                upperYs[j] = yFor(data.envMax[idx])
+                lowerYs[j] = yFor(data.envMin[idx])
             }
-            for (k in (endExclusive - 1) downTo bandStart) {
-                bandPath.lineTo(xFor(k), yFor(data.envMin[k]))
+            val upperSegments = MonotoneHermiteSpline.computeSegments(xs, upperYs, plot.top, plot.bottom)
+            val lowerSegments = MonotoneHermiteSpline.computeSegments(xs, lowerYs, plot.top, plot.bottom)
+            bandPath.rewind()
+            bandPath.moveTo(xs[0], upperYs[0])
+            for (seg in upperSegments) {
+                bandPath.cubicTo(seg.c1x, seg.c1y, seg.c2x, seg.c2y, seg.endX, seg.endY)
+            }
+            bandPath.lineTo(xs[runLen - 1], lowerYs[runLen - 1])
+            for (seg in lowerSegments.asReversed()) {
+                bandPath.cubicTo(seg.c2x, seg.c2y, seg.c1x, seg.c1y, seg.startX, seg.startY)
             }
             bandPath.close()
             canvas.drawPath(bandPath, bandPaint)
@@ -580,23 +600,29 @@ object ShareCardRenderer {
                         xs[j] = xFor(idx)
                         ys[j] = yFor(series[idx])
                     }
-                    appendMonotoneCubicToPath(path, xs, ys)
+                    appendMonotoneCubicToPath(path, xs, ys, plot.top, plot.bottom)
                 }
             }
             canvas.drawPath(path, curvePaint)
         }
 
-        // Per-model curves
+        // Per-model curves (Fritsch–Carlson monotone cubic Hermite splines)
         for (mIdx in comparison.models.indices) {
             drawPosterSeries(
                 series = data.modelSeries[mIdx],
-                argb = colors.modelColor(comparison.models[mIdx]).toArgb(),
+                argb = colors.modelColor(comparison.models[mIdx]).copy(alpha = 0.86f).toArgb(),
                 strokeWidth = 3.8f,
                 dotRadius = 5f,
             )
         }
 
-        // Consensus curve
+        // Solid primary-ink Consensus curve (subtle paper halo for crisp separation + bold spline)
+        drawPosterSeries(
+            series = data.consensusMedian,
+            argb = colors.paper.copy(alpha = 0.84f).toArgb(),
+            strokeWidth = 9.6f,
+            dotRadius = 8.5f,
+        )
         drawPosterSeries(
             series = data.consensusMedian,
             argb = colors.ink.toArgb(),
@@ -641,50 +667,136 @@ object ShareCardRenderer {
         }
     }
 
-    private fun appendMonotoneCubicToPath(path: Path, xs: FloatArray, ys: FloatArray) {
-        val n = xs.size
-        if (n == 0) return
+    internal const val MODELS_COMPARED_HEADER = "MODELS COMPARED"
+    internal const val LEGEND_CONSENSUS_LABEL = "Consensus"
+    internal const val LEGEND_SPREAD_LABEL = "Spread"
+
+    internal data class ShareCardPaletteSpec(
+        val paperArgb: Int,
+        val inkArgb: Int,
+        val highConfidenceArgb: Int,
+        val mediumConfidenceArgb: Int,
+        val lowConfidenceArgb: Int,
+        val modelArgbs: Map<WeatherModel, Int>,
+    )
+
+    internal fun paletteSpec(isDark: Boolean): ShareCardPaletteSpec {
+        val colors = if (isDark) DarkSkysplitColors else LightSkysplitColors
+        return ShareCardPaletteSpec(
+            paperArgb = colors.paper.toArgb(),
+            inkArgb = colors.ink.toArgb(),
+            highConfidenceArgb = colors.positive.toArgb(),
+            mediumConfidenceArgb = colors.caution.toArgb(),
+            lowConfidenceArgb = colors.danger.toArgb(),
+            modelArgbs = WeatherModel.entries.associateWith { colors.modelColor(it).toArgb() },
+        )
+    }
+
+    internal data class CompactLegendLayout(
+        val consensusLineStartX: Float,
+        val consensusLineEndX: Float,
+        val consensusLabelRightX: Float,
+        val spreadSwatchLeftX: Float,
+        val spreadSwatchRightX: Float,
+        val spreadLabelRightX: Float,
+    )
+
+    internal fun computeCompactLegendLayout(
+        rightEdge: Float,
+        consensusLabelWidth: Float,
+        spreadLabelWidth: Float,
+    ): CompactLegendLayout {
+        val swatchW = 20f
+        val swatchToLabelGap = 9f
+        val itemGap = 24f
+        val lineW = 24f
+        val lineToLabelGap = 9f
+
+        val spreadLabelRight = rightEdge
+        val spreadSwatchRight = spreadLabelRight - spreadLabelWidth - swatchToLabelGap
+        val spreadSwatchLeft = spreadSwatchRight - swatchW
+
+        val consensusLabelRight = spreadSwatchLeft - itemGap
+        val consensusLineEnd = consensusLabelRight - consensusLabelWidth - lineToLabelGap
+        val consensusLineStart = consensusLineEnd - lineW
+
+        return CompactLegendLayout(
+            consensusLineStartX = consensusLineStart,
+            consensusLineEndX = consensusLineEnd,
+            consensusLabelRightX = consensusLabelRight,
+            spreadSwatchLeftX = spreadSwatchLeft,
+            spreadSwatchRightX = spreadSwatchRight,
+            spreadLabelRightX = spreadLabelRight,
+        )
+    }
+
+    private fun drawCompactChartLegend(
+        canvas: Canvas,
+        rightEdge: Float,
+        baselineY: Float,
+        colors: SkysplitColors,
+        typeface: Typeface,
+    ) {
+        val legendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.softInk.toArgb()
+            textSize = 21f
+            this.typeface = typeface
+            fontFeatureSettings = "tnum"
+            textAlign = Paint.Align.RIGHT
+        }
+        val spreadW = legendPaint.measureText(LEGEND_SPREAD_LABEL)
+        val consensusW = legendPaint.measureText(LEGEND_CONSENSUS_LABEL)
+        val layout = computeCompactLegendLayout(
+            rightEdge = rightEdge,
+            consensusLabelWidth = consensusW,
+            spreadLabelWidth = spreadW,
+        )
+        val midY = baselineY - 7.5f
+
+        // Rightmost: [rounded swatch] Spread
+        canvas.drawText(LEGEND_SPREAD_LABEL, layout.spreadLabelRightX, baselineY, legendPaint)
+        val swatchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.ink.copy(alpha = if (colors.isDark) 0.24f else 0.16f).toArgb()
+            style = Paint.Style.FILL
+        }
+        val swatchHalfH = 6f
+        val swatchRect = RectF(
+            layout.spreadSwatchLeftX,
+            midY - swatchHalfH,
+            layout.spreadSwatchRightX,
+            midY + swatchHalfH,
+        )
+        canvas.drawRoundRect(swatchRect, 3.5f, 3.5f, swatchPaint)
+
+        // Left of Spread: [solid ink line] Consensus
+        canvas.drawText(LEGEND_CONSENSUS_LABEL, layout.consensusLabelRightX, baselineY, legendPaint)
+        val consensusLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.ink.toArgb()
+            style = Paint.Style.STROKE
+            strokeWidth = 4.4f
+            strokeCap = Paint.Cap.ROUND
+        }
+        canvas.drawLine(
+            layout.consensusLineStartX,
+            midY,
+            layout.consensusLineEndX,
+            midY,
+            consensusLinePaint,
+        )
+    }
+
+    private fun appendMonotoneCubicToPath(
+        path: Path,
+        xs: FloatArray,
+        ys: FloatArray,
+        minY: Float,
+        maxY: Float,
+    ) {
+        if (xs.isEmpty()) return
         path.moveTo(xs[0], ys[0])
-        if (n == 2) {
-            path.lineTo(xs[1], ys[1])
-            return
-        }
-        val d = FloatArray(n - 1)
-        for (k in 0 until n - 1) {
-            val dx = xs[k + 1] - xs[k]
-            d[k] = if (abs(dx) > 1e-6f) (ys[k + 1] - ys[k]) / dx else 0f
-        }
-        val m = FloatArray(n)
-        m[0] = d[0]
-        m[n - 1] = d[n - 2]
-        for (k in 1 until n - 1) {
-            m[k] = if (d[k - 1] * d[k] <= 0f) 0f else (d[k - 1] + d[k]) * 0.5f
-        }
-        for (k in 0 until n - 1) {
-            if (abs(d[k]) < 1e-6f) {
-                m[k] = 0f
-                m[k + 1] = 0f
-            } else {
-                val a = m[k] / d[k]
-                val b = m[k + 1] / d[k]
-                val r2 = a * a + b * b
-                if (r2 > 9f) {
-                    val tau = 3f / sqrt(r2)
-                    m[k] = tau * a * d[k]
-                    m[k + 1] = tau * b * d[k]
-                }
-            }
-        }
-        for (k in 0 until n - 1) {
-            val h = xs[k + 1] - xs[k]
-            path.cubicTo(
-                xs[k] + h / 3f,
-                ys[k] + m[k] * h / 3f,
-                xs[k + 1] - h / 3f,
-                ys[k + 1] - m[k + 1] * h / 3f,
-                xs[k + 1],
-                ys[k + 1],
-            )
+        val segments = MonotoneHermiteSpline.computeSegments(xs, ys, minY = minY, maxY = maxY)
+        for (seg in segments) {
+            path.cubicTo(seg.c1x, seg.c1y, seg.c2x, seg.c2y, seg.endX, seg.endY)
         }
     }
 

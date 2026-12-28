@@ -74,6 +74,7 @@ internal fun RadarMapCanvas(
     zoom: Float,
     markerPoint: GeoPoint?,
     markerLabel: String,
+    markerReadout: String?,
     radarState: RadarState,
     useImperialDistance: Boolean,
     getCachedTile: (String) -> Bitmap?,
@@ -140,6 +141,17 @@ internal fun RadarMapCanvas(
     val measuredOuterRing = remember(rangeRings?.outerLabel, ringLabelStyle) {
         rangeRings?.outerLabel?.let { textMeasurer.measure(it, ringLabelStyle) }
     }
+    val pinLabelStyle = MaterialTheme.typography.labelMedium.copy(
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum",
+    )
+    val pinLabelHaloStroke = remember(density) {
+        with(density) { Stroke(width = 4.dp.toPx(), join = StrokeJoin.Round) }
+    }
+    val measuredPinReadout = remember(markerReadout, pinLabelStyle) {
+        markerReadout?.takeIf { it.isNotBlank() }?.let { textMeasurer.measure(it, pinLabelStyle) }
+    }
 
     val latestCenter by rememberUpdatedState(center)
     val latestZoom by rememberUpdatedState(zoom)
@@ -202,6 +214,16 @@ internal fun RadarMapCanvas(
             tileDrawSizePx = tileDrawSizePx,
             maxTileZoom = RadarMath.MAX_ZOOM.toInt(),
             includePrefetchRing = true,
+        )
+    }
+
+    val graticule = remember(center, zoom, viewportSize, tileDrawSizePx) {
+        RadarMath.computeGraticuleLines(
+            center = center,
+            zoom = zoom.toDouble(),
+            viewportWidthPx = viewportSize.width.toFloat(),
+            viewportHeightPx = viewportSize.height.toFloat(),
+            tileDrawSizePx = tileDrawSizePx,
         )
     }
 
@@ -365,7 +387,7 @@ internal fun RadarMapCanvas(
         }
     }
 
-    val canvasBackground = if (colors.isDark) Color(0xFF0A0D12) else Color(0xFFECEEF1)
+    val canvasBackground = if (colors.isDark) Color(0xFF0B1017) else Color(0xFFEDF1F5)
     val tileVersionState = rememberUpdatedState(radarState.tileVersion)
 
     LaunchedEffect(osmVisibleWithUrls, radarState.tileVersion) {
@@ -473,6 +495,54 @@ internal fun RadarMapCanvas(
             val wrapped = bitmap.asImageBitmap()
             imageBitmapCache[url] = bitmap to wrapped
             return wrapped
+        }
+
+        // 0. Subtle cartographic graticule fallback behind OSM tiles so the canvas never looks blank
+        if (graticule.meridianXs.isNotEmpty() || graticule.parallelYs.isNotEmpty()) {
+            val gridLineColor = if (colors.isDark) {
+                Color(0xFF8AA4C4).copy(alpha = 0.10f)
+            } else {
+                Color(0xFF1A2A3D).copy(alpha = 0.08f)
+            }
+            val tickColor = if (colors.isDark) {
+                Color(0xFFAEC6E2).copy(alpha = 0.18f)
+            } else {
+                Color(0xFF1A2A3D).copy(alpha = 0.15f)
+            }
+            val gridStrokePx = 0.75.dp.toPx()
+            val tickHalfPx = 3.dp.toPx()
+            for (x in graticule.meridianXs) {
+                drawLine(
+                    color = gridLineColor,
+                    start = Offset(x, 0f),
+                    end = Offset(x, size.height),
+                    strokeWidth = gridStrokePx,
+                )
+            }
+            for (y in graticule.parallelYs) {
+                drawLine(
+                    color = gridLineColor,
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = gridStrokePx,
+                )
+            }
+            for (x in graticule.meridianXs) {
+                for (y in graticule.parallelYs) {
+                    drawLine(
+                        color = tickColor,
+                        start = Offset(x - tickHalfPx, y),
+                        end = Offset(x + tickHalfPx, y),
+                        strokeWidth = gridStrokePx,
+                    )
+                    drawLine(
+                        color = tickColor,
+                        start = Offset(x, y - tickHalfPx),
+                        end = Offset(x, y + tickHalfPx),
+                        strokeWidth = gridStrokePx,
+                    )
+                }
+            }
         }
 
         // 1. OSM base map tiles (precomputed URLs — zero string allocation per frame)
@@ -729,6 +799,45 @@ internal fun RadarMapCanvas(
                     center = pos,
                     style = markerHaloStroke,
                 )
+
+                // Clean haloed city + temperature readout right below (or above if storm vector points south)
+                if (measuredPinReadout != null) {
+                    val placeAbove = RadarMath.shouldPlacePinLabelAbove(
+                        if (radarState.showRangeRings) radarState.stormTrack?.bearingToDegrees else null,
+                    )
+                    val labelW = measuredPinReadout.size.width.toFloat()
+                    val labelH = measuredPinReadout.size.height.toFloat()
+                    val edgePad = 10.dp.toPx()
+                    val pinGap = 6.dp.toPx()
+                    val desiredX = mx - labelW / 2f
+                    val desiredY = if (placeAbove) {
+                        my - ringRadius - pinGap - labelH
+                    } else {
+                        my + ringRadius + pinGap
+                    }
+                    val maxX = (size.width - labelW - edgePad).coerceAtLeast(edgePad)
+                    val maxY = (size.height - labelH - edgePad).coerceAtLeast(edgePad)
+                    val drawX = desiredX.coerceIn(edgePad, maxX)
+                    val drawY = desiredY.coerceIn(edgePad, maxY)
+                    val pinTextColor = if (colors.isDark) Color(0xFFF5F7FA) else Color(0xFF0D1014)
+                    val pinHaloColor = if (colors.isDark) {
+                        Color(0xFF090D12).copy(alpha = 0.94f)
+                    } else {
+                        Color.White.copy(alpha = 0.96f)
+                    }
+                    drawText(
+                        textLayoutResult = measuredPinReadout,
+                        color = pinHaloColor,
+                        topLeft = Offset(drawX, drawY),
+                        drawStyle = pinLabelHaloStroke,
+                    )
+                    drawText(
+                        textLayoutResult = measuredPinReadout,
+                        color = pinTextColor,
+                        topLeft = Offset(drawX, drawY),
+                        drawStyle = Fill,
+                    )
+                }
             }
         }
     }

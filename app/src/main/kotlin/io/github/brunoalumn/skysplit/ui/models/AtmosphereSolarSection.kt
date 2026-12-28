@@ -843,55 +843,115 @@ private fun SolarDaylightArcBlock(
                 },
         )
 
-        // Sunrise · Daylight · Sunset footer (wraps gracefully at 2x font / narrow cover screens)
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(horizontalAlignment = Alignment.Start) {
-                Text(
-                    text = stringResource(R.string.sunrise_label),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.softInk,
-                    maxLines = 1,
-                )
-                Text(
-                    text = sunriseText,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                    maxLines = 1,
-                )
+        // Sunrise · Daylight · Sunset footer (reflows cleanly into 2 calm rows at >= 1.5x font scale)
+        if (density.fontScale >= 1.5f) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(horizontalAlignment = Alignment.Start) {
+                        Text(
+                            text = stringResource(R.string.sunrise_label),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.softInk,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = sunriseText,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.ink,
+                            maxLines = 1,
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = stringResource(R.string.sunset_label),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.softInk,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = sunsetText,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.ink,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = daylightHeadline,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "· $daylightSubtitle",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.softInk,
+                        maxLines = 1,
+                    )
+                }
             }
+        } else {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(horizontalAlignment = Alignment.Start) {
+                    Text(
+                        text = stringResource(R.string.sunrise_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.softInk,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = sunriseText,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                        maxLines = 1,
+                    )
+                }
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = daylightHeadline,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                    maxLines = 1,
-                )
-                Text(
-                    text = daylightSubtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.softInk,
-                    maxLines = 1,
-                )
-            }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = daylightHeadline,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = daylightSubtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.softInk,
+                        maxLines = 1,
+                    )
+                }
 
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = stringResource(R.string.sunset_label),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.softInk,
-                    maxLines = 1,
-                )
-                Text(
-                    text = sunsetText,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.ink,
-                    maxLines = 1,
-                )
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = stringResource(R.string.sunset_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.softInk,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = sunsetText,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 
@@ -955,7 +1015,7 @@ private fun SolarDaylightArcBlock(
                     ringColor = colors.softInk,
                     size = 15.dp,
                 )
-                Column(horizontalAlignment = Alignment.End) {
+                Column(horizontalAlignment = if (density.fontScale >= 1.4f) Alignment.Start else Alignment.End) {
                     Text(
                         text = moonPhase.kind.label,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),

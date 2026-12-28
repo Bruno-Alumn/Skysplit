@@ -287,7 +287,7 @@ private fun IdleConsensusHero(
             }
 
             Column(
-                horizontalAlignment = Alignment.End,
+                horizontalAlignment = if (density.fontScale >= 1.4f) Alignment.Start else Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (current != null) {

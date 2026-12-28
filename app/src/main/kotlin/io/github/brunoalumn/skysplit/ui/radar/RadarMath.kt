@@ -106,6 +106,30 @@ data class RadarWindVectorVisuals(
     val intensityFraction: Float,
 )
 
+/** Projected screen coordinates for the subtle cartographic lat/lon graticule drawn behind OSM tiles. */
+data class RadarGraticuleLines(
+    val stepDegrees: Double,
+    val meridianXs: List<Float>,
+    val parallelYs: List<Float>,
+)
+
+/** Logical control identifiers split across the two Maps-style right-edge pills. */
+enum class RadarControlItem {
+    WIND,
+    RANGE_RINGS,
+    CITY_PINS,
+    ZOOM_IN,
+    ZOOM_OUT,
+    RECENTER,
+}
+
+data class RadarControlPillGroups(
+    val layersPill: List<RadarControlItem>,
+    val navigationPill: List<RadarControlItem>,
+    val pillGapDp: Int = 10,
+    val minTouchTargetDp: Int = 48,
+)
+
 object RadarMath {
     const val MIN_ZOOM: Float = 3f
     const val MAX_ZOOM: Float = 12f
@@ -1079,5 +1103,127 @@ object RadarMath {
             }
         }
         return placed
+    }
+
+    /**
+     * Returns the two calm Maps-style right-edge control pill groups:
+     * 1) Layers pill (`wind`, `rings`, optional `pin`), 2) Navigation pill (`+`, `−`, `recenter`),
+     * separated by a clean `10.dp` gap while preserving `>= 48.dp` touch targets.
+     */
+    fun controlPillGroups(hasOtherCities: Boolean): RadarControlPillGroups = RadarControlPillGroups(
+        layersPill = buildList {
+            add(RadarControlItem.WIND)
+            add(RadarControlItem.RANGE_RINGS)
+            if (hasOtherCities) add(RadarControlItem.CITY_PINS)
+        },
+        navigationPill = listOf(
+            RadarControlItem.ZOOM_IN,
+            RadarControlItem.ZOOM_OUT,
+            RadarControlItem.RECENTER,
+        ),
+        pillGapDp = 10,
+        minTouchTargetDp = 48,
+    )
+
+    /** Formats the haloed active-city pin readout (`"Madrid · 8°"` or `"Madrid"`). */
+    fun formatActivePinReadout(cityName: String?, tempText: String?): String? {
+        val cleanCity = cityName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val cleanTemp = tempText?.trim()?.takeIf { it.isNotEmpty() }
+        return if (cleanTemp != null) "$cleanCity · $cleanTemp" else cleanCity
+    }
+
+    /**
+     * Places the center pin readout above the pin when a visible storm-track arrow points
+     * roughly southward (`145°..215°`) so the arrow never strikes through the city label.
+     */
+    fun shouldPlacePinLabelAbove(stormTrackBearingDeg: Double?): Boolean {
+        if (stormTrackBearingDeg == null || !stormTrackBearingDeg.isFinite()) return false
+        val normalized = ((stormTrackBearingDeg % 360.0) + 360.0) % 360.0
+        return normalized in 145.0..215.0
+    }
+
+    /** Selects a clean geographic graticule degree spacing for [zoom] (~4–8 lines across viewport). */
+    fun graticuleStepDegrees(zoom: Double): Double {
+        val z = clampZoom(zoom)
+        return when {
+            z < 4.5 -> 10.0
+            z < 6.0 -> 5.0
+            z < 7.5 -> 2.0
+            z < 9.0 -> 1.0
+            z < 10.5 -> 0.5
+            else -> 0.25
+        }
+    }
+
+    /**
+     * Computes Web Mercator hairline latitude/longitude graticule screen positions for the
+     * fallback cartographic canvas behind OSM tiles so the Radar viewport never appears blank.
+     */
+    fun computeGraticuleLines(
+        center: GeoPoint,
+        zoom: Double,
+        viewportWidthPx: Float,
+        viewportHeightPx: Float,
+        tileDrawSizePx: Float,
+    ): RadarGraticuleLines {
+        val step = graticuleStepDegrees(zoom)
+        if (!viewportWidthPx.isFinite() ||
+            !viewportHeightPx.isFinite() ||
+            !tileDrawSizePx.isFinite() ||
+            viewportWidthPx <= 0f ||
+            viewportHeightPx <= 0f ||
+            tileDrawSizePx <= 0f
+        ) {
+            return RadarGraticuleLines(stepDegrees = step, meridianXs = emptyList(), parallelYs = emptyList())
+        }
+        val safeZoom = clampZoom(zoom)
+        val n = 2.0.pow(safeZoom)
+        val centerTile = latLonToWorldTile(center.latitude, center.longitude, safeZoom)
+        val halfW = (viewportWidthPx / 2f) / tileDrawSizePx
+        val halfH = (viewportHeightPx / 2f) / tileDrawSizePx
+
+        // Longitude lines (uniform spacing in Web Mercator X)
+        val minLonContinuous = ((centerTile.x - halfW) / n) * 360.0 - 180.0
+        val maxLonContinuous = ((centerTile.x + halfW) / n) * 360.0 - 180.0
+        val startLonIdx = ceil(minLonContinuous / step).toInt()
+        val endLonIdx = floor(maxLonContinuous / step).toInt()
+        val maxLines = 48
+        val meridianXs = ArrayList<Float>()
+        if (endLonIdx >= startLonIdx && (endLonIdx - startLonIdx) <= maxLines) {
+            for (idx in startLonIdx..endLonIdx) {
+                val lonCont = idx * step
+                val tileX = ((lonCont + 180.0) / 360.0) * n
+                val sx = viewportWidthPx / 2f + ((tileX - centerTile.x) * tileDrawSizePx).toFloat()
+                if (sx.isFinite() && sx in -2f..(viewportWidthPx + 2f)) {
+                    meridianXs.add(sx)
+                }
+            }
+        }
+
+        // Latitude lines (Web Mercator Y)
+        val topGeo = worldTileToLatLon(centerTile.x, (centerTile.y - halfH).coerceIn(0.0, n), safeZoom)
+        val bottomGeo = worldTileToLatLon(centerTile.x, (centerTile.y + halfH).coerceIn(0.0, n), safeZoom)
+        val minLat = minOf(topGeo.latitude, bottomGeo.latitude).coerceAtLeast(-80.0)
+        val maxLat = maxOf(topGeo.latitude, bottomGeo.latitude).coerceAtMost(80.0)
+        val startLatIdx = ceil(minLat / step).toInt()
+        val endLatIdx = floor(maxLat / step).toInt()
+        val parallelYs = ArrayList<Float>()
+        if (endLatIdx >= startLatIdx && (endLatIdx - startLatIdx) <= maxLines) {
+            for (idx in startLatIdx..endLatIdx) {
+                val lat = idx * step
+                if (lat < -MAX_MERCATOR_LAT || lat > MAX_MERCATOR_LAT) continue
+                val tile = latLonToWorldTile(lat, center.longitude, safeZoom)
+                val sy = viewportHeightPx / 2f + ((tile.y - centerTile.y) * tileDrawSizePx).toFloat()
+                if (sy.isFinite() && sy in -2f..(viewportHeightPx + 2f)) {
+                    parallelYs.add(sy)
+                }
+            }
+        }
+
+        return RadarGraticuleLines(
+            stepDegrees = step,
+            meridianXs = meridianXs,
+            parallelYs = parallelYs,
+        )
     }
 }

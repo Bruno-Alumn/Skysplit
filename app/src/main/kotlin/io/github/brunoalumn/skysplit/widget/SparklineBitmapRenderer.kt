@@ -13,6 +13,8 @@ import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.createBitmap
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.CubicBezierSegment
+import io.github.brunoalumn.skysplit.core.engine.MonotoneHermiteSpline
 import io.github.brunoalumn.skysplit.ui.theme.DarkSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.LightSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
@@ -149,6 +151,7 @@ object SparklineBitmapRenderer {
             color = colors.softInk.toArgb()
             textSize = textSizePx
             this.typeface = typeface
+            fontFeatureSettings = "tnum"
         }
 
         val leftLabelPad = max(
@@ -227,14 +230,23 @@ object SparklineBitmapRenderer {
             }
         }
 
-        // Translucent multi-model spread band
+        // Translucent Fritsch–Carlson monotone cubic Hermite spread band
+        val sampleCount = finiteSamples.size
+        val sampleXs = FloatArray(sampleCount) { xFor(it) }
+        val maxYs = FloatArray(sampleCount) { yFor(finiteSamples[it].maxTemp) }
+        val minYs = FloatArray(sampleCount) { yFor(finiteSamples[it].minTemp) }
+        val medianYs = FloatArray(sampleCount) { yFor(finiteSamples[it].medianTemp) }
+
+        val upperBandSegs = computeSplineSegments(sampleXs, maxYs, plot.top, plot.bottom)
+        val lowerBandSegs = computeSplineSegments(sampleXs, minYs, plot.top, plot.bottom)
         val bandPath = Path()
-        bandPath.moveTo(xFor(0), yFor(finiteSamples[0].maxTemp))
-        for (i in 1 until finiteSamples.size) {
-            bandPath.lineTo(xFor(i), yFor(finiteSamples[i].maxTemp))
+        bandPath.moveTo(sampleXs[0], maxYs[0])
+        for (seg in upperBandSegs) {
+            bandPath.cubicTo(seg.c1x, seg.c1y, seg.c2x, seg.c2y, seg.endX, seg.endY)
         }
-        for (i in finiteSamples.indices.reversed()) {
-            bandPath.lineTo(xFor(i), yFor(finiteSamples[i].minTemp))
+        bandPath.lineTo(sampleXs[sampleCount - 1], minYs[sampleCount - 1])
+        for (seg in lowerBandSegs.asReversed()) {
+            bandPath.cubicTo(seg.c2x, seg.c2y, seg.c1x, seg.c1y, seg.startX, seg.startY)
         }
         bandPath.close()
         val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -243,52 +255,80 @@ object SparklineBitmapRenderer {
         }
         canvas.drawPath(bandPath, bandPaint)
 
-        // Subtle per-model curves in each model's signature hue
+        // Smooth Fritsch–Carlson monotone per-model curves in each model's signature hue
         val modelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = max(1.2f, 1.1f * scale)
+            strokeWidth = max(1.2f, 1.15f * scale)
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
+        val modelDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
         val path = Path()
-        val modelAlpha = if (isDark) 0.52f else 0.42f
+        val modelAlpha = if (isDark) 0.58f else 0.48f
+        val runXs = ArrayList<Float>(sampleCount)
+        val runYs = ArrayList<Float>(sampleCount)
+        fun flushModelRun() {
+            val count = runXs.size
+            if (count == 1) {
+                canvas.drawCircle(runXs[0], runYs[0], max(1.5f, 1.4f * scale), modelDotPaint)
+            } else if (count >= 2) {
+                val xs = FloatArray(count) { runXs[it] }
+                val ys = FloatArray(count) { runYs[it] }
+                val segs = computeSplineSegments(xs, ys, plot.top, plot.bottom)
+                path.moveTo(xs[0], ys[0])
+                for (seg in segs) {
+                    path.cubicTo(seg.c1x, seg.c1y, seg.c2x, seg.c2y, seg.endX, seg.endY)
+                }
+            }
+            runXs.clear()
+            runYs.clear()
+        }
         for (series in model.modelSeries) {
-            modelPaint.color = colors.modelColor(series.model).copy(alpha = modelAlpha).toArgb()
+            val seriesColor = colors.modelColor(series.model).copy(alpha = modelAlpha).toArgb()
+            modelPaint.color = seriesColor
+            modelDotPaint.color = seriesColor
             path.reset()
-            var started = false
+            runXs.clear()
+            runYs.clear()
             for (i in finiteIndices.indices) {
                 val origIdx = finiteIndices[i]
                 val value = series.values.getOrNull(origIdx)?.takeIf { it.isFinite() }
                 if (value == null) {
-                    started = false
+                    flushModelRun()
                     continue
                 }
-                val px = xFor(i)
-                val py = yFor(value)
-                if (!started) {
-                    path.moveTo(px, py)
-                    started = true
-                } else {
-                    path.lineTo(px, py)
-                }
+                runXs.add(sampleXs[i])
+                runYs.add(yFor(value))
             }
-            if (started) {
+            flushModelRun()
+            if (!path.isEmpty) {
                 canvas.drawPath(path, modelPaint)
             }
         }
 
-        // Bold consensus median line
+        // Bold smooth Fritsch–Carlson consensus median spline (with subtle paper halo for separation)
+        val consensusSegs = computeSplineSegments(sampleXs, medianYs, plot.top, plot.bottom)
+        path.reset()
+        path.moveTo(sampleXs[0], medianYs[0])
+        for (seg in consensusSegs) {
+            path.cubicTo(seg.c1x, seg.c1y, seg.c2x, seg.c2y, seg.endX, seg.endY)
+        }
+        val consensusHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.paper.copy(alpha = 0.84f).toArgb()
+            style = Paint.Style.STROKE
+            strokeWidth = max(3.8f, 3.8f * scale)
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        canvas.drawPath(path, consensusHaloPaint)
         val consensusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.ink.toArgb()
             style = Paint.Style.STROKE
             strokeWidth = max(2.2f, 2.2f * scale)
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
-        }
-        path.reset()
-        path.moveTo(xFor(0), yFor(finiteSamples[0].medianTemp))
-        for (i in 1 until finiteSamples.size) {
-            path.lineTo(xFor(i), yFor(finiteSamples[i].medianTemp))
         }
         canvas.drawPath(path, consensusPaint)
 
@@ -312,6 +352,7 @@ object SparklineBitmapRenderer {
             color = colors.softInk.toArgb()
             textSize = 9.5f * scale
             this.typeface = typeface
+            fontFeatureSettings = "tnum"
         }
         val minTickGapPx = 6f * scale
         var lastTickRight = Float.NEGATIVE_INFINITY
@@ -357,6 +398,13 @@ object SparklineBitmapRenderer {
 
         return bitmap
     }
+
+    internal fun computeSplineSegments(
+        xs: FloatArray,
+        ys: FloatArray,
+        minY: Float = Float.NEGATIVE_INFINITY,
+        maxY: Float = Float.POSITIVE_INFINITY,
+    ): List<CubicBezierSegment> = MonotoneHermiteSpline.computeSegments(xs, ys, minY = minY, maxY = maxY)
 
     private fun loadTypeface(context: Context): Typeface {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

@@ -229,7 +229,7 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    private fun buildRemoteViews(
+    internal fun buildRemoteViews(
         context: Context,
         appWidgetId: Int,
         model: SparklineWidgetModel,
@@ -402,9 +402,8 @@ class SparklineWidgetProvider : AppWidgetProvider() {
 
         if (themeMode == ThemeMode.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             views.setInt(R.id.widget_sparkline_root, "setBackgroundResource", R.drawable.widget_bg)
-            views.setInt(R.id.widget_sparkline_horizon, "setBackgroundResource", R.drawable.widget_pill_bg)
             views.setColorInt(R.id.widget_sparkline_city, "setTextColor", light.ink, dark.ink)
-            views.setColorInt(R.id.widget_sparkline_horizon, "setTextColor", light.ink, dark.ink)
+            views.setColorInt(R.id.widget_sparkline_horizon, "setTextColor", light.softInk, dark.softInk)
             views.setColorInt(R.id.widget_sparkline_temp, "setTextColor", light.ink, dark.ink)
             views.setColorInt(R.id.widget_sparkline_badge, "setTextColor", light.ink, dark.ink)
             views.setColor(R.id.widget_sparkline_rain, "setTextColor", rainColorRes)
@@ -424,17 +423,11 @@ class SparklineWidgetProvider : AppWidgetProvider() {
             ThemeMode.DARK -> R.drawable.widget_bg_dark
             ThemeMode.LIGHT -> R.drawable.widget_bg_light
         }
-        val pillBgRes = when (themeMode) {
-            ThemeMode.SYSTEM -> R.drawable.widget_pill_bg
-            ThemeMode.DARK -> R.drawable.widget_pill_bg_dark
-            ThemeMode.LIGHT -> R.drawable.widget_pill_bg_light
-        }
         val rainOrSoft = if (base.isRainLikely && !base.isStale) palette.rain else palette.softInk
 
         views.setInt(R.id.widget_sparkline_root, "setBackgroundResource", bgRes)
-        views.setInt(R.id.widget_sparkline_horizon, "setBackgroundResource", pillBgRes)
         views.setTextColor(R.id.widget_sparkline_city, palette.ink)
-        views.setTextColor(R.id.widget_sparkline_horizon, palette.ink)
+        views.setTextColor(R.id.widget_sparkline_horizon, palette.softInk)
         views.setTextColor(R.id.widget_sparkline_temp, palette.ink)
         views.setTextColor(R.id.widget_sparkline_badge, palette.ink)
         views.setTextColor(R.id.widget_sparkline_rain, rainOrSoft)
