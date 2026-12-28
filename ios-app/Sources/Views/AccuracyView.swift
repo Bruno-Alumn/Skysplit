@@ -125,10 +125,26 @@ struct AccuracyView: View {
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             if let city = store.city {
-                Text("\(city.name) · Verified against observations")
-                    .font(.footnote)
-                    .foregroundStyle(secondaryInk)
-                    .fixedSize(horizontal: false, vertical: true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(city.name)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text("·")
+                            .accessibilityHidden(true)
+                        Text("Verified against observations")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(city.name)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Verified against observations")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(secondaryInk)
             }
         }
 
@@ -490,7 +506,7 @@ struct AccuracyView: View {
             WrappingFlowLayout(horizontalSpacing: 12, verticalSpacing: 4) {
                 ForEach(items, id: \.hours) { entry in
                     HStack(spacing: 4) {
-                        Text("+\(entry.hours)h")
+                        Text("+\(entry.hours)\u{00A0}h")
                             .font(.caption2)
                             .foregroundStyle(secondaryInk)
                         Text(entry.score)
@@ -505,7 +521,7 @@ struct AccuracyView: View {
             HStack(spacing: 10) {
                 ForEach(items, id: \.hours) { entry in
                     HStack(spacing: 4) {
-                        Text("+\(entry.hours)h")
+                        Text("+\(entry.hours)\u{00A0}h")
                             .font(.caption2)
                             .foregroundStyle(secondaryInk)
                         Text(entry.score)
@@ -603,7 +619,7 @@ struct AccuracyView: View {
                 .frame(height: 4)
                 .accessibilityHidden(true)
 
-                Text("Forecasts at +6h, +12h, and +24h are graded locally once observations arrive. Rankings unlock after \(AccuracyEngine.minSamples) verified checks.")
+                Text("Forecasts at +6\u{00A0}h, +12\u{00A0}h, and +24\u{00A0}h are graded locally once observations arrive. Rankings unlock after \(AccuracyEngine.minSamples) verified checks.")
                     .font(.footnote)
                     .monospacedDigit()
                     .foregroundStyle(secondaryInk)

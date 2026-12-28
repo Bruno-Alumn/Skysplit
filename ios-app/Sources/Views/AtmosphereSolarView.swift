@@ -278,7 +278,7 @@ struct AtmosphereSolarView: View {
                         let pressureAction = Group {
                             if hasPressureHistory {
                                 HStack(spacing: 2) {
-                                    Text(showPressureChart ? "Hide" : "48h")
+                                    Text(showPressureChart ? "Hide" : "48\u{00A0}h")
                                         .font(.caption2.weight(.semibold))
                                         .monospacedDigit()
                                     Image(systemName: showPressureChart ? "chevron.up" : "chevron.down")
@@ -409,7 +409,7 @@ struct AtmosphereSolarView: View {
         let activePoint = validPoints.first(where: { $0.hourIndex == activeHour })
             ?? validPoints.min(by: { abs($0.hourIndex - activeHour) < abs($1.hourIndex - activeHour) })
 
-        let titleString = store.selectedDayIndex == nil ? "48h Barometric Pressure" : "Barometric Pressure"
+        let titleString = store.selectedDayIndex == nil ? "48\u{00A0}h Barometric Pressure" : "Barometric Pressure"
         let chartTitle = Text(titleString)
             .font(.caption.weight(.medium))
             .foregroundStyle(secondaryInk)
@@ -737,7 +737,7 @@ struct AtmosphereSolarView: View {
             .accessibilityAddTraits(.isHeader)
 
         let statusText: String? = {
-            if solar.isPolarDay { return "24h daylight" }
+            if solar.isPolarDay { return "24\u{00A0}h daylight" }
             if solar.isPolarNight { return "Polar night" }
             if solar.isDaylight {
                 return "\(UnitFormatter.duration(minutes: solar.remainingDaylightMinutes)) left"

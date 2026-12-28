@@ -187,7 +187,7 @@ struct DaysAheadAndRainView: View {
                                         .fixedSize(horizontal: true, vertical: false)
                                     Spacer(minLength: 4)
                                 }
-                                Text("+24h").fixedSize(horizontal: true, vertical: false)
+                                Text("+24\u{00A0}h").fixedSize(horizontal: true, vertical: false)
                             }
 
                             HStack(spacing: 8) {
@@ -198,13 +198,13 @@ struct DaysAheadAndRainView: View {
                                         .fixedSize(horizontal: true, vertical: false)
                                     Spacer(minLength: 4)
                                 }
-                                Text("+24h").fixedSize(horizontal: true, vertical: false)
+                                Text("+24\u{00A0}h").fixedSize(horizontal: true, vertical: false)
                             }
 
                             HStack(spacing: 8) {
                                 Text("Now").fixedSize(horizontal: true, vertical: false)
                                 Spacer(minLength: 4)
-                                Text("+24h").fixedSize(horizontal: true, vertical: false)
+                                Text("+24\u{00A0}h").fixedSize(horizontal: true, vertical: false)
                             }
                         }
                         .font(.caption2)
@@ -258,7 +258,7 @@ struct DaysAheadAndRainView: View {
 
         let show48hButton = Group {
             if store.selectedDayIndex != nil {
-                Button("Show 48h") {
+                Button("Show 48\u{00A0}h") {
                     store.toggleDaySelection(at: store.selectedDayIndex ?? 0)
                 }
                 .font(.caption.weight(.semibold))

@@ -358,7 +358,9 @@ struct MultiModelChartView: View {
     private func compactFooterLegend(hasRainOverlay: Bool) -> some View {
         let ink = scheme == .dark ? Color.white : Color.black
         let spreadFill = scheme == .dark ? Color.white.opacity(0.22) : Color.black.opacity(0.14)
-        let unitMeta = "\(metric.title), \(formatter.unitLabel(for: metric)) · \(horizonLabel)"
+        let metricUnitPart = "\(metric.title), \(formatter.unitLabel(for: metric))"
+        let formattedHorizon = horizonLabel.nonBreakingWeatherUnits
+        let unitMeta = "\(metricUnitPart) · \(formattedHorizon)"
 
         let legendKeys = HStack(spacing: 10) {
             HStack(spacing: 4) {
@@ -452,9 +454,25 @@ struct MultiModelChartView: View {
                         }
                     }
                 }
-                Text(unitMeta)
-                    .monospacedDigit()
-                    .fixedSize(horizontal: false, vertical: true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(metricUnitPart)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text("·")
+                            .accessibilityHidden(true)
+                        Text(formattedHorizon)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(metricUnitPart)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(formattedHorizon)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .monospacedDigit()
             }
         }
         .font(.caption2)

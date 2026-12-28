@@ -41,7 +41,7 @@ struct HourlyMatrixView: View {
             .textCase(.uppercase)
             .tracking(0.5)
             .accessibilityAddTraits(.isHeader)
-        let stepToggle = IOSSegmentedBar(items: [1, 3], selection: $stepHours, compact: true) { "\($0)h" }
+        let stepToggle = IOSSegmentedBar(items: [1, 3], selection: $stepHours, compact: true) { "\($0)\u{00A0}h" }
 
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 6) {

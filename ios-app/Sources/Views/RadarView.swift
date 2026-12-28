@@ -92,22 +92,43 @@ struct RadarView: View {
     private func nowcastBanner(_ nowcast: RainNowcast) -> some View {
         let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
-        let message: Text = {
-            let lead = Text("\(nowcast.intensityTier.label) rain \(countdown)".nonBreakingWeatherUnits)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.primary)
-            let models = Text(" · \(nowcast.rainyModels)/\(nowcast.totalModels) models")
-                .font(.caption)
-                .foregroundStyle(secondaryInk)
-            return lead + models
-        }()
+        let leadText = Text("\(nowcast.intensityTier.label) rain \(countdown)".nonBreakingWeatherUnits)
+            .font(.footnote.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(.primary)
+        let modelsText = Text("\(nowcast.rainyModels)/\(nowcast.totalModels) models")
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(secondaryInk)
+
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "cloud.rain.fill")
                 .font(.footnote)
                 .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
                 .accessibilityHidden(true)
-            message
-                .fixedSize(horizontal: false, vertical: true)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    leadText
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text("·")
+                        .font(.caption)
+                        .foregroundStyle(secondaryInk)
+                        .accessibilityHidden(true)
+                    modelsText
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    leadText
+                        .fixedSize(horizontal: false, vertical: true)
+                    modelsText
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             Spacer(minLength: 0)
         }
         .padding(.horizontal, isRegularWidth ? 24 : 16)
@@ -1088,9 +1109,15 @@ struct RadarView: View {
             onSelectFrame: { radar.selectFrame($0) }
         )
 
+        let attributionText = Text("RainViewer · OSM")
+            .font(.caption2)
+            .foregroundStyle(contrast == .increased ? secondaryInk : secondaryInk.opacity(0.85))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+
         return Group {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .center, spacing: 10) {
                         playButton
                         timelineMeta
@@ -1100,36 +1127,37 @@ struct RadarView: View {
                     if frames.count > 1 {
                         scrubber
                     }
-                    Text("RainViewer · OSM")
-                        .font(.caption2)
-                        .foregroundStyle(secondaryInk)
-                        .lineLimit(1)
+                    attributionText
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
             } else {
-                HStack(alignment: .center, spacing: 12) {
-                    playButton
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
                             timelineMeta
-                            Spacer(minLength: 6)
-                            Text("RainViewer · OSM")
-                                .font(.caption2)
-                                .foregroundStyle(contrast == .increased ? secondaryInk : secondaryInk.opacity(0.85))
-                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                            attributionText
                         }
 
-                        if frames.count > 1 {
-                            scrubber
+                        VStack(alignment: .leading, spacing: 2) {
+                            timelineMeta
+                            attributionText
                         }
                     }
 
-                    speedButton
+                    HStack(alignment: .center, spacing: 10) {
+                        playButton
+                        if frames.count > 1 {
+                            scrubber
+                        } else {
+                            Spacer(minLength: 0)
+                        }
+                        speedButton
+                    }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.vertical, 10)
             }
         }
         .background(.regularMaterial, in: shape)
@@ -1200,7 +1228,7 @@ private struct RadarInstrumentScrubber: View {
 
             let thumbSize = isDragging ? Self.activeThumbDiameter : Self.thumbDiameter
             let thumbX = xFor(safeIndex)
-            let trackCenterY: CGFloat = 15
+            let trackCenterY: CGFloat = 17
 
             ZStack(alignment: .topLeading) {
                 Canvas { context, size in

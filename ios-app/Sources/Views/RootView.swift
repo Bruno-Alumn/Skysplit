@@ -333,6 +333,7 @@ struct RootView: View {
         let detailIsRegular = effectiveDetailWidth >= 560
         let pickerWidth = min(max(effectiveDetailWidth * 0.34, 210), 270)
         let titleMaxWidth = max(min((effectiveDetailWidth - pickerWidth) * 0.5 - 28, 300), 120)
+        let useScaledDetailHeader = dynamicTypeSize.isAccessibilitySize && store.tab != .radar
 
         return NavigationSplitView(columnVisibility: $splitVisibility) {
             iPadSidebar
@@ -344,6 +345,7 @@ struct RootView: View {
                         ModelsView(
                             store: store,
                             isRegularWidth: detailIsRegular,
+                            showDetailLocationHeader: useScaledDetailHeader,
                             demoScrollTarget: initialDemoScrollTarget,
                             demoExpandAdvisories: initialDemoExpandAdvisories,
                             onOpenAEMETSettings: { openSettings(destination: .tailscaleSync, scrollTarget: "aemet") },
@@ -365,14 +367,16 @@ struct RootView: View {
                 .navigationTitle(store.city?.name ?? "Skysplit")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    if #available(iOS 26.0, *) {
-                        ToolbarItem(placement: .topBarLeading) {
-                            iPadDetailCityTitle(maxWidth: titleMaxWidth)
-                        }
-                        .sharedBackgroundVisibility(.hidden)
-                    } else {
-                        ToolbarItem(placement: .topBarLeading) {
-                            iPadDetailCityTitle(maxWidth: titleMaxWidth)
+                    if !useScaledDetailHeader {
+                        if #available(iOS 26.0, *) {
+                            ToolbarItem(placement: .topBarLeading) {
+                                iPadDetailCityTitle(maxWidth: titleMaxWidth)
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                        } else {
+                            ToolbarItem(placement: .topBarLeading) {
+                                iPadDetailCityTitle(maxWidth: titleMaxWidth)
+                            }
                         }
                     }
 
@@ -563,20 +567,14 @@ struct RootView: View {
                         Circle()
                             .fill(sidebarSyncDotColor)
                             .frame(width: contrast == .increased ? 8 : 7, height: contrast == .increased ? 8 : 7)
-                            .padding(.top, dynamicTypeSize.isAccessibilitySize ? 14 : 0)
+                            .padding(.top, dynamicTypeSize.isAccessibilitySize ? 10 : 0)
                             .accessibilityHidden(true)
-                        Text(sidebarSyncText)
-                            .font(.footnote.weight(contrast == .increased ? .semibold : .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(sync.isLocalNetworkDenied ? IOSTheme.warning(scheme, contrast: contrast) : footerInk)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .multilineTextAlignment(.leading)
+                        sidebarSyncLabel(footerInk: footerInk)
                         Spacer(minLength: 6)
                         Image(systemName: "slider.horizontal.3")
                             .font(.footnote.weight(contrast == .increased ? .semibold : .medium))
                             .foregroundStyle(footerInk)
-                            .padding(.top, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
+                            .padding(.top, dynamicTypeSize.isAccessibilitySize ? 4 : 0)
                             .accessibilityHidden(true)
                     }
                     .padding(.horizontal, 12)
@@ -591,6 +589,7 @@ struct RootView: View {
             .padding(.top, 10)
             .padding(.bottom, 10)
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .background(IOSTheme.elevated(scheme, contrast: contrast))
         .navigationTitle("Skysplit")
         .navigationBarTitleDisplayMode(.inline)
@@ -612,12 +611,51 @@ struct RootView: View {
     }
 
     private var sidebarColumnWidths: (min: CGFloat, ideal: CGFloat, max: CGFloat) {
-        if dynamicTypeSize >= .accessibility4 {
-            return (min: 316, ideal: 348, max: 400)
-        } else if dynamicTypeSize.isAccessibilitySize {
-            return (min: 288, ideal: 318, max: 368)
+        if dynamicTypeSize.isAccessibilitySize {
+            return (min: 276, ideal: 304, max: 348)
         }
         return (min: 248, ideal: 280, max: 324)
+    }
+
+    @ViewBuilder
+    private func sidebarSyncLabel(footerInk: Color) -> some View {
+        let ink = sync.isLocalNetworkDenied ? IOSTheme.warning(scheme, contrast: contrast) : footerInk
+        let weight: Font.Weight = contrast == .increased ? .semibold : .medium
+
+        if !sync.isLocalNetworkDenied && sync.isEnabled {
+            let n = sync.peers.count
+            let peersText = "\(n) \(n == 1 ? "peer" : "peers")"
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("Tailscale Sync")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text("·")
+                        .accessibilityHidden(true)
+                    Text(peersText)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Tailscale Sync")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(peersText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.footnote.weight(weight))
+            .monospacedDigit()
+            .foregroundStyle(ink)
+        } else {
+            Text(sidebarSyncText)
+                .font(.footnote.weight(weight))
+                .monospacedDigit()
+                .foregroundStyle(ink)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+        }
     }
 
     @ViewBuilder

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import CoreText
 import SwiftUI
+import UIKit
 
 /// Primary Models screen: consensus hero readout, wrapping model chips, metric switcher,
 /// custom Canvas chart with temporal anchors, hairline insights, 24h rain & 7-day outlook,
@@ -7,6 +9,7 @@ import SwiftUI
 struct ModelsView: View {
     @ObservedObject var store: IOSWeatherStore
     let isRegularWidth: Bool
+    var showDetailLocationHeader: Bool = false
     var demoScrollTarget: String? = nil
     var demoExpandAdvisories: Bool = false
     var onOpenAEMETSettings: () -> Void = {}
@@ -40,13 +43,34 @@ struct ModelsView: View {
         if let idx = store.selectedDayIndex, store.days.indices.contains(idx) {
             return idx == 0 ? "Today" : (idx == 1 ? "Tomorrow" : store.timeLabels.weekday(store.days[idx].start))
         }
-        return "\(IOSWeatherStore.horizonHours)h"
+        return "\(IOSWeatherStore.horizonHours)\u{00A0}h"
     }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: useTwoColumns ? IOSTheme.sectionSpacing : 18) {
+                    if showDetailLocationHeader, let city = store.city {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(city.name)
+                                .font(.largeTitle.weight(.bold))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                            if !city.subtitle.isEmpty {
+                                Text(city.subtitle)
+                                    .font(.subheadline)
+                                    .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 2)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isHeader)
+                    }
+
                     if let summary = store.summary, let chartComparison = store.activeChartComparison {
                         if !store.advisories.isEmpty {
                             SevereAdvisoryBanner(
@@ -177,16 +201,11 @@ struct ModelsView: View {
     private func aemetInlineNotice(isInvalidKey: Bool) -> some View {
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let accent = IOSTheme.accent(scheme, contrast: contrast)
-        let messageText: Text = {
-            let lead = Text(isInvalidKey ? "AEMET key rejected " : "AEMET 1\u{00A0}h Spain model ")
-                .foregroundStyle(secondaryInk)
-            let sep = Text("· ")
-                .foregroundStyle(secondaryInk)
-            let action = Text(isInvalidKey ? "Fix key…" : "Set key…")
-                .fontWeight(.semibold)
-                .foregroundStyle(accent)
-            return lead + sep + action
-        }()
+        let leadText = Text(isInvalidKey ? "AEMET key rejected" : "AEMET 1\u{00A0}h Spain model")
+            .foregroundStyle(secondaryInk)
+        let actionText = Text(isInvalidKey ? "Fix key…" : "Set key…")
+            .fontWeight(.semibold)
+            .foregroundStyle(accent)
 
         return Button(action: onOpenAEMETSettings) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -194,10 +213,27 @@ struct ModelsView: View {
                     .font(.caption2)
                     .foregroundStyle(isInvalidKey ? IOSTheme.warning(scheme) : secondaryInk)
                     .accessibilityHidden(true)
-                messageText
-                    .font(.caption)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        leadText
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text("·")
+                            .foregroundStyle(secondaryInk)
+                            .accessibilityHidden(true)
+                        actionText
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        leadText
+                            .fixedSize(horizontal: false, vertical: true)
+                        actionText
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .font(.caption)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 2)
@@ -327,16 +363,52 @@ struct ModelsView: View {
                     .padding(.top, isAX ? 2 : 0)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Biggest split · \(store.timeLabels.dayTime(split.time).nonBreakingWeatherUnits)")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(secondaryInk)
-                        .monospacedDigit()
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("\(high.shortName) vs \(low.shortName) · \(store.formatter.delta(split.spread, metric: split.metric).nonBreakingWeatherUnits)")
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    let splitTime = store.timeLabels.dayTime(split.time).nonBreakingWeatherUnits
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text("Biggest split")
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Text("·")
+                                .accessibilityHidden(true)
+                            Text(splitTime)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Biggest split")
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(splitTime)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(secondaryInk)
+                    .monospacedDigit()
+
+                    let modelsPair = "\(high.shortName) vs \(low.shortName)"
+                    let spreadText = store.formatter.delta(split.spread, metric: split.metric).nonBreakingWeatherUnits
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(modelsPair)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Text("·")
+                                .accessibilityHidden(true)
+                            Text(spreadText)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(modelsPair)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(spreadText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "scope")
@@ -671,17 +743,42 @@ private struct ModelsHeroHeaderView: View {
                     )
 
                     if let rain = rainAgreement, rain.rainyModels > 0 {
-                        let amountPart: String = {
+                        let rainModels = UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels)
+                        let amountText: String? = {
                             if let mm = rainMedian, mm.isFinite, ConsensusEngine.isRain(mm) {
-                                return " · \(store.formatter.precipitation(mm).nonBreakingWeatherUnits)"
+                                return store.formatter.precipitation(mm).nonBreakingWeatherUnits
                             }
-                            return ""
+                            return nil
                         }()
-                        Text("\(UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels))\(amountPart)")
+                        if let amountText {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                    Text(rainModels)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    Text("·")
+                                        .accessibilityHidden(true)
+                                    Text(amountText)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(rainModels)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text(amountText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                             .font(.footnote.weight(.medium))
                             .monospacedDigit()
                             .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
-                            .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text(rainModels)
+                                .font(.footnote.weight(.medium))
+                                .monospacedDigit()
+                                .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
 
@@ -767,11 +864,29 @@ private struct ModelsHeroHeaderView: View {
 
                     if let nowcast = store.rainNowcast {
                         let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
-                        Text("\(nowcast.intensityTier.label) rain \(countdown) · \(nowcast.rainyModels)/\(nowcast.totalModels) models".nonBreakingWeatherUnits)
-                            .font(.footnote.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
-                            .fixedSize(horizontal: false, vertical: true)
+                        let lead = "\(nowcast.intensityTier.label) rain \(countdown)".nonBreakingWeatherUnits
+                        let models = "\(nowcast.rainyModels)/\(nowcast.totalModels) models"
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text(lead)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Text("·")
+                                    .accessibilityHidden(true)
+                                Text(models)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(lead)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(models)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .font(.footnote.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
                     } else if let rain = summary.rainOutlook, rain.rainyModels > 0 {
                         Text((UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels) + " in next 12\u{00A0}h"))
                             .font(.footnote)
@@ -884,11 +999,57 @@ private struct ModelsHeroHeaderView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     confView
-                    Text("\(rangeText) · \(countText)\(isWeighted ? " · Weighted" : "")")
-                        .font(.footnote.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(secondaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(rangeText)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Text("·")
+                                .accessibilityHidden(true)
+                            Text(countText)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            if isWeighted {
+                                Text("·")
+                                    .accessibilityHidden(true)
+                                Text("Weighted")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(accent)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                    Text(rangeText)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    Text("·")
+                                        .accessibilityHidden(true)
+                                    Text(countText)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(rangeText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text(countText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            if isWeighted {
+                                Text("Weighted")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(accent)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(secondaryInk)
                 }
             }
         } else {
@@ -1096,6 +1257,7 @@ private struct SevereAdvisoryBanner: View {
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var isExpanded: Bool
+    @State private var bannerWidth: CGFloat = 0
 
     init(
         advisories: [WeatherAdvisory],
@@ -1117,12 +1279,151 @@ private struct SevereAdvisoryBanner: View {
         return primary.expires != nil || primary.peakHourIndex != nil
     }
 
+    private static func normalizedDescription(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "(Up to ", with: "(up to ")
+            .nonBreakingWeatherUnits
+    }
+
+    /// Ensures collapsed advisory summaries truncate strictly on word boundaries (never slicing a word
+    /// mid-letter on line 3) while preserving full text whenever it fits within `maxLines`.
+    private static func wordBoundaryTruncated(
+        _ raw: String,
+        maxLines: Int,
+        availableWidth: CGFloat,
+        font: UIFont
+    ) -> String {
+        guard maxLines > 0, availableWidth > 40, !raw.isEmpty else { return raw }
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        let ns = raw as NSString
+        let attributed = NSAttributedString(string: raw, attributes: attrs)
+        let typesetter = CTTypesetterCreateWithAttributedString(attributed)
+
+        var start = 0
+        var lastLineStart = 0
+        for line in 0..<maxLines {
+            lastLineStart = start
+            let count = CTTypesetterSuggestLineBreak(typesetter, start, Double(availableWidth))
+            if count <= 0 { break }
+            start += count
+            if start >= ns.length {
+                return raw
+            }
+            if line == maxLines - 1 {
+                break
+            }
+        }
+
+        if start >= ns.length {
+            return raw
+        }
+
+        let prefixBeforeLast = ns.substring(to: lastLineStart)
+        let lastLineCandidate = ns.substring(with: NSRange(location: lastLineStart, length: max(start - lastLineStart, 0)))
+        var trimmed = lastLineCandidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trailingPunct = CharacterSet(charactersIn: "·,:;-–—")
+
+        while !trimmed.isEmpty {
+            let cleaned = trimmed
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: trailingPunct)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.isEmpty { break }
+            let candidate = cleaned + "…"
+            let width = (candidate as NSString).size(withAttributes: attrs).width
+            if width <= availableWidth {
+                return prefixBeforeLast + candidate
+            }
+            if let spaceRange = cleaned.range(of: " ", options: .backwards) {
+                trimmed = String(cleaned[..<spaceRange.lowerBound])
+            } else {
+                break
+            }
+        }
+
+        let fallbackPrefix = prefixBeforeLast
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: trailingPunct)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return fallbackPrefix.isEmpty ? raw : (fallbackPrefix + "…")
+    }
+
+    @ViewBuilder
+    private func advisorySummaryText(_ raw: String, collapsedWidth: CGFloat?) -> some View {
+        let normalized = raw.nonBreakingWeatherUnits
+        let parts = normalized.components(separatedBy: " · ")
+        if parts.count == 2 {
+            let leadDisplay: String = {
+                guard let collapsedWidth else { return parts[0] }
+                return Self.wordBoundaryTruncated(
+                    parts[0],
+                    maxLines: 2,
+                    availableWidth: collapsedWidth,
+                    font: UIFont.preferredFont(forTextStyle: .footnote)
+                )
+            }()
+            let tailDisplay: String = {
+                guard let collapsedWidth else { return parts[1] }
+                return Self.wordBoundaryTruncated(
+                    parts[1],
+                    maxLines: 1,
+                    availableWidth: collapsedWidth,
+                    font: UIFont.preferredFont(forTextStyle: .footnote)
+                )
+            }()
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(parts[0])
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text("·")
+                        .accessibilityHidden(true)
+                    Text(parts[1])
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(leadDisplay)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(tailDisplay)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.footnote)
+            .monospacedDigit()
+            .foregroundStyle(.primary)
+        } else if let collapsedWidth {
+            let font = UIFont.preferredFont(forTextStyle: .footnote)
+            let display = Self.wordBoundaryTruncated(
+                normalized,
+                maxLines: 3,
+                availableWidth: collapsedWidth,
+                font: font
+            )
+            Text(display)
+                .font(.footnote)
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(normalized)
+                .font(.footnote)
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     var body: some View {
         if let primary = advisories.first {
             let tint = IOSTheme.severityColor(primary.severity, scheme: scheme, contrast: contrast)
             let extraCount = max(advisories.count - 1, 0)
-            let headerSuffix = extraCount > 0 ? " · +\(extraCount)" : ""
-            let headerText = "\(primary.isOfficial ? primary.source : primary.severity.label) · \(primary.title)\(headerSuffix)"
+            let sourceLabel = primary.isOfficial ? primary.source : primary.severity.label
+            let collapsedSummaryWidth: CGFloat? = {
+                guard !isExpanded && !dynamicTypeSize.isAccessibilitySize else { return nil }
+                let estimated = bannerWidth > 0 ? (bannerWidth - 24 - 28 - (canExpand ? 20 : 0)) : 280
+                return max(estimated, 120)
+            }()
 
             VStack(alignment: .leading, spacing: 0) {
                 Button {
@@ -1135,15 +1436,19 @@ private struct SevereAdvisoryBanner: View {
                         if dynamicTypeSize.isAccessibilitySize {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                    (
-                                        Text(Image(systemName: "exclamationmark.triangle.fill"))
-                                            + Text(" ")
-                                            + Text(headerText)
-                                    )
+                                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                        Image(systemName: "exclamationmark.triangle.fill")
+                                            .accessibilityHidden(true)
+                                        Text(sourceLabel)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        if extraCount > 0 {
+                                            Text("+\(extraCount)")
+                                                .fixedSize(horizontal: true, vertical: false)
+                                        }
+                                    }
                                     .font(.subheadline.weight(.semibold))
                                     .monospacedDigit()
                                     .foregroundStyle(tint)
-                                    .fixedSize(horizontal: false, vertical: true)
                                     Spacer(minLength: 4)
                                     if canExpand {
                                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
@@ -1152,11 +1457,12 @@ private struct SevereAdvisoryBanner: View {
                                             .accessibilityHidden(true)
                                     }
                                 }
-                                Text(primary.summary.nonBreakingWeatherUnits)
-                                    .font(.footnote)
+                                Text(primary.title)
+                                    .font(.subheadline.weight(.semibold))
                                     .monospacedDigit()
-                                    .foregroundStyle(.primary)
+                                    .foregroundStyle(tint)
                                     .fixedSize(horizontal: false, vertical: true)
+                                advisorySummaryText(primary.summary, collapsedWidth: nil)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         } else {
@@ -1167,17 +1473,43 @@ private struct SevereAdvisoryBanner: View {
                                     .padding(.top, 2)
                                     .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(headerText)
-                                        .font(.subheadline.weight(.semibold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(tint)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Text(primary.summary.nonBreakingWeatherUnits)
-                                        .font(.footnote)
-                                        .monospacedDigit()
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(isExpanded ? nil : 3)
-                                        .fixedSize(horizontal: false, vertical: true)
+                                    ViewThatFits(in: .horizontal) {
+                                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                            Text(sourceLabel)
+                                                .lineLimit(1)
+                                                .fixedSize(horizontal: true, vertical: false)
+                                            Text("·")
+                                                .accessibilityHidden(true)
+                                            Text(primary.title)
+                                                .lineLimit(1)
+                                                .fixedSize(horizontal: true, vertical: false)
+                                            if extraCount > 0 {
+                                                Text("·")
+                                                    .accessibilityHidden(true)
+                                                Text("+\(extraCount)")
+                                                    .lineLimit(1)
+                                                    .fixedSize(horizontal: true, vertical: false)
+                                            }
+                                        }
+
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                                Text(sourceLabel)
+                                                    .fixedSize(horizontal: true, vertical: false)
+                                                if extraCount > 0 {
+                                                    Text("+\(extraCount)")
+                                                        .fixedSize(horizontal: true, vertical: false)
+                                                }
+                                            }
+                                            Text(primary.title)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(tint)
+
+                                    advisorySummaryText(primary.summary, collapsedWidth: collapsedSummaryWidth)
                                 }
                                 Spacer(minLength: 6)
                                 if canExpand {
@@ -1218,6 +1550,7 @@ private struct SevereAdvisoryBanner: View {
                     .padding(.bottom, 6)
                 }
             }
+            .measureWidth($bannerWidth)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(tint.opacity(scheme == .dark ? (contrast == .increased ? 0.18 : 0.14) : (contrast == .increased ? 0.11 : 0.08)))
@@ -1232,7 +1565,7 @@ private struct SevereAdvisoryBanner: View {
     private func advisoryDetailRow(advisory: WeatherAdvisory, showTitleAndSummary: Bool) -> some View {
         let rowTint = IOSTheme.severityColor(advisory.severity, scheme: scheme, contrast: contrast)
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
-        let rowHeader = "\(advisory.isOfficial ? advisory.source : advisory.severity.label) · \(advisory.title)"
+        let rowSource = advisory.isOfficial ? advisory.source : advisory.severity.label
 
         let expiryText: String? = advisory.expires.map {
             "Until \(timeLabels.dayTime($0))".nonBreakingWeatherUnits
@@ -1263,20 +1596,32 @@ private struct SevereAdvisoryBanner: View {
 
         return VStack(alignment: .leading, spacing: 4) {
             if showTitleAndSummary {
-                Text(rowHeader)
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(rowTint)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(advisory.summary.nonBreakingWeatherUnits)
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(rowSource)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text("·")
+                            .accessibilityHidden(true)
+                        Text(advisory.title)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(rowSource)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(advisory.title)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(rowTint)
+                advisorySummaryText(advisory.summary, collapsedWidth: nil)
             }
 
             if let desc = advisory.description, !desc.isEmpty {
-                Text(desc.nonBreakingWeatherUnits)
+                Text(Self.normalizedDescription(desc))
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(secondaryInk)
