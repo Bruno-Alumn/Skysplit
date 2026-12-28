@@ -212,6 +212,25 @@ final class IOSWeatherStore: ObservableObject {
     private var isInBackground = false
     private var isBatchUpdating = false
 
+    private struct SolarDayCacheKey: Hashable {
+        let cityID: Int
+        let latE3: Int
+        let lonE3: Int
+        let dayStart: TimeInterval
+        let tzID: String
+    }
+
+    private struct SolarCurveCacheKey: Hashable {
+        let cityID: Int
+        let latE3: Int
+        let lonE3: Int
+        let dayStart: TimeInterval
+        let dayEnd: TimeInterval
+    }
+
+    private var solarDayCache: [SolarDayCacheKey: SolarDay] = [:]
+    private var solarCurveCache: [SolarCurveCacheKey: [Double]] = [:]
+
     init(
         preferences: Preferences = Preferences(),
         isDemo: Bool = false,
@@ -398,10 +417,148 @@ final class IOSWeatherStore: ObservableObject {
         return daylight
     }
 
-    var currentAirQualityPoint: AirQualityPoint? {
+    var activePressureHistory: PressureHistory48h? {
+        if selectedDayIndex == nil {
+            return pressureHistory48h
+        }
+        return activeChartComparison.flatMap { ConsensusEngine.pressureHistory48h(in: $0) }
+    }
+
+    func airQualityPoint(at date: Date) -> AirQualityPoint? {
         guard showAirQuality, let airQuality else { return nil }
-        let target = comparison?.grid.start ?? Date()
-        return airQuality.point(nearestTo: target)
+        return airQuality.point(nearestTo: date)
+    }
+
+    var currentAirQualityPoint: AirQualityPoint? {
+        airQualityPoint(at: comparison?.grid.start ?? Date())
+    }
+
+    func pressureTrend(at hour: Int, in targetComparison: Comparison? = nil) -> PressureTrend? {
+        guard let target = targetComparison ?? activeChartComparison ?? comparison else { return nil }
+        return ConsensusEngine.pressureTrend(in: target, at: hour)
+    }
+
+    func moonPhase(at referenceDate: Date) -> MoonPhase {
+        Solar.moonPhase(at: referenceDate)
+    }
+
+    /// Computes a `SolarDay` for `referenceDate`, memoizing per-day sunrise/sunset/twilight bisections
+    /// so scrubbing smoothly across hours of the same day never re-runs the full astronomical sweep.
+    func solarDay(at referenceDate: Date) -> SolarDay? {
+        guard let city else { return solar }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = city.timeZone
+        let dayStart = calendar.startOfDay(for: referenceDate)
+        let latE3 = city.latitude.isFinite ? Int((city.latitude * 1000).rounded()) : 0
+        let lonE3 = city.longitude.isFinite ? Int((city.longitude * 1000).rounded()) : 0
+        let key = SolarDayCacheKey(
+            cityID: city.id,
+            latE3: latE3,
+            lonE3: lonE3,
+            dayStart: dayStart.timeIntervalSince1970,
+            tzID: city.timeZone.identifier
+        )
+        let base: SolarDay
+        if let cached = solarDayCache[key] {
+            base = cached
+        } else {
+            let computed = Solar.day(
+                at: referenceDate,
+                latitude: city.latitude,
+                longitude: city.longitude,
+                timeZone: city.timeZone
+            )
+            if solarDayCache.count >= 16 { solarDayCache.removeAll() }
+            solarDayCache[key] = computed
+            return computed
+        }
+
+        let currentElevation = Solar.elevation(at: referenceDate, latitude: city.latitude, longitude: city.longitude)
+        let daySpan = max(base.dayEnd.timeIntervalSince(base.dayStart), 60)
+        let remainingSeconds: TimeInterval = {
+            if base.isPolarDay {
+                return min(max(base.dayEnd.timeIntervalSince(referenceDate), 0), daySpan)
+            }
+            if base.isPolarNight { return 0 }
+            if let sunrise = base.sunrise, let sunset = base.sunset {
+                if sunrise <= sunset {
+                    if referenceDate >= sunrise && referenceDate <= sunset {
+                        return max(sunset.timeIntervalSince(referenceDate), 0)
+                    }
+                    return 0
+                } else {
+                    return Double(
+                        Solar.day(
+                            at: referenceDate,
+                            latitude: city.latitude,
+                            longitude: city.longitude,
+                            timeZone: city.timeZone
+                        ).remainingDaylightMinutes
+                    ) * 60
+                }
+            } else if base.sunrise != nil || base.sunset != nil {
+                return Double(
+                    Solar.day(
+                        at: referenceDate,
+                        latitude: city.latitude,
+                        longitude: city.longitude,
+                        timeZone: city.timeZone
+                    ).remainingDaylightMinutes
+                ) * 60
+            }
+            return 0
+        }()
+        let minutesUntilSunrise: Int? = {
+            guard currentElevation <= Solar.daylightHorizonDegrees, !base.isPolarNight,
+                  let sunrise = base.sunrise, sunrise > referenceDate else { return nil }
+            return max(Int((sunrise.timeIntervalSince(referenceDate) / 60).rounded()), 1)
+        }()
+        return SolarDay(
+            dayStart: base.dayStart,
+            dayEnd: base.dayEnd,
+            reference: referenceDate,
+            sunrise: base.sunrise,
+            solarNoon: base.solarNoon,
+            sunset: base.sunset,
+            daylightMinutes: base.daylightMinutes,
+            remainingDaylightMinutes: max(Int((remainingSeconds / 60).rounded()), 0),
+            minutesUntilSunrise: minutesUntilSunrise,
+            currentElevation: currentElevation,
+            maxElevation: base.maxElevation,
+            isPolarDay: base.isPolarDay,
+            isPolarNight: base.isPolarNight,
+            morningBlueStart: base.morningBlueStart,
+            morningGoldenEnd: base.morningGoldenEnd,
+            eveningGoldenStart: base.eveningGoldenStart,
+            eveningBlueEnd: base.eveningBlueEnd
+        )
+    }
+
+    /// Memoized solar elevation curve across `[solarDay.dayStart, solarDay.dayEnd]` for Canvas rendering.
+    func solarElevationCurve(for solarDay: SolarDay) -> [Double] {
+        guard let city else { return [] }
+        let latE3 = city.latitude.isFinite ? Int((city.latitude * 1000).rounded()) : 0
+        let lonE3 = city.longitude.isFinite ? Int((city.longitude * 1000).rounded()) : 0
+        let key = SolarCurveCacheKey(
+            cityID: city.id,
+            latE3: latE3,
+            lonE3: lonE3,
+            dayStart: solarDay.dayStart.timeIntervalSince1970,
+            dayEnd: solarDay.dayEnd.timeIntervalSince1970
+        )
+        if let cached = solarCurveCache[key] {
+            return cached
+        }
+        let computed = Solar.elevationCurve(
+            start: solarDay.dayStart,
+            end: solarDay.dayEnd,
+            latitude: city.latitude,
+            longitude: city.longitude,
+            count: 49
+        )
+        if solarCurveCache.count >= 16 { solarCurveCache.removeAll() }
+        solarCurveCache[key] = computed
+        return computed
     }
 
     /// Consensus surface wind for the current hour (`speedMs` in m/s, `directionDegrees` where wind blows FROM).
@@ -1434,10 +1591,10 @@ final class IOSWeatherStore: ObservableObject {
         isRefreshing = false
         failure = nil
 
-        // Demo Air Quality
+        // Demo Air Quality (48h horizon so scrubbing across all 48h updates Air Quality continuously)
         var aqPoints: [AirQualityPoint] = []
-        aqPoints.reserveCapacity(24)
-        for h in 0..<24 {
+        aqPoints.reserveCapacity(Self.horizonHours)
+        for h in 0..<Self.horizonHours {
             let dh = Double(h)
             let eaqi = 26 + Int(sin(dh / 5.0) * 6.0)
             let usaqi = 38 + Int(sin(dh / 5.0) * 9.0)
