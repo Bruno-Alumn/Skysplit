@@ -15,7 +15,11 @@ struct DaysAheadAndRainView: View {
     @State private var containerWidth: CGFloat = 0
 
     private var stackDayRows: Bool {
-        dynamicTypeSize.isAccessibilitySize || (containerWidth > 0 && containerWidth < 310)
+        dynamicTypeSize >= .xxLarge || (containerWidth > 0 && containerWidth < 310)
+    }
+
+    private var stackRainRows: Bool {
+        dynamicTypeSize >= .xxxLarge
     }
 
     var body: some View {
@@ -42,29 +46,31 @@ struct DaysAheadAndRainView: View {
             .tracking(0.5)
             .accessibilityAddTraits(.isHeader)
 
+        let totalsView = Group {
+            if let totals = rain.totals24h, totals.medianTotalMm >= 0.05 {
+                Text(precipTotalSummary(totals))
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(IOSTheme.rain(scheme))
+                    .lineLimit(1)
+            }
+        }
+
         return VStack(alignment: .leading, spacing: 10) {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 8) {
                     titleView
-                    if let totals = rain.totals24h, totals.medianTotalMm >= 0.05 {
-                        Text(precipTotalSummary(totals))
-                            .font(.caption.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(IOSTheme.rain(scheme))
-                    }
-                }
-            } else {
-                HStack(alignment: .center) {
-                    titleView
-                    Spacer()
-                    if let totals = rain.totals24h, totals.medianTotalMm >= 0.05 {
-                        Text(precipTotalSummary(totals))
-                            .font(.caption.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(IOSTheme.rain(scheme))
-                    }
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    totalsView
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .frame(minHeight: 36)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    titleView
+                    totalsView
+                }
             }
 
             if let headline = rain.headline {
@@ -116,7 +122,7 @@ struct DaysAheadAndRainView: View {
                                     .minimumScaleFactor(0.85)
                             }
 
-                            if dynamicTypeSize.isAccessibilitySize {
+                            if stackRainRows {
                                 VStack(alignment: .leading, spacing: 3) {
                                     labelView
                                     bar
@@ -131,27 +137,43 @@ struct DaysAheadAndRainView: View {
                         }
                     }
 
-                    // Time tick footer aligned under bars
+                    // Time tick footer aligned under bars (falls back cleanly to 3 ticks at extreme Dynamic Type)
                     HStack {
-                        if !dynamicTypeSize.isAccessibilitySize {
+                        if !stackRainRows {
                             Spacer().frame(width: modelColW + 8)
                         }
-                        HStack {
-                            Text("Now")
-                            Spacer()
-                            if comparison.grid.size > 6 {
-                                Text(store.timeLabels.hour(comparison.grid.time(at: 6)))
-                                Spacer()
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                Text("Now").fixedSize(horizontal: true, vertical: false)
+                                Spacer(minLength: 4)
+                                if comparison.grid.size > 6 {
+                                    Text(store.timeLabels.hour(comparison.grid.time(at: 6)))
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    Spacer(minLength: 4)
+                                }
+                                if comparison.grid.size > 12 {
+                                    Text(store.timeLabels.hour(comparison.grid.time(at: 12)))
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    Spacer(minLength: 4)
+                                }
+                                if comparison.grid.size > 18 {
+                                    Text(store.timeLabels.hour(comparison.grid.time(at: 18)))
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    Spacer(minLength: 4)
+                                }
+                                Text("+24h").fixedSize(horizontal: true, vertical: false)
                             }
-                            if comparison.grid.size > 12 {
-                                Text(store.timeLabels.hour(comparison.grid.time(at: 12)))
-                                Spacer()
+
+                            HStack(spacing: 8) {
+                                Text("Now").fixedSize(horizontal: true, vertical: false)
+                                Spacer(minLength: 4)
+                                if comparison.grid.size > 12 {
+                                    Text(store.timeLabels.hour(comparison.grid.time(at: 12)))
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    Spacer(minLength: 4)
+                                }
+                                Text("+24h").fixedSize(horizontal: true, vertical: false)
                             }
-                            if comparison.grid.size > 18 {
-                                Text(store.timeLabels.hour(comparison.grid.time(at: 18)))
-                                Spacer()
-                            }
-                            Text("+24h")
                         }
                         .font(.caption2)
                         .monospacedDigit()
@@ -309,11 +331,15 @@ struct DaysAheadAndRainView: View {
                     Text("\(rain.rainyModels)/\(rain.totalModels)")
                         .font(.caption.weight(.medium))
                         .monospacedDigit()
+                        .lineLimit(1)
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(day.hasSnow ? IOSTheme.snow(scheme) : IOSTheme.rain(scheme))
             } else {
                 Text("Dry")
                     .font(.caption)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(.secondary)
             }
         }
@@ -364,7 +390,7 @@ struct DaysAheadAndRainView: View {
                     .frame(width: 6, height: 6)
 
                 rainBadge
-                    .frame(width: 44, alignment: .leading)
+                    .frame(minWidth: 46, alignment: .leading)
 
                 Text(lowText)
                     .font(.subheadline)

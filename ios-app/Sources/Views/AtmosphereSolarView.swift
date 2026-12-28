@@ -19,6 +19,9 @@ struct AtmosphereSolarView: View {
         if dynamicTypeSize.isAccessibilitySize {
             return containerWidth >= 640 ? 2 : 1
         }
+        if dynamicTypeSize >= .xxLarge {
+            return containerWidth >= 640 ? 3 : 2
+        }
         if containerWidth > 0 && containerWidth < 290 {
             return 2
         }
@@ -110,11 +113,11 @@ struct AtmosphereSolarView: View {
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline, spacing: 5) {
-                            Text("Pressure")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                        let pressureTitle = Text("Pressure")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        let pressureAction = Group {
                             if hasPressureHistory {
                                 HStack(spacing: 2) {
                                     Text(showPressureChart ? "Hide" : "48h")
@@ -129,19 +132,35 @@ struct AtmosphereSolarView: View {
                                 .fixedSize(horizontal: true, vertical: false)
                             }
                         }
+
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                pressureTitle
+                                    .fixedSize(horizontal: true, vertical: false)
+                                pressureAction
+                            }
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                pressureTitle
+                                pressureAction
+                            }
+                        }
+
                         Text(c.surfacePressure.flatMap { $0.isFinite ? store.formatter.pressure($0) : nil } ?? "—")
                             .font(.headline.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
                             .minimumScaleFactor(0.85)
+                            .fixedSize(horizontal: false, vertical: true)
                         if let trend = store.pressureTrend {
                             Text("\(trend.direction.label) \(store.formatter.pressureDelta(trend.deltaHpa, includeUnit: true))")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
-                                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                                .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
                                 .minimumScaleFactor(0.85)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .frame(maxWidth: .infinity, minHeight: 54, alignment: .topLeading)
@@ -190,14 +209,16 @@ struct AtmosphereSolarView: View {
                 .font(.headline.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
                 .minimumScaleFactor(0.85)
+                .fixedSize(horizontal: false, vertical: true)
             if let subtitle {
                 Text(subtitle)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
                     .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -355,18 +376,20 @@ struct AtmosphereSolarView: View {
         .accessibilityLabel("\(store.moon.kind.label), \(store.moon.illuminationPct) percent illuminated")
 
         return VStack(alignment: .leading, spacing: 12) {
-            if dynamicTypeSize.isAccessibilitySize {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    titleView
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    remainingView
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .frame(minHeight: 36)
+
                 VStack(alignment: .leading, spacing: 4) {
                     titleView
                     remainingView
                 }
-            } else {
-                HStack {
-                    titleView
-                    Spacer()
-                    remainingView
-                }
-                .frame(minHeight: 36)
             }
 
             solarArcCanvas(solar)
@@ -384,7 +407,24 @@ struct AtmosphereSolarView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    sunTimes
+                    ViewThatFits(in: .horizontal) {
+                        sunTimes
+                            .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let sunrise = solar.sunrise {
+                                Label(store.timeLabels.time(sunrise), systemImage: "sunrise.fill")
+                                    .font(.footnote.weight(.medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.primary)
+                            }
+                            if let sunset = solar.sunset {
+                                Label(store.timeLabels.time(sunset), systemImage: "sunset.fill")
+                                    .font(.footnote.weight(.medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                    }
                     moonBadge
                 }
             }
@@ -529,20 +569,43 @@ struct AtmosphereSolarView: View {
                     pollenText
                 }
             } else {
-                HStack {
-                    titleView
-                    Spacer()
-                    scaleToggle
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        titleView
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 8)
+                        scaleToggle
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .frame(minHeight: 36)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        titleView
+                        scaleToggle
+                    }
                 }
-                .frame(height: 36)
-                HStack(spacing: 14) {
-                    aqiBadge
-                    Spacer()
-                    pollenText
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) {
+                        aqiBadge
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 8)
+                        pollenText
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        aqiBadge
+                        pollenText
+                    }
                 }
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 130 : 90), spacing: 12)], alignment: .leading, spacing: 8) {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 140 : (dynamicTypeSize >= .xxLarge ? 120 : 95)), spacing: 12)],
+                alignment: .leading,
+                spacing: 10
+            ) {
                 if let pm25 = point.pm25, pm25.isFinite {
                     aqPill(label: "PM2.5", value: "\(UnitFormatter.fixed(pm25, 1)) µg/m³")
                 }

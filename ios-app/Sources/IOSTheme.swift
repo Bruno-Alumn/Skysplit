@@ -337,10 +337,48 @@ struct IOSSegmentedBar<Item: Hashable>: View {
     var body: some View {
         let radius: CGFloat = compact ? 7 : 9
         let trackRadius: CGFloat = compact ? 9 : 11
-        let visualSegmentHeight = compact ? min(compactHeight, 44) : min(regularHeight, 48)
-        let scrollAtA11y = !compact && dynamicTypeSize.isAccessibilitySize && items.count >= 3
+        let visualSegmentHeight = compact ? min(compactHeight, 44) : min(regularHeight, 50)
+        let adaptiveScroll = !compact && dynamicTypeSize >= .xxLarge && items.count >= 3
 
-        let segments = HStack(spacing: 2) {
+        if adaptiveScroll {
+            ViewThatFits(in: .horizontal) {
+                segmentsRow(
+                    radius: radius,
+                    trackRadius: trackRadius,
+                    visualSegmentHeight: visualSegmentHeight,
+                    scrolling: false,
+                    strictNoShrink: true
+                )
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    segmentsRow(
+                        radius: radius,
+                        trackRadius: trackRadius,
+                        visualSegmentHeight: visualSegmentHeight,
+                        scrolling: true,
+                        strictNoShrink: true
+                    )
+                }
+            }
+        } else {
+            segmentsRow(
+                radius: radius,
+                trackRadius: trackRadius,
+                visualSegmentHeight: visualSegmentHeight,
+                scrolling: false,
+                strictNoShrink: false
+            )
+        }
+    }
+
+    private func segmentsRow(
+        radius: CGFloat,
+        trackRadius: CGFloat,
+        visualSegmentHeight: CGFloat,
+        scrolling: Bool,
+        strictNoShrink: Bool
+    ) -> some View {
+        HStack(spacing: 2) {
             ForEach(items, id: \.self) { item in
                 let isSelected = selection == item
                 Button {
@@ -352,11 +390,15 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                         .font((compact ? Font.caption : Font.footnote).weight(isSelected ? .semibold : .medium))
                         .monospacedDigit()
                         .lineLimit(1)
-                        .minimumScaleFactor(scrollAtA11y ? 1.0 : 0.78)
-                        .fixedSize(horizontal: scrollAtA11y, vertical: false)
+                        .minimumScaleFactor(strictNoShrink ? 1.0 : 0.78)
+                        .fixedSize(horizontal: strictNoShrink, vertical: false)
                         .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                        .padding(.horizontal, scrollAtA11y ? 14 : (compact ? 11 : 8))
-                        .frame(minWidth: compact ? 44 : 44, maxWidth: (compact || scrollAtA11y) ? nil : .infinity, minHeight: visualSegmentHeight)
+                        .padding(.horizontal, scrolling ? 14 : (compact ? 11 : 8))
+                        .frame(
+                            minWidth: 44,
+                            maxWidth: (compact || scrolling) ? nil : .infinity,
+                            minHeight: visualSegmentHeight
+                        )
                         .background(
                             RoundedRectangle(cornerRadius: radius, style: .continuous)
                                 .fill(isSelected ? (scheme == .dark ? Color(hex: 0x22252B) : Color.white) : Color.clear)
@@ -386,14 +428,6 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                 .fill(IOSTheme.subtleFill(scheme))
                 .frame(height: visualSegmentHeight + 6)
         )
-
-        if scrollAtA11y {
-            ScrollView(.horizontal, showsIndicators: false) {
-                segments
-            }
-        } else {
-            segments
-        }
     }
 }
 

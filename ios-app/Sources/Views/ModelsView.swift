@@ -32,7 +32,7 @@ struct ModelsView: View {
     }
 
     private var stackHero: Bool {
-        effectiveWidth < 340 || dynamicTypeSize.isAccessibilitySize
+        effectiveWidth < 340 || dynamicTypeSize >= .xxxLarge
     }
 
     private var chartHorizonLabel: String {
@@ -82,6 +82,7 @@ struct ModelsView: View {
                         }
 
                         insightsStrip
+                            .id("insights")
 
                         if useTwoColumns {
                             HStack(alignment: .top, spacing: 28) {
@@ -258,8 +259,8 @@ struct ModelsView: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                // Condition + Today H / L
-                HStack(spacing: 6) {
+                // Condition + Today H / L (single line when it fits, clean 2-line break at large Dynamic Type)
+                let conditionLead = HStack(spacing: 6) {
                     Image(systemName: summary.symbolName)
                         .symbolRenderingMode(.hierarchical)
                         .font(.body)
@@ -268,17 +269,34 @@ struct ModelsView: View {
                     Text(condition)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    if let hi = todayHigh, let lo = todayLow, hi.isFinite, lo.isFinite {
-                        Text("·")
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        Text("H \(store.formatter.temperature(hi))  L \(store.formatter.temperature(lo))")
-                            .font(.subheadline)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
+                        .lineLimit(1)
                 }
-                .fixedSize(horizontal: false, vertical: true)
+
+                if let hi = todayHigh, let lo = todayLow, hi.isFinite, lo.isFinite {
+                    let hlText = Text("H \(store.formatter.temperature(hi))  L \(store.formatter.temperature(lo))")
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            conditionLead
+                            Text("·")
+                                .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            hlText
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            conditionLead
+                            hlText
+                        }
+                    }
+                } else {
+                    conditionLead
+                }
 
                 // Agreement + model spread & count
                 heroMetadataLine(summary)
@@ -506,53 +524,71 @@ struct ModelsView: View {
                 Text(store.outdoorPreset.label)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 6)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
+        .fixedSize(horizontal: true, vertical: false)
         .tint(.primary)
         .accessibilityLabel("Outdoor activity preset, \(store.outdoorPreset.label)")
         .accessibilityHint("Double-tap to choose a different outdoor preset.")
 
-        let textContent = VStack(alignment: .leading, spacing: 2) {
-            Text(window.preset.windowTitle)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(store.timeLabels.range(from: window.start, to: window.end))
-                .font(.subheadline.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
+        let icon = Image(systemName: window.preset.symbolName)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(IOSTheme.color(for: window.confidence, scheme: scheme))
+            .frame(width: 20)
+            .accessibilityHidden(true)
+
+        let titleText = Text(window.preset.windowTitle)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+        let rangeText = Text(store.timeLabels.range(from: window.start, to: window.end))
+            .font(.subheadline.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(.primary)
+
+        let stackedRow = VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .top, spacing: 10) {
+                icon
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    titleText
+                        .fixedSize(horizontal: false, vertical: true)
+                    rangeText
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            presetMenu
+                .padding(.leading, 24)
         }
 
         return Group {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: window.preset.symbolName)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(IOSTheme.color(for: window.confidence, scheme: scheme))
-                            .frame(width: 20)
-                            .accessibilityHidden(true)
-                        textContent
-                    }
-                    presetMenu
-                }
+                stackedRow
             } else {
-                HStack(spacing: 10) {
-                    Image(systemName: window.preset.symbolName)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(IOSTheme.color(for: window.confidence, scheme: scheme))
-                        .frame(width: 20)
-                        .accessibilityHidden(true)
-                    textContent
-                    Spacer(minLength: 8)
-                    presetMenu
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        icon
+                        VStack(alignment: .leading, spacing: 2) {
+                            titleText
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            rangeText
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        Spacer(minLength: 8)
+                        presetMenu
+                    }
+
+                    stackedRow
                 }
             }
         }

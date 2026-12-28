@@ -204,18 +204,25 @@ struct RadarView: View {
     ) {
         let isDark = scheme == .dark
         let ringColor = isDark
-            ? Color.white.opacity(contrast == .increased ? 0.72 : 0.56)
-            : Color(hex: 0x0D1014).opacity(contrast == .increased ? 0.62 : 0.46)
+            ? Color.white.opacity(contrast == .increased ? 0.68 : 0.48)
+            : Color(hex: 0x0D1014).opacity(contrast == .increased ? 0.56 : 0.38)
         let ringHalo = isDark
-            ? Color.black.opacity(0.46)
-            : Color.white.opacity(0.76)
-        let pillFill = isDark
-            ? Color(hex: 0x0E141E, opacity: 0.88)
-            : Color.white.opacity(0.92)
-        let pillBorder = isDark
-            ? Color.white.opacity(0.24)
-            : Color(hex: 0x0D1014).opacity(0.20)
-        let labelInk = isDark ? Color(hex: 0xEEF3F9) : Color(hex: 0x0D1014)
+            ? Color.black.opacity(0.42)
+            : Color.white.opacity(0.72)
+        let labelInk = isDark
+            ? Color(hex: 0xEEF3F9).opacity(contrast == .increased ? 1.0 : 0.94)
+            : Color(hex: 0x0D1014).opacity(contrast == .increased ? 1.0 : 0.86)
+        let labelHalo = isDark
+            ? Color(hex: 0x0B111A).opacity(0.90)
+            : Color.white.opacity(0.95)
+        let haloOffsets: [CGPoint] = [
+            CGPoint(x: -1.4, y: 0), CGPoint(x: 1.4, y: 0),
+            CGPoint(x: 0, y: -1.4), CGPoint(x: 0, y: 1.4),
+            CGPoint(x: -1.0, y: -1.0), CGPoint(x: 1.0, y: -1.0),
+            CGPoint(x: -1.0, y: 1.0), CGPoint(x: 1.0, y: 1.0),
+            CGPoint(x: -0.65, y: 0), CGPoint(x: 0.65, y: 0),
+            CGPoint(x: 0, y: -0.65), CGPoint(x: 0, y: 0.65),
+        ]
 
         let ringPairs: [(Double, String)] = [
             (rings.outerRadiusPt, rings.outerLabel),
@@ -225,28 +232,38 @@ struct RadarView: View {
             let r = CGFloat(radius)
             guard r > 14, r < max(canvasSize.width, canvasSize.height) * 1.4 else { continue }
             let circle = Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
-            context.stroke(circle, with: .color(ringHalo), lineWidth: 2.0)
-            context.stroke(circle, with: .color(ringColor), style: StrokeStyle(lineWidth: 1.05, dash: [5, 4]))
+            context.stroke(circle, with: .color(ringHalo), lineWidth: 1.8)
+            context.stroke(circle, with: .color(ringColor), style: StrokeStyle(lineWidth: 1.0, dash: [5, 4]))
 
-            let resolved = context.resolve(
+            let resolvedText = context.resolve(
                 Text(label)
                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
                     .foregroundStyle(labelInk)
             )
-            let textSize = resolved.measure(in: CGSize(width: 90, height: 20))
+            let textSize = resolvedText.measure(in: CGSize(width: 90, height: 20))
             let labelCenter = CGPoint(x: center.x, y: center.y - r)
-            let pillRect = CGRect(
-                x: labelCenter.x - textSize.width / 2 - 5,
+            let bounds = CGRect(
+                x: labelCenter.x - textSize.width / 2 - 2,
                 y: labelCenter.y - textSize.height / 2 - 2,
-                width: textSize.width + 10,
+                width: textSize.width + 4,
                 height: textSize.height + 4
             )
-            if pillRect.minX >= 10 && pillRect.maxX <= canvasSize.width - 10
-                && pillRect.minY >= 56 && pillRect.maxY <= canvasSize.height - 96 {
-                let pillPath = Path(roundedRect: pillRect, cornerRadius: 5)
-                context.fill(pillPath, with: .color(pillFill))
-                context.stroke(pillPath, with: .color(pillBorder), lineWidth: 0.65)
-                context.draw(resolved, at: labelCenter, anchor: .center)
+            if bounds.minX >= 10 && bounds.maxX <= canvasSize.width - 10
+                && bounds.minY >= 56 && bounds.maxY <= canvasSize.height - 96 {
+                // Borderless cartographic text halo matching macOS & Android radar parity.
+                let resolvedHalo = context.resolve(
+                    Text(label)
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(labelHalo)
+                )
+                for delta in haloOffsets {
+                    context.draw(
+                        resolvedHalo,
+                        at: CGPoint(x: labelCenter.x + delta.x, y: labelCenter.y + delta.y),
+                        anchor: .center
+                    )
+                }
+                context.draw(resolvedText, at: labelCenter, anchor: .center)
             }
         }
     }
@@ -702,30 +719,50 @@ struct RadarView: View {
         }
     }
 
-    /// ONE calm frosted hairline-divided HUD capsule combining the intensity legend and storm track readout.
+    /// ONE calm frosted hairline-divided HUD capsule combining the calibrated intensity scale and storm track readout.
     private func unifiedTopLeftHUD(strokeWidth: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let rateUnit = store.precipitationUnit.rateSymbol
+        let scaleTicks = RadarIntensityScale.stops
+            .map { $0.rateLabel(for: store.precipitationUnit) }
+            .joined(separator: " · ")
+
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text("Light")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.primary.opacity(0.90))
-                LinearGradient(
-                    colors: [Color(hex: 0x38BDF8), Color(hex: 0x1D7AF2), Color(hex: 0xF5BE41), Color(hex: 0xEF4444)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(width: 62, height: 5.5)
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                Text("Heavy")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.primary.opacity(0.90))
+            VStack(alignment: .leading, spacing: 3.5) {
+                HStack(spacing: 6) {
+                    Text("Light")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary.opacity(0.90))
+                        .lineLimit(1)
+                    LinearGradient(
+                        colors: [Color(hex: 0x38BDF8), Color(hex: 0x1D7AF2), Color(hex: 0xF5BE41), Color(hex: 0xEF4444)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: 74, height: 5.5)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                    Text("Heavy")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary.opacity(0.90))
+                        .lineLimit(1)
+                }
+
+                HStack(spacing: 4) {
+                    Text(scaleTicks)
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text(rateUnit)
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary.opacity(0.92))
+                        .lineLimit(1)
+                }
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 7)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Rain intensity legend, light blue to heavy red")
+            .accessibilityLabel("Rain intensity legend, light to heavy, \(scaleTicks) \(store.precipitationUnit.spokenRateName)")
 
             if let track = radar.stormTrack {
                 let speed = store.formatter.detailed(track.speedMs, metric: .wind)
@@ -743,6 +780,7 @@ struct RadarView: View {
                         .font(.caption2.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(.primary.opacity(0.92))
+                        .lineLimit(1)
                 }
                 .padding(.horizontal, 11)
                 .padding(.vertical, 7)

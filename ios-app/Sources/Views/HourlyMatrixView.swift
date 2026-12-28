@@ -46,12 +46,21 @@ struct HourlyMatrixView: View {
                 stepToggle
             }
         } else {
-            HStack {
-                titleView
-                Spacer()
-                stepToggle
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    titleView
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    stepToggle
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .frame(minHeight: 36)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    titleView
+                    stepToggle
+                }
             }
-            .frame(height: 36)
         }
     }
 }

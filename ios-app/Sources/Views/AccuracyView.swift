@@ -6,13 +6,16 @@ import SwiftUI
 struct AccuracyView: View {
     @ObservedObject var store: IOSWeatherStore
     let isRegularWidth: Bool
+    var demoScrollTarget: String? = nil
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .footnote) private var scaledRankWidth: CGFloat = 26
     @State private var exportURL: URL?
     @State private var showExportSheet = false
     @State private var containerWidth: CGFloat = 0
+    @State private var hasAppliedDemoScroll = false
 
     private var effectiveWidth: CGFloat {
         containerWidth > 0 ? containerWidth : (isRegularWidth ? 760 : 390)
@@ -45,53 +48,68 @@ struct AccuracyView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: IOSTheme.sectionSpacing) {
-                headerControls
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: IOSTheme.sectionSpacing) {
+                    headerControls
 
-                if store.accuracy.isLearning(store.accuracyMetric) {
-                    learningState
-                } else {
-                    if useTwoColumns {
-                        HStack(alignment: .top, spacing: 28) {
-                            VStack(alignment: .leading, spacing: 18) {
-                                leaderCallout
-                                trendSection(chartHeight: 204)
-                                HairlineDivider()
-                                weightingToggleRow
-                                if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
-                                    accuracyMeshFootnote
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            leaderboardSection
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+                    if store.accuracy.isLearning(store.accuracyMetric) {
+                        learningState
                     } else {
-                        weightingToggleRow
-                        leaderCallout
-                        trendSection(chartHeight: 158)
-                        HairlineDivider()
-                        leaderboardSection
-                        if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
+                        if useTwoColumns {
+                            HStack(alignment: .top, spacing: 28) {
+                                VStack(alignment: .leading, spacing: 18) {
+                                    leaderCallout
+                                    trendSection(chartHeight: 204)
+                                    HairlineDivider()
+                                    weightingToggleRow
+                                    if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
+                                        accuracyMeshFootnote
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                leaderboardSection
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .id("leaderboard")
+                            }
+                        } else {
+                            weightingToggleRow
+                            leaderCallout
+                            trendSection(chartHeight: 158)
                             HairlineDivider()
-                            accuracyMeshFootnote
+                            leaderboardSection
+                                .id("leaderboard")
+                            if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
+                                HairlineDivider()
+                                accuracyMeshFootnote
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, useTwoColumns ? 28 : IOSTheme.horizontalPadding)
+                .padding(.top, 12)
+                .padding(.bottom, useTwoColumns ? 36 : 84)
             }
-            .padding(.horizontal, useTwoColumns ? 28 : IOSTheme.horizontalPadding)
-            .padding(.top, 12)
-            .padding(.bottom, useTwoColumns ? 36 : 84)
+            .softBottomScrollEdge()
+            .measureWidth($containerWidth)
+            .background(IOSTheme.background(scheme))
+            .onAppear {
+                applyDemoScrollIfNeeded(proxy: proxy)
+            }
+            .sheet(isPresented: $showExportSheet) {
+                if let exportURL {
+                    IOSShareSheet(items: [exportURL])
+                }
+            }
         }
-        .softBottomScrollEdge()
-        .measureWidth($containerWidth)
-        .background(IOSTheme.background(scheme))
-        .sheet(isPresented: $showExportSheet) {
-            if let exportURL {
-                IOSShareSheet(items: [exportURL])
-            }
+    }
+
+    private func applyDemoScrollIfNeeded(proxy: ScrollViewProxy) {
+        guard !hasAppliedDemoScroll, let target = demoScrollTarget, !target.isEmpty else { return }
+        hasAppliedDemoScroll = true
+        DispatchQueue.main.async {
+            proxy.scrollTo(target, anchor: .top)
         }
     }
 
@@ -134,6 +152,7 @@ struct AccuracyView: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
+        .fixedSize(horizontal: true, vertical: false)
         .tint(.primary)
         .disabled(store.accuracy.models.isEmpty)
         .accessibilityLabel("Export accuracy data as CSV or JSON")
@@ -145,10 +164,17 @@ struct AccuracyView: View {
                     exportMenu
                 }
             } else {
-                HStack {
-                    titleBlock
-                    Spacer()
-                    exportMenu
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 10) {
+                        titleBlock
+                        Spacer(minLength: 8)
+                        exportMenu
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        titleBlock
+                        exportMenu
+                    }
                 }
             }
 
@@ -261,18 +287,30 @@ struct AccuracyView: View {
     // MARK: - Ranked Leaderboard
 
     private var leaderboardSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Model Leaderboard")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                    .tracking(0.5)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Text(AccuracyLabels.unit(of: store.accuracyMetric))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        let titleView = Text("Model Leaderboard")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .textCase(.uppercase)
+            .tracking(0.5)
+            .accessibilityAddTraits(.isHeader)
+        let unitView = Text(AccuracyLabels.unit(of: store.accuracyMetric))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    titleView
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    unitView
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    titleView
+                    unitView
+                }
             }
 
             VStack(spacing: 0) {
@@ -299,34 +337,45 @@ struct AccuracyView: View {
                     .font(.headline.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             } else {
                 Text("Learning")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
 
+        let stackLeaderboardRow = dynamicTypeSize >= .xxxLarge
+        let rankColWidth = min(scaledRankWidth, 40)
+
         return VStack(alignment: .leading, spacing: 6) {
-            if dynamicTypeSize.isAccessibilitySize {
+            if stackLeaderboardRow {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(item.rank.map { "#\($0)" } ?? "·")
                             .font(.subheadline.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(item.rank == 1 ? IOSTheme.accent(scheme) : .secondary)
+                            .fixedSize(horizontal: true, vertical: false)
                         Circle()
                             .fill(model.color(scheme))
                             .frame(width: 8, height: 8)
+                            .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 6 }
                         Text(model.name)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    HStack {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(AccuracyLabels.checks(item.sampleCount))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
-                        Spacer()
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
                         scoreView
                     }
                 }
@@ -336,7 +385,7 @@ struct AccuracyView: View {
                         .font(.footnote.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(item.rank == 1 ? IOSTheme.accent(scheme) : .secondary)
-                        .frame(minWidth: 26, alignment: .leading)
+                        .frame(minWidth: rankColWidth, alignment: .leading)
 
                     Circle()
                         .fill(model.color(scheme))
@@ -346,6 +395,7 @@ struct AccuracyView: View {
                         Text(model.name)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text(AccuracyLabels.checks(item.sampleCount))
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -371,7 +421,7 @@ struct AccuracyView: View {
                     }
                 }
                 .frame(height: 4)
-                .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : 36)
+                .padding(.leading, stackLeaderboardRow ? 0 : rankColWidth + 10)
                 .accessibilityHidden(true)
             }
 
@@ -391,7 +441,7 @@ struct AccuracyView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 0 : 36)
+                .padding(.leading, stackLeaderboardRow ? 0 : rankColWidth + 10)
             }
         }
         .padding(.vertical, 12)
@@ -599,33 +649,48 @@ private struct AccuracyTrendChartView: View {
         let activeDay = activeIdx.map { trend.days[$0] }
         let ruleColor = IOSTheme.hairline(scheme, contrast: contrast)
 
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Score Trend")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                    .tracking(0.5)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if let activeDay {
-                    Button {
-                        draggedDayIndex = nil
-                        pinnedDayIndex = nil
-                        dismissedDemoScrub = true
-                    } label: {
-                        Text(Self.dayLabel(activeDay))
-                            .font(.caption.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(.primary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Scrubbed date \(Self.dayLabel(activeDay)), tap to clear")
-                } else {
-                    Text("\(startLabel) – \(endLabel)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        let trendTitle = Text("Score Trend")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .textCase(.uppercase)
+            .tracking(0.5)
+            .accessibilityAddTraits(.isHeader)
+
+        let trendDateView = Group {
+            if let activeDay {
+                Button {
+                    draggedDayIndex = nil
+                    pinnedDayIndex = nil
+                    dismissedDemoScrub = true
+                } label: {
+                    Text(Self.dayLabel(activeDay))
+                        .font(.caption.weight(.semibold))
                         .monospacedDigit()
+                        .foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Scrubbed date \(Self.dayLabel(activeDay)), tap to clear")
+            } else {
+                Text("\(startLabel) – \(endLabel)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
+
+        VStack(alignment: .leading, spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    trendTitle
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    trendDateView
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    trendTitle
+                    trendDateView
                 }
             }
 

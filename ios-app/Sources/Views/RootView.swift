@@ -150,7 +150,11 @@ struct RootView: View {
             .tag(PopoverTab.radar)
 
             compactTabContainer(showBottomScrollFade: true) {
-                AccuracyView(store: store, isRegularWidth: isWideSinglePane)
+                AccuracyView(
+                    store: store,
+                    isRegularWidth: isWideSinglePane,
+                    demoScrollTarget: initialDemoScrollTarget
+                )
             }
             .tabItem {
                 Label("Accuracy", systemImage: "checkmark.seal")
@@ -278,7 +282,11 @@ struct RootView: View {
                     case .radar:
                         RadarView(store: store, radar: store.radar, isRegularWidth: detailIsWide)
                     case .accuracy:
-                        AccuracyView(store: store, isRegularWidth: detailIsWide)
+                        AccuracyView(
+                            store: store,
+                            isRegularWidth: detailIsWide,
+                            demoScrollTarget: initialDemoScrollTarget
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -251,79 +251,85 @@ struct MultiModelChartView: View {
             return AnyView(EmptyView())
         }()
 
-        return Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(isScrubbing ? labels.dayTime(time) : "Now · \(labels.time(time))")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(isScrubbing ? IOSTheme.accent(scheme) : .secondary)
+        let timeText = Text(isScrubbing ? labels.dayTime(time) : "Now · \(labels.time(time))")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(isScrubbing ? IOSTheme.accent(scheme) : .secondary)
+            .monospacedDigit()
+            .lineLimit(1)
+
+        let valueGroup = Group {
+            if let env, env.median.isFinite {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(formatter.detailed(env.median, metric: metric))
+                        .font(.headline.weight(.semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    if env.count >= 2 && env.spread.isFinite && env.spread > 0.05 {
+                        Text(formatter.rangeText(min: env.min, max: env.max, metric: metric))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                             .monospacedDigit()
-                        Spacer(minLength: 4)
-                        trailingBadge
-                    }
-                    if let env, env.median.isFinite {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(formatter.detailed(env.median, metric: metric))
-                                .font(.headline.weight(.semibold))
-                                .monospacedDigit()
-                            if env.count >= 2 && env.spread.isFinite && env.spread > 0.05 {
-                                Text(formatter.rangeText(min: env.min, max: env.max, metric: metric))
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
+                            .lineLimit(1)
                     }
                 }
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(isScrubbing ? labels.dayTime(time) : "Now · \(labels.time(time))")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(isScrubbing ? IOSTheme.accent(scheme) : .secondary)
-                        .monospacedDigit()
+            }
+        }
 
-                    if let env, env.median.isFinite {
-                        Text(formatter.detailed(env.median, metric: metric))
-                            .font(.headline.weight(.semibold))
-                            .monospacedDigit()
-                        if env.count >= 2 && env.spread.isFinite && env.spread > 0.05 {
-                            Text(formatter.rangeText(min: env.min, max: env.max, metric: metric))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
+        let stackedHeader = VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                timeText
+                Spacer(minLength: 4)
+                trailingBadge
+            }
+            valueGroup
+        }
+
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                stackedHeader
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        timeText
+                            .fixedSize(horizontal: true, vertical: false)
+                        valueGroup
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 4)
+                        trailingBadge
+                            .fixedSize(horizontal: true, vertical: false)
                     }
 
-                    Spacer(minLength: 4)
-
-                    trailingBadge
+                    stackedHeader
                 }
             }
         }
     }
 
-    // MARK: - 1-Line Compact Footer Legend
+    // MARK: - 1-Line Compact Footer Legend (Adaptive Wrap at Large Dynamic Type)
 
     private func compactFooterLegend(hasRainOverlay: Bool) -> some View {
         let ink = scheme == .dark ? Color.white : Color.black
         let spreadFill = scheme == .dark ? Color.white.opacity(0.22) : Color.black.opacity(0.14)
         let unitMeta = "\(metric.title), \(formatter.unitLabel(for: metric)) · \(horizonLabel)"
 
-        return HStack(spacing: 10) {
+        let legendKeys = HStack(spacing: 10) {
             HStack(spacing: 4) {
                 Capsule()
                     .fill(ink)
                     .frame(width: 11, height: 2)
                 Text("Consensus")
+                    .lineLimit(1)
             }
+            .fixedSize(horizontal: true, vertical: false)
 
             HStack(spacing: 4) {
                 RoundedRectangle(cornerRadius: 2, style: .continuous)
                     .fill(spreadFill)
                     .frame(width: 10, height: 6)
                 Text("Spread")
+                    .lineLimit(1)
             }
+            .fixedSize(horizontal: true, vertical: false)
 
             if metric == .temperature && hasRainOverlay {
                 HStack(spacing: 4) {
@@ -331,7 +337,9 @@ struct MultiModelChartView: View {
                         .fill(IOSTheme.rain(scheme).opacity(0.55))
                         .frame(width: 4, height: 8)
                     Text("Rain")
+                        .lineLimit(1)
                 }
+                .fixedSize(horizontal: true, vertical: false)
             } else if metric == .wind {
                 HStack(spacing: 4) {
                     Path { p in
@@ -341,14 +349,63 @@ struct MultiModelChartView: View {
                     .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.4, dash: [3, 2]))
                     .frame(width: 11, height: 2)
                     Text("Gusts")
+                        .lineLimit(1)
                 }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+
+        let unitText = Text(unitMeta)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                legendKeys
+                Spacer(minLength: 8)
+                unitText
             }
 
-            Spacer(minLength: 4)
-
-            Text(unitMeta)
-                .monospacedDigit()
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 4) {
+                WrappingFlowLayout(horizontalSpacing: 10, verticalSpacing: 4) {
+                    HStack(spacing: 4) {
+                        Capsule()
+                            .fill(ink)
+                            .frame(width: 11, height: 2)
+                        Text("Consensus")
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    HStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(spreadFill)
+                            .frame(width: 10, height: 6)
+                        Text("Spread")
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if metric == .temperature && hasRainOverlay {
+                        HStack(spacing: 4) {
+                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                .fill(IOSTheme.rain(scheme).opacity(0.55))
+                                .frame(width: 4, height: 8)
+                            Text("Rain")
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    } else if metric == .wind {
+                        HStack(spacing: 4) {
+                            Path { p in
+                                p.move(to: CGPoint(x: 0, y: 1))
+                                p.addLine(to: CGPoint(x: 11, y: 1))
+                            }
+                            .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.4, dash: [3, 2]))
+                            .frame(width: 11, height: 2)
+                            Text("Gusts")
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                }
+                unitText
+            }
         }
         .font(.caption2)
         .foregroundStyle(.secondary)
