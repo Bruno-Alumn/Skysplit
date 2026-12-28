@@ -39,6 +39,8 @@ struct SnapshotOptions {
     var isAccuracyWeighted = false
     /// Seeds a realistic live AEMET model curve for Spanish-city visual QA without requiring an API key on disk.
     var hasAEMETDemo = false
+    /// Forces the Spain inline AEMET key-needed CTA for visual QA snapshots.
+    var hasAEMETNeedsKeyDemo = false
     /// Draws the window of Tailscale Sync with made-up devices, instead of the popover.
     var syncDemo: TailscaleSyncService.Demo?
     /// Shows the city search with this text typed in, instead of the forecast.
@@ -80,6 +82,7 @@ struct SnapshotOptions {
         hasDiagnosticsDemo = arguments.contains("--diagnostics-demo")
         isAccuracyWeighted = arguments.contains("--weighted")
         hasAEMETDemo = arguments.contains("--aemet-demo")
+        hasAEMETNeedsKeyDemo = arguments.contains("--aemet-needs-key-demo")
         if arguments.contains("--sync-demo") {
             syncDemo = value(of: "--sync-demo").flatMap(TailscaleSyncService.Demo.init(rawValue:)) ?? .blank
         }
@@ -425,6 +428,8 @@ enum Snapshot {
         }
         if options.hasAEMETDemo {
             seedDemoAEMETIfNeeded(into: store)
+        } else if options.hasAEMETNeedsKeyDemo {
+            store.seedDemoAEMETNeedsKey()
         }
         store.demoAccuracyScrubIndex = options.accuracyScrubIndex
         store.scrubber.pinned = options.pinnedHour

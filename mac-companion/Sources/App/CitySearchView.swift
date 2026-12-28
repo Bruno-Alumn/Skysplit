@@ -126,18 +126,6 @@ struct CitySearchView: View {
                     }
                 }
             }
-
-            if !store.cities.isEmpty, case .idle = phase {
-                HStack(spacing: 8) {
-                    Text("⌘1–⌘\(min(store.cities.count, 9)) to switch · ↑↓ & ↩")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, Theme.margin)
-                .padding(.vertical, 6)
-                .accessibilityHidden(true)
-            }
         }
         .task(id: SearchTrigger(query: query, retryNonce: retryNonce)) { await search() }
         .task {
@@ -511,7 +499,7 @@ private struct CurrentLocationRow: View {
                     if let locatedCity, locatedCity.name != City.currentLocationName {
                         let sub = locatedCity.subtitle.isEmpty
                             ? locatedCity.name
-                            : "\(locatedCity.name) · \(locatedCity.subtitle)"
+                            : "\(locatedCity.name), \(locatedCity.subtitle)"
                         Text(sub)
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
@@ -611,9 +599,9 @@ private struct CityRow: View {
                             Text(city.name)
                                 .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                             if isSavedResult && !isSelected {
-                                Text("Saved")
+                                Text("· Saved")
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.tertiary)
                             }
                         }
                         if !detail.isEmpty {
@@ -654,21 +642,11 @@ private struct CityRow: View {
                         .opacity(0.85)
                 }
                 .buttonStyle(.plain)
-                .frame(width: 24)
+                .frame(width: 22)
                 .help("Remove \(city.name)")
                 .accessibilityLabel("Remove \(city.name)")
             } else if let shortcutHint {
                 ShortcutKeycap(label: shortcutHint, contrast: effectiveContrast)
-            } else if let onRemove {
-                Button(action: onRemove) {
-                    Image(systemName: "minus.circle.fill")
-                        .foregroundStyle(.secondary)
-                        .opacity(0.25)
-                }
-                .buttonStyle(.plain)
-                .frame(width: 24)
-                .help("Remove \(city.name)")
-                .accessibilityLabel("Remove \(city.name)")
             }
         }
         .padding(.horizontal, 8)
@@ -805,32 +783,17 @@ private struct CityGlanceBadge: View {
     }
 }
 
-/// Minimalist keyboard shortcut badge (`⌘1`–`⌘9`, `⌘0`).
+/// Quiet borderless keyboard shortcut label (`⌘0`–`⌘9`) matching native macOS menus.
 private struct ShortcutKeycap: View {
     let label: String
     let contrast: ColorSchemeContrast
 
-    @Environment(\.colorScheme) private var scheme
-
     var body: some View {
         Text(label)
-            .font(.system(size: 10, weight: .medium))
+            .font(.system(size: 10.5, weight: .medium))
             .monospacedDigit()
-            .foregroundStyle(.secondary)
-            .frame(minWidth: 24)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-            .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(Theme.innerWash(scheme))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .strokeBorder(
-                        Theme.border(scheme, contrast: contrast),
-                        lineWidth: contrast == .increased ? 1 : 0.5
-                    )
-            )
+            .foregroundStyle(contrast == .increased ? .secondary : .tertiary)
+            .frame(width: 22, alignment: .trailing)
             .accessibilityHidden(true)
     }
 }

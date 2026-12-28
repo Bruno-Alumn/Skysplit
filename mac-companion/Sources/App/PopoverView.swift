@@ -58,15 +58,15 @@ struct PopoverView: View {
                                     )
                                 }
                                 HeroCard(store: store, summary: summary)
-                                ModelChips(store: store, openSync: openSync)
+                                ModelChips(store: store, openSync: openSyncForAEMETKey)
                                 ChartSection(store: store, comparison: active)
                                 AtmosphereSolarSection(store: store, scrubber: store.scrubber, comparison: active)
                                 DailyOutlookSection(store: store)
                                 RainTimelineSection(store: store)
                                 MatrixSection(store: store, comparison: active)
                             } else {
-                                StatusCard(store: store, openSync: openSync)
-                                ModelChips(store: store, openSync: openSync)
+                                StatusCard(store: store, openSync: openSyncForAEMETKey)
+                                ModelChips(store: store, openSync: openSyncForAEMETKey)
                             }
                             FooterView(store: store)
                         }
@@ -87,6 +87,11 @@ struct PopoverView: View {
         .environment(\.displayAccessibility, appearance.accessibility ?? displayAccessibility)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: scheme)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: appearance.accessibility)
+    }
+
+    private func openSyncForAEMETKey() {
+        sync?.requestAEMETKeyFocus()
+        openSync()
     }
 }
 

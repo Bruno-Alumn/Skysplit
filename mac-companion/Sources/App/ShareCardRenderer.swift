@@ -227,10 +227,10 @@ enum ShareCardRenderer {
             let rightEdge = width - pad
             let agrFont = NSFont.systemFont(ofSize: 31, weight: .semibold)
             let agrSize = measureText(agreementLabel, font: agrFont)
-            let dotRadius: CGFloat = 10
-            let dotGap: CGFloat = 14
+            let dotRadius: CGFloat = 8.5
+            let dotGap: CGFloat = 13
             let dotCenterX = rightEdge - agrSize.width - dotGap - dotRadius
-            let dotCenterY: CGFloat = 272
+            let dotCenterY: CGFloat = 271
 
             cg.setFillColor(palette.agreementColor(confidence, isDark: isDark).cgColor)
             cg.fillEllipse(in: CGRect(
@@ -274,12 +274,15 @@ enum ShareCardRenderer {
             tracking: 1.2
         )
 
-        let centerGutter: CGFloat = 56
+        let centerGutter: CGFloat = 76
         let colWidth = (width - pad * 2 - centerGutter) / 2.0
         let compactGrid = snapshot.modelRows.count > 6
         let startY: CGFloat = compactGrid ? 972 : 982
         let rowStep: CGFloat = compactGrid ? 56 : 68
         let labelFontSize: CGFloat = compactGrid ? 25 : 28
+        let dotSize: CGFloat = compactGrid ? 16 : 18
+        let dotYOffset: CGFloat = compactGrid ? 7.5 : 8.5
+        let labelXOffset: CGFloat = compactGrid ? 30 : 34
         for (idx, row) in snapshot.modelRows.enumerated() {
             let col = idx % 2
             let r = idx / 2
@@ -287,15 +290,15 @@ enum ShareCardRenderer {
             let y: CGFloat = startY + CGFloat(r) * rowStep
 
             cg.setFillColor(palette.modelColor(row.model, isDark: isDark).cgColor)
-            cg.fillEllipse(in: CGRect(x: x + 2, y: y + (compactGrid ? 8 : 10), width: 18, height: 18))
+            cg.fillEllipse(in: CGRect(x: x + 1, y: y + dotYOffset, width: dotSize, height: dotSize))
 
             let labelName = row.model == .meteoFrance ? "Météo-France" : row.model.name
             drawText(
                 labelName,
-                at: CGPoint(x: x + 34, y: y),
+                at: CGPoint(x: x + labelXOffset, y: y),
                 font: .systemFont(ofSize: labelFontSize, weight: .regular),
                 color: palette.ink,
-                maxWidth: colWidth - 150
+                maxWidth: colWidth - 140
             )
             drawText(
                 row.valueText,

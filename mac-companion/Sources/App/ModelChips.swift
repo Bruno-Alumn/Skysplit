@@ -8,7 +8,9 @@ struct ModelChips: View {
     @ObservedObject var store: WeatherStore
     var openSync: () -> Void = {}
 
+    @Environment(\.colorScheme) private var scheme
     @State private var focusedModelID: String?
+    @State private var isAEMETNoticeHovered = false
 
     init(store: WeatherStore, openSync: @escaping () -> Void = {}) {
         self.store = store
@@ -17,7 +19,7 @@ struct ModelChips: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             ModelLegendFlow(horizontalSpacing: 4, verticalSpacing: 2) {
                 ForEach(store.visibleModels) { model in
                     let isOn = store.isEnabled(model)
@@ -55,17 +57,9 @@ struct ModelChips: View {
             .card(cornerRadius: Theme.cornerRadius)
 
             if store.needsAEMETKeyForCurrentCity {
-                aemetNoticeRow(
-                    symbol: "key.fill",
-                    text: "Add or sync an AEMET API key in Tailscale Sync to enable Spain's AEMET model.",
-                    actionTitle: "Set Key…"
-                )
+                aemetNoticeRow(isInvalidKey: false)
             } else if store.isCityInSpain && store.status(of: .aemet) == .failed(.invalidKey) {
-                aemetNoticeRow(
-                    symbol: "exclamationmark.triangle.fill",
-                    text: "AEMET rejected the API key. Update or re-sync it in Tailscale Sync.",
-                    actionTitle: "Fix Key…"
-                )
+                aemetNoticeRow(isInvalidKey: true)
             }
         }
         .onReceive(
@@ -78,23 +72,45 @@ struct ModelChips: View {
         }
     }
 
-    private func aemetNoticeRow(symbol: String, text: String, actionTitle: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: symbol)
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Text(text)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button(actionTitle, action: openSync)
-                .buttonStyle(.link)
-                .font(.system(size: 10.5, weight: .medium))
+    /// Calm, borderless single-line instrument row matching iOS & Android Spain AEMET inline CTA.
+    private func aemetNoticeRow(isInvalidKey: Bool) -> some View {
+        let leadText = Text(isInvalidKey ? "AEMET key rejected " : "AEMET 1 h Spain model ")
+            .foregroundColor(.secondary)
+        let sepText = Text("· ")
+            .foregroundColor(Color.secondary.opacity(0.6))
+        let actionText = Text(isInvalidKey ? "Fix key…" : "Set key…")
+            .fontWeight(.semibold)
+            .foregroundColor(Theme.accent(scheme))
+            .underline(isAEMETNoticeHovered)
+
+        return Button(action: openSync) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Image(systemName: isInvalidKey ? "exclamationmark.triangle.fill" : "key.fill")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(isInvalidKey ? Theme.warning(scheme) : Color.secondary)
+                    .accessibilityHidden(true)
+                (leadText + sepText + actionText)
+                    .font(.system(size: 11))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 4)
+        .buttonStyle(.plain)
+        .onHover { isAEMETNoticeHovered = $0 }
+        .help(
+            isInvalidKey
+                ? "AEMET rejected the API key. Open Tailscale Sync to fix it."
+                : "Open Tailscale Sync to set or sync an AEMET API key for Spain's 1 h model."
+        )
+        .accessibilityLabel(
+            isInvalidKey
+                ? "AEMET key rejected. Fix key in Tailscale Sync."
+                : "AEMET 1-hour Spain model requires an API key. Set key in Tailscale Sync."
+        )
+        .accessibilityHint("Opens Tailscale Sync and focuses the AEMET API key field.")
     }
 
     private func value(of model: WeatherModel) -> String? {

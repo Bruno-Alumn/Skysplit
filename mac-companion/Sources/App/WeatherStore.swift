@@ -1295,6 +1295,17 @@ final class WeatherStore: ObservableObject {
         rebuild()
     }
 
+    /// Ensures the Spain inline AEMET key-needed CTA renders deterministically for `--aemet-needs-key-demo` snapshots.
+    func seedDemoAEMETNeedsKey() {
+        aemetTask?.cancel()
+        aemetAPIKey = ""
+        forecasts[WeatherModel.aemet.id] = nil
+        if isCityInSpain {
+            statuses[WeatherModel.aemet.id] = .needsKey
+        }
+        rebuild()
+    }
+
     // MARK: - Alerts
 
     func setDivergenceAlertsEnabled(_ enabled: Bool) {

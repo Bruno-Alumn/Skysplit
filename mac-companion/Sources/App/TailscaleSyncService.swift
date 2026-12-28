@@ -94,6 +94,19 @@ final class TailscaleSyncService: ObservableObject {
     @Published private(set) var isSyncingAll = false
     /// Why the passphrase or a key could not be saved.
     @Published private(set) var failure: String?
+    /// Monotonic token incremented whenever the user opens Tailscale Sync from a Spain AEMET key CTA.
+    @Published private(set) var aemetKeyFocusRequestID = 0
+    /// True while a request to focus the AEMET API key field is waiting to be consumed by `TailscaleSyncView`.
+    @Published private(set) var pendingAEMETKeyFocus = false
+
+    func requestAEMETKeyFocus() {
+        pendingAEMETKeyFocus = true
+        aemetKeyFocusRequestID &+= 1
+    }
+
+    func consumeAEMETKeyFocus() {
+        pendingAEMETKeyFocus = false
+    }
 
     /// How this Mac names itself to other devices.
     let deviceName: String
@@ -1035,7 +1048,9 @@ final class TailscaleSyncService: ObservableObject {
 
     /// What to see the window with.
     enum Demo: String {
-        /// Out of the box: on, without a passphrase.
+        /// Active tailnet sync with connected devices and synced AEMET key.
+        case connected
+        /// Unconfigured first-run state: sync off, no keys, no peers.
         case blank
         case passphrase
         /// Everything that can go wrong, with long names.
@@ -1051,7 +1066,7 @@ final class TailscaleSyncService: ObservableObject {
         isReady = true
         syncsAPIKeys = preferences.syncsAPIKeys
         localAddress = "100.101.102.103"
-        if demo == .off {
+        if demo == .off || demo == .blank {
             isEnabled = false
             listener = .off
             homeAssistantListener = .off
@@ -1077,9 +1092,9 @@ final class TailscaleSyncService: ObservableObject {
             return
         }
 
-        passphrase = demo == .blank ? "" : "kq7hd-m3wpx-8ctne-v52bj-yfa9r"
+        passphrase = demo == .connected ? "" : "kq7hd-m3wpx-8ctne-v52bj-yfa9r"
         aemetKey = "eyJhbGciOiJIUzI1NiJ9.demo"
-        aemetKeySourcePeer = demo == .blank ? "oppo-find-n5" : nil
+        aemetKeySourcePeer = demo == .connected ? "oppo-find-n5" : nil
         lastAccuracyMeshSync = now.addingTimeInterval(-140)
         accuracyMeshCityCount = 3
         tailnet = [
