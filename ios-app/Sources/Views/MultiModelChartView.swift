@@ -112,6 +112,19 @@ struct MultiModelChartView: View {
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    @ScaledMetric(relativeTo: .caption) private var rawFocusedDotSize: CGFloat = 7
+    @ScaledMetric(relativeTo: .caption) private var rawFocusedDotGap: CGFloat = 5
+    @ScaledMetric(relativeTo: .caption2) private var rawLegendSwatchGap: CGFloat = 4.5
+    @ScaledMetric(relativeTo: .caption2) private var rawLegendItemSpacing: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption2) private var rawLegendRowSpacing: CGFloat = 4
+    @ScaledMetric(relativeTo: .caption2) private var rawLegendLineWidth: CGFloat = 11.5
+    @ScaledMetric(relativeTo: .caption2) private var rawLegendLineHeight: CGFloat = 2.2
+    @ScaledMetric(relativeTo: .caption2) private var rawLegendSpreadWidth: CGFloat = 10.5
+    @ScaledMetric(relativeTo: .caption2) private var rawLegendSpreadHeight: CGFloat = 6.5
+    @ScaledMetric(relativeTo: .caption2) private var rawLegendRainWidth: CGFloat = 4.5
+    @ScaledMetric(relativeTo: .caption2) private var rawLegendRainHeight: CGFloat = 8.5
+    @ScaledMetric(relativeTo: .caption2) private var rawLegendGustStroke: CGFloat = 1.5
+
     @State private var chartWidth: CGFloat = 340
     @State private var scrubAxis: ScrubAxis?
 
@@ -218,15 +231,21 @@ struct MultiModelChartView: View {
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let accent = IOSTheme.accent(scheme, contrast: contrast)
 
+        let focusedDotSize = min(
+            max(rawFocusedDotSize, contrast == .increased ? 8 : 7),
+            contrast == .increased ? 15.5 : 14
+        )
+        let focusedDotGap = min(max(rawFocusedDotGap, 5), 11)
+
         let focusedBadge: AnyView = {
             if let focusedID = scrubber.focusedModelID,
                let model = WeatherModel.named(focusedID),
                let delta = ConsensusEngine.modelDelta(in: comparison, modelID: focusedID, metric: metric, at: hour) {
                 return AnyView(
-                    HStack(spacing: 4) {
+                    HStack(alignment: .center, spacing: focusedDotGap) {
                         Circle()
                             .fill(model.color(scheme))
-                            .frame(width: 7, height: 7)
+                            .frame(width: focusedDotSize, height: focusedDotSize)
                             .accessibilityHidden(true)
                         Text("\(model.shortName) \(formatter.signedDelta(delta, metric: metric).nonBreakingWeatherUnits)")
                             .font(.caption.weight(.semibold))
@@ -355,54 +374,86 @@ struct MultiModelChartView: View {
 
     // MARK: - 1-Line Compact Footer Legend (Adaptive Wrap at Large Dynamic Type)
 
-    private func compactFooterLegend(hasRainOverlay: Bool) -> some View {
+    @ViewBuilder
+    private func legendKeyItems(hasRainOverlay: Bool) -> some View {
         let ink = scheme == .dark ? Color.white : Color.black
-        let spreadFill = scheme == .dark ? Color.white.opacity(0.22) : Color.black.opacity(0.14)
+        let spreadFill = scheme == .dark
+            ? Color.white.opacity(contrast == .increased ? 0.34 : 0.22)
+            : Color.black.opacity(contrast == .increased ? 0.24 : 0.14)
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+
+        let swatchGap = min(max(rawLegendSwatchGap, 4.5), 11)
+        let lineWidth = min(max(rawLegendLineWidth, 11.5), 24)
+        let lineHeight = min(max(rawLegendLineHeight, 2.2), 4.5)
+        let spreadWidth = min(max(rawLegendSpreadWidth, 10.5), 22)
+        let spreadHeight = min(max(rawLegendSpreadHeight, 6.5), 15)
+        let spreadRadius = min(spreadHeight * 0.30, 4)
+        let rainWidth = min(max(rawLegendRainWidth, 4.5), 9)
+        let rainHeight = min(max(rawLegendRainHeight, 8.5), 20)
+        let rainRadius = min(rainWidth * 0.35, 3)
+        let gustStroke = min(max(rawLegendGustStroke, 1.5), 3.2)
+        let gustDashOn = min(max(rawLegendGustStroke * 2.1, 3.0), 6.5)
+        let gustDashOff = min(max(rawLegendGustStroke * 1.4, 2.0), 4.5)
+
+        HStack(alignment: .center, spacing: swatchGap) {
+            Capsule()
+                .fill(ink)
+                .frame(width: lineWidth, height: lineHeight)
+            Text("Consensus")
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+
+        HStack(alignment: .center, spacing: swatchGap) {
+            RoundedRectangle(cornerRadius: spreadRadius, style: .continuous)
+                .fill(spreadFill)
+                .frame(width: spreadWidth, height: spreadHeight)
+            Text("Spread")
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+
+        if metric == .temperature && hasRainOverlay {
+            HStack(alignment: .center, spacing: swatchGap) {
+                RoundedRectangle(cornerRadius: rainRadius, style: .continuous)
+                    .fill(IOSTheme.rain(scheme, contrast: contrast).opacity(contrast == .increased ? 0.85 : 0.62))
+                    .frame(width: rainWidth, height: rainHeight)
+                Text("Rain")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        } else if metric == .wind {
+            HStack(alignment: .center, spacing: swatchGap) {
+                Path { p in
+                    let midY = gustStroke / 2
+                    p.move(to: CGPoint(x: 0, y: midY))
+                    p.addLine(to: CGPoint(x: lineWidth, y: midY))
+                }
+                .stroke(
+                    secondaryInk,
+                    style: StrokeStyle(lineWidth: gustStroke, lineCap: .round, dash: [gustDashOn, gustDashOff])
+                )
+                .frame(width: lineWidth, height: gustStroke)
+                Text("Gusts")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private func compactFooterLegend(hasRainOverlay: Bool) -> some View {
         let metricUnitPart = "\(metric.title), \(formatter.unitLabel(for: metric))"
         let formattedHorizon = horizonLabel.nonBreakingWeatherUnits
         let unitMeta = "\(metricUnitPart) · \(formattedHorizon)"
+        let itemSpacing = min(max(rawLegendItemSpacing, 10), 22)
+        let rowSpacing = min(max(rawLegendRowSpacing, 4), 10)
 
-        let legendKeys = HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                Capsule()
-                    .fill(ink)
-                    .frame(width: 11, height: 2)
-                Text("Consensus")
-                    .lineLimit(1)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-
-            HStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(spreadFill)
-                    .frame(width: 10, height: 6)
-                Text("Spread")
-                    .lineLimit(1)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-
-            if metric == .temperature && hasRainOverlay {
-                HStack(spacing: 4) {
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(IOSTheme.rain(scheme).opacity(0.55))
-                        .frame(width: 4, height: 8)
-                    Text("Rain")
-                        .lineLimit(1)
-                }
-                .fixedSize(horizontal: true, vertical: false)
-            } else if metric == .wind {
-                HStack(spacing: 4) {
-                    Path { p in
-                        p.move(to: CGPoint(x: 0, y: 1))
-                        p.addLine(to: CGPoint(x: 11, y: 1))
-                    }
-                    .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.4, dash: [3, 2]))
-                    .frame(width: 11, height: 2)
-                    Text("Gusts")
-                        .lineLimit(1)
-                }
-                .fixedSize(horizontal: true, vertical: false)
-            }
+        let legendKeys = HStack(alignment: .center, spacing: itemSpacing) {
+            legendKeyItems(hasRainOverlay: hasRainOverlay)
         }
 
         let unitText = Text(unitMeta)
@@ -411,48 +462,15 @@ struct MultiModelChartView: View {
             .fixedSize(horizontal: true, vertical: false)
 
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
+            HStack(alignment: .center, spacing: itemSpacing) {
                 legendKeys
                 Spacer(minLength: 8)
                 unitText
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                WrappingFlowLayout(horizontalSpacing: 10, verticalSpacing: 4) {
-                    HStack(spacing: 4) {
-                        Capsule()
-                            .fill(ink)
-                            .frame(width: 11, height: 2)
-                        Text("Consensus")
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    HStack(spacing: 4) {
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .fill(spreadFill)
-                            .frame(width: 10, height: 6)
-                        Text("Spread")
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    if metric == .temperature && hasRainOverlay {
-                        HStack(spacing: 4) {
-                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                .fill(IOSTheme.rain(scheme).opacity(0.55))
-                                .frame(width: 4, height: 8)
-                            Text("Rain")
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    } else if metric == .wind {
-                        HStack(spacing: 4) {
-                            Path { p in
-                                p.move(to: CGPoint(x: 0, y: 1))
-                                p.addLine(to: CGPoint(x: 11, y: 1))
-                            }
-                            .stroke(Color.secondary, style: StrokeStyle(lineWidth: 1.4, dash: [3, 2]))
-                            .frame(width: 11, height: 2)
-                            Text("Gusts")
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
+            VStack(alignment: .leading, spacing: rowSpacing) {
+                WrappingFlowLayout(horizontalSpacing: itemSpacing, verticalSpacing: rowSpacing) {
+                    legendKeyItems(hasRainOverlay: hasRainOverlay)
                 }
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {

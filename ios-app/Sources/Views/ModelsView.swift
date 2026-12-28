@@ -18,6 +18,9 @@ struct ModelsView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .subheadline) private var rawInsightIconSize: CGFloat = 15
+    @ScaledMetric(relativeTo: .subheadline) private var rawInsightIconSpacing: CGFloat = 10
+    @ScaledMetric(relativeTo: .footnote) private var rawInsightScopeSize: CGFloat = 13
 
     @State private var containerWidth: CGFloat = 0
     @State private var hasAppliedDemoScroll = false
@@ -208,7 +211,7 @@ struct ModelsView: View {
             .foregroundStyle(accent)
 
         return Button(action: onOpenAEMETSettings) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: dynamicTypeSize.isAccessibilitySize ? 10 : 5) {
                 Image(systemName: isInvalidKey ? "exclamationmark.triangle.fill" : "key.fill")
                     .font(.caption2)
                     .foregroundStyle(isInvalidKey ? IOSTheme.warning(scheme) : secondaryInk)
@@ -349,18 +352,37 @@ struct ModelsView: View {
         }
     }
 
+    private var insightIconFontSize: CGFloat {
+        min(max(rawInsightIconSize, 15), 28)
+    }
+
+    private var insightIconSlotWidth: CGFloat {
+        ceil(insightIconFontSize * 1.45)
+    }
+
+    private var insightIconSpacing: CGFloat {
+        min(max(rawInsightIconSpacing, 10), 16)
+    }
+
+    private var insightScopeFontSize: CGFloat {
+        min(max(rawInsightScopeSize, 13), 24)
+    }
+
     private func biggestSplitRow(split: PeakDivergence, high: WeatherModel, low: WeatherModel) -> some View {
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let isAX = dynamicTypeSize.isAccessibilitySize
+        let iconSize = insightIconFontSize
+        let iconSlotWidth = insightIconSlotWidth
+        let iconSpacing = insightIconSpacing
+        let scopeSize = insightScopeFontSize
         return Button {
             store.scrubber.scrubbedHour = split.index
         } label: {
-            HStack(alignment: isAX ? .top : .center, spacing: 10) {
+            HStack(alignment: isAX ? .firstTextBaseline : .center, spacing: iconSpacing) {
                 Image(systemName: "arrow.triangle.branch")
-                    .font(.subheadline.weight(.medium))
+                    .font(.system(size: iconSize, weight: .medium))
                     .foregroundStyle(IOSTheme.warning(scheme, contrast: contrast))
-                    .frame(width: 20)
-                    .padding(.top, isAX ? 2 : 0)
+                    .frame(minWidth: iconSlotWidth, alignment: .center)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     let splitTime = store.timeLabels.dayTime(split.time).nonBreakingWeatherUnits
@@ -412,9 +434,8 @@ struct ModelsView: View {
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "scope")
-                    .font(.footnote.weight(.medium))
+                    .font(.system(size: scopeSize, weight: .medium))
                     .foregroundStyle(secondaryInk)
-                    .padding(.top, isAX ? 2 : 0)
                     .accessibilityHidden(true)
             }
             .padding(.vertical, 10)
@@ -429,6 +450,10 @@ struct ModelsView: View {
 
     private func outdoorWindowRow(_ window: OutdoorWindow) -> some View {
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let iconSize = insightIconFontSize
+        let iconSlotWidth = insightIconSlotWidth
+        let iconSpacing = insightIconSpacing
+        let presetIndent = iconSlotWidth + iconSpacing
         let presetMenu = Menu {
             ForEach(OutdoorPreset.allCases, id: \.self) { preset in
                 Button {
@@ -469,9 +494,9 @@ struct ModelsView: View {
         .accessibilityHint("Double-tap to choose a different outdoor preset.")
 
         let icon = Image(systemName: window.preset.symbolName)
-            .font(.subheadline.weight(.medium))
+            .font(.system(size: iconSize, weight: .medium))
             .foregroundStyle(IOSTheme.color(for: window.confidence, scheme: scheme))
-            .frame(width: 20)
+            .frame(minWidth: iconSlotWidth, alignment: .center)
             .accessibilityHidden(true)
 
         let titleText = Text(window.preset.windowTitle)
@@ -483,9 +508,8 @@ struct ModelsView: View {
             .foregroundStyle(.primary)
 
         let stackedRow = VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: iconSpacing) {
                 icon
-                    .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
                     titleText
                         .fixedSize(horizontal: false, vertical: true)
@@ -493,8 +517,11 @@ struct ModelsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            presetMenu
-                .padding(.leading, 24)
+            ViewThatFits(in: .horizontal) {
+                presetMenu
+                    .padding(.leading, presetIndent)
+                presetMenu
+            }
         }
 
         return Group {
@@ -502,7 +529,7 @@ struct ModelsView: View {
                 stackedRow
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
+                    HStack(alignment: .center, spacing: iconSpacing) {
                         icon
                         VStack(alignment: .leading, spacing: 2) {
                             titleText
@@ -673,6 +700,9 @@ private struct ModelsHeroHeaderView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var scaledCompactHero: CGFloat = 56
     @ScaledMetric(relativeTo: .largeTitle) private var scaledRegularHero: CGFloat = 64
+    @ScaledMetric(relativeTo: .footnote) private var rawAgreementDotSize: CGFloat = 6.5
+    @ScaledMetric(relativeTo: .footnote) private var rawAgreementHCDotSize: CGFloat = 7.5
+    @ScaledMetric(relativeTo: .footnote) private var rawAgreementDotGap: CGFloat = 5.5
 
     private var activeScrubHour: Int? {
         let count = min(chartComparison.grid.size, chartComparison.consensus.count)
@@ -699,7 +729,7 @@ private struct ModelsHeroHeaderView: View {
             let rainMedian = consensus[.rain]?.median
 
             let returnChip = scrubbedReturnChip(date: scrubbedDate)
-            let conditionLead = HStack(alignment: .firstTextBaseline, spacing: 6) {
+            let conditionLead = HStack(alignment: .firstTextBaseline, spacing: dynamicTypeSize.isAccessibilitySize ? 10 : 6) {
                 Image(systemName: symbolName)
                     .symbolRenderingMode(.hierarchical)
                     .font(.body)
@@ -814,7 +844,7 @@ private struct ModelsHeroHeaderView: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                     }
-                    let conditionLeadWrapped = HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    let conditionLeadWrapped = HStack(alignment: .firstTextBaseline, spacing: dynamicTypeSize.isAccessibilitySize ? 10 : 6) {
                         Image(systemName: summary.symbolName)
                             .symbolRenderingMode(.hierarchical)
                             .font(.body)
@@ -958,10 +988,11 @@ private struct ModelsHeroHeaderView: View {
         let confView = Group {
             if let conf = confidence {
                 let confColor = IOSTheme.color(for: conf, scheme: scheme)
-                let dotSize: CGFloat = dynamicTypeSize.isAccessibilitySize
-                    ? (contrast == .increased ? 10 : 9)
-                    : (contrast == .increased ? 7.5 : 6.5)
-                HStack(alignment: .center, spacing: dynamicTypeSize.isAccessibilitySize ? 7 : 5) {
+                let dotSize = contrast == .increased
+                    ? min(max(rawAgreementHCDotSize, 7.5), 14.5)
+                    : min(max(rawAgreementDotSize, 6.5), 13.0)
+                let dotGap = min(max(rawAgreementDotGap, 5.5), 11.0)
+                HStack(alignment: .center, spacing: dotGap) {
                     Circle()
                         .fill(confColor)
                         .frame(width: dotSize, height: dotSize)
@@ -1113,13 +1144,28 @@ private struct ModelChipsBar: View {
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    @ScaledMetric(relativeTo: .caption) private var rawDotSize: CGFloat = 6.5
+    @ScaledMetric(relativeTo: .caption) private var rawHCDotSize: CGFloat = 7.5
+    @ScaledMetric(relativeTo: .caption) private var rawDotToNameGap: CGFloat = 5.0
+    @ScaledMetric(relativeTo: .caption) private var rawNameToValueGap: CGFloat = 4.5
+    @ScaledMetric(relativeTo: .caption) private var rawChipHorizontalSpacing: CGFloat = 12
+    @ScaledMetric(relativeTo: .caption) private var rawStatusIconSize: CGFloat = 9.5
+
     var body: some View {
         let hour = scrubber.scrubbedHour ?? 0
         let hasFocus = scrubber.focusedModelID != nil
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let dotSize = contrast == .increased
+            ? min(max(rawHCDotSize, 7.5), 15.5)
+            : min(max(rawDotSize, 6.5), 14.0)
+        let dotStrokeWidth: CGFloat = dotSize >= 12 ? 2.2 : 1.5
+        let dotToNameGap = min(max(rawDotToNameGap, 5.0), 11.0)
+        let nameToValueGap = min(max(rawNameToValueGap, 4.5), 10.0)
+        let chipHorizontalSpacing = min(max(rawChipHorizontalSpacing, 12.0), 24.0)
+        let statusIconSize = min(max(rawStatusIconSize, 9.5), 20.0)
         WrappingFlowLayout(
-            horizontalSpacing: 12,
-            verticalSpacing: dynamicTypeSize.isAccessibilitySize ? 0 : -10
+            horizontalSpacing: chipHorizontalSpacing,
+            verticalSpacing: dynamicTypeSize.isAccessibilitySize ? 4 : -10
         ) {
             ForEach(store.applicableModels) { model in
                 let isEnabled = store.isModelEnabled(model.id)
@@ -1142,16 +1188,18 @@ private struct ModelChipsBar: View {
                         store.toggleModel(model.id)
                     }
                 } label: {
-                    HStack(spacing: 4.5) {
-                        Circle()
-                            .strokeBorder(model.color(scheme), lineWidth: 1.5)
-                            .background(Circle().fill(model.color(scheme).opacity(isEnabled ? 1 : 0)))
-                            .frame(width: contrast == .increased ? 7.5 : 6.5, height: contrast == .increased ? 7.5 : 6.5)
-                            .accessibilityHidden(true)
-                        Text(model.shortName)
-                            .font(.caption.weight(isFocused ? .semibold : .medium))
-                            .foregroundStyle(isFocused ? Color.primary : secondaryInk)
-                            .fixedSize(horizontal: true, vertical: false)
+                    HStack(alignment: .center, spacing: nameToValueGap) {
+                        HStack(alignment: .center, spacing: dotToNameGap) {
+                            Circle()
+                                .strokeBorder(model.color(scheme), lineWidth: dotStrokeWidth)
+                                .background(Circle().fill(model.color(scheme).opacity(isEnabled ? 1 : 0)))
+                                .frame(width: dotSize, height: dotSize)
+                                .accessibilityHidden(true)
+                            Text(model.shortName)
+                                .font(.caption.weight(isFocused ? .semibold : .medium))
+                                .foregroundStyle(isFocused ? Color.primary : secondaryInk)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                         if let val = currentValue, val.isFinite, isEnabled {
                             Text(store.formatter.chipValue(val, metric: store.metric))
                                 .font(.caption.weight(.semibold))
@@ -1160,12 +1208,12 @@ private struct ModelChipsBar: View {
                                 .fixedSize(horizontal: true, vertical: false)
                         } else if case .needsKey = status {
                             Image(systemName: "key.fill")
-                                .font(.system(size: 9.5, weight: .medium))
+                                .font(.system(size: statusIconSize, weight: .medium))
                                 .foregroundStyle(secondaryInk)
                                 .accessibilityHidden(true)
                         } else if case .failed(.invalidKey) = status {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 9.5, weight: .medium))
+                                .font(.system(size: statusIconSize, weight: .medium))
                                 .foregroundStyle(IOSTheme.warning(scheme, contrast: contrast))
                                 .accessibilityHidden(true)
                         } else if case .loading = status {
@@ -1173,7 +1221,7 @@ private struct ModelChipsBar: View {
                                 .controlSize(.mini)
                         }
                     }
-                    .padding(.horizontal, isFocused ? 8 : 2)
+                    .padding(.horizontal, isFocused ? (dynamicTypeSize.isAccessibilitySize ? 14 : 8) : 2)
                     .padding(.vertical, 4)
                     .background(
                         Capsule()

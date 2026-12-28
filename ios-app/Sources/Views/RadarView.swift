@@ -173,7 +173,8 @@ struct RadarView: View {
                         in: &context,
                         rings: rings,
                         center: CGPoint(x: cx, y: cy),
-                        canvasSize: canvasSize
+                        canvasSize: canvasSize,
+                        stormBearingDegrees: radar.stormTrack?.bearingToDegrees
                     )
                 }
 
@@ -228,11 +229,69 @@ struct RadarView: View {
         }
     }
 
+    /// Picks a clean compass azimuth (`0°` = North, clockwise) for range-ring distance labels
+    /// so a northward storm-motion vector never slices through the `15 mi`/`30 mi` or `25 km`/`50 km` labels.
+    private static func ringLabelAzimuthDegrees(
+        stormBearingDegrees: Double?,
+        radius: CGFloat,
+        textSize: CGSize,
+        center: CGPoint,
+        canvasSize: CGSize
+    ) -> Double? {
+        let safeMinX: CGFloat = 10
+        let safeMaxX: CGFloat = canvasSize.width - 10
+        let safeMinY: CGFloat = 56
+        let safeMaxY: CGFloat = canvasSize.height - 96
+
+        func normalized(_ deg: Double) -> Double {
+            let mod = deg.truncatingRemainder(dividingBy: 360.0)
+            return mod < 0 ? mod + 360.0 : mod
+        }
+
+        func angularDistance(_ a: Double, _ b: Double) -> Double {
+            let diff = abs(normalized(a) - normalized(b))
+            return min(diff, 360.0 - diff)
+        }
+
+        func fitsViewport(azimuthDeg: Double) -> Bool {
+            let rad = azimuthDeg * .pi / 180.0
+            let pos = CGPoint(
+                x: center.x + CGFloat(sin(rad)) * radius,
+                y: center.y - CGFloat(cos(rad)) * radius
+            )
+            let bounds = CGRect(
+                x: pos.x - textSize.width / 2 - 2,
+                y: pos.y - textSize.height / 2 - 2,
+                width: textSize.width + 4,
+                height: textSize.height + 4
+            )
+            return bounds.minX >= safeMinX && bounds.maxX <= safeMaxX
+                && bounds.minY >= safeMinY && bounds.maxY <= safeMaxY
+        }
+
+        // Prefer due North (0°), then upper shoulders (45° NE / 315° NW), then cardinal sides (90° E / 270° W),
+        // keeping due South (180°) clear for the active city pill label.
+        let candidates: [Double]
+        if let raw = stormBearingDegrees, raw.isFinite {
+            let bearing = normalized(raw)
+            let preferNWFirst = bearing > 0.5 && bearing < 180.0
+            let ordered: [Double] = preferNWFirst
+                ? [0, 315, 45, 270, 90]
+                : [0, 45, 315, 90, 270]
+            candidates = ordered.filter { angularDistance($0, bearing) >= 35.0 }
+        } else {
+            candidates = [0, 45, 315, 90, 270]
+        }
+
+        return candidates.first(where: fitsViewport)
+    }
+
     private func drawRangeRings(
         in context: inout GraphicsContext,
         rings: RadarRangeRings,
         center: CGPoint,
-        canvasSize: CGSize
+        canvasSize: CGSize,
+        stormBearingDegrees: Double?
     ) {
         let isDark = scheme == .dark
         let ringColor = isDark
@@ -277,15 +336,18 @@ struct RadarView: View {
                     .foregroundStyle(labelInk)
             )
             let textSize = resolvedText.measure(in: CGSize(width: 90, height: 20))
-            let labelCenter = CGPoint(x: center.x, y: center.y - r)
-            let bounds = CGRect(
-                x: labelCenter.x - textSize.width / 2 - 2,
-                y: labelCenter.y - textSize.height / 2 - 2,
-                width: textSize.width + 4,
-                height: textSize.height + 4
-            )
-            if bounds.minX >= 10 && bounds.maxX <= canvasSize.width - 10
-                && bounds.minY >= 56 && bounds.maxY <= canvasSize.height - 96 {
+            if let azimuthDeg = Self.ringLabelAzimuthDegrees(
+                stormBearingDegrees: stormBearingDegrees,
+                radius: r,
+                textSize: textSize,
+                center: center,
+                canvasSize: canvasSize
+            ) {
+                let rad = azimuthDeg * .pi / 180.0
+                let labelCenter = CGPoint(
+                    x: center.x + CGFloat(sin(rad)) * r,
+                    y: center.y - CGFloat(cos(rad)) * r
+                )
                 // Borderless cartographic text halo matching macOS & Android radar parity.
                 let resolvedHalo = context.resolve(
                     Text(label)

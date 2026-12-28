@@ -882,7 +882,23 @@ final class IOSRadarStore: ObservableObject {
         }
         timeline = RadarTimeline(host: "https://tilecache.rainviewer.com", frames: frames)
         frameIndex = 6
-        stormTrack = StormTrack(bearingToDegrees: 62, speedMs: 11.4, correlation: 0.86)
+        let demoBearing: Double = {
+            let args = ProcessInfo.processInfo.arguments
+            let env = ProcessInfo.processInfo.environment
+            if let idx = args.firstIndex(of: "-demo-storm-bearing"), idx + 1 < args.count,
+               let val = Double(args[idx + 1]), val.isFinite {
+                return val
+            }
+            if let idx = args.firstIndex(of: "--demo-storm-bearing"), idx + 1 < args.count,
+               let val = Double(args[idx + 1]), val.isFinite {
+                return val
+            }
+            if let raw = env["SKYSPLIT_DEMO_STORM_BEARING"], let val = Double(raw), val.isFinite {
+                return val
+            }
+            return 62
+        }()
+        stormTrack = StormTrack(bearingToDegrees: demoBearing, speedMs: 11.4, correlation: 0.86)
         isLoading = false
         hasFailed = false
         isTimelineStale = false

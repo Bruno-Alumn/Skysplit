@@ -12,6 +12,9 @@ struct DaysAheadAndRainView: View {
     @ScaledMetric(relativeTo: .footnote) private var scaledTempWidth: CGFloat = 42
     @ScaledMetric(relativeTo: .caption) private var scaledRainLabelWidth: CGFloat = 80
     @ScaledMetric(relativeTo: .caption) private var scaledRainBadgeWidth: CGFloat = 46
+    @ScaledMetric(relativeTo: .caption) private var rawModelDotSize: CGFloat = 6.0
+    @ScaledMetric(relativeTo: .caption) private var rawHCModelDotSize: CGFloat = 7.0
+    @ScaledMetric(relativeTo: .caption) private var rawModelDotGap: CGFloat = 5.0
 
     @State private var containerWidth: CGFloat = 0
 
@@ -135,10 +138,14 @@ struct DaysAheadAndRainView: View {
                             .frame(height: 11)
                             .accessibilityHidden(true)
 
-                            let labelView = HStack(spacing: 5) {
+                            let dotSize = contrast == .increased
+                                ? min(max(rawHCModelDotSize, 7.0), 14.5)
+                                : min(max(rawModelDotSize, 6.0), 13.0)
+                            let dotGap = min(max(rawModelDotGap, 5.0), 11.0)
+                            let labelView = HStack(alignment: .center, spacing: dotGap) {
                                 Circle()
                                     .fill(modelDotColor)
-                                    .frame(width: 6, height: 6)
+                                    .frame(width: dotSize, height: dotSize)
                                     .accessibilityHidden(true)
                                 Text(model.shortName)
                                     .font(.caption.weight(.medium))
@@ -403,14 +410,18 @@ struct DaysAheadAndRainView: View {
         }
 
         if stackDayRows {
-            let dayTitleGroup = HStack(spacing: 8) {
+            let dayDotSize = contrast == .increased
+                ? min(max(rawHCModelDotSize, 7.5), 14.0)
+                : min(max(rawModelDotSize, 7.0), 13.0)
+            let dayDotGap = min(max(rawModelDotGap, 8.0), 12.0)
+            let dayTitleGroup = HStack(alignment: .center, spacing: dayDotGap) {
                 Text(dayLabel(index: index, date: day.start))
                     .font(.subheadline.weight(isChartFocused ? .semibold : .medium))
                     .foregroundStyle(isChartFocused ? accent : .primary)
                     .fixedSize(horizontal: false, vertical: true)
                 Circle()
                     .fill(day.confidence.map { IOSTheme.color(for: $0, scheme: scheme) } ?? secondaryInk.opacity(0.45))
-                    .frame(width: 7, height: 7)
+                    .frame(width: dayDotSize, height: dayDotSize)
                     .accessibilityHidden(true)
             }
             let chevronIcon = Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
@@ -614,14 +625,18 @@ struct DaysAheadAndRainView: View {
             }
 
             if !day.modelSummaries.isEmpty {
+                let summaryDotSize = contrast == .increased
+                    ? min(max(rawHCModelDotSize, 7.0), 14.0)
+                    : min(max(rawModelDotSize, 6.0), 13.0)
+                let summaryDotGap = min(max(rawModelDotGap, 6.0), 11.0)
                 HairlineDivider()
                 LazyVGrid(columns: modelGridColumns, alignment: .leading, spacing: 6) {
                     ForEach(day.modelSummaries, id: \.modelID) { item in
                         if let model = WeatherModel.named(item.modelID) {
-                            HStack(spacing: 6) {
+                            HStack(alignment: .center, spacing: summaryDotGap) {
                                 Circle()
                                     .fill(model.color(scheme))
-                                    .frame(width: 6, height: 6)
+                                    .frame(width: summaryDotSize, height: summaryDotSize)
                                     .accessibilityHidden(true)
                                 Text(model.shortName)
                                     .font(.caption.weight(.medium))

@@ -82,6 +82,9 @@ private struct HourlyMatrixGridView: View {
     @ScaledMetric(relativeTo: .caption) private var scaledCellWidth: CGFloat = 45
     @ScaledMetric(relativeTo: .caption) private var scaledHeaderHeight: CGFloat = 22
     @ScaledMetric(relativeTo: .caption) private var scaledRowHeight: CGFloat = 33
+    @ScaledMetric(relativeTo: .caption) private var rawModelDotSize: CGFloat = 6.5
+    @ScaledMetric(relativeTo: .caption) private var rawHCModelDotSize: CGFloat = 7.5
+    @ScaledMetric(relativeTo: .caption) private var rawModelDotGap: CGFloat = 6.0
 
     private var modelLabelWidth: CGFloat {
         let cap: CGFloat = dynamicTypeSize >= .accessibility3 ? 176 : (dynamicTypeSize.isAccessibilitySize ? 158 : 136)
@@ -125,16 +128,20 @@ private struct HourlyMatrixGridView: View {
                     .frame(width: modelLabelWidth, height: hairlineHeight)
                     .padding(.vertical, (consensusSeparatorHeight - hairlineHeight) / 2)
                     .accessibilityHidden(true)
+                let dotSize = contrast == .increased
+                    ? min(max(rawHCModelDotSize, 7.5), 12.0)
+                    : min(max(rawModelDotSize, 6.5), 11.0)
+                let dotGap = min(max(rawModelDotGap, 6.0), 10.0)
                 ForEach(modelIDs, id: \.self) { id in
                     if let model = WeatherModel.named(id) {
                         let isFocused = scrubber.focusedModelID == id
                         Button {
                             scrubber.toggleModelFocus(id)
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(alignment: .center, spacing: dotGap) {
                                 Circle()
                                     .fill(model.color(scheme))
-                                    .frame(width: 6.5, height: 6.5)
+                                    .frame(width: dotSize, height: dotSize)
                                     .accessibilityHidden(true)
                                 Text(model.shortName)
                                     .font(.caption.weight(isFocused ? .semibold : .regular))
