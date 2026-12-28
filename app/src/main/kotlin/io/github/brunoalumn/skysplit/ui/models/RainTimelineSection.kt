@@ -283,7 +283,7 @@ fun RainTimelineSection(
         } else {
             if (resolvedHeadline.isNotBlank()) {
                 Text(
-                    text = resolvedHeadline,
+                    text = bindNonBreakingWeatherUnits(resolvedHeadline),
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                     color = colors.ink,
                     maxLines = 2,
@@ -365,7 +365,7 @@ private fun PrecipitationTotalsSplitBar(
                 modifier = Modifier.padding(end = 12.dp),
             )
             Text(
-                text = if (rangeText != null) "$totalText $rangeText" else totalText,
+                text = bindNonBreakingWeatherUnits(if (rangeText != null) "$totalText $rangeText" else totalText),
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontWeight = FontWeight.SemiBold,
                     fontFeatureSettings = "tnum",

@@ -1345,7 +1345,7 @@ private fun SolarDaylightArcBlock(
                     ) {
                         Canvas(modifier = Modifier.size(6.dp)) { drawCircle(color = goldenColor) }
                         Text(
-                            text = "${stringResource(R.string.golden_hour_short)} $goldenText",
+                            text = bindNonBreakingWeatherUnits("${stringResource(R.string.golden_hour_short)} $goldenText"),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = if (solarDay.activeLightPhase == SolarLightPhase.GOLDEN_HOUR) FontWeight.SemiBold else FontWeight.Normal,
                             ),
@@ -1362,7 +1362,7 @@ private fun SolarDaylightArcBlock(
                     ) {
                         Canvas(modifier = Modifier.size(6.dp)) { drawCircle(color = blueHourColor) }
                         Text(
-                            text = "${stringResource(R.string.blue_hour_short)} $blueText",
+                            text = bindNonBreakingWeatherUnits("${stringResource(R.string.blue_hour_short)} $blueText"),
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = if (solarDay.activeLightPhase == SolarLightPhase.BLUE_HOUR) FontWeight.SemiBold else FontWeight.Normal,
                             ),
@@ -1848,7 +1848,7 @@ private fun BarometricPressureChartBlock(
                 }
             }
             Text(
-                text = headerReadoutText,
+                text = bindNonBreakingWeatherUnits(headerReadoutText),
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontWeight = if (isScrubbedInChart) FontWeight.SemiBold else FontWeight.Normal,
                 ),
@@ -2247,7 +2247,7 @@ private fun BarometricPressureChartBlock(
                             size = 11.dp,
                         )
                         Text(
-                            text = "$markerLabel · $whenLabel",
+                            text = bindNonBreakingWeatherUnits("$markerLabel · $whenLabel"),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = colors.ink,
                             maxLines = 2,
@@ -2388,7 +2388,7 @@ private fun UvIndexCell(
             )
         }
         Text(
-            text = subtitle,
+            text = bindNonBreakingWeatherUnits(subtitle),
             style = MaterialTheme.typography.bodySmall,
             color = colors.softInk,
             maxLines = 2,

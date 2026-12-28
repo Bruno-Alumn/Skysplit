@@ -26,6 +26,20 @@ import kotlin.math.roundToInt
 
 internal const val DEFAULT_HORIZON_HOURS = 48
 
+private val NON_BREAKING_WEATHER_UNIT_REGEX = Regex(
+    """(?<=\d) (?=(?:(?:AM|PM|am|pm|mph|km/h|m/s|kt|inHg|hPa|mmHg|in|mm|cm|h|m|ms|pts?)\b|µg/m³))""",
+)
+
+/**
+ * Replaces the ASCII space between a trailing digit and a 12h meridiem (`AM`/`PM`) or weather unit
+ * (`mph`, `inHg`, `in`, `mm`, `km/h`, `hPa`, `h`, etc.) with a non-breaking space (`\u00A0`) so
+ * wrapped UI copy never strands `PM` or a unit symbol on its own line at 360dp 2.0x font scale.
+ */
+internal fun bindNonBreakingWeatherUnits(text: String): String {
+    if (text.isEmpty() || !text.contains(' ')) return text
+    return NON_BREAKING_WEATHER_UNIT_REGEX.replace(text, "\u00A0")
+}
+
 @Immutable
 data class HourlyWindow(
     val points: List<HourlyConsensus>,

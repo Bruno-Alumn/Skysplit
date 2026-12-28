@@ -344,7 +344,7 @@ private fun IdleConsensusHero(
         }
         if (highLowLine.isNotEmpty()) {
             Text(
-                text = highLowLine,
+                text = bindNonBreakingWeatherUnits(highLowLine),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.softInk,
                 maxLines = 3,
@@ -1050,7 +1050,7 @@ private fun RainOutlookBadge(
     ) {
         RainDropGlyph(color = accent, filled = isWet, size = 10.dp)
         Text(
-            text = label,
+            text = bindNonBreakingWeatherUnits(label),
             style = MaterialTheme.typography.labelSmall.copy(
                 fontWeight = if (isWet) FontWeight.Medium else FontWeight.Normal,
             ),

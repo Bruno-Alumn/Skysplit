@@ -113,16 +113,18 @@ fun InsightsSection(
     Column(modifier = modifier.fillMaxWidth()) {
         // Row 1: Biggest Split
         val splitValue = if (split != null) {
-            "${formatEditorialDayAndTime(split.epochMillis, tzId, use24Hour)} · ${formatSpread(split.spread, split.metric, settings)}"
+            bindNonBreakingWeatherUnits(
+                "${formatEditorialDayAndTime(split.epochMillis, tzId, use24Hour)} · ${formatSpread(split.spread, split.metric, settings)}",
+            )
         } else {
             stringResource(R.string.models_agree)
         }
         val splitDetail = if (split != null) {
             val hi = formatMetricValue(split.highestValue, split.metric, settings, compact = false)
             val lo = formatMetricValue(split.lowestValue, split.metric, settings, compact = false)
-            "${split.highestModel.shortName} $hi vs ${split.lowestModel.shortName} $lo"
+            bindNonBreakingWeatherUnits("${split.highestModel.shortName} $hi vs ${split.lowestModel.shortName} $lo")
         } else {
-            "Close agreement on ${metric.label.lowercase()} for 48 h"
+            "Close agreement on ${metric.label.lowercase()} for 48\u00A0h"
         }
         val splitSpoken = buildBiggestSplitA11ySummary(
             eyebrow = stringResource(R.string.biggest_split),
@@ -148,7 +150,7 @@ fun InsightsSection(
 
         // Row 2: Best Outdoor Window
         val windowValue = if (window != null) {
-            formatEditorialTimeRange(window.startMillis, window.endMillis, tzId, use24Hour)
+            bindNonBreakingWeatherUnits(formatEditorialTimeRange(window.startMillis, window.endMillis, tzId, use24Hour))
         } else {
             stringResource(R.string.no_outdoor_window)
         }

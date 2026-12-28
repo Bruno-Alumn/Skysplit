@@ -262,7 +262,7 @@ fun SevereAdvisoryStrip(
                     }
                 }
                 Text(
-                    text = primary.summary,
+                    text = bindNonBreakingWeatherUnits(primary.summary),
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.softInk,
                     maxLines = resolveAdvisorySummaryMaxLines(expanded = expanded, fontScale = fontScale),
@@ -355,7 +355,7 @@ private fun AdvisoryDetailRow(
                 )
             }
             Text(
-                text = advisory.summary,
+                text = bindNonBreakingWeatherUnits(advisory.summary),
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.softInk,
             )
@@ -364,7 +364,7 @@ private fun AdvisoryDetailRow(
         val detail = advisory.description?.takeIf { it.isNotBlank() }
         if (detail != null) {
             Text(
-                text = detail,
+                text = bindNonBreakingWeatherUnits(detail),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.softInk,
                 maxLines = 5,
@@ -379,7 +379,9 @@ private fun AdvisoryDetailRow(
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             val expiryLabel = advisory.expiresMillis?.takeIf { it > 0L }?.let {
-                "${stringResource(R.string.advisory_until_prefix)} ${formatDayAndTime(it, timeZoneId, use24Hour)}"
+                bindNonBreakingWeatherUnits(
+                    "${stringResource(R.string.advisory_until_prefix)} ${formatDayAndTime(it, timeZoneId, use24Hour)}",
+                )
             }
             if (expiryLabel != null) {
                 Text(

@@ -166,4 +166,33 @@ class ImperialStressAndChromeCraftTest {
         assertTrue(dark2x.headerRowGapDp < dark1x.headerRowGapDp)
         assertTrue(light1x.accentRailWidthDp in 2f..3f)
     }
+
+    @Test
+    fun `bindNonBreakingWeatherUnits keeps 12h AM PM and Imperial units glued to digits across line wraps`() {
+        assertEquals(
+            "Wind chill \u221228° around 1\u00A0PM",
+            bindNonBreakingWeatherUnits("Wind chill \u221228° around 1 PM"),
+        )
+        assertEquals(
+            "Until Mon 12:00\u00A0PM",
+            bindNonBreakingWeatherUnits("Until Mon 12:00 PM"),
+        )
+        assertEquals(
+            "Gusts up to 58\u00A0mph around 12:00\u00A0AM · 5/6 models",
+            bindNonBreakingWeatherUnits("Gusts up to 58 mph around 12:00 AM · 5/6 models"),
+        )
+        assertEquals(
+            "29.92\u00A0inHg · Up to 0.85\u00A0in/h · 6\u00A0h",
+            bindNonBreakingWeatherUnits("29.92 inHg · Up to 0.85 in/h · 6 h"),
+        )
+        assertEquals(
+            "Peak 8.4 12:00\u00A0PM · PM2.5 18.4\u00A0µg/m³",
+            bindNonBreakingWeatherUnits("Peak 8.4 12:00 PM · PM2.5 18.4 µg/m³"),
+        )
+        // Prose words not preceded by a digit stay standard ASCII spaces
+        assertEquals(
+            "Rain in Minneapolis",
+            bindNonBreakingWeatherUnits("Rain in Minneapolis"),
+        )
+    }
 }
