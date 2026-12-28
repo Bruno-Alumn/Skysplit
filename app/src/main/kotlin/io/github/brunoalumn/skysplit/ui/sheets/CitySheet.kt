@@ -147,6 +147,7 @@ fun CitySheet(
     val tempUnit = state.settings.tempUnit
     val density = LocalDensity.current
     val useStackedGlance = shouldStackSheetAccessory(density.fontScale)
+    val rowMetrics = remember(density.fontScale) { resolveCitySheetRowMetrics(density.fontScale) }
     val titleLineHeightDp = with(density) { MaterialTheme.typography.titleSmall.lineHeight.toDp() }
     val sanitizedQuery = remember(state.citySearchQuery) {
         ForecastEndpoints.sanitizeGeocodingQuery(state.citySearchQuery)
@@ -245,13 +246,18 @@ fun CitySheet(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = if (useStackedGlance) Alignment.Top else Alignment.CenterVertically,
                 ) {
-                    val locGlyphSize = if (useStackedGlance) 22.dp else 18.dp
+                    val locGlyphSize = rowMetrics.locationGlyphDp.dp
                     val locLeadingTopPad = if (useStackedGlance) {
                         ((titleLineHeightDp - locGlyphSize) / 2f).coerceAtLeast(0.dp)
                     } else {
                         0.dp
                     }
-                    Box(modifier = Modifier.padding(top = locLeadingTopPad)) {
+                    Box(
+                        modifier = Modifier
+                            .padding(top = locLeadingTopPad)
+                            .size(width = rowMetrics.leadingGutterWidthDp.dp, height = locGlyphSize),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         TargetLocationGlyph(
                             color = if (state.isUsingCurrentLocation) colors.ink else colors.softInk,
                             size = locGlyphSize,
@@ -286,7 +292,7 @@ fun CitySheet(
                                 tempUnit = tempUnit,
                                 use24Hour = use24Hour,
                                 alignEnd = false,
-                                isLargeFont = true,
+                                rowMetrics = rowMetrics,
                             )
                         }
                     }
@@ -296,18 +302,20 @@ fun CitySheet(
                             timeZoneId = currentLocationCity.timeZoneId,
                             tempUnit = tempUnit,
                             use24Hour = use24Hour,
+                            rowMetrics = rowMetrics,
                         )
                     }
                     if (state.isUsingCurrentLocation) {
+                        val activeDotSize = rowMetrics.activeDotDp.dp
                         val dotTopPad = if (useStackedGlance) {
-                            ((titleLineHeightDp - 8.dp) / 2f).coerceAtLeast(0.dp)
+                            ((titleLineHeightDp - activeDotSize) / 2f).coerceAtLeast(0.dp)
                         } else {
                             0.dp
                         }
                         Box(
                             modifier = Modifier
                                 .padding(top = dotTopPad)
-                                .size(8.dp)
+                                .size(activeDotSize)
                                 .clip(CircleShape)
                                 .background(colors.ink),
                         )
@@ -427,20 +435,21 @@ fun CitySheet(
                         verticalAlignment = if (useStackedGlance) Alignment.Top else Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        val activeDotSize = rowMetrics.activeDotDp.dp
                         val activeDotTopPad = if (useStackedGlance) {
-                            ((titleLineHeightDp - 10.dp) / 2f).coerceAtLeast(0.dp)
+                            ((titleLineHeightDp - activeDotSize) / 2f).coerceAtLeast(0.dp)
                         } else {
                             0.dp
                         }
                         Box(
                             modifier = Modifier
                                 .padding(top = activeDotTopPad)
-                                .size(10.dp),
+                                .size(width = rowMetrics.leadingGutterWidthDp.dp, height = activeDotSize),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
+                                    .size(activeDotSize)
                                     .clip(CircleShape)
                                     .background(colors.ink),
                             )
@@ -473,7 +482,7 @@ fun CitySheet(
                                         tempUnit = tempUnit,
                                         use24Hour = use24Hour,
                                         alignEnd = false,
-                                        isLargeFont = true,
+                                        rowMetrics = rowMetrics,
                                     )
                                 }
                             }
@@ -485,6 +494,7 @@ fun CitySheet(
                                     timeZoneId = activeFallbackCity.timeZoneId,
                                     tempUnit = tempUnit,
                                     use24Hour = use24Hour,
+                                    rowMetrics = rowMetrics,
                                 )
                             }
                         }
@@ -514,6 +524,7 @@ fun CitySheet(
                                 tempUnit = tempUnit,
                                 use24Hour = use24Hour,
                                 useStackedGlance = useStackedGlance,
+                                rowMetrics = rowMetrics,
                                 onSelectCity = onSelectCity,
                                 onRemoveCity = onRemoveCity,
                             )
@@ -602,6 +613,7 @@ private fun SavedCityRow(
     tempUnit: TempUnit,
     use24Hour: Boolean,
     useStackedGlance: Boolean,
+    rowMetrics: CitySheetRowMetrics,
     onSelectCity: (City) -> Unit,
     onRemoveCity: (City) -> Unit,
 ) {
@@ -644,21 +656,22 @@ private fun SavedCityRow(
             verticalAlignment = if (useStackedGlance) Alignment.Top else Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            val activeDotSize = rowMetrics.activeDotDp.dp
             val dotTopPad = if (useStackedGlance) {
-                ((titleLineHeightDp - 10.dp) / 2f).coerceAtLeast(0.dp)
+                ((titleLineHeightDp - activeDotSize) / 2f).coerceAtLeast(0.dp)
             } else {
                 0.dp
             }
             Box(
                 modifier = Modifier
                     .padding(top = dotTopPad)
-                    .size(10.dp),
+                    .size(width = rowMetrics.leadingGutterWidthDp.dp, height = activeDotSize),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isActive) {
                     Box(
                         modifier = Modifier
-                            .size(8.dp)
+                            .size(activeDotSize)
                             .clip(CircleShape)
                             .background(colors.ink),
                     )
@@ -699,7 +712,7 @@ private fun SavedCityRow(
                         tempUnit = tempUnit,
                         use24Hour = use24Hour,
                         alignEnd = false,
-                        isLargeFont = true,
+                        rowMetrics = rowMetrics,
                     )
                 }
             }
@@ -710,6 +723,7 @@ private fun SavedCityRow(
                     timeZoneId = city.timeZoneId,
                     tempUnit = tempUnit,
                     use24Hour = use24Hour,
+                    rowMetrics = rowMetrics,
                 )
             }
         }
@@ -724,10 +738,45 @@ private fun SavedCityRow(
         ) {
             CloseGlyph(
                 color = colors.softInk,
-                size = 16.dp,
+                size = rowMetrics.removeGlyphDp.dp,
             )
         }
     }
+}
+
+@androidx.compose.runtime.Immutable
+internal data class CitySheetRowMetrics(
+    val leadingGutterWidthDp: Float,
+    val locationGlyphDp: Float,
+    val activeDotDp: Float,
+    val agreementDotDp: Float,
+    val weatherGlyphDp: Float,
+    val rainDropGlyphDp: Float,
+    val removeGlyphDp: Float,
+    val glanceItemSpacingDp: Float,
+    val rainItemSpacingDp: Float,
+)
+
+/**
+ * Pure proportional glyph & gutter sizing for [CitySheet] rows across `1.0x–2.0x` font scales.
+ * Unifies the leading indicator gutter across `Current location` and all saved-city rows so every
+ * city name shares one razor-straight vertical left spine while scaling micro-glyphs cleanly
+ * inside `>= 48dp` touch targets.
+ */
+internal fun resolveCitySheetRowMetrics(fontScale: Float): CitySheetRowMetrics {
+    val safeScale = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2.2f) else 1f
+    val t = ((safeScale - 1f) / 1.0f).coerceIn(0f, 1f)
+    return CitySheetRowMetrics(
+        leadingGutterWidthDp = 18f + 4f * t,
+        locationGlyphDp = 18f + 4f * t,
+        activeDotDp = 8f + 3f * t,
+        agreementDotDp = 6f + 4.5f * t,
+        weatherGlyphDp = 15f + 7f * t,
+        rainDropGlyphDp = 8f + 4f * t,
+        removeGlyphDp = 16f + 6f * t,
+        glanceItemSpacingDp = 5f + 3f * t,
+        rainItemSpacingDp = 3f + 2f * t,
+    )
 }
 
 /**
@@ -740,8 +789,8 @@ private fun CityGlancePreview(
     timeZoneId: String,
     tempUnit: TempUnit,
     use24Hour: Boolean,
+    rowMetrics: CitySheetRowMetrics,
     alignEnd: Boolean = true,
-    isLargeFont: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
     val formatted = remember(glance, timeZoneId, tempUnit, use24Hour) {
@@ -768,13 +817,13 @@ private fun CityGlancePreview(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 6.dp else 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(rowMetrics.glanceItemSpacingDp.dp),
         ) {
             if (glance.weatherCode != null) {
                 WeatherConditionGlyph(
                     weatherCode = glance.weatherCode,
                     isDaylight = glance.isDaylight,
-                    size = if (isLargeFont) 20.dp else 15.dp,
+                    size = rowMetrics.weatherGlyphDp.dp,
                 )
             }
             Text(
@@ -791,7 +840,7 @@ private fun CityGlancePreview(
             if (glance.agreement != null) {
                 Box(
                     modifier = Modifier
-                        .size(if (isLargeFont) 7.dp else 6.dp)
+                        .size(rowMetrics.agreementDotDp.dp)
                         .clip(CircleShape)
                         .background(colors.agreementColor(glance.agreement)),
                 )
@@ -800,12 +849,12 @@ private fun CityGlancePreview(
         if (rainLabel != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 5.dp else 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(rowMetrics.rainItemSpacingDp.dp),
             ) {
                 RainDropGlyph(
                     color = colors.rainColor,
                     filled = true,
-                    size = if (isLargeFont) 11.dp else 8.dp,
+                    size = rowMetrics.rainDropGlyphDp.dp,
                 )
                 Text(
                     text = rainLabel,

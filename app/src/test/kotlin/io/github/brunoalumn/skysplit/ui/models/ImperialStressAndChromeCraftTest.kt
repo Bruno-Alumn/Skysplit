@@ -139,6 +139,32 @@ class ImperialStressAndChromeCraftTest {
     }
 
     @Test
+    fun `shouldUseModelsMetricGrid activates 2-column grid only on narrow widths at 1_8x+ and preserves single row on 1x and 701dp`() {
+        // 360dp narrow phone: single row at 1.0x and 1.5x (preserving 4-stop fade), 2-col grid at 1.8x and 2.0x
+        assertFalse(shouldUseModelsMetricGrid(availableWidthDp = 360f, fontScale = 1.0f))
+        assertFalse(shouldUseModelsMetricGrid(availableWidthDp = 360f, fontScale = 1.5f))
+        assertTrue(shouldUseModelsMetricGrid(availableWidthDp = 360f, fontScale = 1.8f))
+        assertTrue(shouldUseModelsMetricGrid(availableWidthDp = 360f, fontScale = 2.0f))
+
+        // 411dp standard phone: single row at 1.0x and 1.5x, 2-col grid at 1.8x and 2.0x
+        assertFalse(shouldUseModelsMetricGrid(availableWidthDp = 411f, fontScale = 1.0f))
+        assertFalse(shouldUseModelsMetricGrid(availableWidthDp = 411f, fontScale = 1.5f))
+        assertTrue(shouldUseModelsMetricGrid(availableWidthDp = 411f, fontScale = 1.8f))
+        assertTrue(shouldUseModelsMetricGrid(availableWidthDp = 411f, fontScale = 2.0f))
+
+        // 500dp breakpoint and 701dp unfolded foldable: always single-row horizontal bar
+        assertFalse(shouldUseModelsMetricGrid(availableWidthDp = 500f, fontScale = 2.0f))
+        assertFalse(shouldUseModelsMetricGrid(availableWidthDp = 701f, fontScale = 1.0f))
+        assertFalse(shouldUseModelsMetricGrid(availableWidthDp = 701f, fontScale = 1.5f))
+        assertFalse(shouldUseModelsMetricGrid(availableWidthDp = 701f, fontScale = 1.8f))
+        assertFalse(shouldUseModelsMetricGrid(availableWidthDp = 701f, fontScale = 2.0f))
+
+        // Non-finite inputs fail safe to single row
+        assertFalse(shouldUseModelsMetricGrid(availableWidthDp = Float.NaN, fontScale = 2.0f))
+        assertFalse(shouldUseModelsMetricGrid(availableWidthDp = 360f, fontScale = Float.NaN))
+    }
+
+    @Test
     fun `bottom chrome clearance exceeds paper scrim at both 1x and 2x and collapses for side rail`() {
         val scrim1x = resolveBottomScrimHeightDp(1.0f)
         val clear1x = resolveBottomChromeClearanceDp(usesSideRail = false, fontScale = 1.0f)

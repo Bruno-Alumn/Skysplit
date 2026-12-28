@@ -101,4 +101,35 @@ class SheetA11yLayoutTest {
             formatModelMetadataLines(" ", "25 km", fontScale = 1.0f),
         )
     }
+
+    @Test
+    fun `resolveCitySheetRowMetrics unifies leading gutter with location icon and scales micro-glyphs cleanly at 2x`() {
+        val m1x = resolveCitySheetRowMetrics(1.0f)
+        val m15x = resolveCitySheetRowMetrics(1.5f)
+        val m2x = resolveCitySheetRowMetrics(2.0f)
+        val mExtreme = resolveCitySheetRowMetrics(3.0f)
+        val mNaN = resolveCitySheetRowMetrics(Float.NaN)
+
+        // Leading gutter always matches Current location glyph width so every row shares one vertical spine
+        assertEquals(m1x.locationGlyphDp, m1x.leadingGutterWidthDp, 1e-4f)
+        assertEquals(m15x.locationGlyphDp, m15x.leadingGutterWidthDp, 1e-4f)
+        assertEquals(m2x.locationGlyphDp, m2x.leadingGutterWidthDp, 1e-4f)
+
+        // 1.0x stays refined
+        assertEquals(18f, m1x.leadingGutterWidthDp, 1e-4f)
+        assertEquals(8f, m1x.activeDotDp, 1e-4f)
+        assertEquals(6f, m1x.agreementDotDp, 1e-4f)
+        assertEquals(16f, m1x.removeGlyphDp, 1e-4f)
+
+        // 2.0x scales agreement dot, active dot, and remove X proportionally while fitting comfortably in 48dp target
+        assertTrue(m2x.agreementDotDp >= 10f && m2x.agreementDotDp <= 12f)
+        assertTrue(m2x.removeGlyphDp >= 20f && m2x.removeGlyphDp <= 24f)
+        assertTrue(m2x.activeDotDp >= 10f && m2x.activeDotDp <= 12f)
+        assertTrue(m2x.agreementDotDp > m15x.agreementDotDp && m15x.agreementDotDp > m1x.agreementDotDp)
+        assertTrue(m2x.removeGlyphDp > m15x.removeGlyphDp && m15x.removeGlyphDp > m1x.removeGlyphDp)
+
+        // Extreme font scales clamp cleanly at 2.0x ceiling; NaN falls back to 1.0x
+        assertEquals(m2x, mExtreme)
+        assertEquals(m1x, mNaN)
+    }
 }

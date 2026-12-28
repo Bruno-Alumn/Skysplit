@@ -234,6 +234,7 @@ internal fun SheetHeader(
                 )
             }
         }
+        val closeGlyphScale = ((LocalDensity.current.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
         Box(
             modifier = Modifier
                 .size(48.dp)
@@ -244,7 +245,7 @@ internal fun SheetHeader(
         ) {
             CloseGlyph(
                 color = colors.softInk,
-                size = 18.dp,
+                size = (18f + 6f * closeGlyphScale).dp,
             )
         }
     }

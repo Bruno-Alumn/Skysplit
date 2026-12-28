@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,6 +63,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -1522,8 +1525,24 @@ internal fun modelsMetricTabFadeWidthDp(fontScale: Float): Float {
 }
 
 /**
+ * Pure layout decision for [ChartThumbControls]: switches from the horizontal underline strip
+ * to a balanced 2-column soft-wash grid on narrow phone widths (`availableWidthDp < 500`) at
+ * large accessibility font scales (`fontScale >= 1.8f`) so trailing metrics (`Clouds`, `Humidity`)
+ * never fade or clip off-screen, while preserving the single-row horizontal bar at normal scales
+ * (`1.0x`), intermediate scales (`1.5x` with Pass #23 4-stop fade), and unfolded/wide layouts.
+ */
+internal fun shouldUseModelsMetricGrid(
+    availableWidthDp: Float,
+    fontScale: Float,
+): Boolean {
+    if (!availableWidthDp.isFinite() || !fontScale.isFinite()) return false
+    return availableWidthDp < 500f && fontScale >= 1.8f
+}
+
+/**
  * Thumb-zone controls positioned directly beneath the chart:
- * - Minimalist underline word switcher (`Temp / Wind / Rain / Clouds / Humidity`)
+ * - Minimalist underline word switcher (`Temp / Wind / Rain / Clouds / Humidity`), adapting to a
+ *   balanced 2-column soft-wash grid on narrow `>= 1.8x` displays so every metric stays unclipped
  * - Quick `Models` filter button + `Share` button
  */
 @Composable
@@ -1544,120 +1563,138 @@ fun ChartThumbControls(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Underline word switcher with smooth 4-stop horizontal overflow edge-fade cue
-        val metricScrollState = rememberScrollState()
-        val fadeWidthDp = modelsMetricTabFadeWidthDp(density.fontScale).dp
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .drawWithContent {
-                    drawContent()
-                    val (startAlpha, endAlpha) = modelsMetricTabEdgeFadeAlphas(
-                        scrollValue = metricScrollState.value,
-                        maxScrollValue = metricScrollState.maxValue,
-                    )
-                    val fadeW = fadeWidthDp.toPx().coerceAtMost(size.width * 0.28f)
-                    val isRtl = layoutDirection == LayoutDirection.Rtl
-                    if (startAlpha > 0.01f) {
-                        val leftX = if (isRtl) size.width - fadeW else 0f
-                        val startStops = if (isRtl) {
-                            arrayOf(
-                                0.00f to Color.Transparent,
-                                0.45f to colors.paper.copy(alpha = 0.58f * startAlpha),
-                                0.84f to colors.paper.copy(alpha = startAlpha),
-                                1.00f to colors.paper.copy(alpha = startAlpha),
-                            )
-                        } else {
-                            arrayOf(
-                                0.00f to colors.paper.copy(alpha = startAlpha),
-                                0.16f to colors.paper.copy(alpha = startAlpha),
-                                0.55f to colors.paper.copy(alpha = 0.58f * startAlpha),
-                                1.00f to Color.Transparent,
-                            )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val useMetricGrid = shouldUseModelsMetricGrid(
+                availableWidthDp = maxWidth.value,
+                fontScale = density.fontScale,
+            )
+            if (useMetricGrid) {
+                ModelsMetricAdaptiveGrid(
+                    selectedMetric = selectedMetric,
+                    onSelectMetric = { metric ->
+                        if (metric != selectedMetric) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectMetric(metric)
                         }
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                colorStops = startStops,
-                                startX = leftX,
-                                endX = leftX + fadeW,
-                            ),
-                            topLeft = Offset(leftX, 0f),
-                            size = Size(fadeW, size.height),
-                        )
-                    }
-                    if (endAlpha > 0.01f) {
-                        val leftX = if (isRtl) 0f else size.width - fadeW
-                        val endStops = if (isRtl) {
-                            arrayOf(
-                                0.00f to colors.paper.copy(alpha = endAlpha),
-                                0.16f to colors.paper.copy(alpha = endAlpha),
-                                0.55f to colors.paper.copy(alpha = 0.58f * endAlpha),
-                                1.00f to Color.Transparent,
+                    },
+                )
+            } else {
+                // Underline word switcher with smooth 4-stop horizontal overflow edge-fade cue
+                val metricScrollState = rememberScrollState()
+                val fadeWidthDp = modelsMetricTabFadeWidthDp(density.fontScale).dp
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawWithContent {
+                            drawContent()
+                            val (startAlpha, endAlpha) = modelsMetricTabEdgeFadeAlphas(
+                                scrollValue = metricScrollState.value,
+                                maxScrollValue = metricScrollState.maxValue,
                             )
-                        } else {
-                            arrayOf(
-                                0.00f to Color.Transparent,
-                                0.45f to colors.paper.copy(alpha = 0.58f * endAlpha),
-                                0.84f to colors.paper.copy(alpha = endAlpha),
-                                1.00f to colors.paper.copy(alpha = endAlpha),
-                            )
-                        }
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                colorStops = endStops,
-                                startX = leftX,
-                                endX = leftX + fadeW,
-                            ),
-                            topLeft = Offset(leftX, 0f),
-                            size = Size(fadeW, size.height),
-                        )
-                    }
-                },
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(metricScrollState)
-                    .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MetricKind.entries.forEach { metric ->
-                    val isSelected = metric == selectedMetric
-                    Column(
+                            val fadeW = fadeWidthDp.toPx().coerceAtMost(size.width * 0.28f)
+                            val isRtl = layoutDirection == LayoutDirection.Rtl
+                            if (startAlpha > 0.01f) {
+                                val leftX = if (isRtl) size.width - fadeW else 0f
+                                val startStops = if (isRtl) {
+                                    arrayOf(
+                                        0.00f to Color.Transparent,
+                                        0.45f to colors.paper.copy(alpha = 0.58f * startAlpha),
+                                        0.84f to colors.paper.copy(alpha = startAlpha),
+                                        1.00f to colors.paper.copy(alpha = startAlpha),
+                                    )
+                                } else {
+                                    arrayOf(
+                                        0.00f to colors.paper.copy(alpha = startAlpha),
+                                        0.16f to colors.paper.copy(alpha = startAlpha),
+                                        0.55f to colors.paper.copy(alpha = 0.58f * startAlpha),
+                                        1.00f to Color.Transparent,
+                                    )
+                                }
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colorStops = startStops,
+                                        startX = leftX,
+                                        endX = leftX + fadeW,
+                                    ),
+                                    topLeft = Offset(leftX, 0f),
+                                    size = Size(fadeW, size.height),
+                                )
+                            }
+                            if (endAlpha > 0.01f) {
+                                val leftX = if (isRtl) 0f else size.width - fadeW
+                                val endStops = if (isRtl) {
+                                    arrayOf(
+                                        0.00f to colors.paper.copy(alpha = endAlpha),
+                                        0.16f to colors.paper.copy(alpha = endAlpha),
+                                        0.55f to colors.paper.copy(alpha = 0.58f * endAlpha),
+                                        1.00f to Color.Transparent,
+                                    )
+                                } else {
+                                    arrayOf(
+                                        0.00f to Color.Transparent,
+                                        0.45f to colors.paper.copy(alpha = 0.58f * endAlpha),
+                                        0.84f to colors.paper.copy(alpha = endAlpha),
+                                        1.00f to colors.paper.copy(alpha = endAlpha),
+                                    )
+                                }
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colorStops = endStops,
+                                        startX = leftX,
+                                        endX = leftX + fadeW,
+                                    ),
+                                    topLeft = Offset(leftX, 0f),
+                                    size = Size(fadeW, size.height),
+                                )
+                            }
+                        },
+                ) {
+                    Row(
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .semantics { selected = isSelected }
-                            .clickable(
-                                role = Role.Tab,
-                                onClick = {
-                                    if (!isSelected) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSelectMetric(metric)
-                                    }
-                                },
-                            )
-                            .padding(horizontal = 8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
+                            .fillMaxWidth()
+                            .horizontalScroll(metricScrollState)
+                            .selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Spacer(modifier = Modifier.weight(1f))
-                        Text(
-                            text = metric.label,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            color = if (isSelected) colors.ink else colors.softInk,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        Spacer(modifier = Modifier.weight(1f))
-                        Box(
-                            modifier = Modifier
-                                .width(24.dp)
-                                .height(2.dp)
-                                .background(if (isSelected) colors.ink else Color.Transparent),
-                        )
+                        MetricKind.entries.forEach { metric ->
+                            val isSelected = metric == selectedMetric
+                            Column(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .semantics { selected = isSelected }
+                                    .clickable(
+                                        role = Role.Tab,
+                                        onClick = {
+                                            if (!isSelected) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSelectMetric(metric)
+                                            }
+                                        },
+                                    )
+                                    .padding(horizontal = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Spacer(modifier = Modifier.weight(1f))
+                                Text(
+                                    text = metric.label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = if (isSelected) colors.ink else colors.softInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                                Box(
+                                    modifier = Modifier
+                                        .width(24.dp)
+                                        .height(2.dp)
+                                        .background(if (isSelected) colors.ink else Color.Transparent),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1714,6 +1751,86 @@ fun ChartThumbControls(
                     color = colors.softInk,
                     maxLines = 1,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Balanced 2-column adaptive metric grid inside a single borderless soft-wash track for narrow
+ * phone widths at large accessibility font scales (`>= 1.8x`). Keeps all 5 metrics (`Temp`, `Wind`,
+ * `Rain`, `Clouds`, and full-width `Humidity` bottom row) immediately legible and tappable with
+ * `>= 48dp` targets and crisp Light / OLED `#000000` Dark active contrast.
+ */
+@Composable
+private fun ModelsMetricAdaptiveGrid(
+    selectedMetric: MetricKind,
+    onSelectMetric: (MetricKind) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    val trackShape = RoundedCornerShape(12.dp)
+    val tileShape = RoundedCornerShape(9.dp)
+    val activeTileBg = if (colors.isDark) Color(0xFF1F2328) else colors.paper
+    val activeTileBorder = if (colors.isDark) {
+        colors.strongLine.copy(alpha = 0.78f)
+    } else {
+        colors.strongLine.copy(alpha = 0.45f)
+    }
+    val rows = remember { MetricKind.entries.chunked(2) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .clip(trackShape)
+            .background(colors.wash)
+            .padding(3.dp)
+            .selectableGroup(),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        rows.forEach { rowMetrics ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                rowMetrics.forEach { metric ->
+                    val isSelected = metric == selectedMetric
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(tileShape)
+                            .background(if (isSelected) activeTileBg else Color.Transparent)
+                            .then(
+                                if (isSelected) {
+                                    Modifier.border(0.75.dp, activeTileBorder, tileShape)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .semantics { selected = isSelected }
+                            .clickable(
+                                role = Role.Tab,
+                                onClick = { onSelectMetric(metric) },
+                            )
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = metric.label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (isSelected) colors.ink else colors.softInk,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }
