@@ -62,9 +62,9 @@ val LightSkysplitColors = SkysplitColors(
     strongLine = Color(0xFFC3C6CB),
     wash = Color(0xFFF5F5F6),
     strongWash = Color(0xFFECEDEE),
-    positive = Color(0xFF1A8F5C),
-    caution = Color(0xFF965E00),
-    danger = Color(0xFFD6453A),
+    positive = Color(0xFF0B7A34),
+    caution = Color(0xFF9A6200),
+    danger = Color(0xFFC62828),
 )
 
 val DarkSkysplitColors = SkysplitColors(
@@ -76,9 +76,9 @@ val DarkSkysplitColors = SkysplitColors(
     strongLine = Color(0xFF3D4147),
     wash = Color(0xFF0F1113),
     strongWash = Color(0xFF1A1D20),
-    positive = Color(0xFF28C48B),
-    caution = Color(0xFFE8A825),
-    danger = Color(0xFFF06A5E),
+    positive = Color(0xFF3DBE6C),
+    caution = Color(0xFFF2B33D),
+    danger = Color(0xFFFF7B72),
 )
 
 /** Semantic precipitation ink color tuned for high legibility on white paper and OLED black. */

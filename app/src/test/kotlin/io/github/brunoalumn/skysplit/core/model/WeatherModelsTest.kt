@@ -1,5 +1,8 @@
 package io.github.brunoalumn.skysplit.core.model
 
+import androidx.compose.ui.graphics.toArgb
+import io.github.brunoalumn.skysplit.ui.theme.DarkSkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.LightSkysplitColors
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -142,6 +145,39 @@ class WeatherModelsTest {
         assertTrue(defaults.syncEnabled)
         assertTrue(defaults.syncApiKeys)
         assertTrue(WeatherModel.AEMET in defaults.enabledModels)
+    }
+
+    @Test
+    fun `model and agreement color tokens match canonical cross-platform hex table`() {
+        val expectedModels = mapOf(
+            WeatherModel.ECMWF to (0xFF2A78D6L to 0xFF4DA3FFL),
+            WeatherModel.GFS to (0xFFE05A2BL to 0xFFF27449L),
+            WeatherModel.ICON to (0xFF16A394L to 0xFF26C4B3L),
+            WeatherModel.METEO_FRANCE to (0xFFD49B00L to 0xFFF0B829L),
+            WeatherModel.MET_NORWAY to (0xFFD95D8BL to 0xFFF078A8L),
+            WeatherModel.GEM to (0xFF5C8A3CL to 0xFF82B85EL),
+            WeatherModel.AEMET to (0xFF7C4DFFL to 0xFFA47CFFL),
+        )
+        assertEquals(WeatherModel.entries.toSet(), expectedModels.keys)
+        expectedModels.forEach { (model, expected) ->
+            val (lightArgb, darkArgb) = expected
+            assertEquals(lightArgb, model.lightColorArgb, "Light ARGB mismatch for $model")
+            assertEquals(darkArgb, model.darkColorArgb, "Dark ARGB mismatch for $model")
+            assertEquals(lightArgb.toInt(), LightSkysplitColors.modelColor(model).toArgb(), "Light theme color mismatch for $model")
+            assertEquals(darkArgb.toInt(), DarkSkysplitColors.modelColor(model).toArgb(), "Dark theme color mismatch for $model")
+        }
+
+        val expectedAgreement = mapOf(
+            AgreementLevel.HIGH to (0xFF0B7A34L to 0xFF3DBE6CL),
+            AgreementLevel.MEDIUM to (0xFF9A6200L to 0xFFF2B33DL),
+            AgreementLevel.LOW to (0xFFC62828L to 0xFFFF7B72L),
+        )
+        assertEquals(AgreementLevel.entries.toSet(), expectedAgreement.keys)
+        expectedAgreement.forEach { (level, expected) ->
+            val (lightArgb, darkArgb) = expected
+            assertEquals(lightArgb.toInt(), LightSkysplitColors.agreementColor(level).toArgb(), "Light agreement mismatch for $level")
+            assertEquals(darkArgb.toInt(), DarkSkysplitColors.agreementColor(level).toArgb(), "Dark agreement mismatch for $level")
+        }
     }
 
     @Test

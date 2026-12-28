@@ -6,9 +6,9 @@
     <color name="widget_soft_ink">#8F949C</color>
     <color name="widget_hairline">#1F2226</color>
     <color name="widget_strong_line">#3D4147</color>
-    <color name="widget_agreement_high">#28C48B</color>
-    <color name="widget_agreement_medium">#E8A825</color>
-    <color name="widget_agreement_low">#F06A5E</color>
+    <color name="widget_agreement_high">#3DBE6C</color>
+    <color name="widget_agreement_medium">#F2B33D</color>
+    <color name="widget_agreement_low">#FF7B72</color>
     <color name="widget_agreement_neutral">#8F949C</color>
     <color name="widget_rain">#52A8FF</color>
 </resources>

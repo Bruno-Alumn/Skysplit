@@ -3,7 +3,6 @@ package io.github.brunoalumn.skysplit.ui.models
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,17 +13,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -32,9 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -44,7 +41,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
@@ -58,6 +54,7 @@ import io.github.brunoalumn.skysplit.core.model.OutdoorPreset
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.sheetSurface
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -174,7 +171,7 @@ fun InsightsSection(
             use24Hour = use24Hour,
         )
 
-        InsightRow(
+        OutdoorWindowInsightBlock(
             eyebrow = stringResource(R.string.best_outdoor_window),
             headline = windowValue,
             detail = windowDetail,
@@ -182,95 +179,20 @@ fun InsightsSection(
             isSelected = windowStartIndex != null && selectedGlobalHourIndex == windowStartIndex,
             enabled = windowStartIndex != null,
             accentDotColor = window?.let { colors.agreementColor(it.agreement) },
-            leadingGlyph = { OutdoorGlyph(color = colors.softInk, size = 14.dp) },
-            onClick = { windowStartIndex?.let(onJumpToHour) },
-        )
-
-        // Compact OutdoorPreset strip: 28dp visual pills inside invisible 48dp touch boxes + soft edge fade
-        val presetScrollState = rememberScrollState()
-        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 4.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(presetScrollState)
-                    .selectableGroup()
-                    .padding(end = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutdoorPreset.entries.forEach { preset ->
-                    key(preset) {
-                        val active = preset == settings.outdoorPreset
-                        val pillBg = when {
-                            active && colors.isDark -> colors.strongWash
-                            active -> colors.strongWash
-                            else -> Color.Transparent
-                        }
-                        val pillBorder = when {
-                            active -> colors.strongLine
-                            else -> colors.hairline
-                        }
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .semantics { selected = active }
-                                .clickable(
-                                    role = Role.RadioButton,
-                                    onClick = {
-                                        if (preset == OutdoorPreset.CUSTOM && active) {
-                                            isEditingCustom = !isEditingCustom
-                                        } else {
-                                            if (preset == OutdoorPreset.CUSTOM) isEditingCustom = true
-                                            onSelectOutdoorPreset(preset)
-                                        }
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 28.dp)
-                                    .clip(CircleShape)
-                                    .background(pillBg)
-                                    .border(0.75.dp, pillBorder, CircleShape)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = preset.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    ),
-                                    color = if (active) colors.ink else colors.softInk,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (presetScrollState.canScrollForward) {
-                val fadeColors = if (isRtl) {
-                    listOf(colors.paper, Color.Transparent)
+            selectedPreset = settings.outdoorPreset,
+            isEditingCustom = isEditingCustom,
+            onSelectPreset = { preset ->
+                if (preset == OutdoorPreset.CUSTOM) {
+                    isEditingCustom = true
+                    onSelectOutdoorPreset(preset)
                 } else {
-                    listOf(Color.Transparent, colors.paper)
+                    isEditingCustom = false
+                    onSelectOutdoorPreset(preset)
                 }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(32.dp)
-                        .heightIn(min = 48.dp)
-                        .background(Brush.horizontalGradient(fadeColors)),
-                )
-            }
-        }
+            },
+            onToggleEditCustom = { isEditingCustom = !isEditingCustom },
+            onClickRow = { windowStartIndex?.let(onJumpToHour) },
+        )
 
         // Compact Custom Outdoor Thresholds summary + inline editor (synced via Tailscale Sync)
         if (settings.outdoorPreset == OutdoorPreset.CUSTOM) {
@@ -531,6 +453,202 @@ internal fun buildOutdoorWindowA11ySummary(
     val agr = "${agreementLabel(window.agreement)} agreement"
     val presetPart = if (window.preset != OutdoorPreset.GENERAL) ", ${window.preset.label}" else ""
     return "$eyebrow: $rangeSpoken, $durationText, $agr$presetPart. Tap to inspect start hour."
+}
+
+private fun compactPresetTriggerLabel(preset: OutdoorPreset): String = when (preset) {
+    OutdoorPreset.WATER_WIND -> "Water"
+    else -> preset.label
+}
+
+@Composable
+private fun OutdoorWindowInsightBlock(
+    eyebrow: String,
+    headline: String,
+    detail: String,
+    spokenDescription: String,
+    isSelected: Boolean,
+    enabled: Boolean,
+    accentDotColor: Color?,
+    selectedPreset: OutdoorPreset,
+    isEditingCustom: Boolean,
+    onSelectPreset: (OutdoorPreset) -> Unit,
+    onToggleEditCustom: () -> Unit,
+    onClickRow: () -> Unit,
+) {
+    val colors = LocalSkysplitColors.current
+    var menuExpanded by remember { mutableStateOf(false) }
+    val isNonDefaultPreset = selectedPreset != OutdoorPreset.GENERAL
+    val triggerLabel = compactPresetTriggerLabel(selectedPreset)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (isSelected) colors.wash else Color.Transparent),
+    ) {
+        // Clickable insight row preserving exact 3dp eyebrow -> headline -> detail rhythm of InsightRow
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 60.dp)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClickRow)
+                .semantics(mergeDescendants = true) {
+                    selected = isSelected
+                    contentDescription = spokenDescription
+                }
+                .padding(vertical = 12.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 92.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutdoorGlyph(color = colors.softInk, size = 14.dp)
+                    Text(
+                        text = eyebrow.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.7.sp,
+                        ),
+                        color = colors.softInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    if (accentDotColor != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(accentDotColor),
+                        )
+                    }
+                }
+
+                Text(
+                    text = headline,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.softInk,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (enabled) {
+                ChevronRightGlyph(
+                    color = if (isSelected) colors.ink else colors.strongLine,
+                    size = 14.dp,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+            }
+        }
+
+        // Trailing compact inline preset dropdown trigger aligned on the eyebrow row (>= 48dp touch target)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd),
+        ) {
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.DropdownList) { menuExpanded = true }
+                    .semantics {
+                        contentDescription = "Outdoor activity preset: ${selectedPreset.label}. Tap to change."
+                        stateDescription = selectedPreset.label
+                    }
+                    .padding(top = 10.dp, end = 2.dp),
+                contentAlignment = Alignment.TopEnd,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = triggerLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isNonDefaultPreset) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (isNonDefaultPreset) colors.ink else colors.softInk,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    ChevronDownGlyph(
+                        color = if (isNonDefaultPreset) colors.ink else colors.softInk,
+                        size = 11.dp,
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                containerColor = colors.sheetSurface,
+            ) {
+                OutdoorPreset.entries.forEach { preset ->
+                    val active = preset == selectedPreset
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (active) colors.ink else Color.Transparent),
+                                )
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (active) colors.ink else colors.softInk,
+                                )
+                            }
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onSelectPreset(preset)
+                        },
+                    )
+                }
+                if (selectedPreset == OutdoorPreset.CUSTOM) {
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (isEditingCustom) "Hide thresholds" else "Edit thresholds…",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink,
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleEditCustom()
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

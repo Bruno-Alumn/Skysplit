@@ -1849,34 +1849,21 @@ private fun SyncPeerRow(
         }
 
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .border(1.dp, statusColor.copy(alpha = 0.42f), CircleShape)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = status.statusBadge,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = statusColor,
-                )
-            }
+            Text(
+                text = status.statusBadge,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = statusColor,
+            )
             if (status.lastSyncedLabel != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .border(1.dp, colors.hairline, CircleShape)
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = status.lastSyncedLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.softInk,
-                    )
-                }
+                Text(
+                    text = "·  ${status.lastSyncedLabel}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                )
             }
         }
 

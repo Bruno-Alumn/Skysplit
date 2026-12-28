@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -167,23 +168,19 @@ private fun IdleConsensusHero(
                 Text(
                     text = badgeText,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink,
+                    color = colors.softInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(colors.wash)
-                        .border(0.75.dp, colors.hairline, CircleShape)
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
                 )
             }
         }
 
-        // Primary temperature + glyph + high/low + semantic badges (wraps cleanly at 2x font)
+        // Primary temperature + glyph + calm borderless status lines (wraps cleanly at 2x font)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             val baseTempSp = if (compact) 46f else 56f
             // Gently cap display numeral scaling above 1.35x so giant numerals never clip condition text on 320dp.
@@ -244,7 +241,7 @@ private fun IdleConsensusHero(
 
             Column(
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (current != null) {
                     val tempEnv = current.temperatureC
@@ -600,10 +597,21 @@ private fun ModelValuesStrip(
 ) {
     val colors = LocalSkysplitColors.current
     val hasFocus = focusedModel != null && focusedModel in comparison.models
+    val itemFocusShape = RoundedCornerShape(7.dp)
+    // Balance multi-row legend evenly so 5 models render 3+2 (not 4+1 orphan), 6 render 3+3, 7 render 4+3.
+    val maxPerRow = when (comparison.models.size) {
+        5, 6 -> 3
+        7 -> 4
+        else -> Int.MAX_VALUE
+    }
+
     FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 0.dp),
+        maxItemsInEachRow = maxPerRow,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy((-14).dp),
     ) {
         comparison.models.forEach { model ->
             key(model) {
@@ -619,14 +627,11 @@ private fun ModelValuesStrip(
                     null
                 }
                 val modelColor = colors.modelColor(model)
-                val contentAlpha = if (hasFocus && !isFocused) 0.48f else 1f
-                val bgColor = when {
-                    isFocused -> modelColor.copy(alpha = if (colors.isDark) 0.18f else 0.11f)
-                    else -> Color.Transparent
-                }
-                val borderColor = when {
-                    isFocused -> modelColor.copy(alpha = if (colors.isDark) 0.50f else 0.35f)
-                    else -> colors.hairline
+                val contentAlpha = if (hasFocus && !isFocused) 0.45f else 1f
+                val bgColor = if (isFocused) {
+                    modelColor.copy(alpha = if (colors.isDark) 0.18f else 0.11f)
+                } else {
+                    Color.Transparent
                 }
 
                 Box(
@@ -646,13 +651,14 @@ private fun ModelValuesStrip(
                 ) {
                     Row(
                         modifier = Modifier
-                            .heightIn(min = 28.dp)
-                            .clip(CircleShape)
+                            .clip(itemFocusShape)
                             .background(bgColor)
-                            .border(0.75.dp, borderColor, CircleShape)
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                            .padding(
+                                horizontal = if (isFocused) 6.dp else 1.dp,
+                                vertical = 3.dp,
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.5.dp),
                     ) {
                         Box(
                             modifier = Modifier
@@ -662,7 +668,9 @@ private fun ModelValuesStrip(
                         )
                         Text(
                             text = model.shortName,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
                             color = (if (isFocused) colors.ink else colors.softInk).copy(alpha = contentAlpha),
                             maxLines = 1,
                         )
@@ -700,23 +708,19 @@ private fun AgreementBadge(
 
     Row(
         modifier = Modifier
-            .clip(CircleShape)
-            .background(tint.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
-            .border(0.75.dp, tint.copy(alpha = if (colors.isDark) 0.36f else 0.24f), CircleShape)
-            .semantics(mergeDescendants = true) { contentDescription = spoken }
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+            .semantics(mergeDescendants = true) { contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(6.dp)
+                .size(6.5.dp)
                 .clip(CircleShape)
                 .background(tint),
         )
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
             color = colors.ink,
             maxLines = 1,
         )
@@ -841,20 +845,16 @@ private fun RainOutlookBadge(
 
     Row(
         modifier = Modifier
-            .clip(CircleShape)
-            .background(
-                if (isWet) colors.rainColor.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
-                else colors.wash,
-            )
-            .semantics(mergeDescendants = true) { contentDescription = spoken }
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+            .semantics(mergeDescendants = true) { contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         RainDropGlyph(color = accent, filled = isWet, size = 10.dp)
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (isWet) FontWeight.Medium else FontWeight.Normal,
+            ),
             color = if (isWet) accent else colors.softInk,
             maxLines = 1,
         )

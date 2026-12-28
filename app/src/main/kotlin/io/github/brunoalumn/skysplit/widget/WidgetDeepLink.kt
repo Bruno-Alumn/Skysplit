@@ -206,9 +206,9 @@ object WidgetThemePalettes {
         ink = 0xFF0D1014.toInt(),
         softInk = 0xFF5D626A.toInt(),
         rain = 0xFF1C64D1.toInt(),
-        agreementHigh = 0xFF1A8F5C.toInt(),
-        agreementMedium = 0xFFB07200.toInt(),
-        agreementLow = 0xFFD6453A.toInt(),
+        agreementHigh = 0xFF0B7A34.toInt(),
+        agreementMedium = 0xFF9A6200.toInt(),
+        agreementLow = 0xFFC62828.toInt(),
         agreementNeutral = 0xFF5D626A.toInt(),
     )
 
@@ -217,9 +217,9 @@ object WidgetThemePalettes {
         ink = 0xFFF4F5F6.toInt(),
         softInk = 0xFF8F949C.toInt(),
         rain = 0xFF52A8FF.toInt(),
-        agreementHigh = 0xFF28C48B.toInt(),
-        agreementMedium = 0xFFE8A825.toInt(),
-        agreementLow = 0xFFF06A5E.toInt(),
+        agreementHigh = 0xFF3DBE6C.toInt(),
+        agreementMedium = 0xFFF2B33D.toInt(),
+        agreementLow = 0xFFFF7B72.toInt(),
         agreementNeutral = 0xFF8F949C.toInt(),
     )
 

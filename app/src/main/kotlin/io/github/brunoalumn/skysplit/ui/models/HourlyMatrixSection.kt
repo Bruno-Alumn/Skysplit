@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -529,12 +530,13 @@ fun HourlyMatrixSection(
                     .background(colors.hairline),
             )
 
-            // Horizontally scrollable hourly Canvas
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(scrollState),
-            ) {
+            // Horizontally scrollable hourly Canvas with subtle trailing scroll-edge fade
+            Box(modifier = Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(scrollState),
+                ) {
                 val canvasWidth = colWidth * columns.size
                 Canvas(
                     modifier = Modifier
@@ -694,6 +696,21 @@ fun HourlyMatrixSection(
                             )
                         }
                     }
+                }
+                }
+                if (scrollState.canScrollForward) {
+                    val fadeColors = if (isRtl) {
+                        listOf(colors.paper, Color.Transparent)
+                    } else {
+                        listOf(Color.Transparent, colors.paper)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(24.dp)
+                            .height(totalHeight)
+                            .background(Brush.horizontalGradient(fadeColors)),
+                    )
                 }
             }
         }

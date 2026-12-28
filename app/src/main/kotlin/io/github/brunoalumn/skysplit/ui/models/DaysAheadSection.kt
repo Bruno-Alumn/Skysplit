@@ -1005,13 +1005,9 @@ private fun DayModelPill(
     val rainPart = summary.totalPrecipMm?.takeIf { it >= 0.1 }?.let { formatDayAccum(it, settings.precipUnit) }
 
     Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(colors.paper)
-            .border(0.75.dp, colors.hairline, RoundedCornerShape(6.dp))
-            .padding(horizontal = 7.dp, vertical = 4.dp),
+        modifier = Modifier.padding(end = 6.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.5.dp),
     ) {
         Box(
             modifier = Modifier

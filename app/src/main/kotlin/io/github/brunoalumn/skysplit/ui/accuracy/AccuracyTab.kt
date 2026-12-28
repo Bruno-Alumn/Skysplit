@@ -549,11 +549,21 @@ private fun AccuracyWarmingCard(
             }
         }
         if (details.isNotEmpty()) {
-            Text(
-                text = details.joinToString(" · "),
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.ink,
-            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                details.forEach { detail ->
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.ink,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
 
         Box(
@@ -616,9 +626,9 @@ private fun AccuracyLeaderHighlight(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(colors.positive.copy(alpha = if (colors.isDark) 0.12f else 0.07f))
-            .border(1.dp, colors.positive.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+            .border(0.75.dp, colors.positive.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
             .semantics(mergeDescendants = true) {
                 heading()
                 contentDescription = spokenLeader
@@ -1029,10 +1039,10 @@ private fun AccuracyTrendSparklineCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(colors.paper)
-            .border(1.dp, colors.hairline, RoundedCornerShape(16.dp))
-            .padding(16.dp),
+            .border(0.75.dp, colors.hairline, RoundedCornerShape(14.dp))
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         FlowRow(
