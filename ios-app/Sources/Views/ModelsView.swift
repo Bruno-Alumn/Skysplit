@@ -214,7 +214,7 @@ struct ModelsView: View {
             HStack(alignment: .firstTextBaseline, spacing: dynamicTypeSize.isAccessibilitySize ? 10 : 5) {
                 Image(systemName: isInvalidKey ? "exclamationmark.triangle.fill" : "key.fill")
                     .font(.caption2)
-                    .foregroundStyle(isInvalidKey ? IOSTheme.warning(scheme) : secondaryInk)
+                    .foregroundStyle(isInvalidKey ? IOSTheme.warning(scheme, contrast: contrast) : secondaryInk)
                     .accessibilityHidden(true)
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -603,7 +603,7 @@ struct ModelsView: View {
             VStack(spacing: 14) {
                 Image(systemName: iconName)
                     .font(.system(size: 32, weight: .light))
-                    .foregroundStyle(accentIcon ? IOSTheme.warning(scheme) : .secondary)
+                    .foregroundStyle(accentIcon ? IOSTheme.warning(scheme, contrast: contrast) : .secondary)
                     .accessibilityHidden(true)
 
                 VStack(spacing: 6) {
@@ -703,6 +703,7 @@ private struct ModelsHeroHeaderView: View {
     @ScaledMetric(relativeTo: .footnote) private var rawAgreementDotSize: CGFloat = 6.5
     @ScaledMetric(relativeTo: .footnote) private var rawAgreementHCDotSize: CGFloat = 7.5
     @ScaledMetric(relativeTo: .footnote) private var rawAgreementDotGap: CGFloat = 5.5
+    @ScaledMetric(relativeTo: .footnote) private var scaledAgreementCapHeight: CGFloat = 9.2
 
     private var activeScrubHour: Int? {
         let count = min(chartComparison.grid.size, chartComparison.consensus.count)
@@ -992,10 +993,13 @@ private struct ModelsHeroHeaderView: View {
                     ? min(max(rawAgreementHCDotSize, 7.5), 14.5)
                     : min(max(rawAgreementDotSize, 6.5), 13.0)
                 let dotGap = min(max(rawAgreementDotGap, 5.5), 11.0)
-                HStack(alignment: .center, spacing: dotGap) {
+                HStack(alignment: .firstTextBaseline, spacing: dotGap) {
                     Circle()
                         .fill(confColor)
                         .frame(width: dotSize, height: dotSize)
+                        .alignmentGuide(.firstTextBaseline) { dim in
+                            dim.height / 2 + scaledAgreementCapHeight / 2
+                        }
                         .accessibilityHidden(true)
                     Text("\(conf.label) agreement")
                         .font(.footnote.weight(.semibold))

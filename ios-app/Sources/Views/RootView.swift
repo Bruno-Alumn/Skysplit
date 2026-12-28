@@ -283,8 +283,8 @@ struct RootView: View {
                                 Image(systemName: "slider.horizontal.3")
                                 if sync.isLocalNetworkDenied {
                                     Circle()
-                                        .fill(IOSTheme.warning(scheme))
-                                        .frame(width: 7, height: 7)
+                                        .fill(IOSTheme.warning(scheme, contrast: contrast))
+                                        .frame(width: contrast == .increased ? 8 : 7, height: contrast == .increased ? 8 : 7)
                                         .offset(x: 3, y: -3)
                                         .accessibilityHidden(true)
                                 }
@@ -301,26 +301,30 @@ struct RootView: View {
     }
 
     private var compactOfflineBadge: some View {
-        HStack(spacing: 4) {
+        let warningInk = IOSTheme.warning(scheme, contrast: contrast)
+        return HStack(spacing: 4) {
             Image(systemName: "wifi.slash")
                 .font(.caption2.weight(.semibold))
+                .fixedSize()
                 .accessibilityHidden(true)
             Text("Offline")
                 .font(.caption.weight(.semibold))
                 .lineLimit(1)
+                .allowsTightening(false)
         }
-        .foregroundStyle(IOSTheme.warning(scheme))
+        .foregroundStyle(warningInk)
+        .dynamicTypeSize(...DynamicTypeSize.large)
         .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, contrast == .increased ? 8 : 0)
+        .padding(.horizontal, contrast == .increased ? 8 : 2)
         .padding(.vertical, contrast == .increased ? 3 : 0)
-        .padding(.leading, contrast == .increased ? 0 : 4)
+        .padding(.leading, contrast == .increased ? 0 : 2)
         .background(
             Capsule()
-                .fill(contrast == .increased ? IOSTheme.warning(scheme).opacity(scheme == .dark ? 0.18 : 0.12) : Color.clear)
+                .fill(contrast == .increased ? warningInk.opacity(scheme == .dark ? 0.20 : 0.12) : Color.clear)
         )
         .overlay(
             Capsule()
-                .strokeBorder(contrast == .increased ? IOSTheme.warning(scheme) : Color.clear, lineWidth: 1)
+                .strokeBorder(contrast == .increased ? warningInk : Color.clear, lineWidth: 1)
         )
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Offline mode")
@@ -331,8 +335,8 @@ struct RootView: View {
     private var iPadLayout: some View {
         let effectiveDetailWidth = detailWidth > 0 ? detailWidth : 740
         let detailIsRegular = effectiveDetailWidth >= 560
-        let pickerWidth = min(max(effectiveDetailWidth * 0.34, 210), 270)
-        let titleMaxWidth = max(min((effectiveDetailWidth - pickerWidth) * 0.5 - 28, 300), 120)
+        let pickerWidth = min(max(effectiveDetailWidth * 0.34, 236), 270)
+        let titleMaxWidth = max(min((effectiveDetailWidth - pickerWidth) * 0.5 - 24, 300), 148)
         let useScaledDetailHeader = dynamicTypeSize.isAccessibilitySize && store.tab != .radar
 
         return NavigationSplitView(columnVisibility: $splitVisibility) {
@@ -370,12 +374,23 @@ struct RootView: View {
                     if !useScaledDetailHeader {
                         if #available(iOS 26.0, *) {
                             ToolbarItem(placement: .topBarLeading) {
-                                iPadDetailCityTitle(maxWidth: titleMaxWidth)
+                                iPadDetailLeadingHeader(maxWidth: titleMaxWidth)
                             }
                             .sharedBackgroundVisibility(.hidden)
                         } else {
                             ToolbarItem(placement: .topBarLeading) {
-                                iPadDetailCityTitle(maxWidth: titleMaxWidth)
+                                iPadDetailLeadingHeader(maxWidth: titleMaxWidth)
+                            }
+                        }
+                    } else if store.isOffline {
+                        if #available(iOS 26.0, *) {
+                            ToolbarItem(placement: .topBarLeading) {
+                                compactOfflineBadge
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                        } else {
+                            ToolbarItem(placement: .topBarLeading) {
+                                compactOfflineBadge
                             }
                         }
                     }
@@ -392,19 +407,6 @@ struct RootView: View {
                     }
 
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        if store.isOffline {
-                            HStack(spacing: 4) {
-                                Image(systemName: "wifi.slash")
-                                    .font(.caption2.weight(.semibold))
-                                    .accessibilityHidden(true)
-                                Text("Offline")
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .foregroundStyle(IOSTheme.warning(scheme))
-                            .accessibilityElement(children: .combine)
-                            .accessibilityLabel("Offline mode")
-                        }
-
                         Button {
                             store.refresh(force: true)
                         } label: {
@@ -426,8 +428,8 @@ struct RootView: View {
                                 Image(systemName: "slider.horizontal.3")
                                 if sync.isLocalNetworkDenied {
                                     Circle()
-                                        .fill(IOSTheme.warning(scheme))
-                                        .frame(width: 7, height: 7)
+                                        .fill(IOSTheme.warning(scheme, contrast: contrast))
+                                        .frame(width: contrast == .increased ? 8 : 7, height: contrast == .increased ? 8 : 7)
                                         .offset(x: 3, y: -3)
                                         .accessibilityHidden(true)
                                 }
@@ -446,26 +448,35 @@ struct RootView: View {
         .tint(IOSTheme.accent(scheme))
     }
 
-    private func iPadDetailCityTitle(maxWidth: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(store.city?.name ?? "Skysplit")
-                .font(.headline)
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .minimumScaleFactor(0.84)
-            if let subtitle = store.city?.subtitle, !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
+    private func iPadDetailLeadingHeader(maxWidth: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(store.city?.name ?? "Skysplit")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .minimumScaleFactor(0.84)
+                if let subtitle = store.city?.subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+
+            if store.isOffline {
+                compactOfflineBadge
+                    .layoutPriority(1)
+            }
+
+            Spacer(minLength: 0)
         }
         .frame(width: maxWidth, alignment: .leading)
         .padding(.leading, 4)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 
     private var iPadSidebar: some View {
@@ -535,59 +546,17 @@ struct RootView: View {
 
             HairlineDivider()
 
-            VStack(spacing: dynamicTypeSize.isAccessibilitySize ? 6 : 4) {
-                Button {
-                    store.requestCurrentLocation()
-                } label: {
-                    HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .firstTextBaseline : .center, spacing: 8) {
-                        Image(systemName: store.followsLocation ? "location.fill" : "location")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(store.followsLocation ? IOSTheme.accent(scheme, contrast: contrast) : footerInk)
-                            .accessibilityHidden(true)
-                        Text("Use Current Location")
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .multilineTextAlignment(.leading)
-                        Spacer(minLength: 4)
-                    }
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 2)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Use current location")
-
-                Button {
-                    openSettings()
-                } label: {
-                    HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 8) {
-                        Circle()
-                            .fill(sidebarSyncDotColor)
-                            .frame(width: contrast == .increased ? 8 : 7, height: contrast == .increased ? 8 : 7)
-                            .padding(.top, dynamicTypeSize.isAccessibilitySize ? 10 : 0)
-                            .accessibilityHidden(true)
-                        sidebarSyncLabel(footerInk: footerInk)
-                        Spacer(minLength: 6)
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.footnote.weight(contrast == .increased ? .semibold : .medium))
-                            .foregroundStyle(footerInk)
-                            .padding(.top, dynamicTypeSize.isAccessibilitySize ? 4 : 0)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 2)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(sync.isLocalNetworkDenied ? "Settings and Sync, Local Network access needed" : "Settings and Tailscale Sync, \(sync.peers.count) peers")
-            }
-            .padding(.horizontal, 8)
-            .padding(.top, 10)
-            .padding(.bottom, 10)
+            IPadSidebarFooterView(
+                followsLocation: store.followsLocation,
+                isLocalNetworkDenied: sync.isLocalNetworkDenied,
+                isSyncEnabled: sync.isEnabled,
+                peerCount: sync.peers.count,
+                dotColor: sidebarSyncDotColor,
+                fallbackSyncText: sidebarSyncText,
+                footerInk: footerInk,
+                onRequestLocation: { store.requestCurrentLocation() },
+                onOpenSettings: { openSettings() }
+            )
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .background(IOSTheme.elevated(scheme, contrast: contrast))
@@ -615,47 +584,6 @@ struct RootView: View {
             return (min: 276, ideal: 304, max: 348)
         }
         return (min: 248, ideal: 280, max: 324)
-    }
-
-    @ViewBuilder
-    private func sidebarSyncLabel(footerInk: Color) -> some View {
-        let ink = sync.isLocalNetworkDenied ? IOSTheme.warning(scheme, contrast: contrast) : footerInk
-        let weight: Font.Weight = contrast == .increased ? .semibold : .medium
-
-        if !sync.isLocalNetworkDenied && sync.isEnabled {
-            let n = sync.peers.count
-            let peersText = "\(n) \(n == 1 ? "peer" : "peers")"
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text("Tailscale Sync")
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Text("·")
-                        .accessibilityHidden(true)
-                    Text(peersText)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Tailscale Sync")
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(peersText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .font(.footnote.weight(weight))
-            .monospacedDigit()
-            .foregroundStyle(ink)
-        } else {
-            Text(sidebarSyncText)
-                .font(.footnote.weight(weight))
-                .monospacedDigit()
-                .foregroundStyle(ink)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(.leading)
-        }
     }
 
     @ViewBuilder
@@ -776,5 +704,145 @@ struct RootView: View {
 
     private func openSettings(destination: SettingsSyncSheet.Destination? = nil, scrollTarget: String? = nil) {
         settingsSheetRequest = SettingsSheetRequest(destination: destination, scrollTarget: scrollTarget)
+    }
+}
+
+/// Pinned iPad sidebar footer hosted inside `iPadSidebar`'s `.dynamicTypeSize(...accessibility1)` scope
+/// so `@ScaledMetric` scales the `Tailscale Sync` status dot and cap-height alignment proportionally
+/// with the exact rendered footnote typography on both `large` and `AX1`–`AX5`.
+private struct IPadSidebarFooterView: View {
+    let followsLocation: Bool
+    let isLocalNetworkDenied: Bool
+    let isSyncEnabled: Bool
+    let peerCount: Int
+    let dotColor: Color
+    let fallbackSyncText: String
+    let footerInk: Color
+    let onRequestLocation: () -> Void
+    let onOpenSettings: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.effectiveContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    @ScaledMetric(relativeTo: .footnote) private var rawSyncDotSize: CGFloat = 7.0
+    @ScaledMetric(relativeTo: .footnote) private var rawSyncHCDotSize: CGFloat = 8.0
+    @ScaledMetric(relativeTo: .footnote) private var rawSyncDotGap: CGFloat = 8.0
+    @ScaledMetric(relativeTo: .footnote) private var rawLeadingSlotWidth: CGFloat = 14.0
+    @ScaledMetric(relativeTo: .footnote) private var scaledFootnoteCapHeight: CGFloat = 9.2
+
+    private var syncDotSize: CGFloat {
+        contrast == .increased
+            ? min(max(rawSyncHCDotSize, 8.0), 13.5)
+            : min(max(rawSyncDotSize, 7.0), 12.0)
+    }
+
+    private var syncDotGap: CGFloat {
+        min(max(rawSyncDotGap, 8.0), 11.0)
+    }
+
+    private var leadingSlotWidth: CGFloat {
+        min(max(rawLeadingSlotWidth, 14.0), 22.0)
+    }
+
+    var body: some View {
+        let isAX = dynamicTypeSize.isAccessibilitySize
+
+        VStack(spacing: isAX ? 6 : 4) {
+            Button(action: onRequestLocation) {
+                HStack(alignment: .firstTextBaseline, spacing: syncDotGap) {
+                    Image(systemName: followsLocation ? "location.fill" : "location")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(followsLocation ? IOSTheme.accent(scheme, contrast: contrast) : footerInk)
+                        .frame(width: leadingSlotWidth, alignment: .center)
+                        .accessibilityHidden(true)
+                    Text("Use Current Location")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(isAX ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 4)
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, isAX ? 6 : 2)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Use current location")
+
+            Button(action: onOpenSettings) {
+                HStack(alignment: .firstTextBaseline, spacing: syncDotGap) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: syncDotSize, height: syncDotSize)
+                        .frame(width: leadingSlotWidth, alignment: .center)
+                        .alignmentGuide(.firstTextBaseline) { dim in
+                            dim.height / 2 + scaledFootnoteCapHeight / 2
+                        }
+                        .accessibilityHidden(true)
+                    syncLabel
+                    Spacer(minLength: 6)
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.footnote.weight(contrast == .increased ? .semibold : .medium))
+                        .foregroundStyle(footerInk)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, isAX ? 6 : 2)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+                isLocalNetworkDenied
+                    ? "Settings and Sync, Local Network access needed"
+                    : "Settings and Tailscale Sync, \(peerCount) peers"
+            )
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private var syncLabel: some View {
+        let ink = isLocalNetworkDenied ? IOSTheme.warning(scheme, contrast: contrast) : footerInk
+        let weight: Font.Weight = contrast == .increased ? .semibold : .medium
+
+        if !isLocalNetworkDenied && isSyncEnabled {
+            let peersText = "\(peerCount) \(peerCount == 1 ? "peer" : "peers")"
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("Tailscale Sync")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text("·")
+                        .accessibilityHidden(true)
+                    Text(peersText)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Tailscale Sync")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(peersText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.footnote.weight(weight))
+            .monospacedDigit()
+            .foregroundStyle(ink)
+        } else {
+            Text(fallbackSyncText)
+                .font(.footnote.weight(weight))
+                .monospacedDigit()
+                .foregroundStyle(ink)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+        }
     }
 }
