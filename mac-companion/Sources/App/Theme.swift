@@ -173,7 +173,12 @@ enum Theme {
     static let popoverSize = CGSize(width: 424, height: 610)
     static let minPopoverHeight: CGFloat = 460
     static let margin: CGFloat = 14
+    /// Container surface radius (`10pt`) — cards and top-level framed panels.
     static let cornerRadius: CGFloat = 10
+    /// Inner control / interactive row radius (`6pt`).
+    static let controlRadius: CGFloat = 6
+    /// Unified card interior padding (`12pt`).
+    static let cardPadding: CGFloat = 12
 
     /// High-contrast accent tuned for both light and dark modes.
     static func accent(_ scheme: ColorScheme) -> Color {
@@ -233,29 +238,33 @@ enum Theme {
         color(for: .medium, scheme: scheme)
     }
 
-    /// Smooth multi-stop thermal scale matching Skysplit's Compare aesthetic.
+    /// High-contrast multi-stop thermal scale tuned so freezing, cold, cool, mild, and warm bands read distinctly.
     private static func temperatureColor(_ celsius: Double, scheme: ColorScheme) -> Color {
-        let stops: [(Double, Double, Double, Double)] = scheme == .dark
+        // (temp °C, R, G, B, opacity)
+        let stops: [(Double, Double, Double, Double, Double)] = scheme == .dark
             ? [
-                (-10, 0x8E, 0x7D, 0xFF),
-                (2,   0x4F, 0x9D, 0xFF),
-                (11,  0x3C, 0xC6, 0xCF),
-                (18,  0xF5, 0xBE, 0x41),
-                (26,  0xFF, 0x81, 0x48),
-                (35,  0xFF, 0x50, 0x68),
+                (-12, 0x7A, 0x5C, 0xFF, 0.44),
+                (-2,  0x4B, 0x7B, 0xFF, 0.40),
+                (3,   0x2F, 0xA4, 0xFF, 0.34),
+                (8,   0x1F, 0xBF, 0xB8, 0.30),
+                (14,  0x63, 0xC4, 0x6A, 0.28),
+                (20,  0xF5, 0xBE, 0x41, 0.34),
+                (27,  0xFF, 0x7B, 0x3D, 0.40),
+                (35,  0xFF, 0x4B, 0x63, 0.46),
             ]
             : [
-                (-10, 0x5B, 0x4B, 0xC4),
-                (2,   0x2F, 0x7D, 0xE1),
-                (11,  0x22, 0xA6, 0xB3),
-                (18,  0xE0, 0xA2, 0x1B),
-                (26,  0xEC, 0x6A, 0x2C),
-                (35,  0xC9, 0x24, 0x3F),
+                (-12, 0x53, 0x3F, 0xBF, 0.36),
+                (-2,  0x2B, 0x62, 0xD9, 0.34),
+                (3,   0x1D, 0x8C, 0xD4, 0.28),
+                (8,   0x14, 0xA3, 0x9C, 0.26),
+                (14,  0x4C, 0xA6, 0x56, 0.24),
+                (20,  0xE0, 0x9E, 0x14, 0.30),
+                (27,  0xE6, 0x60, 0x24, 0.35),
+                (35,  0xC9, 0x24, 0x3F, 0.40),
             ]
-        let opacity = scheme == .dark ? 0.28 : 0.22
         if celsius <= stops[0].0 {
             let s = stops[0]
-            return Color(.sRGB, red: s.1 / 255, green: s.2 / 255, blue: s.3 / 255, opacity: opacity)
+            return Color(.sRGB, red: s.1 / 255, green: s.2 / 255, blue: s.3 / 255, opacity: s.4)
         }
         for i in 1..<stops.count where celsius <= stops[i].0 {
             let lo = stops[i - 1]
@@ -266,11 +275,11 @@ enum Theme {
                 red: (lo.1 + (hi.1 - lo.1) * t) / 255,
                 green: (lo.2 + (hi.2 - lo.2) * t) / 255,
                 blue: (lo.3 + (hi.3 - lo.3) * t) / 255,
-                opacity: opacity
+                opacity: lo.4 + (hi.4 - lo.4) * t
             )
         }
         let s = stops[stops.count - 1]
-        return Color(.sRGB, red: s.1 / 255, green: s.2 / 255, blue: s.3 / 255, opacity: opacity)
+        return Color(.sRGB, red: s.1 / 255, green: s.2 / 255, blue: s.3 / 255, opacity: s.4)
     }
 
     /// Background of a cell of the matrix. Stays restrained so ink remains razor-sharp in both themes.
@@ -319,6 +328,25 @@ extension Metric {
         case .rain: return "Rain"
         case .clouds: return "Cloud cover"
         }
+    }
+}
+
+/// Unified instrument section-header grammar used across Models, Accuracy, and Tailscale Sync.
+struct SectionEyebrow: View {
+    let title: String
+
+    init(_ title: String) {
+        self.title = title
+    }
+
+    var body: some View {
+        Text(title)
+            .textCase(.uppercase)
+            .font(.system(size: 10, weight: .semibold))
+            .tracking(0.7)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

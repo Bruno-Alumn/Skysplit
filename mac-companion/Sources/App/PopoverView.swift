@@ -39,7 +39,7 @@ struct PopoverView: View {
                 switch store.tab {
                 case .models:
                     ScrollView(.vertical) {
-                        VStack(spacing: 10) {
+                        VStack(spacing: 8) {
                             if let active = store.activeComparison, let summary = store.summary {
                                 if store.isShowingStaleForecasts && !store.isRefreshing {
                                     OfflineStaleBanner(
@@ -71,7 +71,7 @@ struct PopoverView: View {
                             FooterView(store: store)
                         }
                         .padding(.horizontal, Theme.margin)
-                        .padding(.top, 10)
+                        .padding(.top, 8)
                         .padding(.bottom, Theme.margin)
                     }
                 case .radar:
@@ -235,8 +235,10 @@ private struct HeaderBar: View {
     var body: some View {
         let switchable = store.switchableCities
         let activeIdx = store.activeSwitchableIndex
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+        let iconTint = Color.primary.opacity(effectiveContrast == .increased ? 1.0 : 0.72)
+
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Menu {
                     Button {
                         store.useCurrentLocation()
@@ -297,19 +299,13 @@ private struct HeaderBar: View {
                 .accessibilityHint("Switch saved cities or search for a new city")
 
                 if switchable.count >= 2, let activeIdx {
-                    HeaderCityDots(
-                        cities: switchable,
-                        activeIndex: activeIdx,
-                        scheme: scheme,
-                        contrast: effectiveContrast
-                    ) { target in
-                        if target.isCurrentLocation {
-                            store.useCurrentLocation()
-                        } else {
-                            store.select(target)
-                        }
-                    }
-                    .padding(.leading, 17)
+                    Text("\(activeIdx + 1)/\(switchable.count)")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                        .help("City \(activeIdx + 1) of \(switchable.count) (⌘[ / ⌘])")
+                        .accessibilityHidden(true)
                 }
             }
             .frame(maxWidth: 212, alignment: .leading)
@@ -337,10 +333,9 @@ private struct HeaderBar: View {
                 }
             } label: {
                 Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .opacity(store.activeComparison == nil ? 0.35 : (effectiveContrast == .increased ? 1.0 : 0.78))
-                    .frame(width: 22, height: 22)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(store.activeComparison == nil ? Color.primary.opacity(0.32) : iconTint)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
@@ -360,14 +355,14 @@ private struct HeaderBar: View {
                         ProgressView().controlSize(.small)
                     } else {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(iconTint)
                     }
                 }
-                .frame(width: 22, height: 22)
+                .frame(width: 24, height: 24)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.plain)
             .disabled(store.isRefreshing)
             .fixedSize()
             .layoutPriority(1)
@@ -518,7 +513,7 @@ private struct HeaderBar: View {
             .accessibilityValue("\(store.temperatureUnit.symbol), \(store.windUnit.symbol), \(store.precipitationUnit.symbol), \(store.pressureUnit.symbol), \(store.clockFormat.title)")
         }
         .padding(.horizontal, Theme.margin)
-        .frame(height: 40)
+        .frame(height: 38)
     }
 
     private func shareForecastCard() {
@@ -610,48 +605,6 @@ private struct HeaderBar: View {
             return "\(base) · \(store.formatter.temperature(temp))"
         }
         return base
-    }
-}
-
-/// Subtle interactive pager indicator matching Android's header dots when 2+ cities are available.
-private struct HeaderCityDots: View {
-    let cities: [City]
-    let activeIndex: Int
-    let scheme: ColorScheme
-    let contrast: ColorSchemeContrast
-    let onSelect: (City) -> Void
-
-    var body: some View {
-        if cities.count > 7 {
-            Text("\(activeIndex + 1) / \(cities.count)")
-                .font(.system(size: 9, weight: .medium))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("City \(activeIndex + 1) of \(cities.count)")
-        } else {
-            HStack(spacing: 4) {
-                ForEach(Array(cities.enumerated()), id: \.element.id) { index, city in
-                    let isActive = index == activeIndex
-                    Button {
-                        onSelect(city)
-                    } label: {
-                        Capsule(style: .continuous)
-                            .fill(
-                                isActive
-                                    ? Color.primary.opacity(0.85)
-                                    : Color.primary.opacity(contrast == .increased ? 0.38 : (scheme == .dark ? 0.28 : 0.20))
-                            )
-                            .frame(width: isActive ? 10 : 3.5, height: 3.5)
-                            .padding(.vertical, 2)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(city.isCurrentLocation ? "Current Location (⌘0)" : city.name)
-                    .accessibilityLabel(city.isCurrentLocation ? "Current Location" : city.name)
-                    .accessibilityAddTraits(isActive ? .isSelected : [])
-                }
-            }
-        }
     }
 }
 

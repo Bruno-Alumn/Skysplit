@@ -8,12 +8,11 @@ struct RainTimelineSection: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        if let timeline = store.rainTimeline, !timeline.rows.isEmpty {
-            VStack(spacing: 8) {
+        let heroAlreadyShowsDry = store.summary?.rainOutlook != nil
+        if let timeline = store.rainTimeline, !timeline.rows.isEmpty, !(timeline.isDry && heroAlreadyShowsDry) {
+            VStack(spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("Rain timeline")
-                        .font(.system(size: 13, weight: .semibold))
-                        .accessibilityAddTraits(.isHeader)
+                    SectionEyebrow("Rain timeline")
                     Spacer(minLength: 0)
                     RainHourLabel(
                         scrubber: store.scrubber,
@@ -43,7 +42,7 @@ struct RainTimelineSection: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
+                .padding(Theme.cardPadding)
                 .card()
             }
         }

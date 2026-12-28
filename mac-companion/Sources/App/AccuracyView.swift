@@ -47,28 +47,28 @@ struct AccuracySection: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 10.5, weight: .medium))
-                            Text("Export")
                                 .font(.system(size: 11, weight: .medium))
+                            Text("Export")
+                                .font(.system(size: 11.5, weight: .medium))
                         }
                         .foregroundStyle(canExport ? .primary : .secondary)
-                        .padding(.horizontal, 9)
-                        .frame(height: 26)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Theme.innerWash(scheme))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(
-                                    Theme.border(scheme, contrast: effectiveContrast),
-                                    lineWidth: effectiveContrast == .increased ? 1 : 0.5
-                                )
-                        )
-                        .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Theme.cardFill(scheme))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(
+                                Theme.border(scheme, contrast: effectiveContrast),
+                                lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                            )
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .disabled(!canExport)
                     .opacity(canExport ? 1 : 0.45)
                     .fixedSize()
@@ -85,8 +85,8 @@ struct AccuracySection: View {
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .card(cornerRadius: 12)
+                    .padding(Theme.cardPadding)
+                    .card()
                 } else if report.isLearning(metric) {
                     LearningCard(report: report, metric: metric, labels: store.timeLabels)
                 } else {
@@ -102,12 +102,14 @@ struct AccuracySection: View {
                     store: store,
                     rankedCount: ranking.filter { $0.rank != nil }.count
                 )
-                if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
-                    AccuracyMeshStatusCard(store: store)
-                }
-                let trend = report.trend(of: metric)
-                if trend.days.count >= 2, !trend.series.isEmpty {
-                    AccuracyTrendCard(trend: trend, metric: metric)
+                let rankedIDs = Set(ranking.filter { $0.rank != nil }.map(\.modelID))
+                let rawTrend = report.trend(of: metric)
+                let filteredTrend = AccuracyTrend(
+                    days: rawTrend.days,
+                    series: rawTrend.series.filter { rankedIDs.contains($0.modelID) }
+                )
+                if filteredTrend.days.count >= 2, !filteredTrend.series.isEmpty {
+                    AccuracyTrendCard(trend: filteredTrend, metric: metric)
                 }
                 Leaderboard(
                     ranking: ranking,
@@ -115,58 +117,47 @@ struct AccuracySection: View {
                     metric: metric,
                     formatter: store.formatter
                 )
-                Text(Self.explanation)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
+                        AccuracyMeshFootnote(store: store)
+                    }
+                    Text(Self.explanation)
+                        .font(.system(size: 10))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .help("Forecasts for 6, 12, and 24 h ahead are verified against Open-Meteo observations and merged across your Tailscale devices without double-counting.")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, Theme.margin)
-            .padding(.top, 10)
+            .padding(.top, 8)
             .padding(.bottom, Theme.margin)
         }
     }
 
-    private static let explanation = "At each update, what every model says for 6, 12 and 24 hours later is saved on "
-        + "your Mac and merged across your Tailscale devices without double-counting. Once that hour is over, it is "
-        + "compared to what Open-Meteo has for it. As that partly comes from models too, small gaps don't mean much. "
-        + "The score out of 100 is half temperature, 30% rain and 20% wind, over the last \(AccuracyEngine.windowInDays) days."
+    private static let explanation = "6/12/24 h vs Open-Meteo · 50% temp · 30% rain · 20% wind · \(AccuracyEngine.windowInDays) d"
 }
 
-private struct AccuracyMeshStatusCard: View {
+private struct AccuracyMeshFootnote: View {
     @ObservedObject var store: WeatherStore
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let tint = store.accuracyMeshLastSyncedAt != nil
-            ? Theme.color(for: .high, scheme: scheme)
-            : Theme.accent(scheme)
-        HStack(spacing: 8) {
-            Image(systemName: "network")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(tint)
+        let isSynced = store.accuracyMeshLastSyncedAt != nil
+        let dotColor = isSynced ? Theme.color(for: .high, scheme: scheme) : Theme.accent(scheme)
+        HStack(spacing: 5) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 5.5, height: 5.5)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1.5) {
-                Text("Tailscale Accuracy Mesh")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(detail)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 4)
-            Text(store.accuracyMeshLastSyncedAt != nil ? "Synced" : "Active")
-                .font(.system(size: 9.5, weight: .semibold))
-                .foregroundStyle(tint)
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(tint.opacity(scheme == .dark ? 0.18 : 0.11)))
+            Text(detail)
+                .font(.system(size: 10))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .card(cornerRadius: 10)
         .accessibilityElement(children: .combine)
     }
 
@@ -177,11 +168,11 @@ private struct AccuracyMeshStatusCard: View {
                 ? " · \(store.accuracyMeshCityCount == 1 ? "1 city" : "\(store.accuracyMeshCityCount) cities")"
                 : ""
             if let peer = store.accuracyMeshPeerName, !peer.isEmpty {
-                return "Merged with \(peer) \(age)\(cityPart)"
+                return "Accuracy mesh synced with \(peer) \(age)\(cityPart)"
             }
-            return "Last mesh merge \(age)\(cityPart)"
+            return "Accuracy mesh synced \(age)\(cityPart)"
         }
-        return "Merging verified hours automatically with your Tailscale devices"
+        return "Accuracy mesh active across Tailscale devices"
     }
 }
 
@@ -217,8 +208,8 @@ private struct LearningCard: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .card(cornerRadius: 12)
+        .padding(Theme.cardPadding)
+        .card()
         .accessibilityElement(children: .combine)
     }
 
@@ -255,46 +246,41 @@ private struct LeaderCard: View {
         if let best = ranking.first(where: { $0.rank == 1 }) {
             let model = WeatherModel.named(best.modelID)
             let accent = model?.color(scheme) ?? Theme.accent(scheme)
-            HStack(spacing: 12) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(accent)
-                    .frame(width: 3.5)
-                    .padding(.vertical, 2)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(cityName.isEmpty ? title : "\(title) in \(cityName)")
-                        .textCase(.uppercase)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .tracking(0.8)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                SectionEyebrow(cityName.isEmpty ? title : "\(title) in \(cityName)")
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(accent)
+                            .frame(width: 8, height: 8)
+                            .accessibilityHidden(true)
                         Text(model?.name ?? best.modelID)
                             .font(.system(size: 20, weight: .semibold, design: .rounded))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
-                        Spacer(minLength: 4)
-                        VStack(alignment: .trailing, spacing: 0) {
-                            Text(AccuracyLabels.value(of: best.accuracy, metric: metric, formatter: formatter) ?? "–")
-                                .font(.system(size: 22, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
-                            Text(AccuracyLabels.unit(of: metric))
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                        }
-                        .fixedSize()
                     }
-                    Text(standing(of: best))
-                        .font(.system(size: 11, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(AccuracyLabels.value(of: best.accuracy, metric: metric, formatter: formatter) ?? "–")
+                            .font(.system(size: 22, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                        Text(AccuracyLabels.unit(of: metric))
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .fixedSize()
                 }
+                Text(standing(of: best))
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .card(cornerRadius: 12)
+            .padding(Theme.cardPadding)
+            .card()
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
         }
@@ -352,7 +338,7 @@ private struct Leaderboard: View {
                 WaitingRow(model: model, checks: 0)
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Theme.cardPadding)
         .padding(.vertical, 2)
         .card()
     }
@@ -516,9 +502,8 @@ private struct WeightedConsensusCard: View {
                 .accessibilityLabel("Weight consensus by accuracy")
                 .accessibilityHint(subtitle)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .card(cornerRadius: 10)
+        .padding(Theme.cardPadding)
+        .card()
     }
 
     private var subtitle: String {
@@ -565,10 +550,21 @@ private struct AccuracyTrendCard: View {
         let scores = trend.series.flatMap { $0.points.map(\.score) }.filter(\.isFinite)
         let rawMin = min(max(scores.min() ?? 50, 0), 100)
         let rawMax = min(max(scores.max() ?? 100, 0), 100)
-        let low = max(0, floor((rawMin - 5) / 5) * 5)
-        let clampedLow = min(low, 90)
-        let high = min(100, ceil((rawMax + 3) / 5) * 5)
-        return (clampedLow, max(clampedLow + 10, high))
+        var low = max(0, floor((rawMin - 4) / 10) * 10)
+        var high = min(100, ceil((rawMax + 3) / 10) * 10)
+        if high - low < 20 {
+            high = min(100, low + 20)
+            if high - low < 20 { low = max(0, high - 20) }
+        }
+        // Keep span an even multiple of 20 so the midpoint tick is always a clean multiple of 10 (e.g. 60 / 80 / 100).
+        if Int((high - low).rounded()) % 20 != 0 {
+            if high <= 90 {
+                high += 10
+            } else if low >= 10 {
+                low -= 10
+            }
+        }
+        return (low, max(low + 20, high))
     }
 
     var body: some View {
@@ -577,10 +573,7 @@ private struct AccuracyTrendCard: View {
         let endLabel = Self.dayLabel(lastDay)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("History trend")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .accessibilityAddTraits(.isHeader)
+                SectionEyebrow("History trend")
                 Spacer()
                 Text("\(startLabel) – \(endLabel)")
                     .font(.system(size: 10, weight: .medium))
@@ -688,8 +681,8 @@ private struct AccuracyTrendCard: View {
                 }
             }
         }
-        .padding(10)
-        .card(cornerRadius: 10)
+        .padding(Theme.cardPadding)
+        .card()
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilitySummary(startLabel: startLabel, endLabel: endLabel))
     }

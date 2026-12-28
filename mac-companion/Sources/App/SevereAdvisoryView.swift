@@ -64,11 +64,26 @@ struct SevereAdvisoryStrip: View {
                                         .foregroundStyle(accent)
                                 }
                             }
-                            Text(primary.summary)
-                                .font(.system(size: 10.5))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .lineLimit(isExpanded ? 3 : 1)
+                            let split = splitSummaryAndExpiry(primary)
+                            HStack(spacing: 4) {
+                                Text(split.body)
+                                    .font(.system(size: 10.5))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(isExpanded ? 3 : 1)
+                                    .truncationMode(.tail)
+                                if let expiryToken = split.expiry, !isExpanded {
+                                    Text("·")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                    Text(expiryToken)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .layoutPriority(1)
+                                }
+                            }
                         }
                         Spacer(minLength: 4)
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
@@ -76,8 +91,8 @@ struct SevereAdvisoryStrip: View {
                             .foregroundStyle(accent)
                             .accessibilityHidden(true)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, Theme.cardPadding)
+                    .padding(.vertical, 7)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -172,6 +187,19 @@ struct SevereAdvisoryStrip: View {
         }
     }
 
+    /// Splits trailing `· Until ...` expiry out of `summary` so the clock token never truncates mid-time.
+    private func splitSummaryAndExpiry(_ advisory: WeatherAdvisory) -> (body: String, expiry: String?) {
+        if let range = advisory.summary.range(of: " · Until ", options: .backwards) {
+            let body = String(advisory.summary[..<range.lowerBound])
+            let expiry = "Until " + String(advisory.summary[range.upperBound...])
+            return (body, expiry)
+        }
+        if let expires = advisory.expires, advisory.isOfficial {
+            return (advisory.summary, "Until \(timeLabels.time(expires))")
+        }
+        return (advisory.summary, nil)
+    }
+
     private func sourceTag(_ text: String, accent: Color) -> some View {
         Text(text.uppercased())
             .font(.system(size: 8.5, weight: .semibold))
@@ -179,7 +207,10 @@ struct SevereAdvisoryStrip: View {
             .foregroundStyle(accent)
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
-            .background(Capsule().fill(accent.opacity(0.16)))
+            .background(
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                    .fill(accent.opacity(0.14))
+            )
     }
 
     private func accentColor(for severity: WeatherAdvisorySeverity) -> Color {

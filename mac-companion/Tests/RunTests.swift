@@ -5764,6 +5764,15 @@ enum RunTests {
             expectEqual(SyncModelID.local(forCanonical: "aemet"), "aemet")
         }
 
+        test("WeatherModel catalog uses cohesive, distinct light and dark palette tokens") {
+            expectEqual(WeatherModel.icon.lightColor, 0x16A394)
+            expectEqual(WeatherModel.gem.lightColor, 0x5C8A3C)
+            expectEqual(WeatherModel.gfs.lightColor, 0xE05A2B)
+            expectEqual(WeatherModel.meteoFrance.lightColor, 0xD49B00)
+            expectEqual(Set(WeatherModel.catalog.map(\.lightColor)).count, WeatherModel.catalog.count)
+            expectEqual(Set(WeatherModel.catalog.map(\.darkColor)).count, WeatherModel.catalog.count)
+        }
+
         test("AEMET.isInSpain covers Mainland, Balearics, Canary Islands, Ceuta/Melilla and excludes non-Spain cities") {
             // Spanish cities (both with countryCode and coordinate-only)
             expect(AEMET.isInSpain(latitude: 40.4168, longitude: -3.7038, countryCode: "ES")) // Madrid

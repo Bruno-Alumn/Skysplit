@@ -83,11 +83,11 @@ struct CitySearchView: View {
                 .padding(.horizontal, 9)
                 .frame(height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                         .fill(Theme.innerWash(scheme))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                         .strokeBorder(
                             Theme.border(scheme, contrast: effectiveContrast),
                             lineWidth: effectiveContrast == .increased ? 1 : 0.5
@@ -127,44 +127,23 @@ struct CitySearchView: View {
                 }
             }
 
-            if case let .results(items) = phase, !items.isEmpty {
-                Rectangle()
-                    .fill(Theme.border(scheme, contrast: effectiveContrast))
-                    .frame(height: effectiveContrast == .increased ? 1 : 0.5)
-                HStack(spacing: 10) {
-                    Text("↑↓ Navigate")
-                    Text("↩ Select")
-                    if store.city != nil {
-                        Text("Esc Close")
-                    }
+            if !store.cities.isEmpty, case .idle = phase {
+                HStack(spacing: 8) {
+                    Text("⌘1–⌘\(min(store.cities.count, 9)) to switch · ↑↓ & ↩")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
                     Spacer(minLength: 0)
                 }
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
                 .padding(.horizontal, Theme.margin)
-                .frame(height: 26)
-                .accessibilityHidden(true)
-            } else if !store.cities.isEmpty, case .idle = phase {
-                Rectangle()
-                    .fill(Theme.border(scheme, contrast: effectiveContrast))
-                    .frame(height: effectiveContrast == .increased ? 1 : 0.5)
-                HStack(spacing: 10) {
-                    Text("↑↓ Navigate")
-                    Text("↩ Open")
-                    Text("⌘1–⌘\(min(store.cities.count, 9)) Quick switch")
-                    Spacer(minLength: 0)
-                }
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, Theme.margin)
-                .frame(height: 26)
+                .padding(.vertical, 6)
                 .accessibilityHidden(true)
             }
         }
         .task(id: SearchTrigger(query: query, retryNonce: retryNonce)) { await search() }
         .task {
             store.refreshCityGlances()
-            // The popover becomes the key window a moment after it shows up.
+            // Focus the search field when opened fresh; leave pre-filled snapshots without a stale selection highlight.
+            guard query.isEmpty else { return }
             try? await Task.sleep(nanoseconds: 150_000_000)
             isFocused = true
         }
@@ -227,15 +206,10 @@ struct CitySearchView: View {
 
             let localMatches = City.disambiguatedSaved(matchingSavedCities)
             if !localMatches.isEmpty {
-                Text("Saved matches")
-                    .textCase(.uppercase)
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(.secondary)
+                SectionEyebrow("Saved matches")
                     .padding(.horizontal, 8)
                     .padding(.top, 4)
                     .padding(.bottom, 4)
-                    .accessibilityAddTraits(.isHeader)
                 ForEach(Array(localMatches.enumerated()), id: \.element.city.id) { index, item in
                     let city = item.city
                     let isSelected = city.id == store.city?.id && store.city?.isCurrentLocation != true
@@ -303,15 +277,10 @@ struct CitySearchView: View {
 
             let localMatches = City.disambiguatedSaved(matchingSavedCities)
             if !localMatches.isEmpty {
-                Text("Saved matches")
-                    .textCase(.uppercase)
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(.secondary)
+                SectionEyebrow("Saved matches")
                     .padding(.horizontal, 8)
                     .padding(.top, 4)
                     .padding(.bottom, 4)
-                    .accessibilityAddTraits(.isHeader)
                 ForEach(Array(localMatches.enumerated()), id: \.element.city.id) { index, item in
                     let city = item.city
                     let isSelected = city.id == store.city?.id && store.city?.isCurrentLocation != true
@@ -384,15 +353,10 @@ struct CitySearchView: View {
                 .padding(.horizontal, 24)
                 .accessibilityElement(children: .combine)
             } else {
-                Text("Saved cities")
-                    .textCase(.uppercase)
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(.secondary)
+                SectionEyebrow("Saved cities")
                     .padding(.horizontal, 8)
                     .padding(.top, 8)
                     .padding(.bottom, 4)
-                    .accessibilityAddTraits(.isHeader)
                 let savedItems = City.disambiguatedSaved(store.cities)
                 ForEach(Array(savedItems.enumerated()), id: \.element.city.id) { index, item in
                     let city = item.city
@@ -578,11 +542,11 @@ private struct CurrentLocationRow: View {
         .accessibilityLabel(spokenLabel)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .fill(rowFill)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .strokeBorder(
                     isHighlighted ? Theme.accent(scheme).opacity(effectiveContrast == .increased ? 0.85 : 0.55) : Color.clear,
                     lineWidth: effectiveContrast == .increased ? 1.5 : 1
@@ -646,13 +610,10 @@ private struct CityRow: View {
                         HStack(spacing: 5) {
                             Text(city.name)
                                 .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                            if isSavedResult {
+                            if isSavedResult && !isSelected {
                                 Text("Saved")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(Theme.accent(scheme))
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Capsule().fill(Theme.accent(scheme).opacity(scheme == .dark ? 0.18 : 0.10)))
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
                             }
                         }
                         if !detail.isEmpty {
@@ -713,11 +674,11 @@ private struct CityRow: View {
         .padding(.horizontal, 8)
         .frame(minHeight: 42)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .fill(rowFill)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .strokeBorder(
                     isHighlighted ? Theme.accent(scheme).opacity(effectiveContrast == .increased ? 0.85 : 0.55) : Color.clear,
                     lineWidth: effectiveContrast == .increased ? 1.5 : 1

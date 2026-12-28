@@ -281,7 +281,8 @@ enum ShareCardRenderer {
             tracking: 1.2
         )
 
-        let colWidth = (width - pad * 2) / 2.0
+        let centerGutter: CGFloat = 56
+        let colWidth = (width - pad * 2 - centerGutter) / 2.0
         let compactGrid = snapshot.modelRows.count > 6
         let startY: CGFloat = compactGrid ? 972 : 982
         let rowStep: CGFloat = compactGrid ? 56 : 68
@@ -289,7 +290,7 @@ enum ShareCardRenderer {
         for (idx, row) in snapshot.modelRows.enumerated() {
             let col = idx % 2
             let r = idx / 2
-            let x = pad + CGFloat(col) * colWidth
+            let x = pad + CGFloat(col) * (colWidth + centerGutter)
             let y: CGFloat = startY + CGFloat(r) * rowStep
 
             cg.setFillColor(palette.modelColor(row.model, isDark: isDark).cgColor)
@@ -301,11 +302,11 @@ enum ShareCardRenderer {
                 at: CGPoint(x: x + 34, y: y),
                 font: .systemFont(ofSize: labelFontSize, weight: .regular),
                 color: palette.ink,
-                maxWidth: colWidth - 190
+                maxWidth: colWidth - 150
             )
             drawText(
                 row.valueText,
-                at: CGPoint(x: x + colWidth - (col == 0 ? 36 : 0), y: y),
+                at: CGPoint(x: x + colWidth, y: y),
                 font: .monospacedDigitSystemFont(ofSize: labelFontSize, weight: .semibold),
                 color: palette.ink,
                 alignment: .right

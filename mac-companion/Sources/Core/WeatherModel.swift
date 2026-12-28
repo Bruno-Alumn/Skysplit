@@ -26,15 +26,15 @@ struct WeatherModel: Identifiable, Hashable, Sendable {
     )
     static let gfs = WeatherModel(
         id: "gfs_seamless", name: "NOAA GFS", shortName: "GFS", source: .openMeteo,
-        stepHours: 1, lightColor: 0xEB6834, darkColor: 0xF07846
+        stepHours: 1, lightColor: 0xE05A2B, darkColor: 0xF27449
     )
     static let icon = WeatherModel(
         id: "icon_seamless", name: "DWD ICON", shortName: "ICON", source: .openMeteo,
-        stepHours: 1, lightColor: 0x1BAF7A, darkColor: 0x28C48B
+        stepHours: 1, lightColor: 0x16A394, darkColor: 0x26C4B3
     )
     static let meteoFrance = WeatherModel(
         id: "meteofrance_seamless", name: "Météo-France ARPEGE/AROME", shortName: "M-France", source: .openMeteo,
-        stepHours: 1, lightColor: 0xD99000, darkColor: 0xE8A825
+        stepHours: 1, lightColor: 0xD49B00, darkColor: 0xF0B829
     )
     static let metNorway = WeatherModel(
         id: "metno", name: "MET Norway", shortName: "MET No", source: .metNorway,
@@ -42,7 +42,7 @@ struct WeatherModel: Identifiable, Hashable, Sendable {
     )
     static let gem = WeatherModel(
         id: "gem_seamless", name: "ECCC GEM", shortName: "GEM", source: .openMeteo,
-        stepHours: 1, lightColor: 0x1A8F3C, darkColor: 0x49C96E
+        stepHours: 1, lightColor: 0x5C8A3C, darkColor: 0x82B85E
     )
     static let aemet = WeatherModel(
         id: "aemet", name: "AEMET", shortName: "AEMET", source: .aemet,

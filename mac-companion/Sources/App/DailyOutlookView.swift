@@ -22,19 +22,14 @@ struct DailyOutlookSection: View {
             let hairlineColor = Theme.border(scheme, contrast: effectiveContrast)
             let hairlineSize: CGFloat = effectiveContrast == .increased ? 1 : 0.5
 
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("Days ahead")
-                        .font(.system(size: 13, weight: .semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    Text("Click day to expand · faint = spread")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                    SectionEyebrow("Days ahead")
                     Spacer(minLength: 0)
                 }
                 .lineLimit(1)
 
-                VStack(spacing: 1) {
+                VStack(spacing: 0) {
                     let scale = Self.scale(of: days)
                     ForEach(Array(days.enumerated()), id: \.element.hours.lowerBound) { index, day in
                         let isExpanded = store.expandedDayIndex == index
@@ -74,6 +69,13 @@ struct DailyOutlookSection: View {
                                     store.toggleDaySelection(at: index)
                                 }
                                 .transition(.opacity)
+
+                                if index + 1 < days.count {
+                                    Rectangle()
+                                        .fill(hairlineColor)
+                                        .frame(height: hairlineSize)
+                                        .padding(.horizontal, 8)
+                                }
                             }
                         }
                     }
@@ -136,15 +138,15 @@ private struct DayRow: View {
             .padding(.trailing, 6)
             .frame(height: 30)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                     .fill(
                         isChartFocused
                             ? Theme.accent(scheme).opacity(scheme == .dark ? 0.18 : 0.10)
-                            : Color.primary.opacity(isExpanded ? 0.06 : (isHovered ? 0.05 : 0))
+                            : Color.primary.opacity(isHovered ? 0.05 : 0)
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                     .strokeBorder(Theme.accent(scheme).opacity(isChartFocused ? 0.9 : 0), lineWidth: 1)
             )
             .contentShape(Rectangle())
@@ -302,22 +304,26 @@ private struct DayExpandedEnvelopePanel: View {
 
                 Button(action: onToggleFocusChart) {
                     Text(isChartFocused ? "Back to 48 h" : "Focus chart")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(isChartFocused ? (scheme == .dark ? Color.black : Color.white) : .primary)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(isChartFocused ? Theme.accent(scheme) : .secondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2.5)
                         .background(
-                            Capsule().fill(
-                                isChartFocused
-                                    ? Color.primary
-                                    : Color.primary.opacity(scheme == .dark ? 0.11 : 0.06)
-                            )
+                            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                                .fill(
+                                    isChartFocused
+                                        ? Theme.accent(scheme).opacity(scheme == .dark ? 0.18 : 0.10)
+                                        : Theme.innerWash(scheme)
+                                )
                         )
                         .overlay(
-                            Capsule().strokeBorder(
-                                Theme.border(scheme, contrast: contrast),
-                                lineWidth: isChartFocused ? 0 : (contrast == .increased ? 1 : 0.5)
-                            )
+                            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                                .strokeBorder(
+                                    isChartFocused
+                                        ? Theme.accent(scheme).opacity(0.45)
+                                        : Theme.border(scheme, contrast: contrast),
+                                    lineWidth: contrast == .increased ? 1 : 0.5
+                                )
                         )
                 }
                 .buttonStyle(.plain)
@@ -346,14 +352,8 @@ private struct DayExpandedEnvelopePanel: View {
                 )
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(scheme == .dark ? 0.035 : 0.028))
-        )
-        .padding(.horizontal, 2)
-        .padding(.bottom, 4)
     }
 }
 
@@ -695,61 +695,74 @@ private struct DayModelSummaryGrid: View {
     let scheme: ColorScheme
     let contrast: ColorSchemeContrast
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 5, alignment: .leading),
-        GridItem(.flexible(), spacing: 5, alignment: .leading),
-    ]
-
     var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 5) {
-            ForEach(summaries, id: \.modelID) { item in
-                let model = WeatherModel.named(item.modelID)
-                let lo = item.lowTempC.map { formatter.temperature($0) } ?? "–"
-                let hi = item.highTempC.map { formatter.temperature($0) } ?? "–"
-                let rain: String? = item.totalPrecipMm.flatMap { mm in
-                    mm >= 0.1 ? formatter.precipitation(mm) : nil
-                }
+        let hairline = Theme.border(scheme, contrast: contrast)
+        let hairlineHeight: CGFloat = contrast == .increased ? 1 : 0.5
+        let rowCount = (summaries.count + 1) / 2
 
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(model?.color(scheme) ?? .secondary)
-                        .frame(width: 5.5, height: 5.5)
-                        .accessibilityHidden(true)
-                    Text(model?.shortName ?? item.modelID)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 2)
-                    Text("\(lo)/\(hi)")
-                        .font(.system(size: 9.5))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    if let rain {
-                        Text(rain)
-                            .font(.system(size: 9, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.rain(scheme))
-                            .lineLimit(1)
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(hairline)
+                .frame(height: hairlineHeight)
+                .padding(.bottom, 2)
+
+            ForEach(0..<rowCount, id: \.self) { row in
+                if row > 0 {
+                    Rectangle()
+                        .fill(hairline.opacity(0.6))
+                        .frame(height: hairlineHeight)
+                }
+                HStack(spacing: 16) {
+                    let leftIdx = row * 2
+                    let rightIdx = leftIdx + 1
+                    modelCell(summaries[leftIdx])
+                    if rightIdx < summaries.count {
+                        modelCell(summaries[rightIdx])
+                    } else {
+                        Color.clear.frame(maxWidth: .infinity, minHeight: 1)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.primary.opacity(scheme == .dark ? 0.06 : 0.04))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(Theme.border(scheme, contrast: contrast), lineWidth: contrast == .increased ? 0.8 : 0.5)
-                )
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(
-                    "\(model?.name ?? item.modelID), low \(lo), high \(hi)"
-                        + (rain.map { ", precipitation \($0)" } ?? "")
-                )
+                .padding(.vertical, 4)
             }
         }
+    }
+
+    private func modelCell(_ item: DailyModelSummary) -> some View {
+        let model = WeatherModel.named(item.modelID)
+        let lo = item.lowTempC.map { formatter.temperature($0) } ?? "–"
+        let hi = item.highTempC.map { formatter.temperature($0) } ?? "–"
+        let rain: String? = item.totalPrecipMm.flatMap { mm in
+            mm >= 0.1 ? formatter.precipitation(mm) : nil
+        }
+
+        return HStack(spacing: 5) {
+            Circle()
+                .fill(model?.color(scheme) ?? .secondary)
+                .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+            Text(model?.shortName ?? item.modelID)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text("\(lo)/\(hi)")
+                .font(.system(size: 10.5))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            if let rain {
+                Text(rain)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.rain(scheme))
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(
+            "\(model?.name ?? item.modelID), low \(lo), high \(hi)"
+                + (rain.map { ", precipitation \($0)" } ?? "")
+        )
     }
 }

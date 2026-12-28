@@ -17,16 +17,14 @@ struct HeroCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let hairline = Theme.border(scheme, contrast: effectiveContrast)
+        let hairlineWidth: CGFloat = effectiveContrast == .increased ? 1 : 0.5
+
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
-                        Text(store.comparison?.isAccuracyWeighted == true ? "Weighted" : "Consensus now")
-                            .textCase(.uppercase)
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .tracking(0.8)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        SectionEyebrow(store.comparison?.isAccuracyWeighted == true ? "Weighted" : "Consensus now")
                             .fixedSize()
                         if store.comparison?.isAccuracyWeighted == true,
                            let temp = summary.temperature,
@@ -37,25 +35,16 @@ struct HeroCard: View {
                                 ? "Median \(store.formatter.temperature(unweighted, decimals: 1)) (\(store.formatter.signedDelta(delta, metric: .temperature)))"
                                 : "Matches median"
                             Text(label)
-                                .font(.system(size: 9.5, weight: .medium))
+                                .font(.system(size: 10, weight: .medium))
                                 .monospacedDigit()
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(Theme.innerWash(scheme)))
-                                .overlay(
-                                    Capsule().strokeBorder(
-                                        Theme.border(scheme, contrast: effectiveContrast),
-                                        lineWidth: effectiveContrast == .increased ? 0.8 : 0
-                                    )
-                                )
                                 .help("Accuracy-weighted consensus compared to standard equal-weight median")
                         }
                     }
                     Text(summary.temperature.map { store.formatter.temperature($0.median) } ?? "--°")
-                        .font(.system(size: 48, weight: .semibold, design: .rounded))
+                        .font(.system(size: 44, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -72,13 +61,16 @@ struct HeroCard: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel(heroAccessibilityLabel)
                 .accessibilityAddTraits(.isHeader)
+
                 Spacer(minLength: 0)
-                VStack(alignment: .trailing, spacing: 6) {
+
+                VStack(alignment: .trailing, spacing: 4) {
                     weatherIcon
-                    AgreementPill(summary: summary, formatter: store.formatter)
-                    rainBadge
+                    AgreementLine(summary: summary, formatter: store.formatter)
+                    rainLine
                 }
             }
+
             if let nowcast = store.rainNowcast {
                 RainApproachingChip(
                     nowcast: nowcast,
@@ -86,20 +78,32 @@ struct HeroCard: View {
                     onOpenRadar: { store.tab = .radar }
                 )
             }
-            HStack(spacing: 8) {
-                splitPill
-                windowPill
+
+            Rectangle()
+                .fill(hairline)
+                .frame(height: hairlineWidth)
+
+            HStack(alignment: .top, spacing: 0) {
+                splitColumn
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.trailing, 8)
+
+                Rectangle()
+                    .fill(hairline)
+                    .frame(width: hairlineWidth)
+                    .padding(.vertical, 2)
+
+                windowColumn
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 8)
             }
-            OutdoorPresetStrip(
-                store: store,
-                isEditingCustom: $isEditingCustomOutdoor
-            )
+
             if store.outdoorPreset == .custom && isEditingCustomOutdoor {
                 CustomOutdoorThresholdsPanel(store: store)
             }
         }
-        .padding(12)
-        .card(cornerRadius: 12)
+        .padding(Theme.cardPadding)
+        .card(cornerRadius: Theme.cornerRadius)
     }
 
     @ViewBuilder
@@ -108,8 +112,8 @@ struct HeroCard: View {
         Image(systemName: symbol)
             .symbolRenderingMode(.palette)
             .foregroundStyle(iconPrimaryColor(for: symbol), iconSecondaryColor(for: symbol))
-            .font(.system(size: 26, weight: .medium))
-            .frame(height: 30)
+            .font(.system(size: 24, weight: .medium))
+            .frame(height: 26)
             .accessibilityHidden(true)
     }
 
@@ -139,7 +143,7 @@ struct HeroCard: View {
         return scheme == .dark ? Color(hex: 0x9CA6B5) : Color(hex: 0x526074)
     }
 
-    /// "6 models · 9.8° to 12.4°"
+    /// "7 models · 0.9° to 8.4°"
     private func range(of temperature: Envelope) -> String {
         let formatter = store.formatter
         return "\(UnitFormatter.plural(temperature.count, "model")) · \(formatter.temperature(temperature.min, decimals: 1))"
@@ -159,39 +163,22 @@ struct HeroCard: View {
     // MARK: Rain
 
     @ViewBuilder
-    private var rainBadge: some View {
+    private var rainLine: some View {
         if let outlook = summary.rainOutlook {
             let expected = summary.isRainExpected
             let tint = expected ? Theme.rain(scheme) : Color.secondary
             HStack(spacing: 4) {
                 Image(systemName: expected ? "drop.fill" : "drop")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(tint)
                     .accessibilityHidden(true)
                 Text(rainText(outlook))
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 11, weight: expected ? .medium : .regular))
                     .monospacedDigit()
                     .foregroundStyle(expected ? tint : .secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(
-                Capsule().fill(
-                    expected
-                        ? Theme.rain(scheme).opacity(scheme == .dark ? 0.16 : 0.10)
-                        : Theme.innerWash(scheme)
-                )
-            )
-            .overlay(
-                Capsule().strokeBorder(
-                    expected
-                        ? Theme.rain(scheme).opacity(effectiveContrast == .increased ? 0.65 : 0.22)
-                        : Theme.border(scheme, contrast: effectiveContrast),
-                    lineWidth: effectiveContrast == .increased ? 1 : 0.5
-                )
-            )
             .help("Models seeing at least \(store.formatter.precipitation(0.1)) in the next \(ConsensusSummary.rainOutlookHours) hours")
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(
@@ -218,14 +205,13 @@ struct HeroCard: View {
 
     // MARK: Insights
 
-    private var splitPill: some View {
+    private var splitColumn: some View {
         let formatter = store.formatter
         let split = store.biggestSplit
-        return InsightPill(
+        return InsightCell(
             store: store,
             scrubber: store.scrubber,
             title: "Biggest split",
-            symbol: "arrow.up.and.down",
             value: split.map { split in
                 "\(store.timeLabels.dayTime(split.time)) · \(formatter.delta(split.spread, metric: split.metric))"
             } ?? "Models agree",
@@ -234,28 +220,30 @@ struct HeroCard: View {
                     + " vs \(name(split.lowestModelID)) \(short(split.lowestValue, split.metric))"
             } ?? "On \(store.metric.name.lowercased()) for 48 h",
             hour: split?.index
-        )
+        ) {
+            EmptyView()
+        }
         .help("The hour of the next 48 where models disagree the most on \(store.metric.name.lowercased())")
     }
 
-    private var windowPill: some View {
+    private var windowColumn: some View {
         let window = store.outdoorWindow
         let preset = store.outdoorPreset
-        let pillTitle = preset == .general ? "Best outdoor" : "Best \(preset.label.lowercased())"
         let emptyDetail: String = switch preset {
         case .stargazing: "Too cloudy, wet or uncertain"
         case .custom: "No 2 h match for thresholds"
         default: "Too wet, windy or uncertain"
         }
-        return InsightPill(
+        return InsightCell(
             store: store,
             scrubber: store.scrubber,
-            title: pillTitle,
-            symbol: preset.symbolName,
+            title: "Best outdoor",
             value: window.map { store.timeLabels.range(from: $0.start, to: $0.end) } ?? "None in 48 h",
             detail: window.map { "\($0.hours.count) h · \($0.confidence.label) agreement" } ?? emptyDetail,
             hour: window?.hours.lowerBound
-        )
+        ) {
+            OutdoorPresetMenu(store: store, isEditingCustom: $isEditingCustomOutdoor)
+        }
         .help("The best 2+ hour window in the next 48 h matching \(preset.label)")
     }
 
@@ -269,18 +257,12 @@ struct HeroCard: View {
     }
 }
 
-/// "±1.1° · High agreement"
-private struct AgreementPill: View {
+/// Borderless typographic agreement readout: "• ±3.8° · Low agreement"
+private struct AgreementLine: View {
     let summary: ConsensusSummary
     let formatter: UnitFormatter
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.displayAccessibility) private var displayAccessibility
-
-    private var effectiveContrast: ColorSchemeContrast {
-        displayAccessibility?.resolvedContrast(contrast) ?? contrast
-    }
 
     var body: some View {
         let dotColor = summary.confidence.map { Theme.color(for: $0, scheme: scheme) }
@@ -288,7 +270,7 @@ private struct AgreementPill: View {
             if let dotColor {
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 7, height: 7)
+                    .frame(width: 6.5, height: 6.5)
                     .accessibilityHidden(true)
             }
             Text(text)
@@ -298,19 +280,6 @@ private struct AgreementPill: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.82)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(
-            Capsule().fill(
-                (dotColor ?? Color.secondary).opacity(scheme == .dark ? 0.18 : 0.11)
-            )
-        )
-        .overlay(
-            Capsule().strokeBorder(
-                (dotColor ?? Color.secondary).opacity(effectiveContrast == .increased ? 0.68 : (scheme == .dark ? 0.35 : 0.22)),
-                lineWidth: effectiveContrast == .increased ? 1 : 0.5
-            )
-        )
         .help("± is half the gap between the coldest and the warmest model")
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spokenAgreement)
@@ -331,78 +300,139 @@ private struct AgreementPill: View {
     }
 }
 
-/// A finding about the next 48 hours. Clicking it selects its hour in the 48 h chart and the matrix.
-private struct InsightPill: View {
+/// Borderless hairline-divided insight column. Clicking selects its hour in the 48 h chart and matrix.
+private struct InsightCell<HeaderAccessory: View>: View {
     @ObservedObject var store: WeatherStore
     @ObservedObject var scrubber: Scrubber
     let title: String
-    let symbol: String
     let value: String
     let detail: String
-    /// Nil when there is nothing to jump to.
     let hour: Int?
+    @ViewBuilder var headerAccessory: HeaderAccessory
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var isHovered = false
 
-    private var effectiveContrast: ColorSchemeContrast {
-        displayAccessibility?.resolvedContrast(contrast) ?? contrast
-    }
-
     var body: some View {
-        Button {
-            if let hour { store.toggleInsightHour(hour) }
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Image(systemName: symbol).font(.system(size: 8.5, weight: .bold))
-                    Text(title).textCase(.uppercase).font(.system(size: 9, weight: .bold)).tracking(0.5)
-                }
-                .foregroundStyle(.secondary)
-                Text(value)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(.primary)
-                Text(detail)
-                    .font(.system(size: 10.5))
-                    .monospacedDigit()
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .center, spacing: 4) {
+                Text(title)
+                    .textCase(.uppercase)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .tracking(0.6)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                headerAccessory
             }
-            .lineLimit(1)
-            .minimumScaleFactor(0.78)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? Theme.accent(scheme).opacity(scheme == .dark ? 0.18 : 0.10)
-                            : Theme.innerWash(scheme, isHovered: isHovered)
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(
-                        isSelected ? Theme.accent(scheme) : Theme.border(scheme, contrast: effectiveContrast),
-                        lineWidth: isSelected ? 1 : (effectiveContrast == .increased ? 1 : 0.5)
-                    )
-            )
-            .contentShape(Rectangle())
+
+            Button {
+                if let hour { store.toggleInsightHour(hour) }
+            } label: {
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(value)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(isSelected ? Theme.accent(scheme) : .primary)
+                    Text(detail)
+                        .font(.system(size: 10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 2)
+                .padding(.horizontal, 4)
+                .padding(.horizontal, -4)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                        .fill(
+                            isSelected
+                                ? Theme.accent(scheme).opacity(scheme == .dark ? 0.16 : 0.09)
+                                : (isHovered ? Theme.innerWash(scheme) : Color.clear)
+                        )
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .allowsHitTesting(hour != nil)
+            .onHover { isHovered = $0 && hour != nil }
+            .accessibilityLabel(AccessibilityFormatting.insightPillLabel(title: title, value: value, detail: detail))
+            .accessibilityHint(hour != nil ? (isSelected ? "Click to unpin this hour" : "Click to inspect this hour on the chart") : "")
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
-        .buttonStyle(.plain)
-        // Not disabled, which would fade words that still have something to say.
-        .allowsHitTesting(hour != nil)
-        .onHover { isHovered = $0 && hour != nil }
-        .accessibilityLabel(AccessibilityFormatting.insightPillLabel(title: title, value: value, detail: detail))
-        .accessibilityHint(hour != nil ? (isSelected ? "Click to unpin this hour" : "Click to inspect this hour on the chart") : "")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var isSelected: Bool {
         hour != nil && store.selectedDayIndex == nil && scrubber.pinned == hour
+    }
+}
+
+/// Compact inline menu next to `BEST OUTDOOR` (`General ⌄`), replacing the 7-pill row.
+private struct OutdoorPresetMenu: View {
+    @ObservedObject var store: WeatherStore
+    @Binding var isEditingCustom: Bool
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var currentLabel: String {
+        switch store.outdoorPreset {
+        case .hiking: return "Hike"
+        case .waterWind: return "Wind"
+        default: return store.outdoorPreset.label
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Menu {
+                ForEach(OutdoorPreset.allCases, id: \.self) { preset in
+                    Button {
+                        if preset == .custom {
+                            store.outdoorPreset = .custom
+                            isEditingCustom = true
+                        } else {
+                            store.outdoorPreset = preset
+                            isEditingCustom = false
+                        }
+                    } label: {
+                        if store.outdoorPreset == preset {
+                            Label(preset.label, systemImage: "checkmark")
+                        } else {
+                            Text(preset.label)
+                        }
+                    }
+                }
+                if store.outdoorPreset == .custom {
+                    Divider()
+                    Button(isEditingCustom ? "Hide Thresholds" : "Edit Thresholds…") {
+                        isEditingCustom.toggle()
+                    }
+                }
+            } label: {
+                Text(currentLabel)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(store.outdoorPreset == .general ? .secondary : Theme.accent(scheme))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Choose outdoor activity preset (synced via Tailscale)")
+            .accessibilityLabel("Outdoor preset: \(store.outdoorPreset.label)")
+
+            if store.outdoorPreset == .custom {
+                Button {
+                    isEditingCustom.toggle()
+                } label: {
+                    Image(systemName: isEditingCustom ? "chevron.up" : "slider.horizontal.3")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Theme.accent(scheme))
+                }
+                .buttonStyle(.plain)
+                .help(isEditingCustom ? "Hide custom thresholds" : "Edit custom thresholds")
+                .accessibilityLabel(isEditingCustom ? "Hide custom thresholds" : "Edit custom thresholds")
+            }
+        }
     }
 }
 
@@ -432,7 +462,7 @@ private struct RainApproachingChip: View {
         Button(action: onOpenRadar) {
             HStack(spacing: 8) {
                 Image(systemName: "drop.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(rainTint)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
@@ -455,17 +485,17 @@ private struct RainApproachingChip: View {
                 }
                 .foregroundStyle(rainTint)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6.5)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                     .fill(rainTint.opacity(isHovered ? (scheme == .dark ? 0.24 : 0.14) : (scheme == .dark ? 0.16 : 0.09)))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                     .strokeBorder(
                         rainTint.opacity(effectiveContrast == .increased ? 0.65 : (scheme == .dark ? 0.36 : 0.24)),
-                        lineWidth: effectiveContrast == .increased ? 1 : 0.6
+                        lineWidth: effectiveContrast == .increased ? 1 : 0.5
                     )
             )
             .contentShape(Rectangle())
@@ -496,79 +526,6 @@ private struct RainApproachingChip: View {
             parts.append(nowcast.intensityTier.label)
         }
         return parts.joined(separator: " · ")
-    }
-}
-
-/// Compact 1-row outdoor-window preset selector (synced via Tailscale Sync).
-private struct OutdoorPresetStrip: View {
-    @ObservedObject var store: WeatherStore
-    @Binding var isEditingCustom: Bool
-
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.displayAccessibility) private var displayAccessibility
-
-    private var effectiveContrast: ColorSchemeContrast {
-        displayAccessibility?.resolvedContrast(contrast) ?? contrast
-    }
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 3.5) {
-                ForEach(OutdoorPreset.allCases, id: \.self) { preset in
-                    let isSelected = store.outdoorPreset == preset
-                    let chipLabel: String = switch preset {
-                    case .hiking: "Hike"
-                    case .waterWind: "Wind"
-                    default: preset.label
-                    }
-                    Button {
-                        if preset == .custom {
-                            if isSelected {
-                                isEditingCustom.toggle()
-                            } else {
-                                store.outdoorPreset = .custom
-                                isEditingCustom = true
-                            }
-                        } else {
-                            store.outdoorPreset = preset
-                            isEditingCustom = false
-                        }
-                    } label: {
-                        HStack(spacing: 2.5) {
-                            Text(chipLabel)
-                                .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
-                            if preset == .custom && isSelected {
-                                Image(systemName: isEditingCustom ? "chevron.up" : "slider.horizontal.3")
-                                    .font(.system(size: 8, weight: .semibold))
-                            }
-                        }
-                        .foregroundStyle(isSelected ? .primary : .secondary)
-                        .padding(.horizontal, 6.5)
-                        .frame(height: 20)
-                        .background(
-                            Capsule().fill(
-                                isSelected
-                                    ? Theme.accent(scheme).opacity(scheme == .dark ? 0.22 : 0.13)
-                                    : Theme.innerWash(scheme)
-                            )
-                        )
-                        .overlay(
-                            Capsule().strokeBorder(
-                                isSelected
-                                    ? Theme.accent(scheme).opacity(effectiveContrast == .increased ? 0.85 : 0.55)
-                                    : Theme.border(scheme, contrast: effectiveContrast),
-                                lineWidth: isSelected || effectiveContrast == .increased ? 0.8 : 0.5
-                            )
-                        )
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Outdoor preset: \(preset.label)")
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                }
-            }
-        }
     }
 }
 
@@ -649,11 +606,11 @@ private struct CustomOutdoorThresholdsPanel: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .fill(Theme.innerWash(scheme))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .strokeBorder(Theme.border(scheme, contrast: effectiveContrast), lineWidth: effectiveContrast == .increased ? 1 : 0.5)
         )
     }
@@ -681,13 +638,15 @@ private struct CustomOutdoorThresholdsPanel: View {
                 .padding(.horizontal, 6)
                 .frame(height: 18)
                 .background(
-                    Capsule().fill(selected ? Color.primary : Color.clear)
+                    RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                        .fill(selected ? Color.primary : Color.clear)
                 )
                 .overlay(
-                    Capsule().strokeBorder(
-                        selected ? Color.primary : Theme.border(scheme, contrast: effectiveContrast),
-                        lineWidth: 0.6
-                    )
+                    RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                        .strokeBorder(
+                            selected ? Color.primary : Theme.border(scheme, contrast: effectiveContrast),
+                            lineWidth: 0.6
+                        )
                 )
         }
         .buttonStyle(.plain)

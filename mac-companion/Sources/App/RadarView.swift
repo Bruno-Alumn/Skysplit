@@ -130,9 +130,9 @@ private struct RadarMap: View {
             .onValueChange(of: proxy.size) { radar.setViewport($0, scale: displayScale) }
             .onValueChange(of: displayScale) { radar.setViewport(proxy.size, scale: $0) }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
                 .strokeBorder(
                     Theme.border(scheme, contrast: effectiveContrast),
                     lineWidth: effectiveContrast == .increased ? 1 : 0.5
@@ -195,20 +195,14 @@ private struct RadarMap: View {
         ZStack {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        if let timeline = radar.timeline {
-                            FrameBadge(timeline: timeline, index: radar.frameIndex, labels: store.timeLabels)
-                        }
-                        if let nowcast = store.rainNowcast {
-                            RadarNowcastBadge(nowcast: nowcast)
-                        }
-                        if radar.showRangeRings, let track = radar.stormTrack {
-                            StormTrackBadge(
-                                track: track,
-                                speed: store.formatter.detailed(track.speedMs, metric: .wind)
-                            )
-                        }
-                    }
+                    TopLeftHudBar(
+                        timeline: radar.timeline,
+                        frameIndex: radar.frameIndex,
+                        labels: store.timeLabels,
+                        nowcast: store.rainNowcast,
+                        stormTrack: radar.showRangeRings ? radar.stormTrack : nil,
+                        stormSpeed: radar.stormTrack.map { store.formatter.detailed($0.speedMs, metric: .wind) }
+                    )
                     Spacer(minLength: 8)
                     if let wind {
                         WindBadge(
@@ -622,99 +616,136 @@ private struct MapBadge<Content: View>: View {
     }
 }
 
-/// "Now · 14:20", "40 min ago · 13:40", or "FORECAST +20 min · 14:40".
-private struct FrameBadge: View {
-    let timeline: RadarTimeline
-    let index: Int
+/// Unified top-left frosted HUD container consolidating frame time, approaching-rain nowcast, and storm track
+/// without nested capsules or stacked floating pill clutter.
+private struct TopLeftHudBar: View {
+    let timeline: RadarTimeline?
+    let frameIndex: Int
     let labels: TimeLabels
+    let nowcast: RainNowcast?
+    let stormTrack: StormTrack?
+    let stormSpeed: String?
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayAccessibility) private var displayAccessibility
 
     var body: some View {
-        if let frame = timeline.frame(at: index) {
-            let clamped = timeline.clampedIndex(index)
-            let isNow = !frame.isForecast && clamped == timeline.latestPastIndex && timeline.isLive(now: Date())
-            let dotColor: Color = if frame.isForecast {
-                Theme.warning(scheme)
-            } else if isNow {
-                Theme.color(for: .high, scheme: scheme)
-            } else {
-                Color.secondary.opacity(0.65)
-            }
-            MapBadge {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(dotColor)
-                        .frame(width: 6, height: 6)
-                    if frame.isForecast {
-                        Text("FORECAST")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .tracking(0.5)
-                            .foregroundStyle(Theme.warning(scheme))
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule().fill(Theme.warning(scheme).opacity(scheme == .dark ? 0.22 : 0.14))
-                            )
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
+        let frame = timeline?.frame(at: frameIndex)
+        let hasAny = frame != nil || nowcast != nil || stormTrack != nil
+
+        if hasAny {
+            VStack(alignment: .leading, spacing: 0) {
+                if let timeline, let frame {
+                    let clamped = timeline.clampedIndex(frameIndex)
+                    let isNow = !frame.isForecast && clamped == timeline.latestPastIndex && timeline.isLive(now: Date())
+                    let dotColor: Color = if frame.isForecast {
+                        Theme.warning(scheme)
+                    } else if isNow {
+                        Theme.color(for: .high, scheme: scheme)
+                    } else {
+                        Color.secondary.opacity(0.65)
                     }
-                    Text(Self.name(timeline, clamped))
-                    Text("·").foregroundStyle(.secondary)
-                    Text(labels.time(frame.time)).foregroundStyle(.secondary)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(dotColor)
+                            .frame(width: 6, height: 6)
+                        if frame.isForecast {
+                            Text("FORECAST")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .tracking(0.4)
+                                .foregroundStyle(Theme.warning(scheme))
+                        }
+                        Text(FrameBadge.name(timeline, clamped))
+                            .font(.system(size: 11, weight: .medium))
+                        Text("·")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text(labels.time(frame.time))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .frame(height: 24)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                }
+
+                if let nowcast {
+                    if frame != nil {
+                        Rectangle()
+                            .fill(MapGlass.edge(scheme, contrast: effectiveContrast))
+                            .frame(height: 0.5)
+                    }
+                    let countdown = ConsensusEngine.formatNowcastCountdown(
+                        minutes: nowcast.minutesUntilStart,
+                        approximate: nowcast.source == .models
+                    )
+                    HStack(spacing: 5) {
+                        Image(systemName: "drop.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Theme.rain(scheme))
+                        Text("Rain approaching \(countdown)")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                    }
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .frame(height: 22)
+                    .accessibilityElement(children: .combine)
+                }
+
+                if let track = stormTrack, let speed = stormSpeed {
+                    if frame != nil || nowcast != nil {
+                        Rectangle()
+                            .fill(MapGlass.edge(scheme, contrast: effectiveContrast))
+                            .frame(height: 0.5)
+                    }
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Theme.warning(scheme))
+                            .rotationEffect(.degrees(track.bearingToDegrees.isFinite ? track.bearingToDegrees : 0))
+                        Text("Cells → \(track.compassDirection) · \(speed)")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                    }
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .frame(height: 22)
+                    .help("Estimated precipitation cell motion from recent radar scans")
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Storm cells moving toward \(track.compassDirection) at \(speed)")
                 }
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
+            .fixedSize(horizontal: true, vertical: true)
+            .background(
+                MapGlass.fill(scheme, reduceTransparency: effectiveReduceTransparency),
+                in: RoundedRectangle(cornerRadius: Theme.controlRadius + 2, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.controlRadius + 2, style: .continuous)
+                    .strokeBorder(
+                        MapGlass.edge(scheme, contrast: effectiveContrast),
+                        lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                    )
+            )
+            .shadow(color: MapGlass.shadow(scheme), radius: 4, y: 1)
         }
     }
+}
 
+/// Relative timestamp helper for radar frame labels.
+private enum FrameBadge {
     static func name(_ timeline: RadarTimeline, _ frame: Int, now: Date = Date()) -> String {
         timeline.relativeLabel(at: frame, now: now)
-    }
-}
-
-private struct RadarNowcastBadge: View {
-    let nowcast: RainNowcast
-
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let countdown = ConsensusEngine.formatNowcastCountdown(
-            minutes: nowcast.minutesUntilStart,
-            approximate: nowcast.source == .models
-        )
-        MapBadge {
-            HStack(spacing: 5) {
-                Image(systemName: "drop.fill")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(Theme.rain(scheme))
-                Text("Rain approaching \(countdown)")
-                    .foregroundStyle(.primary)
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct StormTrackBadge: View {
-    let track: StormTrack
-    let speed: String
-
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        MapBadge {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(Theme.warning(scheme))
-                    .rotationEffect(.degrees(track.bearingToDegrees.isFinite ? track.bearingToDegrees : 0))
-                Text("Cells → \(track.compassDirection) · \(speed)")
-                    .foregroundStyle(.primary)
-            }
-        }
-        .help("Estimated precipitation cell motion from recent radar scans")
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Storm cells moving toward \(track.compassDirection) at \(speed)")
     }
 }
 
@@ -766,8 +797,12 @@ private struct MapButtons: View {
             ) {
                 radar.showRangeRings.toggle()
             }
-            MapButton(symbol: "plus", help: "Zoom in", isEnabled: radar.canZoomIn) { radar.zoomStep(1) }
-            MapButton(symbol: "minus", help: "Zoom out", isEnabled: radar.canZoomOut) { radar.zoomStep(-1) }
+            ZoomControlPill(
+                canZoomIn: radar.canZoomIn,
+                canZoomOut: radar.canZoomOut,
+                onZoomIn: { radar.zoomStep(1) },
+                onZoomOut: { radar.zoomStep(-1) }
+            )
             if store.city?.isCurrentLocation == true {
                 MapButton(
                     symbol: radar.isCenteredOnLocation ? "location.fill" : "location",
@@ -789,6 +824,70 @@ private struct MapButtons: View {
                 MapButton(symbol: "location", help: "Show the radar where you are") { store.useCurrentLocation() }
             }
         }
+    }
+}
+
+/// Native macOS Maps-style joined `+` / `−` zoom pill with hairline divider.
+private struct ZoomControlPill: View {
+    let canZoomIn: Bool
+    let canZoomOut: Bool
+    let onZoomIn: () -> Void
+    let onZoomOut: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayAccessibility) private var displayAccessibility
+    @State private var hoveredZoomIn = false
+    @State private var hoveredZoomOut = false
+
+    var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
+        VStack(spacing: 0) {
+            Button(action: onZoomIn) {
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 28, height: 26)
+                    .background(hoveredZoomIn && canZoomIn ? Color.primary.opacity(0.08) : Color.clear)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canZoomIn)
+            .opacity(canZoomIn ? 1 : 0.45)
+            .onHover { hoveredZoomIn = $0 }
+            .help("Zoom in")
+            .accessibilityLabel("Zoom in")
+
+            Rectangle()
+                .fill(MapGlass.edge(scheme, contrast: effectiveContrast))
+                .frame(width: 18, height: 0.5)
+
+            Button(action: onZoomOut) {
+                Image(systemName: "minus")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 28, height: 26)
+                    .background(hoveredZoomOut && canZoomOut ? Color.primary.opacity(0.08) : Color.clear)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canZoomOut)
+            .opacity(canZoomOut ? 1 : 0.45)
+            .onHover { hoveredZoomOut = $0 }
+            .help("Zoom out")
+            .accessibilityLabel("Zoom out")
+        }
+        .clipShape(Capsule())
+        .background(MapGlass.fill(scheme, reduceTransparency: effectiveReduceTransparency), in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(
+                MapGlass.edge(scheme, contrast: effectiveContrast),
+                lineWidth: effectiveContrast == .increased ? 1 : 0.5
+            )
+        )
+        .shadow(color: MapGlass.shadow(scheme), radius: 4, y: 1)
     }
 }
 
@@ -995,26 +1094,12 @@ private struct PlaybackPanel: View {
             VStack(spacing: 2) {
                 FrameScrubber(radar: radar)
                     .frame(height: 20)
-                HStack {
-                    Text(firstLabel)
-                    Spacer()
-                    if let timeline = radar.timeline, timeline.hasForecast {
-                        Text("Now")
-                            .fontWeight(.semibold)
-                            .foregroundStyle(Theme.color(for: .high, scheme: scheme))
-                    } else {
-                        Text("← → to step")
-                    }
-                    Spacer()
-                    Text(lastLabel)
-                        .foregroundStyle(
-                            radar.timeline?.hasForecast == true ? Theme.warning(scheme) : .secondary
-                        )
-                        .fontWeight(radar.timeline?.hasForecast == true ? .medium : .regular)
-                }
-                .font(.system(size: 9.5))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
+                ScrubberAxisLabels(
+                    timeline: radar.timeline,
+                    firstLabel: firstLabel,
+                    lastLabel: lastLabel
+                )
+                .frame(height: 13)
             }
 
             Button {
@@ -1025,10 +1110,10 @@ private struct PlaybackPanel: View {
                     .monospacedDigit()
                     .frame(width: 34, height: 26)
                     .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.innerWash(scheme))
+                        RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous).fill(Theme.innerWash(scheme))
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                             .strokeBorder(
                                 Theme.border(scheme, contrast: effectiveContrast),
                                 lineWidth: effectiveContrast == .increased ? 1 : 0.5
@@ -1061,6 +1146,74 @@ private struct PlaybackPanel: View {
         guard let timeline = radar.timeline, let last = timeline.frame(at: timeline.latestIndex) else { return "–" }
         let idx = timeline.latestIndex
         return "\(timeline.compactOffsetLabel(at: idx)) · \(labels.time(last.time))"
+    }
+}
+
+/// Positions the `"Now"` tick directly under `FrameScrubber`'s `pastEndX` (`x(latestPast)`),
+/// keeping start and end labels anchored at the edges without collision.
+private struct ScrubberAxisLabels: View {
+    let timeline: RadarTimeline?
+    let firstLabel: String
+    let lastLabel: String
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let hasForecast = timeline?.hasForecast == true
+        let count = timeline?.frames.count ?? 0
+        let latestPast = timeline?.latestPastIndex ?? max(count - 1, 0)
+        let thumbInset: CGFloat = 7
+
+        Canvas { context, size in
+            guard size.width > 20 else { return }
+            let cy = size.height / 2
+            let first = context.resolve(
+                Text(firstLabel)
+                    .font(.system(size: 9.5))
+                    .monospacedDigit()
+                    .styled(.secondary)
+            )
+            let last = context.resolve(
+                Text(lastLabel)
+                    .font(.system(size: 9.5, weight: hasForecast ? .medium : .regular))
+                    .monospacedDigit()
+                    .styled(hasForecast ? Theme.warning(scheme) : .secondary)
+            )
+            let firstW = first.measure(in: CGSize(width: 140, height: 20)).width
+            let lastW = last.measure(in: CGSize(width: 140, height: 20)).width
+
+            context.draw(first, at: CGPoint(x: 0, y: cy), anchor: .leading)
+            context.draw(last, at: CGPoint(x: size.width, y: cy), anchor: .trailing)
+
+            if hasForecast, count > 1 {
+                let trackW = max(size.width - thumbInset * 2, 1)
+                let pastEndX = thumbInset + trackW * CGFloat(latestPast) / CGFloat(count - 1)
+                let now = context.resolve(
+                    Text("Now")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .styled(Theme.color(for: .high, scheme: scheme))
+                )
+                let nowW = now.measure(in: CGSize(width: 60, height: 20)).width
+                let minCenter = firstW + 4 + nowW / 2
+                let maxCenter = size.width - lastW - 3 - nowW / 2
+                if minCenter <= maxCenter {
+                    let clampedCenter = min(max(pastEndX, minCenter), maxCenter)
+                    context.draw(now, at: CGPoint(x: clampedCenter, y: cy), anchor: .center)
+                }
+            } else {
+                let hint = context.resolve(
+                    Text("← → to step")
+                        .font(.system(size: 9.5))
+                        .styled(.secondary)
+                )
+                let hintW = hint.measure(in: CGSize(width: 100, height: 20)).width
+                if firstW + lastW + hintW + 16 < size.width {
+                    context.draw(hint, at: CGPoint(x: size.width / 2, y: cy), anchor: .center)
+                }
+            }
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .accessibilityHidden(true)
     }
 }
 
@@ -1313,13 +1466,12 @@ private struct RadarLegend: View {
                     Text("Past 2 h radar")
                 }
                 Spacer(minLength: 8)
-                Text("15–55+ dBZ · Universal Blue")
             }
             .font(.system(size: 9.5))
             .monospacedDigit()
             .foregroundStyle(.secondary)
             .lineLimit(1)
         }
-        .help(RadarIntensityScale.helpText(for: precipitationUnit))
+        .help("\(RadarIntensityScale.helpText(for: precipitationUnit)) · 15–55+ dBZ Universal Blue")
     }
 }

@@ -116,7 +116,7 @@ private struct ChartPlotCard: View, Equatable {
                 ChartScrubLayer(scrubber: scrubber, data: data)
             }
             .environment(\.layoutDirection, .leftToRight)
-            .frame(height: 176)
+            .frame(height: 162)
             legend(hasGusts: data.hasGusts)
         }
         .padding(.top, 6)
@@ -169,8 +169,8 @@ private struct ChartPlotCard: View, Equatable {
         HStack(spacing: 10) {
             HStack(spacing: 5) {
                 Line()
-                    .stroke(Color.primary.opacity(0.85), style: StrokeStyle(lineWidth: 1.75, dash: [4, 3]))
-                    .frame(width: 16, height: 2)
+                    .stroke(Color.primary.opacity(0.92), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .frame(width: 14, height: 2)
                 Text("Consensus")
             }
             HStack(spacing: 5) {
@@ -474,17 +474,17 @@ struct ChartCanvas: View, Equatable {
             }
             for model in data.models where model.id != data.focusedModelID {
                 let values = (0..<data.hours).map { data.value(of: model, at: $0) }
-                let alpha = data.focusedModelID == nil ? 1.0 : 0.24
+                let alpha = data.focusedModelID == nil ? 0.70 : 0.22
                 stroke(
                     values, &context, geometry,
                     color: model.color(data.scheme).opacity(alpha),
-                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)
                 )
             }
             stroke(
                 (0..<data.hours).map { data.envelope(at: $0)?.median }, &context, geometry,
-                color: .primary.opacity(0.85),
-                style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round, dash: [4, 3])
+                color: .primary.opacity(0.92),
+                style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
             )
             if let focusedModel = data.focusedModelID.flatMap({ id in data.models.first(where: { $0.id == id }) }) {
                 let values = (0..<data.hours).map { data.value(of: focusedModel, at: $0) }

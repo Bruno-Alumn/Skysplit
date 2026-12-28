@@ -183,16 +183,19 @@ enum Snapshot {
                     print("Menu bar: \(summary.symbolName) \(summary.menuBarTitle(store.formatter, style: store.menuBarStyle))")
                 }
                 if options.isShareCard {
+                    if options.hasAEMETDemo {
+                        seedDemoAEMETIfNeeded(into: store)
+                    }
                     if let day = options.selectedDay { store.toggleDaySelection(at: day) }
-        if let expanded = options.expandedDay, store.days.indices.contains(expanded) {
-            store.expandedDayIndex = expanded
-        }
-        if options.showPressureChart || options.hasPressureFrontDemo {
-            store.showPressureChart = true
-        }
-        if options.hasPressureFrontDemo {
-            store.demoPressureHistory = makeDemoPressureFrontHistory(start: store.comparison?.grid.start ?? Date())
-        }
+                    if let expanded = options.expandedDay, store.days.indices.contains(expanded) {
+                        store.expandedDayIndex = expanded
+                    }
+                    if options.showPressureChart || options.hasPressureFrontDemo {
+                        store.showPressureChart = true
+                    }
+                    if options.hasPressureFrontDemo {
+                        store.demoPressureHistory = makeDemoPressureFrontHistory(start: store.comparison?.grid.start ?? Date())
+                    }
                     if let snapshot = store.buildShareCardSnapshot(),
                        let png = ShareCardRenderer.renderPNGData(snapshot, isDark: options.isDark) {
                         do {
@@ -401,35 +404,8 @@ enum Snapshot {
                 ),
             ]
         }
-        if options.hasAEMETDemo, let comp = store.comparison {
-            let now = Date()
-            let points: [ForecastPoint] = comp.grid.indices.compactMap { i in
-                let t = comp.grid.time(at: i)
-                let consensus = comp.consensus[i]
-                let baseTemp = consensus[.temperature]?.median
-                let baseWind = consensus[.wind]?.median
-                let baseRain = consensus[.rain]?.median ?? 0.0
-                let baseClouds = consensus[.clouds]?.median
-                let tempOffset = sin(Double(i) * 0.35) * 0.9 - 0.3
-                let temp = baseTemp.map { $0 + tempOffset }
-                return ForecastPoint(
-                    time: t,
-                    temperature: temp,
-                    apparentTemperature: temp,
-                    humidity: consensus.humidity,
-                    windSpeed: baseWind.map { max(0, $0 * 1.05) },
-                    windGusts: consensus.windGusts?.median,
-                    windDirection: consensus.windDirection,
-                    precipitation: baseRain,
-                    precipitationHours: 1,
-                    precipitationProbability: consensus.precipitationProbability,
-                    cloudCover: baseClouds,
-                    weatherCode: baseRain > 0.1 ? 61 : ((baseClouds ?? 0) > 65 ? 3 : 1)
-                )
-            }
-            if !points.isEmpty {
-                store.seedDemoAEMETForecast(ModelForecast(modelID: WeatherModel.aemet.id, fetchedAt: now, points: points))
-            }
+        if options.hasAEMETDemo {
+            seedDemoAEMETIfNeeded(into: store)
         }
         store.scrubber.pinned = options.pinnedHour
         store.scrubber.pinnedModelID = options.focusedModelID
@@ -445,6 +421,38 @@ enum Snapshot {
         }
 
         return write(hosting, frame: frame, to: options.output)
+    }
+
+    private static func seedDemoAEMETIfNeeded(into store: WeatherStore) {
+        guard let comp = store.comparison else { return }
+        let now = Date()
+        let points: [ForecastPoint] = comp.grid.indices.compactMap { i in
+            let t = comp.grid.time(at: i)
+            let consensus = comp.consensus[i]
+            let baseTemp = consensus[.temperature]?.median
+            let baseWind = consensus[.wind]?.median
+            let baseRain = consensus[.rain]?.median ?? 0.0
+            let baseClouds = consensus[.clouds]?.median
+            let tempOffset = sin(Double(i) * 0.35) * 0.9 - 0.3
+            let temp = baseTemp.map { $0 + tempOffset }
+            return ForecastPoint(
+                time: t,
+                temperature: temp,
+                apparentTemperature: temp,
+                humidity: consensus.humidity,
+                windSpeed: baseWind.map { max(0, $0 * 1.05) },
+                windGusts: consensus.windGusts?.median,
+                windDirection: consensus.windDirection,
+                precipitation: baseRain,
+                precipitationHours: 1,
+                precipitationProbability: consensus.precipitationProbability,
+                cloudCover: baseClouds,
+                weatherCode: baseRain > 0.1 ? 61 : ((baseClouds ?? 0) > 65 ? 3 : 1)
+            )
+        }
+        if !points.isEmpty {
+            store.seedDemoAEMETForecast(ModelForecast(modelID: WeatherModel.aemet.id, fetchedAt: now, points: points))
+        }
     }
 
     private static func makeDemoPressureFrontHistory(start: Date) -> PressureHistory48h {

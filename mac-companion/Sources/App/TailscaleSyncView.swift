@@ -2,11 +2,11 @@
 import AppKit
 import SwiftUI
 
-/// The window of Tailscale Sync: the switch, the passphrase, the API keys and the devices to sync with.
+/// Native macOS Settings-style window for Tailscale Sync: status & local API, security & API keys, and devices.
 struct TailscaleSyncView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
-    static let size = CGSize(width: 500, height: 772)
+    static let size = CGSize(width: 488, height: 616)
 
     @ObservedObject var service: TailscaleSyncService
 
@@ -19,17 +19,23 @@ struct TailscaleSyncView: View {
     @State private var isKeyVisible = false
     @State private var newPeer = ""
 
+    private var hairline: Color {
+        Theme.border(colorScheme, contrast: contrast)
+    }
+
+    private var hairlineHeight: CGFloat {
+        contrast == .increased ? 1 : 0.5
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             header
-            thisMac
-            homeAssistantCard
-            passphraseCard
-            keysCard
-            devicesCard
+            statusAndLocalAPISection
+            securityAndKeysSection
+            devicesSection
         }
-        .padding(16)
-        .frame(minWidth: Self.size.width, minHeight: 700, maxHeight: .infinity, alignment: .top)
+        .padding(14)
+        .frame(minWidth: Self.size.width, minHeight: 560, maxHeight: .infinity, alignment: .top)
         // What is typed is only a draft until it is saved.
         .onReceive(service.$passphrase) { passphraseDraft = $0 }
         .onReceive(service.$aemetKey) { keyDraft = $0 }
@@ -48,74 +54,124 @@ struct TailscaleSyncView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "arrow.triangle.2.circlepath")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Theme.accent(colorScheme))
-                .frame(width: 36, height: 36)
-                .background(
-                    Theme.accent(colorScheme).opacity(colorScheme == .dark ? 0.18 : 0.11),
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(Theme.accent(colorScheme).opacity(0.28), lineWidth: 0.5)
-                )
-                .accessibilityHidden(true)
+        HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Tailscale Sync")
                     .font(.system(size: 15, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
-                Text("Auto-syncs cities, models, accuracy history, units & keys across your tailnet.")
+                Text("Syncs cities, models, accuracy, units & keys across your tailnet.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Spacer(minLength: 8)
-            SyncSwitch(isOn: Binding(get: { service.isEnabled }, set: { service.setEnabled($0) }))
+            Toggle("Tailscale Sync", isOn: Binding(get: { service.isEnabled }, set: { service.setEnabled($0) }))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(Theme.accent(colorScheme))
+                .accessibilityLabel("Tailscale Sync")
+                .accessibilityHint("Toggle automatic sync across your Tailscale devices")
         }
     }
 
-    // MARK: - This Mac
+    // MARK: - Section 1: Status & Local API
 
-    private var thisMac: some View {
+    private var statusAndLocalAPISection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text("This Mac")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                if let address = service.localAddress {
-                    Text(address)
-                        .font(.system(size: 12.5, weight: .medium, design: .monospaced))
-                        .textSelection(.enabled)
-                    Text("port \(String(SyncCrypto.port))")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                } else {
-                    Label("Tailscale is not connected", systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.warning(colorScheme))
+            SectionEyebrow("Status & Local API")
+
+            VStack(alignment: .leading, spacing: 0) {
+                // Row 1: This Mac
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("This Mac")
+                            .font(.system(size: 12, weight: .medium))
+                        if let address = service.localAddress {
+                            Text("\(address):\(String(SyncCrypto.port))")
+                                .font(.system(size: 12, weight: .regular, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        } else {
+                            Label("Tailscale not connected", systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Theme.warning(colorScheme))
+                        }
+                        Spacer(minLength: 8)
+                        listenerStatus
+                    }
+                    if let last = service.lastSyncDate {
+                        TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                            Text("Last synced \(TailscaleSyncService.relativeAge(last, now: timeline.date))")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let failure = service.failure {
+                        Text(failure)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.warning(colorScheme))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                Spacer(minLength: 8)
-                listenerStatus
-            }
-            if let last = service.lastSyncDate {
-                TimelineView(.periodic(from: .now, by: 30)) { timeline in
-                    Text("Last synced \(TailscaleSyncService.relativeAge(last, now: timeline.date))")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                .padding(.horizontal, Theme.cardPadding)
+                .padding(.vertical, 8)
+
+                Rectangle().fill(hairline).frame(height: hairlineHeight)
+
+                // Row 2: Accuracy Mesh & Home Assistant Local API
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("Home Assistant & Mesh")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("·")
+                            .foregroundStyle(.secondary)
+                        Text(meshStatusText)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        homeAssistantStatus
+                    }
+                    if let endpoint = service.homeAssistantEndpointURL {
+                        HStack(spacing: 8) {
+                            Text(endpoint)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button(hasCopiedHAEndpoint ? "Copied" : "Copy") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(endpoint, forType: .string)
+                                hasCopiedHAEndpoint = true
+                            }
+                            .controlSize(.small)
+                            .help("Copy read-only local/tailnet JSON API URL (zero secrets)")
+                        }
+                    }
+                    if service.isEnabled, service.lastAccuracyMeshSync != nil {
+                        TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                            Text(homeAssistantCaption(now: timeline.date))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        Text(homeAssistantCaption(now: Date()))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .padding(.horizontal, Theme.cardPadding)
+                .padding(.vertical, 8)
+                .help("Read-only local/tailnet JSON API (zero secrets). Accepts GET requests from loopback, Tailscale, and private LAN only.")
             }
-            if let failure = service.failure {
-                Text(failure)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.warning(colorScheme))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            .card(cornerRadius: Theme.cornerRadius)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .card()
     }
 
     private var listenerStatus: some View {
@@ -128,8 +184,8 @@ struct TailscaleSyncView: View {
             }
         }()
         return HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
-            Text(text).font(.system(size: 11.5, weight: .medium))
+            Circle().fill(color).frame(width: 6.5, height: 6.5).accessibilityHidden(true)
+            Text(text).font(.system(size: 11, weight: .medium))
         }
         .help(listenerHelp)
         .accessibilityElement(children: .combine)
@@ -145,80 +201,13 @@ struct TailscaleSyncView: View {
         }
     }
 
-    // MARK: - Home Assistant & Accuracy Mesh
-
-    private var homeAssistantCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                Text("Accuracy Mesh & Home Assistant")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                meshStatusPill
-                Spacer(minLength: 6)
-                homeAssistantStatus
-            }
-            if let endpoint = service.homeAssistantEndpointURL {
-                HStack(spacing: 6) {
-                    Text(endpoint)
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Theme.innerWash(colorScheme))
-                        )
-                    Button(hasCopiedHAEndpoint ? "Copied" : "Copy") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(endpoint, forType: .string)
-                        hasCopiedHAEndpoint = true
-                    }
-                    .controlSize(.small)
-                    .help("Copy the Home Assistant API URL for Skysplit integration setup")
-                }
-            }
-            if service.isEnabled, service.lastAccuracyMeshSync != nil {
-                TimelineView(.periodic(from: .now, by: 30)) { timeline in
-                    Text(homeAssistantCaption(now: timeline.date))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else {
-                Text(homeAssistantCaption(now: Date()))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+    private var meshStatusText: String {
+        guard service.isEnabled else { return "Mesh off" }
+        if service.accuracyMeshCityCount > 0 {
+            let count = service.accuracyMeshCityCount
+            return count == 1 ? "1 city" : "\(count) cities"
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .card()
-    }
-
-    @ViewBuilder
-    private var meshStatusPill: some View {
-        let tint: Color = service.isEnabled
-            ? Theme.color(for: .high, scheme: colorScheme)
-            : .secondary
-        let text: String = {
-            guard service.isEnabled else { return "Mesh off" }
-            if service.accuracyMeshCityCount > 0 {
-                let count = service.accuracyMeshCityCount
-                return "Mesh · \(count == 1 ? "1 city" : "\(count) cities")"
-            }
-            return "Mesh on"
-        }()
-        Text(text)
-            .font(.system(size: 9.5, weight: .semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1.5)
-            .background(Capsule().fill(tint.opacity(colorScheme == .dark ? 0.18 : 0.11)))
+        return "Mesh active"
     }
 
     private var homeAssistantStatus: some View {
@@ -231,7 +220,7 @@ struct TailscaleSyncView: View {
             }
         }()
         return HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
+            Circle().fill(color).frame(width: 6.5, height: 6.5).accessibilityHidden(true)
             Text(text).font(.system(size: 11, weight: .medium))
         }
         .help(homeAssistantHelp)
@@ -243,71 +232,130 @@ struct TailscaleSyncView: View {
         switch service.homeAssistantListener {
         case .off: return "Turn Tailscale Sync on to expose the read-only Home Assistant JSON API"
         case .starting: return "Opening read-only Home Assistant API on port \(HomeAssistantAPI.defaultPort)"
-        case .listening: return "Accepts read-only GET requests from loopback, Tailscale, and private LAN only (zero secrets)"
+        case .listening: return "Read-only GET endpoint for loopback, Tailscale, and private LAN (zero secrets)"
         case let .failed(reason): return reason
         }
     }
 
     private func homeAssistantCaption(now: Date) -> String {
         if !service.isEnabled {
-            return "Turn Tailscale Sync on to share verified accuracy across devices and expose the read-only Home Assistant JSON API on port \(HomeAssistantAPI.defaultPort)."
+            return "Enable sync to share verified accuracy and expose the local Home Assistant API."
         }
         if case let .failed(reason) = service.homeAssistantListener {
             return "Home Assistant API error: \(reason)"
         }
         if let lastMesh = service.lastAccuracyMeshSync {
             let age = TailscaleSyncService.relativeAge(lastMesh, now: now)
-            return "Read-only local/tailnet JSON API (zero secrets) · Accuracy mesh merged \(age)."
+            return "Read-only local JSON API · Accuracy mesh merged \(age)."
         }
-        return "Read-only local/tailnet JSON API (zero secrets) · Accuracy history merges automatically with peers."
+        return "Read-only local JSON API · Accuracy history merges automatically."
     }
 
-    // MARK: - Passphrase
+    // MARK: - Section 2: Security & API Keys
 
-    private var passphraseCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Text("Passphrase")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Text("Optional").font(.system(size: 11.5)).foregroundStyle(.secondary)
-            }
-            HStack(spacing: 6) {
-                secretField("None needed", accessibilityLabel: "Sync passphrase", text: $passphraseDraft, isVisible: isPassphraseVisible) {
-                    service.setPassphrase(passphraseDraft)
-                }
-                revealButton($isPassphraseVisible, targetName: "passphrase").disabled(passphraseDraft.isEmpty)
-                if hasUnsavedPassphrase {
-                    Button("Save") { service.setPassphrase(passphraseDraft) }
-                        .keyboardShortcut(.defaultAction)
-                } else if !service.passphrase.isEmpty {
-                    Button(hasCopied ? "Copied" : "Copy", action: copyPassphrase)
-                        .help("Copies the passphrase, to paste it in Skysplit on another device")
-                }
-                Button("Generate") {
-                    if service.passphrase.isEmpty {
-                        service.generatePassphrase()
-                    } else {
-                        isConfirmingNewPassphrase = true
+    private var securityAndKeysSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SectionEyebrow("Security & API Keys")
+
+            VStack(alignment: .leading, spacing: 0) {
+                // Row 1: Passphrase
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text("Passphrase")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("Optional")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     }
+                    HStack(spacing: 6) {
+                        secretField("None needed on tailnet", accessibilityLabel: "Sync passphrase", text: $passphraseDraft, isVisible: isPassphraseVisible) {
+                            service.setPassphrase(passphraseDraft)
+                        }
+                        revealButton($isPassphraseVisible, targetName: "passphrase").disabled(passphraseDraft.isEmpty)
+                        if hasUnsavedPassphrase {
+                            Button("Save") { service.setPassphrase(passphraseDraft) }
+                                .keyboardShortcut(.defaultAction)
+                        } else if !service.passphrase.isEmpty {
+                            Button(hasCopied ? "Copied" : "Copy", action: copyPassphrase)
+                                .help("Copies the passphrase, to paste it in Skysplit on another device")
+                        }
+                        Button("Generate") {
+                            if service.passphrase.isEmpty {
+                                service.generatePassphrase()
+                            } else {
+                                isConfirmingNewPassphrase = true
+                            }
+                        }
+                        .help("Makes a passphrase that can't be guessed")
+                    }
+                    .controlSize(.small)
+                    .disabled(!service.isReady)
+
+                    Text(passphraseNote)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .help("Makes a passphrase that can't be guessed")
+                .padding(.horizontal, Theme.cardPadding)
+                .padding(.vertical, 8)
+                .confirmationDialog(
+                    "Replace the passphrase?", isPresented: $isConfirmingNewPassphrase
+                ) {
+                    Button("Replace") { service.generatePassphrase() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Devices that have the current one stop syncing with this Mac until you give them the new one.")
+                }
+
+                Rectangle().fill(hairline).frame(height: hairlineHeight)
+
+                // Row 2: Weather API Keys
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Toggle(isOn: Binding(get: { service.syncsAPIKeys }, set: { service.setSyncsAPIKeys($0) })) {
+                            Text("Sync weather API keys")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .toggleStyle(.checkbox)
+                        .tint(Theme.accent(colorScheme))
+
+                        Spacer(minLength: 6)
+
+                        aemetKeyStatusText
+                    }
+
+                    HStack(spacing: 6) {
+                        Text("AEMET")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 42, alignment: .leading)
+                        secretField("Paste AEMET API key", accessibilityLabel: "AEMET API key", text: $keyDraft, isVisible: isKeyVisible) {
+                            service.setAEMETKey(keyDraft)
+                        }
+                        revealButton($isKeyVisible, targetName: "AEMET API key").disabled(keyDraft.isEmpty)
+                        Button("Save") { service.setAEMETKey(keyDraft) }
+                            .disabled(SyncAPIKeys.cleaned(keyDraft) == service.aemetKey)
+                        if !service.aemetKey.isEmpty {
+                            Button("Clear") {
+                                keyDraft = ""
+                                service.setAEMETKey("")
+                            }
+                            .help("Remove the AEMET API key from this Mac")
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(!service.isReady)
+
+                    Text(keysNote)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help("Shared only with verified Tailscale WireGuard peers (100.64/10, fd7a:115c:a1e0::/48) or passphrase-authenticated local peers.")
+                }
+                .padding(.horizontal, Theme.cardPadding)
+                .padding(.vertical, 8)
             }
-            .disabled(!service.isReady)
-            Text(passphraseNote)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(12)
-        .card()
-        .confirmationDialog(
-            "Replace the passphrase?", isPresented: $isConfirmingNewPassphrase
-        ) {
-            Button("Replace") { service.generatePassphrase() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Devices that have the current one stop syncing with this Mac until you give them the new one.")
+            .card(cornerRadius: Theme.cornerRadius)
         }
     }
 
@@ -316,12 +364,12 @@ struct TailscaleSyncView: View {
     }
 
     private var passphraseNote: String {
-        if !service.isReady { return "Reading what was saved…" }
+        if !service.isReady { return "Reading saved settings…" }
         if hasUnsavedPassphrase, passphraseDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "Save to go without a passphrase. Remove it on your other devices too."
+            return "Save to clear passphrase. Remove it on other devices too."
         }
         return service.passphrase.isEmpty && !hasUnsavedPassphrase
-            ? "No passphrase needed on your tailnet — peers discover and sync automatically. Set one only to share API keys over local Wi-Fi."
+            ? "Peers on your tailnet sync automatically. Set one only to share keys over local Wi-Fi."
             : "Use the same passphrase in Skysplit on every device."
     }
 
@@ -331,160 +379,119 @@ struct TailscaleSyncView: View {
         hasCopied = true
     }
 
-    // MARK: - API keys
-
-    private var keysCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Toggle(isOn: Binding(get: { service.syncsAPIKeys }, set: { service.setSyncsAPIKeys($0) })) {
-                Text("Sync weather API keys")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-            }
-            .toggleStyle(.checkbox)
-            .tint(Theme.accent(colorScheme))
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text("AEMET API key")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    aemetKeyStatusPill
-                    Spacer(minLength: 4)
-                }
-                HStack(spacing: 6) {
-                    secretField("Paste your key here", accessibilityLabel: "AEMET API key", text: $keyDraft, isVisible: isKeyVisible) {
-                        service.setAEMETKey(keyDraft)
-                    }
-                    revealButton($isKeyVisible, targetName: "AEMET API key").disabled(keyDraft.isEmpty)
-                    Button("Save") { service.setAEMETKey(keyDraft) }
-                        .disabled(SyncAPIKeys.cleaned(keyDraft) == service.aemetKey)
-                    if !service.aemetKey.isEmpty {
-                        Button("Clear") {
-                            keyDraft = ""
-                            service.setAEMETKey("")
-                        }
-                        .help("Remove the AEMET API key from this Mac")
-                    }
-                }
-            }
-            .disabled(!service.isReady)
-            Text(keysNote)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(12)
-        .card()
-    }
-
     @ViewBuilder
-    private var aemetKeyStatusPill: some View {
+    private var aemetKeyStatusText: some View {
         if !service.aemetKey.isEmpty {
-            let tint = Theme.color(for: .high, scheme: colorScheme)
             let label = service.aemetKeySourcePeer.map { "Synced from \($0)" } ?? "Active"
             HStack(spacing: 4) {
-                Image(systemName: service.aemetKeySourcePeer != nil ? "arrow.triangle.2.circlepath" : "checkmark.circle.fill")
-                    .font(.system(size: 8.5, weight: .semibold))
+                Circle()
+                    .fill(Theme.color(for: .high, scheme: colorScheme))
+                    .frame(width: 5.5, height: 5.5)
                     .accessibilityHidden(true)
                 Text(label)
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            .foregroundStyle(tint)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1.5)
-            .background(Capsule().fill(tint.opacity(colorScheme == .dark ? 0.18 : 0.11)))
             .accessibilityLabel("AEMET key status: \(label)")
         } else {
             Text("Not set")
-                .font(.system(size: 9.5, weight: .medium))
+                .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1.5)
-                .background(Capsule().fill(Theme.innerWash(colorScheme)))
                 .accessibilityLabel("AEMET key status: Not set")
         }
     }
 
     private var keysNote: String {
         if !service.syncsAPIKeys {
-            return "Used on this Mac for Spain forecasts. Check the box to share across verified Tailscale peers."
+            return "Used on this Mac for Spain forecasts. Enable above to share across your tailnet."
         }
         if !service.passphrase.isEmpty {
-            return "Encrypted with your passphrase and shared across your synced devices for Spain forecasts."
+            return "Encrypted with your passphrase and shared across synced devices."
         }
         if service.localAddress != nil {
-            return "Protected by Tailscale WireGuard — shared only with verified Tailscale IPs (100.64/10, fd7a:115c:a1e0::/48)."
+            return "Protected by Tailscale WireGuard — shared only with verified tailnet peers."
         }
         return "Connect Tailscale (or set a passphrase) to share API keys with other devices."
     }
 
-    // MARK: - Devices
+    // MARK: - Section 3: Devices
 
-    private var devicesCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("Devices")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                if service.isSyncingAll { ProgressView().controlSize(.small) }
+    private var devicesSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                SectionEyebrow("Devices")
+                if service.isSyncingAll { ProgressView().controlSize(.mini) }
                 Spacer(minLength: 8)
                 Button {
                     Task { await service.refreshPeers() }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
-                .help("Looks again at which devices are on your tailnet")
+                .controlSize(.small)
+                .help("Refresh tailnet devices")
                 .accessibilityLabel("Refresh the devices")
-                Button(service.isSyncingAll ? "Syncing…" : "Sync All Tailnet Devices") {
+                Button(service.isSyncingAll ? "Syncing…" : "Sync All") {
                     Task { await service.syncAllPeers() }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.accent(colorScheme))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
                 .disabled(!canAsk || service.isSyncingAll || service.peers.isEmpty)
             }
-            .controlSize(.small)
 
-            if service.peers.isEmpty {
-                Text(emptyNote)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.horizontal, 20)
-            } else {
-                ScrollView(.vertical) {
-                    // The time since the last sync goes by.
-                    TimelineView(.periodic(from: .now, by: 30)) { timeline in
-                        VStack(spacing: 0) {
-                            ForEach(service.peers) { peer in
-                                if peer.id != service.peers.first?.id { Divider().opacity(0.5) }
-                                PeerRow(service: service, peer: peer, canAsk: canAsk, now: timeline.date)
+            VStack(alignment: .leading, spacing: 0) {
+                if service.peers.isEmpty {
+                    Text(emptyNote)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 22)
+                        .padding(.horizontal, 16)
+                } else {
+                    ScrollView(.vertical) {
+                        TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                            VStack(spacing: 0) {
+                                ForEach(service.peers) { peer in
+                                    if peer.id != service.peers.first?.id {
+                                        Rectangle()
+                                            .fill(hairline)
+                                            .frame(height: hairlineHeight)
+                                            .padding(.horizontal, Theme.cardPadding)
+                                    }
+                                    PeerRow(service: service, peer: peer, canAsk: canAsk, now: timeline.date)
+                                }
                             }
                         }
                     }
+                    .frame(maxHeight: 196)
                 }
-                .frame(maxHeight: .infinity)
-            }
 
-            HStack(spacing: 6) {
-                TextField("Add a device by its name or 100.x.y.z address", text: $newPeer)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(addPeer)
-                    .accessibilityLabel("Add device by name or Tailscale IP address")
-                Button("Add", action: addPeer)
-                    .disabled(newPeer.trimmingCharacters(in: .whitespaces).isEmpty)
+                Rectangle().fill(hairline).frame(height: hairlineHeight)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        TextField("Add device by name or 100.x.y.z", text: $newPeer)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit(addPeer)
+                            .accessibilityLabel("Add device by name or Tailscale IP address")
+                        Button("Add", action: addPeer)
+                            .disabled(newPeer.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    .controlSize(.small)
+
+                    if let incoming = service.lastIncoming {
+                        Text("Last incoming sync: \(incoming.name), \(service.localTimeLabels.time(incoming.date))")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, Theme.cardPadding)
+                .padding(.vertical, 8)
             }
-            .controlSize(.small)
-            if let incoming = service.lastIncoming {
-                Text("Last sync started by another device: \(incoming.name), \(service.localTimeLabels.time(incoming.date))")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+            .card(cornerRadius: Theme.cornerRadius)
         }
-        .padding(12)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .card()
     }
 
     /// Whether other devices can be asked anything.
@@ -494,8 +501,8 @@ struct TailscaleSyncView: View {
 
     private var emptyNote: String {
         service.canListTailnet
-            ? "No tailnet devices discovered yet. Devices on your tailnet appear automatically, and any tailnet device that connects is remembered."
-            : "Tailscale didn't list tailnet peers. Incoming tailnet devices are remembered automatically, or add one by name or 100.x.y.z address."
+            ? "No tailnet devices discovered yet. Devices on your tailnet appear automatically."
+            : "Incoming tailnet devices are remembered automatically, or add one by name or 100.x.y.z."
     }
 
     private func addPeer() {
@@ -521,7 +528,7 @@ struct TailscaleSyncView: View {
             }
         }
         .textFieldStyle(.roundedBorder)
-        .font(.system(size: 12, design: isVisible && !text.wrappedValue.isEmpty ? .monospaced : .default))
+        .font(.system(size: 11.5, design: isVisible && !text.wrappedValue.isEmpty ? .monospaced : .default))
         .autocorrectionDisabled()
         .onSubmit(onSubmit)
         .accessibilityLabel(accessibilityLabel)
@@ -532,7 +539,7 @@ struct TailscaleSyncView: View {
             isVisible.wrappedValue.toggle()
         } label: {
             Image(systemName: isVisible.wrappedValue ? "eye.slash" : "eye")
-                .frame(width: 16)
+                .frame(width: 14)
         }
         .help(isVisible.wrappedValue ? "Hide \(targetName)" : "Show \(targetName)")
         .accessibilityLabel(isVisible.wrappedValue ? "Hide \(targetName)" : "Show \(targetName)")
@@ -548,16 +555,18 @@ private struct PeerRow: View {
     let canAsk: Bool
     let now: Date
 
+    @State private var isHovered = false
+
     var body: some View {
         let isOffline = peer.isOnline == false
-        HStack(spacing: 9) {
+        HStack(spacing: 8) {
             Circle()
                 .fill(dotColor)
-                .frame(width: 8, height: 8)
+                .frame(width: 7, height: 7)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(peer.name)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(isOffline ? .secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -568,30 +577,36 @@ private struct PeerRow: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
             Text(status.text)
                 .font(.system(size: 10.5, weight: .medium))
+                .monospacedDigit()
                 .foregroundStyle(status.color)
                 .multilineTextAlignment(.trailing)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 104, alignment: .trailing)
-                // A long name is what gives way, not what happened nor the buttons.
+                .lineLimit(1)
                 .layoutPriority(1)
-            Button("Test") {
-                Task { await service.pingPeer(peer) }
+
+            if isHovered {
+                Button {
+                    Task { await service.pingPeer(peer) }
+                } label: {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: 10.5))
+                }
+                .buttonStyle(.borderless)
+                .disabled(!canAsk || isBusy)
+                .help("Test connection latency")
+                .accessibilityLabel("Test connection to \(peer.name)")
             }
-            .fixedSize()
-            .disabled(!canAsk || isBusy)
-            .opacity(isOffline ? 0.55 : 1)
-            .help(isOffline ? "Device appears offline. Click to check anyway." : "Checks that Skysplit answers there, and how fast")
-            .accessibilityLabel("Test connection to \(peer.name)")
-            Button("Sync now") {
+
+            Button("Sync") {
                 Task { await service.sync(with: peer) }
             }
             .fixedSize()
             .disabled(!canAsk || isBusy)
             .opacity(isOffline ? 0.55 : 1)
             .accessibilityLabel("Sync now with \(peer.name)")
+
             if peer.manualEntry != nil {
                 Button {
                     service.removePeer(peer)
@@ -604,7 +619,25 @@ private struct PeerRow: View {
             }
         }
         .controlSize(.small)
+        .padding(.horizontal, Theme.cardPadding)
         .padding(.vertical, 6)
+        .onHover { isHovered = $0 }
+        .contextMenu {
+            Button("Sync Now") {
+                Task { await service.sync(with: peer) }
+            }
+            .disabled(!canAsk || isBusy)
+            Button("Test Connection") {
+                Task { await service.pingPeer(peer) }
+            }
+            .disabled(!canAsk || isBusy)
+            if peer.manualEntry != nil {
+                Divider()
+                Button("Remove Device", role: .destructive) {
+                    service.removePeer(peer)
+                }
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(peer.name), \(detail), \(status.text)")
     }
@@ -633,7 +666,7 @@ private struct PeerRow: View {
         case .localNetwork:
             parts.append("Local network")
         case .manual:
-            parts.append("Added by hand")
+            parts.append("Manual")
         }
         return parts.joined(separator: " · ")
     }
@@ -648,55 +681,13 @@ private struct PeerRow: View {
             if let date = service.lastSynced[peer.id] {
                 return ("\(milliseconds) ms · \(TailscaleSyncService.relativeAge(date, now: now))", Theme.color(for: .high, scheme: colorScheme))
             }
-            return ("Answers in \(milliseconds) ms", Theme.color(for: .high, scheme: colorScheme))
+            return ("\(milliseconds) ms", Theme.color(for: .high, scheme: colorScheme))
         case let .failed(reason)?:
             return (reason, Theme.warning(colorScheme))
         case .synced?, nil:
             guard let date = service.lastSynced[peer.id] else { return ("Never synced", .secondary) }
             return ("Synced " + TailscaleSyncService.relativeAge(date, now: now), .secondary)
         }
-    }
-}
-
-/// Crisp switch whose ON state stays unmistakably tinted across macOS 13–26/27 and non-focused windows.
-private struct SyncSwitch: View {
-    @Binding var isOn: Bool
-
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Button {
-            if reduceMotion {
-                isOn.toggle()
-            } else {
-                withAnimation(.easeInOut(duration: 0.16)) { isOn.toggle() }
-            }
-        } label: {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule()
-                    .fill(isOn ? Theme.accent(scheme) : Color.primary.opacity(scheme == .dark ? 0.18 : 0.14))
-                    .overlay(
-                        Capsule().strokeBorder(
-                            contrast == .increased ? Theme.border(scheme, contrast: .increased) : Color.clear,
-                            lineWidth: 1
-                        )
-                    )
-                    .frame(width: 40, height: 22)
-                Circle()
-                    .fill(Color.white)
-                    .shadow(color: .black.opacity(0.22), radius: 1.5, y: 0.5)
-                    .frame(width: 18, height: 18)
-                    .padding(2)
-            }
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Tailscale Sync")
-        .accessibilityValue(isOn ? "On" : "Off")
-        .accessibilityHint("Toggle automatic sync across your Tailscale devices")
-        .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -761,8 +752,8 @@ final class SyncWindowController: NSObject, NSWindowDelegate {
         window.delegate = self
         window.contentViewController = NSHostingController(rootView: TailscaleSyncView(service: service))
         window.setContentSize(TailscaleSyncView.size)
-        window.contentMinSize = CGSize(width: TailscaleSyncView.size.width, height: 700)
-        window.contentMaxSize = CGSize(width: TailscaleSyncView.size.width, height: 960)
+        window.contentMinSize = CGSize(width: TailscaleSyncView.size.width, height: 540)
+        window.contentMaxSize = CGSize(width: TailscaleSyncView.size.width, height: 860)
         window.center()
         return window
     }

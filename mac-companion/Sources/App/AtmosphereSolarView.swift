@@ -76,12 +76,7 @@ struct AtmosphereSolarSection: View {
             VStack(alignment: .leading, spacing: 10) {
                 // Header
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Atmosphere & solar")
-                        .textCase(.uppercase)
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .tracking(0.8)
-                        .foregroundStyle(.secondary)
-                        .accessibilityAddTraits(.isHeader)
+                    SectionEyebrow("Atmosphere & solar")
                     Spacer(minLength: 6)
                     Text(contextLabel(isInspecting: isInspecting, hourDate: hourDate, solarDay: solarDay))
                         .font(.system(size: 10, weight: .medium))
@@ -176,7 +171,7 @@ struct AtmosphereSolarSection: View {
                     airQualityBlock(point: airQualityPoint)
                 }
             }
-            .padding(11)
+            .padding(Theme.cardPadding)
             .card()
         }
     }
@@ -205,16 +200,9 @@ struct AtmosphereSolarSection: View {
 
         return VStack(alignment: .leading, spacing: 2) {
             cellEyebrow("Feels like")
-            HStack(spacing: 6) {
-                Text(value)
-                    .font(.system(size: 16, weight: .semibold))
-                    .monospacedDigit()
-                if let feelsLike {
-                    Capsule()
-                        .fill(thermalSwatch(feelsLike))
-                        .frame(width: 16, height: 4)
-                }
-            }
+            Text(value)
+                .font(.system(size: 16, weight: .semibold))
+                .monospacedDigit()
             Text(subtitle)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
@@ -299,26 +287,20 @@ struct AtmosphereSolarSection: View {
                                 .frame(width: 4.5, height: 4.5)
                         }
                         Text("48 h")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(isChartExpanded ? (scheme == .dark ? Color.black : Color.white) : .primary)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(isChartExpanded ? .primary : .secondary)
                         Image(systemName: isChartExpanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 7.5, weight: .semibold))
-                            .foregroundStyle(isChartExpanded ? (scheme == .dark ? Color.black : Color.white) : .secondary)
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 5.5)
+                    .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
-                    .background(
-                        Capsule().fill(
-                            isChartExpanded
-                                ? Color.primary
-                                : Color.primary.opacity(scheme == .dark ? 0.11 : 0.06)
-                        )
-                    )
                     .overlay(
-                        Capsule().strokeBorder(
-                            Theme.border(scheme, contrast: effectiveContrast),
-                            lineWidth: isChartExpanded ? 0 : (effectiveContrast == .increased ? 0.8 : 0.5)
-                        )
+                        RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                            .strokeBorder(
+                                Theme.border(scheme, contrast: effectiveContrast),
+                                lineWidth: effectiveContrast == .increased ? 0.8 : 0.5
+                            )
                     )
                 }
             }
@@ -469,16 +451,16 @@ struct AtmosphereSolarSection: View {
                         store.aqiScale = store.aqiScale == .european ? .us : .european
                     } label: {
                         Text(resolvedScale.shortLabel)
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 6.5)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5.5)
                             .padding(.vertical, 1.5)
-                            .background(Capsule().fill(Color.primary.opacity(scheme == .dark ? 0.12 : 0.07)))
                             .overlay(
-                                Capsule().strokeBorder(
-                                    Theme.border(scheme, contrast: effectiveContrast),
-                                    lineWidth: effectiveContrast == .increased ? 1 : 0.5
-                                )
+                                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                                    .strokeBorder(
+                                        Theme.border(scheme, contrast: effectiveContrast),
+                                        lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                                    )
                             )
                     }
                     .buttonStyle(.plain)
@@ -542,14 +524,6 @@ struct AtmosphereSolarSection: View {
             .font(.system(size: 9, weight: .semibold))
             .tracking(0.6)
             .foregroundStyle(.secondary)
-    }
-
-    private func thermalSwatch(_ celsius: Double) -> Color {
-        if celsius <= 2 { return scheme == .dark ? Color(hex: 0x4F9DFF) : Color(hex: 0x2F7DE1) }
-        if celsius <= 11 { return scheme == .dark ? Color(hex: 0x3CC6CF) : Color(hex: 0x22A6B3) }
-        if celsius <= 20 { return scheme == .dark ? Color(hex: 0xF5BE41) : Color(hex: 0xE0A21B) }
-        if celsius <= 28 { return scheme == .dark ? Color(hex: 0xFF8148) : Color(hex: 0xEC6A2C) }
-        return scheme == .dark ? Color(hex: 0xFF5068) : Color(hex: 0xC9243F)
     }
 }
 
@@ -1320,13 +1294,10 @@ private struct BarometricPressureChartView: View {
                         .tracking(0.6)
                         .foregroundStyle(.secondary)
                         .accessibilityAddTraits(.isHeader)
-                    if history.hasRapidDrop {
+                    if history.hasRapidDrop && history.frontMarkers.isEmpty {
                         Text("Storm front")
-                            .font(.system(size: 8.5, weight: .semibold))
+                            .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(Theme.color(for: .low, scheme: scheme))
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(Theme.color(for: .low, scheme: scheme).opacity(scheme == .dark ? 0.20 : 0.12)))
                     }
                     Spacer(minLength: 4)
                     Text("\(rangeText) · \(netText)")
@@ -1408,21 +1379,13 @@ private struct BarometricPressureChartView: View {
                                         .frame(width: 10, height: 10)
                                         .accessibilityHidden(true)
                                     Text("\(markerLabel) · \(labels.dayTime(marker.time))")
-                                        .font(.system(size: 9.5, weight: .medium))
+                                        .font(.system(size: 10, weight: .medium))
                                         .monospacedDigit()
-                                        .foregroundStyle(.primary)
+                                        .foregroundStyle(tint)
                                         .lineLimit(1)
                                 }
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(tint.opacity(scheme == .dark ? 0.18 : 0.10))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .strokeBorder(tint.opacity(0.45), lineWidth: contrast == .increased ? 1 : 0.6)
-                                )
+                                .padding(.vertical, 1.5)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .help("Jump to \(labels.dayTime(marker.time)) in the forecast chart")
@@ -1449,7 +1412,7 @@ private struct BarometricPressureChartView: View {
         let padRight: CGFloat = 4
         let padTop: CGFloat = 7
         let axisBottomH: CGFloat = 13
-        let plotLeft = axisLabelW
+        let plotLeft = axisLabelW + 6
         let plotW = max(size.width - plotLeft - padRight, 10)
         let plotBottom = max(size.height - axisBottomH, padTop + 12)
         let plotH = max(plotBottom - padTop, 12)
@@ -1591,8 +1554,8 @@ private struct BarometricPressureChartView: View {
         // Y-axis labels in active pressure unit (no locale thousands separator)
         let topText = context.resolve(Text(verbatim: formatter.pressure(paddedMax, includeUnit: false)).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
         let botText = context.resolve(Text(verbatim: formatter.pressure(paddedMin, includeUnit: false)).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
-        context.draw(topText, at: CGPoint(x: axisLabelW - 4, y: padTop), anchor: .topTrailing)
-        context.draw(botText, at: CGPoint(x: axisLabelW - 4, y: plotBottom), anchor: .bottomTrailing)
+        context.draw(topText, at: CGPoint(x: axisLabelW - 2, y: padTop), anchor: .topTrailing)
+        context.draw(botText, at: CGPoint(x: axisLabelW - 2, y: plotBottom), anchor: .bottomTrailing)
 
         // X-axis ticks (collision-checked so narrow widths and 12h labels never overlap)
         let last = n - 1
