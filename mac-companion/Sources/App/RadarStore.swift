@@ -317,6 +317,8 @@ final class RadarStore: ObservableObject {
     @Published private(set) var radarNowcastPeakMmH: Double?
     /// Subtle concentric city distance rings + observed storm-direction motion vector toggle.
     @Published var showRangeRings = true
+    /// Consensus wind vector arrow and speed badge overlay toggle.
+    @Published var showWindOverlay = true
     /// Optional saved-city temperature pins overlaid on the Radar map.
     @Published var showCityPins = true
     /// Coherent precipitation cell motion vector estimated from cached radar frames.

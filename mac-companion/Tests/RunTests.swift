@@ -11591,5 +11591,129 @@ enum RunTests {
                 expectEqual(item.level.darkColor, item.dark)
             }
         }
+
+        test("MonotoneSpline: Fritsch-Carlson control points, zero overshoot, C1 continuity, and reversed envelope symmetry") {
+            // 1. Degenerate & minimal inputs
+            expect(MonotoneSpline.segments(for: []).isEmpty)
+            expect(MonotoneSpline.segments(for: [SplinePoint(x: 0, y: 10)]).isEmpty)
+            let twoSegs = MonotoneSpline.segments(for: [SplinePoint(x: 0, y: 10), SplinePoint(x: 30, y: 40)])
+            expectEqual(twoSegs.count, 1)
+            expectClose(twoSegs[0].control1.x, 10, accuracy: 1e-9)
+            expectClose(twoSegs[0].control1.y, 20, accuracy: 1e-9)
+            expectClose(twoSegs[0].control2.x, 20, accuracy: 1e-9)
+            expectClose(twoSegs[0].control2.y, 30, accuracy: 1e-9)
+
+            // 2. Step function & sharp spike: strictly ZERO vertical overshoot on control points & evaluated samples
+            let stepPoints = [
+                SplinePoint(x: 0, y: 0),
+                SplinePoint(x: 10, y: 0),
+                SplinePoint(x: 20, y: 0),
+                SplinePoint(x: 30, y: 100),
+                SplinePoint(x: 40, y: 100),
+                SplinePoint(x: 50, y: 100),
+                SplinePoint(x: 60, y: 10),
+                SplinePoint(x: 70, y: 95),
+                SplinePoint(x: 80, y: 10),
+            ]
+            let stepSegs = MonotoneSpline.segments(for: stepPoints)
+            expectEqual(stepSegs.count, stepPoints.count - 1)
+            for (idx, seg) in stepSegs.enumerated() {
+                let loY = min(seg.start.y, seg.end.y)
+                let hiY = max(seg.start.y, seg.end.y)
+                expect(seg.control1.y >= loY - 1e-9 && seg.control1.y <= hiY + 1e-9,
+                       "segment \(idx) control1.y \(seg.control1.y) overshot [\(loY), \(hiY)]")
+                expect(seg.control2.y >= loY - 1e-9 && seg.control2.y <= hiY + 1e-9,
+                       "segment \(idx) control2.y \(seg.control2.y) overshot [\(loY), \(hiY)]")
+                expect(seg.control1.x >= seg.start.x - 1e-9 && seg.control1.x <= seg.end.x + 1e-9)
+                expect(seg.control2.x >= seg.start.x - 1e-9 && seg.control2.x <= seg.end.x + 1e-9)
+                for step in 0...20 {
+                    let t = Double(step) / 20.0
+                    let pt = seg.evaluate(at: t)
+                    expect(pt.y >= loY - 1e-9 && pt.y <= hiY + 1e-9,
+                           "segment \(idx) at t=\(t) y=\(pt.y) overshot [\(loY), \(hiY)]")
+                    expect(pt.x >= seg.start.x - 1e-9 && pt.x <= seg.end.x + 1e-9)
+                }
+            }
+            // Flat plateaus stay exactly flat
+            expectClose(stepSegs[0].control1.y, 0, accuracy: 1e-9)
+            expectClose(stepSegs[0].control2.y, 0, accuracy: 1e-9)
+            expectClose(stepSegs[3].control1.y, 100, accuracy: 1e-9)
+            expectClose(stepSegs[3].control2.y, 100, accuracy: 1e-9)
+
+            // 3. Smooth diurnal temperature wave: knot interpolation, C1 tangent continuity, and real curvature
+            let wavePoints = (0..<12).map { i in
+                SplinePoint(x: Double(i) * 24.0, y: 12.0 + 7.5 * sin(Double(i) * 0.55))
+            }
+            let waveSegs = MonotoneSpline.segments(for: wavePoints)
+            expectEqual(waveSegs.count, wavePoints.count - 1)
+            var curvedSegments = 0
+            for (idx, seg) in waveSegs.enumerated() {
+                expectClose(seg.evaluate(at: 0).x, wavePoints[idx].x, accuracy: 1e-9)
+                expectClose(seg.evaluate(at: 0).y, wavePoints[idx].y, accuracy: 1e-9)
+                expectClose(seg.evaluate(at: 1).x, wavePoints[idx + 1].x, accuracy: 1e-9)
+                expectClose(seg.evaluate(at: 1).y, wavePoints[idx + 1].y, accuracy: 1e-9)
+                let midCurve = seg.evaluate(at: 0.5).y
+                let midChord = (seg.start.y + seg.end.y) * 0.5
+                if abs(midCurve - midChord) > 1e-3 { curvedSegments += 1 }
+                if idx > 0 {
+                    let prev = waveSegs[idx - 1]
+                    let inSlope = (prev.end.y - prev.control2.y) / max(prev.end.x - prev.control2.x, 1e-9)
+                    let outSlope = (seg.control1.y - seg.start.y) / max(seg.control1.x - seg.start.x, 1e-9)
+                    expectClose(inSlope, outSlope, accuracy: 1e-6)
+                }
+            }
+            expect(curvedSegments >= 4, "smooth diurnal wave should produce curved spline segments, got \(curvedSegments)")
+
+            // 4. Reversed spline symmetry (for Spread ribbon lower envelope boundary)
+            let reversed = MonotoneSpline.reversed(waveSegs)
+            expectEqual(reversed.count, waveSegs.count)
+            for idx in 0..<waveSegs.count {
+                let fwd = waveSegs[waveSegs.count - 1 - idx]
+                let rev = reversed[idx]
+                for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let pFwd = fwd.evaluate(at: 1.0 - t)
+                    let pRev = rev.evaluate(at: t)
+                    expectClose(pRev.x, pFwd.x, accuracy: 1e-9)
+                    expectClose(pRev.y, pFwd.y, accuracy: 1e-9)
+                }
+            }
+
+            // 5. Duplicate-x degenerate guard (no NaN / Inf)
+            let dupSegs = MonotoneSpline.segments(for: [
+                SplinePoint(x: 10, y: 5),
+                SplinePoint(x: 10, y: 20),
+                SplinePoint(x: 20, y: 30),
+            ])
+            expectEqual(dupSegs.count, 2)
+            for seg in dupSegs {
+                expect(seg.control1.x.isFinite && seg.control1.y.isFinite)
+                expect(seg.control2.x.isFinite && seg.control2.y.isFinite)
+            }
+        }
+
+        test("RadarScrubberLayout: Now divider reserves forecast breathing room and round-trips all frame indices") {
+            // 13 past frames (0...12) + 3 forecast frames (13...15)
+            let count = 16
+            let latestPast = 12
+            let nowFrac = RadarScrubberLayout.fraction(for: latestPast, count: count, latestPast: latestPast, hasForecast: true)
+            expectClose(nowFrac, RadarScrubberLayout.maxPastFraction, accuracy: 1e-9)
+            expect(1.0 - nowFrac >= 0.30, "forecast zone should retain >= 30% track width for +30m label clearance")
+            expectClose(RadarScrubberLayout.fraction(for: 0, count: count, latestPast: latestPast, hasForecast: true), 0.0, accuracy: 1e-9)
+            expectClose(RadarScrubberLayout.fraction(for: count - 1, count: count, latestPast: latestPast, hasForecast: true), 1.0, accuracy: 1e-9)
+
+            var prevFrac = -1.0
+            for idx in 0..<count {
+                let frac = RadarScrubberLayout.fraction(for: idx, count: count, latestPast: latestPast, hasForecast: true)
+                expect(frac > prevFrac, "fractions must be strictly increasing at index \(idx)")
+                prevFrac = frac
+                let mapped = RadarScrubberLayout.frameIndex(for: frac, count: count, latestPast: latestPast, hasForecast: true)
+                expectEqual(mapped, idx)
+            }
+
+            // Past-only timeline stays uniform linear
+            let uniformMid = RadarScrubberLayout.fraction(for: 6, count: 13, latestPast: 12, hasForecast: false)
+            expectClose(uniformMid, 0.5, accuracy: 1e-9)
+            expectEqual(RadarScrubberLayout.frameIndex(for: 0.5, count: 13, latestPast: 12, hasForecast: false), 6)
+        }
     }
 }

@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+//
+// AppKit rendering verification for ShareCardRenderer (Light & Dark PNG output, dimensions,
+// paper/OLED background fidelity, monotone spline chart ink, and metric/gap edge cases).
+import AppKit
+import CoreGraphics
+import Foundation
+import ImageIO
+
+private var currentTest = ""
+private var testCount = 0
+private var assertionCount = 0
+private var failures: [String] = []
+
+private func test(_ name: String, _ body: () throws -> Void) {
+    currentTest = name
+    testCount += 1
+    let before = failures.count
+    do {
+        try body()
+    } catch {
+        failures.append("\(name): threw \(error)")
+    }
+    print(failures.count == before ? "  ok    \(name)" : "  FAIL  \(name)")
+}
+
+private func expect(_ condition: Bool, _ message: @autoclosure () -> String = "", line: Int = #line) {
+    assertionCount += 1
+    if !condition {
+        failures.append("\(currentTest) (line \(line)): \(message())")
+    }
+}
+
+private func expectEqual<T: Equatable>(_ actual: T, _ expected: T, line: Int = #line) {
+    expect(actual == expected, "expected \(expected), got \(actual)", line: line)
+}
+
+private func decodeRGBA(_ pngData: Data) -> (width: Int, height: Int, bytes: [UInt8])? {
+    guard let source = CGImageSourceCreateWithData(pngData as CFData, nil),
+          let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        return nil
+    }
+    let width = cgImage.width
+    let height = cgImage.height
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    let ok = bytes.withUnsafeMutableBytes { buf -> Bool in
+        guard let ctx = CGContext(
+            data: buf.baseAddress,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return false }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return true
+    }
+    return ok ? (width, height, bytes) : nil
+}
+
+private func pixelRGB(_ img: (width: Int, height: Int, bytes: [UInt8]), x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+    let idx = (y * img.width + x) * 4
+    return (img.bytes[idx], img.bytes[idx + 1], img.bytes[idx + 2])
+}
+
+private func countNonBackgroundPixels(
+    in img: (width: Int, height: Int, bytes: [UInt8]),
+    rect: CGRect,
+    bg: (r: UInt8, g: UInt8, b: UInt8)
+) -> Int {
+    let minX = max(Int(rect.minX), 0)
+    let maxX = min(Int(rect.maxX), img.width)
+    let minY = max(Int(rect.minY), 0)
+    let maxY = min(Int(rect.maxY), img.height)
+    var count = 0
+    for y in stride(from: minY, to: maxY, by: 2) {
+        for x in stride(from: minX, to: maxX, by: 2) {
+            let p = pixelRGB(img, x: x, y: y)
+            if abs(Int(p.r) - Int(bg.r)) > 12 || abs(Int(p.g) - Int(bg.g)) > 12 || abs(Int(p.b) - Int(bg.b)) > 12 {
+                count += 1
+            }
+        }
+    }
+    return count
+}
+
+private func makeMadridSnapshot(metric: Metric = .temperature, injectGap: Bool = false) -> ShareCardSnapshot {
+    let start = Date(timeIntervalSince1970: 1_797_940_800)
+    let madrid = City(
+        id: 3117735,
+        name: "Madrid",
+        region: "Community of Madrid",
+        country: "Spain",
+        countryCode: "ES",
+        latitude: 40.4165,
+        longitude: -3.7026,
+        timeZoneID: "Europe/Madrid"
+    )
+    let models = WeatherModel.catalog
+    let grid = TimeGrid(start: start, size: 48)
+    var samples: [String: [HourlySample?]] = [:]
+    for (mIdx, model) in models.enumerated() {
+        var rows: [HourlySample?] = []
+        for h in 0..<48 {
+            if injectGap && mIdx == 1 && (18...21).contains(h) {
+                rows.append(nil)
+                continue
+            }
+            let phase = Double(h) * 0.2618
+            let temp = 9.0 + 6.0 * sin(phase) + Double(mIdx - 3) * 0.9 + 0.5 * cos(Double(h + mIdx) * 0.4)
+            let wind = max(0.5, 4.5 + 3.0 * sin(phase + 0.4) + Double(mIdx) * 0.35)
+            let gusts = wind * 1.65
+            let rain = (h >= 10 && h <= 16) ? max(0, 1.8 * sin(Double(h - 10) * 0.5) + Double(mIdx % 3) * 0.3) : 0.0
+            let clouds = min(100, max(0, 45.0 + 35.0 * sin(phase)))
+            rows.append(HourlySample(
+                temperature: temp,
+                windSpeed: wind,
+                windGusts: gusts,
+                windDirection: 225,
+                precipitation: rain,
+                precipitationProbability: rain > 0 ? 70 : 10,
+                cloudCover: clouds
+            ))
+        }
+        samples[model.id] = rows
+    }
+    let comparison = Comparison(grid: grid, modelIDs: models.map(\.id), samples: samples)
+    let formatter = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+    let labels = TimeLabels(timeZone: TimeZone(identifier: "Europe/Madrid")!, clockFormat: .h24)
+    let summary = ConsensusSummary(comparison: comparison, isDaylight: true)
+    return ShareCardSnapshot.build(
+        city: madrid,
+        comparison: comparison,
+        summary: summary,
+        metric: metric,
+        formatter: formatter,
+        timeLabels: labels,
+        updatedAt: start
+    )
+}
+
+@main
+struct ShareCardRendererTestRunner {
+    @MainActor
+    static func main() {
+        print("Running ShareCardRenderer AppKit tests...")
+
+        test("ShareCardRenderer: Light & Dark 7-model Madrid cards render 1080x1350 PNGs with distinct palettes and spline ink") {
+            let snapshot = makeMadridSnapshot(metric: .temperature)
+            expectEqual(snapshot.modelRows.count, 7)
+
+            let lightPNG = ShareCardRenderer.renderPNGData(snapshot, isDark: false)
+            let darkPNG = ShareCardRenderer.renderPNGData(snapshot, isDark: true)
+            expect(lightPNG != nil, "Light share card PNG should render")
+            expect(darkPNG != nil, "Dark share card PNG should render")
+
+            guard let lightData = lightPNG, let darkData = darkPNG else { return }
+            expect(NetworkSecurity.isValidRasterImage(lightData), "Light output must have valid PNG header")
+            expect(NetworkSecurity.isValidRasterImage(darkData), "Dark output must have valid PNG header")
+            expect(lightData != darkData, "Light and Dark renders must differ")
+
+            guard let lightImg = decodeRGBA(lightData), let darkImg = decodeRGBA(darkData) else {
+                expect(false, "Failed to decode rendered ShareCard PNGs")
+                return
+            }
+            expectEqual(lightImg.width, 1080)
+            expectEqual(lightImg.height, 1350)
+            expectEqual(darkImg.width, 1080)
+            expectEqual(darkImg.height, 1350)
+
+            // Verify pure paper #FFFFFF in Light and true OLED #000000 in Dark at outer corners
+            let lightCorner = pixelRGB(lightImg, x: 8, y: 8)
+            expectEqual(lightCorner.r, 255)
+            expectEqual(lightCorner.g, 255)
+            expectEqual(lightCorner.b, 255)
+
+            let darkCorner = pixelRGB(darkImg, x: 8, y: 8)
+            expectEqual(darkCorner.r, 0)
+            expectEqual(darkCorner.g, 0)
+            expectEqual(darkCorner.b, 0)
+
+            // Verify spline curves + spread ribbon actually drew substantial ink in the chart plot area
+            let plotRegion = CGRect(x: 160, y: 430, width: 820, height: 360)
+            let lightInk = countNonBackgroundPixels(in: lightImg, rect: plotRegion, bg: (255, 255, 255))
+            let darkInk = countNonBackgroundPixels(in: darkImg, rect: plotRegion, bg: (0, 0, 0))
+            expect(lightInk > 2000, "Light chart plot should contain rich spline/ribbon ink, got \(lightInk)")
+            expect(darkInk > 2000, "Dark chart plot should contain rich spline/ribbon ink, got \(darkInk)")
+        }
+
+        test("ShareCardRenderer: Wind with gusts, Rain capsules, and series gaps render cleanly in Light & Dark") {
+            for metric in [Metric.wind, Metric.rain] {
+                let snapshot = makeMadridSnapshot(metric: metric, injectGap: true)
+                for isDark in [false, true] {
+                    let png = ShareCardRenderer.renderPNGData(snapshot, isDark: isDark)
+                    expect(png != nil, "\(metric) isDark=\(isDark) should render")
+                    if let png, let img = decodeRGBA(png) {
+                        expectEqual(img.width, 1080)
+                        expectEqual(img.height, 1350)
+                    }
+                }
+            }
+        }
+
+        print("")
+        if failures.isEmpty {
+            print("All \(testCount) ShareCardRenderer tests passed (\(assertionCount) assertions).")
+            exit(0)
+        } else {
+            for f in failures {
+                print("FAILURE: \(f)")
+            }
+            print("\(failures.count) failure(s) in \(testCount) tests (\(assertionCount) assertions).")
+            exit(1)
+        }
+    }
+}

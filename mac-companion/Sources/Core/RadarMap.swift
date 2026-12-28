@@ -998,3 +998,54 @@ struct RadarFailureBackoff: Equatable, Sendable {
         }
     }
 }
+
+/// Piecewise linear track projection for the Radar timeline scrubber so the `"Now"` divider
+/// reserves clean horizontal breathing room for the forecast segment and end timestamp.
+enum RadarScrubberLayout {
+    /// Maximum track fraction occupied by past frames when forecast frames are present.
+    static let maxPastFraction: Double = 0.69
+
+    /// Normalized `[0, 1]` position of `index` along the scrubber track.
+    static func fraction(
+        for index: Int,
+        count: Int,
+        latestPast: Int,
+        hasForecast: Bool
+    ) -> Double {
+        guard count > 1 else { return 0.5 }
+        let clamped = min(max(index, 0), count - 1)
+        let last = count - 1
+        guard hasForecast, latestPast > 0, latestPast < last else {
+            return Double(clamped) / Double(last)
+        }
+        let nowFrac = min(Double(latestPast) / Double(last), maxPastFraction)
+        if clamped <= latestPast {
+            return nowFrac * (Double(clamped) / Double(latestPast))
+        }
+        let forecastSpan = Double(last - latestPast)
+        return nowFrac + (1.0 - nowFrac) * (Double(clamped - latestPast) / forecastSpan)
+    }
+
+    /// Inverse mapping from a normalized `[0, 1]` drag position back to the nearest frame index.
+    static func frameIndex(
+        for fraction: Double,
+        count: Int,
+        latestPast: Int,
+        hasForecast: Bool
+    ) -> Int {
+        guard count > 1 else { return 0 }
+        let safeFrac = fraction.isFinite ? min(max(fraction, 0), 1) : 0
+        let last = count - 1
+        guard hasForecast, latestPast > 0, latestPast < last else {
+            return min(max(Int((safeFrac * Double(last)).rounded()), 0), last)
+        }
+        let nowFrac = min(Double(latestPast) / Double(last), maxPastFraction)
+        if safeFrac <= nowFrac {
+            let ratio = safeFrac / max(nowFrac, 1e-6)
+            return min(max(Int((ratio * Double(latestPast)).rounded()), 0), latestPast)
+        }
+        let ratio = (safeFrac - nowFrac) / max(1.0 - nowFrac, 1e-6)
+        let offset = Int((ratio * Double(last - latestPast)).rounded())
+        return min(max(latestPast + offset, latestPast), last)
+    }
+}

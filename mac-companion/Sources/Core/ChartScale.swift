@@ -246,3 +246,111 @@ enum ChartLayout {
         return parts.joined(separator: ". ")
     }
 }
+
+/// Pure 2D point for platform-agnostic spline interpolation (no CoreGraphics/AppKit dependency).
+struct SplinePoint: Equatable, Sendable {
+    let x: Double
+    let y: Double
+}
+
+/// One cubic Bézier segment from `start` to `end` with control points `control1` and `control2`.
+struct CubicSplineSegment: Equatable, Sendable {
+    let start: SplinePoint
+    let control1: SplinePoint
+    let control2: SplinePoint
+    let end: SplinePoint
+
+    /// Evaluates the cubic Bézier curve at parameter `t` in `[0, 1]`.
+    func evaluate(at t: Double) -> SplinePoint {
+        let u = 1.0 - t
+        let u2 = u * u
+        let t2 = t * t
+        let b0 = u2 * u
+        let b1 = 3.0 * u2 * t
+        let b2 = 3.0 * u * t2
+        let b3 = t2 * t
+        return SplinePoint(
+            x: b0 * start.x + b1 * control1.x + b2 * control2.x + b3 * end.x,
+            y: b0 * start.y + b1 * control1.y + b2 * control2.y + b3 * end.y
+        )
+    }
+
+    /// Returns the exact geometrically identical segment traversed from `end` back to `start`.
+    var reversed: CubicSplineSegment {
+        CubicSplineSegment(start: end, control1: control2, control2: control1, end: start)
+    }
+}
+
+/// Fritsch–Carlson monotone cubic Hermite spline builder: passes through every data knot
+/// with C¹-smooth organic curvature and strictly zero vertical overshoot.
+enum MonotoneSpline {
+    /// Computes cubic Bézier segments connecting `points` (ordered left-to-right by `x`).
+    static func segments(for points: [SplinePoint]) -> [CubicSplineSegment] {
+        let n = points.count
+        guard n >= 2 else { return [] }
+        if n == 2 {
+            let p0 = points[0]
+            let p1 = points[1]
+            let dx = p1.x - p0.x
+            let dy = p1.y - p0.y
+            return [
+                CubicSplineSegment(
+                    start: p0,
+                    control1: SplinePoint(x: p0.x + dx / 3.0, y: p0.y + dy / 3.0),
+                    control2: SplinePoint(x: p1.x - dx / 3.0, y: p1.y - dy / 3.0),
+                    end: p1
+                )
+            ]
+        }
+
+        var d = [Double](repeating: 0, count: n - 1)
+        for k in 0..<(n - 1) {
+            let dx = points[k + 1].x - points[k].x
+            if dx.isFinite && abs(dx) > 1e-9 {
+                let dy = points[k + 1].y - points[k].y
+                d[k] = dy.isFinite ? dy / dx : 0
+            }
+        }
+
+        var m = [Double](repeating: 0, count: n)
+        m[0] = d[0]
+        m[n - 1] = d[n - 2]
+        for k in 1..<(n - 1) {
+            m[k] = (d[k - 1] * d[k] <= 0) ? 0 : (d[k - 1] + d[k]) * 0.5
+        }
+
+        for k in 0..<(n - 1) {
+            if abs(d[k]) < 1e-9 {
+                m[k] = 0
+                m[k + 1] = 0
+            } else {
+                let a = m[k] / d[k]
+                let b = m[k + 1] / d[k]
+                let r2 = a * a + b * b
+                if r2 > 9.0 {
+                    let tau = 3.0 / r2.squareRoot()
+                    m[k] = tau * a * d[k]
+                    m[k + 1] = tau * b * d[k]
+                }
+            }
+        }
+
+        var result: [CubicSplineSegment] = []
+        result.reserveCapacity(n - 1)
+        for k in 0..<(n - 1) {
+            let p0 = points[k]
+            let p1 = points[k + 1]
+            let h = p1.x - p0.x
+            let cp1 = SplinePoint(x: p0.x + h / 3.0, y: p0.y + m[k] * h / 3.0)
+            let cp2 = SplinePoint(x: p1.x - h / 3.0, y: p1.y - m[k + 1] * h / 3.0)
+            result.append(CubicSplineSegment(start: p0, control1: cp1, control2: cp2, end: p1))
+        }
+        return result
+    }
+
+    /// Reverses a sequence of connected cubic Bézier segments so a lower envelope boundary
+    /// can be traced cleanly right-to-left with exact symmetry.
+    static func reversed(_ segments: [CubicSplineSegment]) -> [CubicSplineSegment] {
+        segments.reversed().map(\.reversed)
+    }
+}

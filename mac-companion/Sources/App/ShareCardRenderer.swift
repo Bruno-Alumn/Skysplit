@@ -409,7 +409,8 @@ enum ShareCardRenderer {
             }
         }
 
-        // Multi-model spread band polygons (segmented cleanly across gaps and suppressed when count < 2)
+        // Multi-model spread band polygons (smooth monotone cubic Hermite envelope,
+        // segmented cleanly across gaps and suppressed when count < 2)
         var upperRun: [CGPoint] = []
         var lowerRun: [CGPoint] = []
         func flushBandRun() {
@@ -417,11 +418,50 @@ enum ShareCardRenderer {
                 upperRun = []
                 lowerRun = []
             }
-            guard upperRun.count >= 2 else { return }
+            guard !upperRun.isEmpty else { return }
+            if upperRun.count == 1 {
+                let top = upperRun[0]
+                let bot = lowerRun[0]
+                guard abs(bot.y - top.y) > 0.5 else { return }
+                let capsuleW: CGFloat = 12
+                let rect = CGRect(
+                    x: top.x - capsuleW / 2,
+                    y: min(top.y, bot.y),
+                    width: capsuleW,
+                    height: max(abs(bot.y - top.y), 4)
+                )
+                let corner = min(capsuleW / 2, rect.height / 2)
+                let path = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+                cg.addPath(path)
+                cg.setFillColor(palette.bandFill.cgColor)
+                cg.fillPath()
+                return
+            }
+            let upperSegments = MonotoneSpline.segments(
+                for: upperRun.map { SplinePoint(x: Double($0.x), y: Double($0.y)) }
+            )
+            let lowerSegments = MonotoneSpline.reversed(
+                MonotoneSpline.segments(
+                    for: lowerRun.map { SplinePoint(x: Double($0.x), y: Double($0.y)) }
+                )
+            )
             cg.beginPath()
             cg.move(to: upperRun[0])
-            for pt in upperRun.dropFirst() { cg.addLine(to: pt) }
-            for pt in lowerRun.reversed() { cg.addLine(to: pt) }
+            for seg in upperSegments {
+                cg.addCurve(
+                    to: CGPoint(x: seg.end.x, y: seg.end.y),
+                    control1: CGPoint(x: seg.control1.x, y: seg.control1.y),
+                    control2: CGPoint(x: seg.control2.x, y: seg.control2.y)
+                )
+            }
+            cg.addLine(to: lowerRun[lowerRun.count - 1])
+            for seg in lowerSegments {
+                cg.addCurve(
+                    to: CGPoint(x: seg.end.x, y: seg.end.y),
+                    control1: CGPoint(x: seg.control1.x, y: seg.control1.y),
+                    control2: CGPoint(x: seg.control2.x, y: seg.control2.y)
+                )
+            }
             cg.closePath()
             cg.setFillColor(palette.bandFill.cgColor)
             cg.fillPath()
@@ -508,10 +548,17 @@ enum ShareCardRenderer {
                 let r = max(lineWidth * 0.75, 3.0)
                 cg.fillEllipse(in: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2))
             } else {
+                let segments = MonotoneSpline.segments(
+                    for: runPoints.map { SplinePoint(x: Double($0.x), y: Double($0.y)) }
+                )
                 cg.beginPath()
                 cg.move(to: runPoints[0])
-                for pt in runPoints.dropFirst() {
-                    cg.addLine(to: pt)
+                for seg in segments {
+                    cg.addCurve(
+                        to: CGPoint(x: seg.end.x, y: seg.end.y),
+                        control1: CGPoint(x: seg.control1.x, y: seg.control1.y),
+                        control2: CGPoint(x: seg.control2.x, y: seg.control2.y)
+                    )
                 }
                 cg.strokePath()
             }

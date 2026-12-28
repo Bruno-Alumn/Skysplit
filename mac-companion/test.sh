@@ -9,3 +9,10 @@ swiftc -swift-version 5 -parse-as-library -module-name SkysplitTests \
     -target "$(uname -m)-apple-macos13.0" \
     Sources/Core/*.swift Tests/RunTests.swift -o build/RunTests
 build/RunTests
+
+swiftc -swift-version 5 -parse-as-library -module-name SkysplitShareCardTests \
+    -target "$(uname -m)-apple-macos13.0" \
+    -framework AppKit -framework SwiftUI -framework UniformTypeIdentifiers -framework ImageIO \
+    Sources/Core/*.swift Sources/App/Theme.swift Sources/App/ShareCardRenderer.swift \
+    Tests/ShareCardRendererTests.swift -o build/ShareCardRendererTests
+build/ShareCardRendererTests
